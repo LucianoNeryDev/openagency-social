@@ -102,6 +102,16 @@ Updated 2026-11-26.
     accounts (followers and recent posts with their likes, comments and
     links), YouTube channels (subscribers and each video's numbers), and the
     ads they run from Meta's Ad Library.
+  - A public reader for competitors where no API reads other accounts:
+    TikTok first, then Instagram accounts Business Discovery cannot read and
+    the numbers it leaves out, such as reel views. The reader uses its own
+    accounts, signed in, never a client's, each with its own browser profile
+    and address. It browses at a person's pace (active hours, sessions and
+    breaks, daily budgets that grow while an account stays healthy) and
+    reads as much as those budgets allow. It reads only the accounts a
+    person added as competitors, keeps their public numbers and no comments
+    or followers, and stops an account and alerts the agency admin at the
+    first challenge. Off unless the operator turns it on.
 
 ## Later
 
@@ -109,3 +119,5 @@ Updated 2026-11-26.
   Access feature.
 - Statistics for TikTok, X, LinkedIn, Threads, Pinterest and Reddit, through
   the official APIs where a platform offers them.
+- The public reader for competitors on Facebook Pages (until Meta grants
+  Page Public Content Access), X, LinkedIn and Threads.
