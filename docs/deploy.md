@@ -70,6 +70,40 @@ database readiness; `/readyz` also reports whether publishing keeps up
 | `CONTROL_PLANE_EVENTS_URL` | Optional: the control plane's events route, `https:` or `http:` on loopback ([docs/api.md](api.md)) |
 | `WORKER_CONCURRENCY`, `WORKER_VIDEO_SLOTS`, `WORKER_BROWSER_SLOTS` | Optional, defaults 2, 1, 1: jobs at once for standard posts, video posts and browser jobs. Each lane has its own slots, so a few reels or a browser session cannot hold other posts past the one-hour lateness limit |
 | `SHUTDOWN_GRACE_MS` | Optional, default 25000: how long a stopping engine lets publishes finish (below) |
+| `DATABASE_POOL_MAX` | Optional, default 10: runtime connections in the pool (below) |
+| `DATABASE_STATEMENT_TIMEOUT_MS`, `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` | Optional, defaults 60000 and 120000; 0 turns one off (below) |
+| `ENGINE_LOCK_WAIT_MS` | Optional, default 120000: how long a starting engine waits for another one on the same database to stop (below) |
+
+### Database connections
+
+The engine keeps a pool of `DATABASE_POOL_MAX` connections, plus one
+connection that holds the engine lock. Every pooled connection starts with
+`statement_timeout` and `idle_in_transaction_session_timeout` set: a statement
+(lock waits included) that runs longer than 60 s fails, and a transaction left
+idle for 2 minutes is ended by the server, so a stuck request cannot hold row
+locks or the queue. A media upload's transaction waits for the client between
+16 MB chunks, so it raises its own idle limit to the upload's request timeout
+(15 minutes) plus one. Count the pool against the server's `max_connections`
+with every other service on it.
+
+A connection that fails while idle (the server restarted, a network drop) is
+logged and replaced; the engine keeps running. An exception nothing caught is
+logged and the engine shuts down as on `SIGTERM`, letting publishes in flight
+finish, then exits with status 1 for the orchestrator to restart it.
+
+### One engine per database
+
+Budgets and quotas (the read budget, YouTube's daily units) are counted in
+memory, so only one engine may run per database. At start the engine takes a
+PostgreSQL session advisory lock (`pg_try_advisory_lock`) on a connection of
+its own and holds it while it runs. When another engine holds it, the new one
+logs `another engine holds this database`, tries again every 2 s for
+`ENGINE_LOCK_WAIT_MS` (a deploy's old allocation may still be finishing its
+grace), and exits with status 1 if it never gets it. If the lock's connection
+fails while running, the engine stops as above, since a second engine could
+then start; the orchestrator restarts it and it takes the lock again. CLI
+commands (`pnpm channel`, `pnpm provider-app`, `pnpm vault`, migrations) do not
+take the lock.
 
 ### Stopping and deploying
 
@@ -92,8 +126,9 @@ feed post and `media_publish` up to 2: with the default grace an engine
 stopped during one of the last two leaves the job `uncertain`, so
 `SHUTDOWN_GRACE_MS=150000` with `kill_timeout = "180s"` is worth it where the
 client allows. Only one
-engine may run per database, so stop the old one before starting the new
-(one allocation, no canaries).
+engine may run per database ([above](#one-engine-per-database)), so stop the
+old one before starting the new (one allocation, no canaries); a new engine
+started early waits for the old one's lock.
 
 ## Provider apps
 

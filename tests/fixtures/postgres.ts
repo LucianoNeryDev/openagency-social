@@ -87,7 +87,8 @@ export async function postgresFixture() {
     const migrator = pool(migratorRole, databaseName)
     await migrate(drizzle(migrator), { migrationsFolder })
     const runtime = pool(runtimeRole, databaseName)
-    return { cleanup, admin, migrator, runtime, db: drizzle(runtime, { schema }), pool }
+    const runtimeUrl = `postgres://${runtimeRole}:${password}@${host.includes(':') ? `[${host}]` : host}:${port}/${databaseName}`
+    return { cleanup, admin, migrator, runtime, runtimeUrl, db: drizzle(runtime, { schema }), pool }
   } catch (error) {
     await cleanup().catch(() => undefined)
     throw error
