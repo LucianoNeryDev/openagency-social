@@ -72,6 +72,8 @@ database readiness; `/readyz` also reports whether publishing keeps up
 | `SHUTDOWN_GRACE_MS` | Optional, default 25000: how long a stopping engine lets publishes finish (below) |
 | `DATABASE_POOL_MAX` | Optional, default 10: runtime connections in the pool (below) |
 | `DATABASE_STATEMENT_TIMEOUT_MS`, `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` | Optional, defaults 60000 and 120000; 0 turns one off (below) |
+| `MEDIA_RETENTION_DAYS`, `MEDIA_UNUSED_RETENTION_HOURS`, `JOBS_RETENTION_DAYS`, `EVENTS_RETENTION_DAYS` | Optional, defaults 30, 168, 400, 400: how long media, settled jobs and events are kept ([Retention](#retention)) |
+| `MEDIA_QUOTA_BYTES` | Optional, default 21474836480 (20 GiB): media one tenant may store; 0 for no quota |
 | `ENGINE_LOCK_WAIT_MS` | Optional, default 120000: how long a starting engine waits for another one on the same database to stop (below) |
 
 ### Database connections
@@ -90,6 +92,35 @@ A connection that fails while idle (the server restarted, a network drop) is
 logged and replaced; the engine keeps running. An exception nothing caught is
 logged and the engine shuts down as on `SIGTERM`, letting publishes in flight
 finish, then exits with status 1 for the orchestrator to restart it.
+
+### Retention
+
+The worker deletes expired data once an hour, in small batches, so each
+statement stays under the statement timeout. What it keeps, and for how long:
+
+| Data | Kept | Setting |
+| --- | --- | --- |
+| Media no job names (`media`, `media_chunks`) | 7 days after the upload | `MEDIA_UNUSED_RETENTION_HOURS` (168) |
+| Media whose jobs are all settled | 30 days after the latest `publishAt` | `MEDIA_RETENTION_DAYS` (30) |
+| Media of a queued, running or uncertain job | while the job is open | — |
+| Published, failed and cancelled jobs, with their attempts and post metrics | 400 days after `publishAt` | `JOBS_RETENTION_DAYS` (400, at least 30) |
+| Engine events (`events`) | 400 days | `EVENTS_RETENTION_DAYS` (400, at least 90) |
+| Post metric samples | 120 days | — |
+| Channel metric samples | 400 days | — |
+| Comments and the brand's replies | 180 days after the post's `publishAt` | — |
+| Direct messages and conversations | 180 days after the message (the conversation's last one) | — |
+| AI decisions and drafts, learned answers | 180 days after the item they answer | — |
+| Cancelled request keys | 30 days | — |
+
+Everything of a disabled channel (comments, replies, conversations, drafts,
+learned answers) goes when it is disabled. The event log is append-only for
+the runtime role: it deletes old events only through the `purge_events`
+database function (migration `0027`), which refuses to delete events younger
+than 90 days whatever it is asked.
+
+Media are the bulk of the database and of its backups. A tenant may store
+`MEDIA_QUOTA_BYTES` (default 20 GiB, 0 for no quota) at a time; an upload
+over it is refused with `413 storage_quota_exceeded`.
 
 ### One engine per database
 

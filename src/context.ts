@@ -1,3 +1,4 @@
+import type { RetentionSettings } from './retention.js'
 import { eq } from 'drizzle-orm'
 import type { Keyring } from './crypto/envelope.js'
 import type { Database, Executor } from './db/client.js'
@@ -26,6 +27,10 @@ export interface EngineContext {
   /** The drafting model (Anthropic); without it nothing is drafted. Neither model has tools. */
   draftModel?: DraftModel
   now?: () => Date
+  /** How long media, jobs and events are kept (src/retention.ts); the defaults where absent. */
+  retention?: Partial<RetentionSettings>
+  /** Bytes of media one tenant may store; unlimited when absent or 0. */
+  mediaQuotaBytes?: number
 }
 
 export const clock = (context: EngineContext) => context.now?.() ?? new Date()

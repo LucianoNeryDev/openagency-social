@@ -29,6 +29,20 @@ sample entries (`avc1` H.264, `hvc1`/`hev1` HEVC, `av01`, `vp09`; `mp4a`
 AAC, `Opus`), null when there is no such track or the file does not say.
 Images have null there.
 
+Each tenant may store up to `MEDIA_QUOTA_BYTES` of media (default 20 GiB;
+0 for no quota). An upload that would go over it is refused with `413
+storage_quota_exceeded` (`detail.usedBytes`, `detail.quotaBytes`), before
+anything is stored when the tenant is already full, or as soon as the
+upload's bytes reach the quota.
+
+Media are not kept forever ([deploy.md](deploy.md#retention)): a file no
+job names goes `MEDIA_UNUSED_RETENTION_HOURS` (default 7 days) after its
+upload, and a file whose jobs are all settled goes `MEDIA_RETENTION_DAYS`
+(default 30) after the latest of their `publishAt`. A file named by a
+queued, running or uncertain job is never deleted. Submitting a job that
+names an expired file is `404 not_found`, and `GET` of it is `404`: upload
+it again.
+
 `GET /v1/tenants/:org/media/:id` streams the raw bytes. The dashboard API uses
 it to serve signed public URLs, because Instagram fetches images from a URL.
 
@@ -159,7 +173,15 @@ ordinary video.
 
 Job states: `queued`, `running`, `published`, `failed`, `uncertain`,
 `cancelled`. An `uncertain` job is never retried; reconcile or a person
-(resolve) settles it. A receipt's `settledBy` is `worker`, `reconcile` or
+(resolve) settles it. The worker reconciles uncertain jobs itself once the
+15-minute propagation window after their last attempt has passed: a clear
+answer settles the job as the route does (`published` with a `reconcile`
+receipt, or `failed` with `not_found_on_platform`, the same events with
+`detail.automatic: true`, and the same outcome). An `ambiguous` answer, or a
+read that fails, leaves the job `uncertain` and records
+`job.reconcile_undecided`; the worker looks again 15 minutes, 1, 6 and 24
+hours later (five looks in all, from the shared read budget), then leaves
+it to a person. The route and resolve keep working at any time. A receipt's `settledBy` is `worker`, `reconcile` or
 `operator`.
 
 Each attempt records `sentAt`, when the request that can make the post

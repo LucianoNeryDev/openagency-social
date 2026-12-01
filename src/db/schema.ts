@@ -183,6 +183,9 @@ export const jobs = pgTable('jobs', {
   attemptCount: integer('attempt_count').notNull().default(0),
   receipt: jsonb('receipt').$type<JobReceipt>(),
   lastError: text('last_error'),
+  // The worker's looks at an uncertain job (src/jobs/auto-reconcile.ts): how many so far, and when the next is due (null: after the propagation window).
+  autoReconcileCount: integer('auto_reconcile_count').notNull().default(0),
+  autoReconcileAt: timestamp('auto_reconcile_at', { withTimezone: true }),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, table => [
@@ -193,6 +196,7 @@ export const jobs = pgTable('jobs', {
   check('jobs_payload_size', sql`pg_column_size(payload) <= 262144`),
   unique('jobs_post_revision_channel').on(table.organizationId, table.postId, table.revision, table.channelId),
   index('jobs_due').on(table.notBefore).where(sql`state = 'queued'`),
+  index('jobs_uncertain').on(table.updatedAt).where(sql`state = 'uncertain'`),
   index('jobs_post').on(table.organizationId, table.postId),
   // A tenant's jobs newest first: the whole-tenant responses status list.
   index('jobs_organization_publish').on(table.organizationId, table.publishAt, table.id),

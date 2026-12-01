@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { disableChannel, finishConnect, importChannel, listChannels, setPublishing, startConnect } from '../src/channels.js'
@@ -10,6 +10,7 @@ import { channelActivity, webhookDeliveries, webhooks, type WebhookEventType, at
   postResponses, providerApps, responseChecks } from '../src/db/schema.js'
 import * as schema from '../src/db/schema.js'
 import { cancelJobs, listJobs, payloadHash, reconcileJob, resolveJob, restoreJobs, submitJobs, type SubmitInput } from '../src/jobs/service.js'
+import { autoReconcileJobs, maxAutoReconciles } from '../src/jobs/auto-reconcile.js'
 import { claimNext, executeClaimed, interrupted, lastStartMs, markSent, maxAttempts, requeueUnsent, settleAttempt, sweep, Worker } from '../src/jobs/worker.js'
 import { pauseForRateLimit } from '../src/pause.js'
 import { publishingHealth } from '../src/jobs/health.js'
@@ -277,6 +278,58 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
   describe('media', () => {
     const mp4Head = Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypisom')])
     async function* pieces(...values: Buffer[]) { yield* values }
+
+    it('deletes media no open or recent job names, keeps the rest, and caps what a tenant stores', async () => {
+      const [channel] = await connect()
+      const day = 86_400_000
+      const store = async (ageMs: number) => {
+        const stored = await storeMedia(context, org, 'a.png', 'image/png', png)
+        await db.update(media).set({ createdAt: new Date(now.getTime() - ageMs) }).where(eq(media.id, stored.id))
+        return stored.id
+      }
+      const unused = await store(8 * day)
+      const fresh = await store(1 * day)
+      const queued = await store(60 * day)
+      const settled = await store(60 * day)
+      const recent = await store(60 * day)
+      for (const [id, state, publishedAgo] of [[queued, 'queued', 0], [settled, 'published', 31 * day], [recent, 'published', 10 * day]] as const) {
+        await db.insert(jobs).values({ organizationId: org, postId: randomUUID(), revision: 1, channelId: channel!.id, payload: { content: 'x', mediaIds: [id],
+          settings: {}, approvedByUserId: 'u1', approvedAt: now.toISOString() }, payloadHash: 'h', publishAt: new Date(now.getTime() - publishedAgo),
+          notBefore: now, state })
+      }
+      // Another tenant's job naming the file does not keep it.
+      await db.insert(jobs).values({ organizationId: 'another-org', postId: randomUUID(), revision: 1, channelId: channel!.id, payload: { content: 'x',
+        mediaIds: [unused], settings: {}, approvedByUserId: 'u1', approvedAt: now.toISOString() }, payloadHash: 'h', publishAt: now, notBefore: now, state: 'queued' })
+      expect(await applyRetention(context)).toMatchObject({ media: 2, mediaBytes: 2 * png.length })
+      expect((await db.select({ id: media.id }).from(media)).map(row => row.id).sort()).toEqual([fresh, queued, recent].sort())
+      expect(await db.select().from(events).where(eq(events.kind, 'media.expired'))).toHaveLength(2)
+      await expect(readMedia(db, org, settled)).rejects.toMatchObject({ status: 404 })
+
+      // Old settled jobs go with their attempts; open ones and younger ones stay.
+      const [old] = await db.insert(jobs).values({ organizationId: org, postId: randomUUID(), revision: 1, channelId: channel!.id, payload: { content: 'x',
+        mediaIds: [], settings: {}, approvedByUserId: 'u1', approvedAt: now.toISOString() }, payloadHash: 'h', publishAt: new Date(now.getTime() - 401 * day),
+        notBefore: now, state: 'published', updatedAt: new Date(now.getTime() - 401 * day) }).returning()
+      await db.insert(attempts).values({ jobId: old!.id, startedAt: new Date(now.getTime() - 401 * day), outcome: 'succeeded' })
+      expect(await applyRetention(context)).toMatchObject({ jobs: 1 })
+      expect(await db.select().from(jobs).where(eq(jobs.id, old!.id))).toEqual([])
+      expect(await db.select().from(attempts).where(eq(attempts.jobId, old!.id))).toEqual([])
+
+      // Events go through the database function, by the database's clock, never under 90 days.
+      const real = { ...context, now: () => new Date() }
+      const at = (days: number) => new Date(Date.now() - days * day)
+      await db.insert(events).values([{ organizationId: org, kind: 'test.old', createdAt: at(401) }, { organizationId: org, kind: 'test.kept', createdAt: at(60) }])
+      expect(await applyRetention({ ...real, retention: { eventsDays: 400 } })).toMatchObject({ events: 1 })
+      expect((await db.select().from(events).where(eq(events.organizationId, org))).map(row => row.kind)).toContain('test.kept')
+      expect((await fixture.runtime.query('select public.purge_events(now(), 1000) as deleted')).rows[0]).toEqual({ deleted: 0 })
+      expect((await db.select().from(events).where(eq(events.kind, 'test.kept')))).toHaveLength(1)
+
+      // The quota: what the tenant stores now, and the upload as it arrives.
+      const quota = { ...context, mediaQuotaBytes: 3 * png.length + 10 }
+      await expect(storeMedia(quota, org, 'b.png', 'image/png', png)).rejects.toMatchObject({ status: 413, code: 'storage_quota_exceeded',
+        detail: { usedBytes: 3 * png.length, quotaBytes: 3 * png.length + 10 } })
+      await expect(storeMedia({ ...context, mediaQuotaBytes: 3 * png.length }, org, 'c.png', 'image/png', png)).rejects.toMatchObject({ code: 'storage_quota_exceeded' })
+      expect(await storeMedia({ ...context, mediaQuotaBytes: 0 }, org, 'd.png', 'image/png', png)).toMatchObject({ sizeBytes: png.length })
+    })
 
     it('stores a video larger than a chunk and reads the same bytes back, in chunks', async () => {
       const whole = Buffer.concat([mp4Head, randomBytes(mediaChunkBytes * 2 + 5)])
@@ -604,6 +657,64 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect(await reconcileJob(context, org, job!.id)).toMatchObject({ result: 'too_early' })
       advance(16 * 60_000)
       expect(await reconcileJob(context, org, job!.id)).toMatchObject({ result: 'failed', job: { lastError: 'not_found_on_platform' } })
+    })
+
+    it('reconciles uncertain jobs in the worker after the propagation window, and leaves ambiguous ones for a person', async () => {
+      const [channel] = await connect()
+      const first = submission([channel!.id])
+      await submitJobs(context, first)
+      advance(60 * 60_000)
+      adapter.outcomes = [{ kind: 'uncertain', code: 'response_lost', detail: 'timeout' }]
+      await runDue()
+      const [job] = (await listJobs(context, org, first.postId)).jobs
+      expect(job!.state).toBe('uncertain')
+      // Within the window nothing is read.
+      advance(5 * 60_000)
+      expect(await autoReconcileJobs(context)).toEqual({ checked: 0, published: 0, failed: 0, undecided: 0 })
+      // Ambiguous: stays uncertain, says so, and waits 15 minutes for the next look.
+      advance(11 * 60_000)
+      adapter.reconcileOutcome = { kind: 'ambiguous', detail: '2 posts' }
+      expect(await autoReconcileJobs(context)).toEqual({ checked: 1, published: 0, failed: 0, undecided: 1 })
+      const [looked] = await db.select().from(jobs).where(eq(jobs.id, job!.id))
+      expect(looked).toMatchObject({ state: 'uncertain', autoReconcileCount: 1, autoReconcileAt: new Date(now.getTime() + 15 * 60_000) })
+      const [undecided] = await db.select().from(events).where(and(eq(events.jobId, job!.id), eq(events.kind, 'job.reconcile_undecided')))
+      expect(undecided!.detail).toMatchObject({ result: 'ambiguous', look: 1, detail: '2 posts' })
+      expect(await autoReconcileJobs(context)).toMatchObject({ checked: 0 })
+      // The next look finds the post: published with a reconcile receipt, as through the route.
+      advance(15 * 60_000)
+      adapter.reconcileOutcome = { kind: 'published', externalId: 'found-auto' }
+      expect(await autoReconcileJobs(context)).toEqual({ checked: 1, published: 1, failed: 0, undecided: 0 })
+      expect((await listJobs(context, org, first.postId)).jobs[0]).toMatchObject({ state: 'published', receipt: { externalId: 'found-auto', settledBy: 'reconcile' } })
+      const [reconciled] = await db.select().from(events).where(and(eq(events.jobId, job!.id), eq(events.kind, 'job.reconciled.published')))
+      expect(reconciled!.detail).toEqual({ automatic: true })
+
+      // Not found after the window fails the job; an empty read budget reads nothing.
+      const second = submission([channel!.id])
+      await submitJobs(context, second)
+      advance(60 * 60_000)
+      adapter.outcomes = [{ kind: 'uncertain', code: 'response_lost', detail: 'timeout' }]
+      await runDue()
+      advance(16 * 60_000)
+      const empty = new CallBudget(60, 0, () => now.getTime())
+      expect(await autoReconcileJobs(context, empty)).toMatchObject({ checked: 0 })
+      adapter.reconcileOutcome = { kind: 'not_found' }
+      expect(await autoReconcileJobs(context)).toMatchObject({ checked: 1, failed: 1 })
+      expect((await listJobs(context, org, second.postId)).jobs[0]).toMatchObject({ state: 'failed', lastError: 'not_found_on_platform' })
+
+      // An answer that never becomes clear is looked at five times, then left to a person.
+      const third = submission([channel!.id])
+      await submitJobs(context, third)
+      advance(60 * 60_000)
+      adapter.outcomes = [{ kind: 'uncertain', code: 'response_lost', detail: 'timeout' }]
+      await runDue()
+      adapter.reconcileOutcome = { kind: 'ambiguous', detail: 'still 2' }
+      let looks = 0
+      for (let hour = 0; hour < 72; hour++) {
+        advance(60 * 60_000)
+        looks += (await autoReconcileJobs(context)).checked
+      }
+      expect(looks).toBe(maxAutoReconciles)
+      expect((await listJobs(context, org, third.postId)).jobs[0]).toMatchObject({ state: 'uncertain' })
     })
 
     it('turns attempts abandoned by a crash after sending into uncertain jobs', async () => {
@@ -1407,7 +1518,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       ])
       await db.update(jobs).set({ publishAt: new Date(now.getTime() - 181 * 86_400_000) }).where(eq(jobs.id, first!.id))
       expect(await applyRetention(context)).toEqual({ postMetricSamples: 1, channelMetricSamples: 1, responses: 1, replies: 0,
-        conversations: 0, directMessages: 0, outgoingMessages: 0, webhookDeliveries: 0, drafts: 0, learnedAnswers: 0 })
+        conversations: 0, directMessages: 0, outgoingMessages: 0, webhookDeliveries: 0, drafts: 0, learnedAnswers: 0, media: 0, mediaBytes: 0, jobs: 0, events: 0 })
       expect((await db.select().from(postResponses)).map(row => row.jobId)).toEqual([second!.id])
       expect(await db.select().from(postMetricSamples)).toHaveLength(2)
 

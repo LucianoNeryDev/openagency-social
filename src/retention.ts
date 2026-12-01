@@ -4,7 +4,7 @@ import type { Executor } from './db/client.js'
 import { deleteExpiredDeliveries } from './webhooks.js'
 import { learnedAnswersRetentionMs } from './answering/learning.js'
 import {
-  channelMetricSamples, channels, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, outgoingMessageCancellations, outgoingMessages, postMetricSamples, postResponses, replies,
+  attempts, channelMetricSamples, channels, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, outgoingMessageCancellations, outgoingMessages, postMetricSamples, postResponses, replies,
   replyCancellations, responseChecks,
 } from './db/schema.js'
 
@@ -23,6 +23,94 @@ export const draftsRetentionMs = 180 * dayMs
 export const settledReplyGraceMs = dayMs
 /** How often the worker deletes what has expired. */
 export const retentionIntervalMs = 60 * 60_000
+
+/** How long uploaded media, settled jobs and their attempts, and engine events are kept (docs/deploy.md#retention). */
+export interface RetentionSettings {
+  /** Media whose posts are settled and published (or due) this many days ago. */
+  mediaDays: number
+  /** Media no post refers to, this many hours after the upload. */
+  unusedMediaHours: number
+  /** Published, failed and cancelled jobs, with their attempts, this many days after their publishAt. */
+  jobsDays: number
+  /** Engine events; never under 90 days (the database function refuses younger ones). */
+  eventsDays: number
+}
+export const defaultRetention: RetentionSettings = { mediaDays: 30, unusedMediaHours: 7 * 24, jobsDays: 400, eventsDays: 400 }
+export const minEventsRetentionDays = 90
+/** Rows one statement deletes at most, so each stays well under the statement timeout. */
+const purgeBatch = 1_000
+/** Batches of one kind per pass at most; the next pass goes on. */
+const maxBatches = 20
+/** Media files deleted per pass at most: one transaction each, a video's chunks with it. */
+const mediaPerPass = 50
+const settledJobStates = ['published', 'failed', 'cancelled'] as const
+
+/**
+ * Media no queued, running or uncertain job refers to, and no job published
+ * (or due) within `mediaDays`, once older than `unusedMediaHours`: a file no
+ * post ever used goes after that, one used by a post `mediaDays` after it.
+ * Each file is locked, checked again and deleted in its own transaction; a
+ * submission locks the media it names, so it either sees the file gone or
+ * keeps it.
+ */
+async function expireMedia(context: EngineContext, now: number, settings: RetentionSettings) {
+  const uploadedBefore = new Date(now - settings.unusedMediaHours * 3_600_000)
+  const usedSince = new Date(now - settings.mediaDays * dayMs)
+  const unreferenced = sql`not exists (select 1 from ${jobs} where ${jobs.organizationId} = ${media.organizationId}
+    and jsonb_exists(${jobs.payload}->'mediaIds', ${media.id}::text)
+    and (${jobs.state} not in ('published', 'failed', 'cancelled') or ${jobs.publishAt} >= ${usedSince}))`
+  const candidates = await context.db.select({ id: media.id, organizationId: media.organizationId, sizeBytes: media.sizeBytes }).from(media)
+    .where(and(lt(media.createdAt, uploadedBefore), unreferenced)).orderBy(media.createdAt).limit(mediaPerPass)
+  let deleted = 0
+  let bytes = 0
+  for (const candidate of candidates) {
+    const gone = await context.db.transaction(async transaction => {
+      const [locked] = await transaction.select({ id: media.id }).from(media).where(eq(media.id, candidate.id)).for('update').limit(1)
+      if (!locked) return false
+      // A new statement sees a submission that committed while this one waited for the lock.
+      const [still] = await transaction.select({ id: media.id }).from(media).where(and(eq(media.id, candidate.id), unreferenced)).limit(1)
+      if (!still) return false
+      await transaction.delete(media).where(eq(media.id, candidate.id))
+      await recordEvent(transaction, { organizationId: candidate.organizationId, kind: 'media.expired', detail: { mediaId: candidate.id, sizeBytes: candidate.sizeBytes } })
+      return true
+    })
+    if (gone) {
+      deleted++
+      bytes += candidate.sizeBytes
+    }
+  }
+  return { media: deleted, mediaBytes: bytes }
+}
+
+/** Settled jobs whose publishAt is older than `jobsDays`, with their attempts; post metrics and the rest go by cascade. */
+async function expireJobs(context: EngineContext, now: number, settings: RetentionSettings) {
+  const before = new Date(now - settings.jobsDays * dayMs)
+  let deleted = 0
+  for (let batch = 0; batch < maxBatches; batch++) {
+    const ids = (await context.db.select({ id: jobs.id }).from(jobs)
+      .where(and(inArray(jobs.state, [...settledJobStates]), lt(jobs.publishAt, before), lt(jobs.updatedAt, before))).limit(purgeBatch)).map(row => row.id)
+    if (!ids.length) break
+    await context.db.transaction(async transaction => {
+      await transaction.delete(attempts).where(inArray(attempts.jobId, ids))
+      deleted += (await transaction.delete(jobs).where(inArray(jobs.id, ids)).returning({ id: jobs.id })).length
+    })
+    if (ids.length < purgeBatch) break
+  }
+  return deleted
+}
+
+/** Engine events older than `eventsDays`, through the database function the runtime role may call (the log is append-only for it). */
+async function expireEvents(context: EngineContext, now: number, settings: RetentionSettings) {
+  const before = new Date(now - Math.max(settings.eventsDays, minEventsRetentionDays) * dayMs)
+  let deleted = 0
+  for (let batch = 0; batch < maxBatches; batch++) {
+    const result = await context.db.execute<{ deleted: number }>(sql`select public.purge_events(${before.toISOString()}::timestamptz, ${purgeBatch}) as deleted`)
+    const count = Number(result.rows[0]?.deleted ?? 0)
+    deleted += count
+    if (count < purgeBatch) break
+  }
+  return deleted
+}
 
 /**
  * Deletes expired history and responses, and every response of a disabled
@@ -70,9 +158,13 @@ export async function applyRetention(context: EngineContext) {
   // Learned answers keep a redacted inbound text: as long as the item it came from (inboundAt), and not past a disabled channel.
   const learned = await context.db.delete(learnedAnswers).where(lt(learnedAnswers.inboundAt, new Date(now - learnedAnswersRetentionMs))).returning({ id: learnedAnswers.id })
   const learnedDisabled = await context.db.delete(learnedAnswers).where(inArray(learnedAnswers.channelId, disabledChannels)).returning({ id: learnedAnswers.id })
+  const settings = { ...defaultRetention, ...context.retention }
+  const mediaExpired = await expireMedia(context, now, settings)
+  const jobsExpired = await expireJobs(context, now, settings)
+  const eventsExpired = await expireEvents(context, now, settings)
   return { postMetricSamples: postSamples.length, channelMetricSamples: channelSamples.length, responses: expired.length + disabled.length,
     replies: expiredReplies.length + disabledReplies.length, ...conversationsExpired, webhookDeliveries, drafts: drafts.length,
-    learnedAnswers: learned.length + learnedDisabled.length }
+    learnedAnswers: learned.length + learnedDisabled.length, ...mediaExpired, jobs: jobsExpired, events: eventsExpired }
 }
 
 /** Outgoing messages that are settled and no longer looked for. Queued, sending and uncertain ones settle within a day of their send time. */

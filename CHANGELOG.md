@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Retention and a media quota. The hourly retention pass now deletes media
+  no job names 7 days after the upload (`MEDIA_UNUSED_RETENTION_HOURS`,
+  168) and media whose jobs are all settled 30 days after the latest
+  `publishAt` (`MEDIA_RETENTION_DAYS`); media of an open job are kept.
+  Settled jobs with their attempts go 400 days after `publishAt`
+  (`JOBS_RETENTION_DAYS`) and events after 400 days
+  (`EVENTS_RETENTION_DAYS`, at least 90), through a new `purge_events`
+  database function (migration `0027`), since the event log stays
+  append-only for the runtime role. Deletes run in batches. Each tenant may
+  store `MEDIA_QUOTA_BYTES` of media (default 20 GiB); an upload over it is
+  `413 storage_quota_exceeded`. A submission locks the media it names, so
+  retention never deletes a file a new job is taking. Every retention
+  period is listed in docs/deploy.md.
+- Uncertain publish jobs are reconciled by the worker, as replies and
+  messages already were. Once the propagation window after the last
+  attempt has passed, a pass every minute (ten jobs at most, from the
+  shared read budget) runs the reconcile route's logic: a clear `published`
+  or `not_found` settles the job with the usual events and outcome; an
+  ambiguous answer or a failed read stays `uncertain` (event
+  `job.reconcile_undecided`) and is looked at again after 15 minutes, 1, 6
+  and 24 hours, then left to a person. Migration `0026` adds
+  `jobs.auto_reconcile_count` and `jobs.auto_reconcile_at` (nullable or
+  defaulted, safe with the previous version running) and a partial index on
+  uncertain jobs.
 - Database connections hold up: an idle connection that fails (a database
   restart, a network drop) is logged and replaced instead of ending the
   process, and an uncaught exception is logged and shuts the engine down
