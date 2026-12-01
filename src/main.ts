@@ -41,6 +41,8 @@ const context: EngineContext = {
   db,
   ...(runner ? { runner } : {}),
   keyring: config.keyring,
+  retention: config.retention,
+  mediaQuotaBytes: config.mediaQuotaBytes,
   providerSecrets: config.providerSecrets,
   adapters: new Map<Platform, PlatformAdapter>([
     ['meta', new MetaAdapter({ version: config.meta.graphVersion, redirectUri: config.meta.redirectUri })],

@@ -190,6 +190,13 @@
       "when": 1796095741952,
       "tag": "0026_job_auto_reconcile",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1796096571334,
+      "tag": "0027_purge_events",
+      "breakpoints": true
     }
   ]
 }

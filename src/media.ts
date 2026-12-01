@@ -4,7 +4,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm'
 import { recordEvent, type EngineContext } from './context.js'
 import type { Executor } from './db/client.js'
 import { media, mediaChunks } from './db/schema.js'
-import { invalid, notFound } from './errors.js'
+import { EngineError, invalid, notFound } from './errors.js'
 import type { MediaFile, MediaInfo } from './platforms/types.js'
 import { Mp4Scanner } from './mp4.js'
 
@@ -82,6 +82,13 @@ export async function storeMedia(context: EngineContext, organizationId: string,
   return context.db.transaction(async transaction => {
     // The transaction waits for the client between chunks: a slow upload may take the whole request timeout.
     await transaction.execute(sql.raw(`set local idle_in_transaction_session_timeout = ${mediaUploadTimeoutMs + 60_000}`))
+    // The tenant's quota counts what it stores now; this upload is counted as it arrives.
+    const quota = context.mediaQuotaBytes ?? 0
+    const [{ used } = { used: 0 }] = quota ? await transaction.select({ used: sql<number>`coalesce(sum(${media.sizeBytes}), 0)::bigint`.mapWith(Number) })
+      .from(media).where(eq(media.organizationId, organizationId)) : []
+    const overQuota = () => new EngineError(413, 'storage_quota_exceeded', 'The tenant\'s media storage is full; media of older posts are deleted over time',
+      { usedBytes: used, quotaBytes: quota })
+    if (quota && used >= quota) throw overQuota()
     const hash = createHash('sha256')
     let id: string | undefined
     let limit = 0
@@ -100,6 +107,7 @@ export async function storeMedia(context: EngineContext, organizationId: string,
         id = row!.id
       }
       if (total > limit) throw invalid('invalid_media', 'Images may be up to 10 MB and videos up to 1 GB')
+      if (quota && used + total > quota) throw overQuota()
       hash.update(chunk)
       scanner?.push(chunk)
       await transaction.insert(mediaChunks).values({ mediaId: id, position: position++, data: chunk })
@@ -121,7 +129,8 @@ export async function loadMediaInfo(executor: Executor, organizationId: string, 
   if (!ids.length) return []
   const rows = await executor.select({ id: media.id, mimeType: media.mimeType, sizeBytes: media.sizeBytes, width: media.width, height: media.height,
     durationMs: media.durationMs, videoCodec: media.videoCodec, audioCodec: media.audioCodec })
-    .from(media).where(and(eq(media.organizationId, organizationId), inArray(media.id, ids)))
+    // Locked for the submission's transaction, so retention cannot delete a file a new job is about to name (src/retention.ts).
+    .from(media).where(and(eq(media.organizationId, organizationId), inArray(media.id, ids))).for('share')
   return ids.map(id => {
     const row = rows.find(value => value.id === id)
     if (!row) throw notFound('Media')

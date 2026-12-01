@@ -38,6 +38,12 @@ const environmentSchema = z.object({
   DATABASE_POOL_MAX: z.coerce.number().int().min(2).max(100).default(10),
   DATABASE_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(0).max(60 * 60_000).default(60_000),
   DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: z.coerce.number().int().min(0).max(60 * 60_000).default(120_000),
+  // Retention and the per-tenant media quota (docs/deploy.md#retention). MEDIA_QUOTA_BYTES 0: no quota.
+  MEDIA_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(30),
+  MEDIA_UNUSED_RETENTION_HOURS: z.coerce.number().int().min(1).max(87_600).default(168),
+  JOBS_RETENTION_DAYS: z.coerce.number().int().min(30).max(3_650).default(400),
+  EVENTS_RETENTION_DAYS: z.coerce.number().int().min(90).max(3_650).default(400),
+  MEDIA_QUOTA_BYTES: z.coerce.number().int().min(0).default(20 * 1024 ** 3),
   // How long a starting engine waits for another one on the same database to stop (docs/deploy.md).
   ENGINE_LOCK_WAIT_MS: z.coerce.number().int().min(0).max(30 * 60_000).default(120_000),
   SERVICE_TOKEN: singleLine.refine(value => value.length >= 32, 'service token must be at least 32 characters'),
@@ -100,6 +106,9 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env) {
     host: value.HOST,
     port: value.PORT,
     databaseUrl: value.DATABASE_URL,
+    retention: { mediaDays: value.MEDIA_RETENTION_DAYS, unusedMediaHours: value.MEDIA_UNUSED_RETENTION_HOURS, jobsDays: value.JOBS_RETENTION_DAYS,
+      eventsDays: value.EVENTS_RETENTION_DAYS },
+    mediaQuotaBytes: value.MEDIA_QUOTA_BYTES,
     database: { poolMax: value.DATABASE_POOL_MAX, statementTimeoutMs: value.DATABASE_STATEMENT_TIMEOUT_MS,
       idleInTransactionTimeoutMs: value.DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS, engineLockWaitMs: value.ENGINE_LOCK_WAIT_MS },
     serviceToken: value.SERVICE_TOKEN,

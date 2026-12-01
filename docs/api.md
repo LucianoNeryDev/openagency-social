@@ -29,6 +29,20 @@ sample entries (`avc1` H.264, `hvc1`/`hev1` HEVC, `av01`, `vp09`; `mp4a`
 AAC, `Opus`), null when there is no such track or the file does not say.
 Images have null there.
 
+Each tenant may store up to `MEDIA_QUOTA_BYTES` of media (default 20 GiB;
+0 for no quota). An upload that would go over it is refused with `413
+storage_quota_exceeded` (`detail.usedBytes`, `detail.quotaBytes`), before
+anything is stored when the tenant is already full, or as soon as the
+upload's bytes reach the quota.
+
+Media are not kept forever ([deploy.md](deploy.md#retention)): a file no
+job names goes `MEDIA_UNUSED_RETENTION_HOURS` (default 7 days) after its
+upload, and a file whose jobs are all settled goes `MEDIA_RETENTION_DAYS`
+(default 30) after the latest of their `publishAt`. A file named by a
+queued, running or uncertain job is never deleted. Submitting a job that
+names an expired file is `404 not_found`, and `GET` of it is `404`: upload
+it again.
+
 `GET /v1/tenants/:org/media/:id` streams the raw bytes. The dashboard API uses
 it to serve signed public URLs, because Instagram fetches images from a URL.
 
