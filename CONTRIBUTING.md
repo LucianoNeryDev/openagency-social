@@ -70,8 +70,9 @@ The suites create and drop the `openagency_social` and
 `social_runtime` and `social_backup` roles on that server, so do not point them
 at one that holds data you care about.
 
-Continuous integration runs the same checks, the integration suites against a
-PostgreSQL service and a secret scan. Add or update tests with your change, and
+Continuous integration runs the same checks, `pnpm audit --prod
+--audit-level=high`, the integration suites against a PostgreSQL service and a
+secret scan. Add or update tests with your change, and
 update the relevant documentation (`README.md`, `docs/`, `CHANGELOG.md`) when it
 changes documented behavior.
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `zod` 4.6.7 (GHSA-mrhx-c7xc-m3w5), `drizzle-orm` 0.45.4 and `pg` 8.23.1.
+  CI runs `pnpm audit --prod --audit-level=high` before the other checks.
 - A caption per channel. Each entry of `POST /v1/jobs`'s `channels` may
   carry its own `content`, which replaces the post's on that channel; the
   job stores it and its check hash covers it (no migration: the job's
