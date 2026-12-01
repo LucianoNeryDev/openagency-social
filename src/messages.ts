@@ -18,7 +18,7 @@ import { RateLimited, type FindReplyOutcome, type MessageRules, type SendMessage
 import { messageAvailability, permissionName } from './reply-availability.js'
 import { changeChannelStatus, emitMessageOutcome } from './webhooks.js'
 import { messageDigest } from './digests.js'
-import { approvalFields, approvalRefinement, approvalRefinementMessage, checkAutomation } from './answering/drafts.js'
+import { approvalFields, approvalRefinement, approvalRefinementMessage, checkAutomation, recheckAutomation } from './answering/drafts.js'
 import { queueControlEvent } from './control-events.js'
 import type { ApprovedVia, DeliveryStatus } from './db/schema.js'
 
@@ -365,7 +365,10 @@ export interface ClaimedMessage {
 /**
  * Claims one due message. Pause, channel state, lateness and the person's
  * window are checked again under the lock pause updates take, and `sending`
- * with its lease commits before the platform is called.
+ * with its lease commits before the platform is called. An automatic send
+ * also passes its guards again under the settings lock: automation switched
+ * off (or the risk threshold lowered, learning off) since the submission
+ * cancels it with the refusing `guard_*` code.
  */
 export async function claimNextMessage(context: EngineContext): Promise<ClaimedMessage | null> {
   for (let skipped = 0; skipped < 50; skipped++) {
@@ -374,17 +377,20 @@ export async function claimNextMessage(context: EngineContext): Promise<ClaimedM
       const [message] = await transaction.select().from(outgoingMessages).where(and(eq(outgoingMessages.state, 'queued'), lte(outgoingMessages.notBefore, now)))
         .orderBy(asc(outgoingMessages.notBefore)).limit(1).for('update', { skipLocked: true })
       if (!message) return null
+      // The settings lock before the controls lock, in the order a submission takes them.
+      const guard = message.approvedVia === 'automation' ? await recheckAutomation(transaction, message.organizationId, message.draftId, 'message') : null
       await lockControls(transaction, message.organizationId)
       const controls = await readPublishing(transaction, message.organizationId)
       const [channel] = await transaction.select({ status: channels.status }).from(channels).where(eq(channels.id, message.channelId)).limit(1)
       const [conversation] = await transaction.select({ lastInboundAt: conversations.lastInboundAt }).from(conversations)
         .where(eq(conversations.id, message.conversationId)).limit(1)
       const refusal = controls.paused || controls.pausedChannelIds.includes(message.channelId) ? 'paused'
+        : guard ? guard
         : channel?.status !== 'active' ? 'channel_inactive'
           : now.getTime() - message.sendAt.getTime() > maxMessageLatenessMs ? 'too_late'
             : !windowOpenAt(conversation?.lastInboundAt ?? null, now) ? 'outside_window' : null
       if (refusal) {
-        const state: OutgoingMessageState = refusal === 'paused' ? 'cancelled' : 'failed'
+        const state: OutgoingMessageState = refusal === 'paused' || refusal === guard ? 'cancelled' : 'failed'
         await transaction.update(outgoingMessages).set({ state, errorCode: refusal, settledAt: now, updatedAt: now }).where(eq(outgoingMessages.id, message.id))
         await recordEvent(transaction, { organizationId: message.organizationId, kind: `message.${state}`, channelId: message.channelId, detail: { reason: refusal } })
         await emitMessageOutcome(transaction, message.id, now)

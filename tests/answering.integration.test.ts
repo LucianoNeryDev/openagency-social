@@ -19,9 +19,9 @@ import {
   type AnsweringSettings,
 } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
-import { messageDigest, messageRequestKey, submitMessage, type MessageSubmission } from '../src/messages.js'
+import { claimNextMessage, messageDigest, messageRequestKey, submitMessage, type MessageSubmission } from '../src/messages.js'
 import type { PlatformAdapter } from '../src/platforms/types.js'
-import { replyDigest, replyRequestKey, submitReply, type ReplySubmission } from '../src/replies.js'
+import { claimNextReply, replyDigest, replyRequestKey, submitReply, type ReplySubmission } from '../src/replies.js'
 import { applyRetention } from '../src/retention.js'
 import { answeringHealth } from '../src/jobs/health.js'
 import { postgresFixture } from './fixtures/postgres.js'
@@ -387,6 +387,76 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
     expect(await submitReply(context, org, submission(asked.externalId))).toMatchObject({ created: true, reply: { approvedVia: 'automation', draftId: draft!.id } })
     await expect(submitReply(context, org, submission(asked.externalId))).rejects.toMatchObject({ code: 'guard_used' })
     expect(await db.select().from(replies)).toHaveLength(1)
+  })
+
+  it('checks an automatic send again when it is due: automation switched off since the submission cancels it, a person\'s answer still goes', async () => {
+    const page = await channel()
+    await put()
+    advance(minute)
+    const chat = await conversation(page)
+    await message(chat, 'Please auto answer: do you ship?')
+    const other = await conversation(page)
+    await message(other, 'Please auto answer: and to Spain?')
+    const job = await post(page, day)
+    const asked = await comment(job, 'Please auto answer: is it in stock?')
+    await runAnswering(context)
+    const [first] = await draftsOf(chat.id)
+    const [second] = await draftsOf(other.id)
+    const [commentDraft] = await db.select().from(inboundDrafts).where(eq(inboundDrafts.responseId, asked.id))
+    expect([first?.outcome, second?.outcome, commentDraft?.outcome]).toEqual(['auto', 'auto', 'auto'])
+    await submitMessage(context, org, automaticMessage(first!))
+    await submitMessage(context, org, automaticMessage(second!))
+    const replyId = randomUUID()
+    const replyDigestValue = replyDigest({ jobId: job.id, parentExternalId: asked.externalId, text: commentDraft!.draftText! })
+    await submitReply(context, org, { requestKey: replyRequestKey(org, replyId, 1, replyDigestValue), replyId, revision: 1, digest: replyDigestValue, jobId: job.id,
+      parentExternalId: asked.externalId, text: commentDraft!.draftText!, approvedByUserId: 'automation', approvedAt: now.toISOString(),
+      sendAt: new Date(commentDraft!.createdAt.getTime() + 2 * minute).toISOString(), approvedVia: 'automation', draftId: commentDraft!.id })
+    // A person's answer in the same conversation, due at the same time.
+    const personId = randomUUID()
+    const personText = 'Written by a person'
+    const personDigest = messageDigest({ conversationId: chat.id, text: personText })
+    await submitMessage(context, org, { requestKey: messageRequestKey(org, personId, 1, personDigest), messageId: personId, revision: 1, digest: personDigest,
+      conversationId: chat.id, text: personText, approvedByUserId: 'u1', approvedAt: now.toISOString(), sendAt: new Date(first!.createdAt.getTime() + 2 * minute).toISOString() })
+
+    // Automation off after the approvals: nothing automatic goes out, a person's answer does.
+    await put({ enabled: false })
+    advance(3 * minute)
+    const claimed = await claimNextMessage(context)
+    expect(claimed).not.toBeNull()
+    expect(await claimNextMessage(context)).toBeNull()
+    expect(await claimNextReply(context)).toBeNull()
+    const rows = await db.select().from(outgoingMessages)
+    expect(rows.find(row => row.id === claimed!.id)).toMatchObject({ approvedVia: 'person', state: 'sending' })
+    expect(rows.filter(row => row.approvedVia === 'automation').map(row => [row.state, row.errorCode]))
+      .toEqual([['cancelled', 'guard_settings'], ['cancelled', 'guard_settings']])
+    expect(await db.select({ state: replies.state, errorCode: replies.errorCode, settledAt: replies.settledAt }).from(replies))
+      .toEqual([{ state: 'cancelled', errorCode: 'guard_settings', settledAt: now }])
+    const cancelled = await db.select().from(events).where(eq(events.kind, 'message.cancelled'))
+    expect(cancelled.map(event => event.detail)).toEqual([{ reason: 'guard_settings' }, { reason: 'guard_settings' }])
+    expect(await db.select().from(events).where(eq(events.kind, 'reply.cancelled'))).toHaveLength(1)
+
+    // A lower risk threshold since the submission cancels too; settings on again let a fresh one through.
+    await put()
+    advance(minute)
+    const third = await conversation(page)
+    await message(third, 'Please auto answer: opening hours?')
+    await runAnswering(context)
+    const [late] = await draftsOf(third.id)
+    await submitMessage(context, org, automaticMessage(late!))
+    await put({ riskThreshold: late!.riskScore! })
+    advance(3 * minute)
+    expect(await claimNextMessage(context)).toBeNull()
+    expect((await db.select().from(outgoingMessages).where(eq(outgoingMessages.draftId, late!.id)))[0]).toMatchObject({ state: 'cancelled', errorCode: 'guard_decision' })
+    const fourth = await conversation(page)
+    await put()
+    advance(minute)
+    await message(fourth, 'Please auto answer: gift wrap?')
+    await runAnswering(context)
+    const [fine] = await draftsOf(fourth.id)
+    await submitMessage(context, org, automaticMessage(fine!))
+    advance(3 * minute)
+    expect(await claimNextMessage(context)).not.toBeNull()
+    expect((await db.select().from(outgoingMessages).where(eq(outgoingMessages.draftId, fine!.id)))[0]).toMatchObject({ state: 'sending' })
   })
 
   it('assesses the risk of every DM and comment it decides, and keeps the risky ones for a person', async () => {
