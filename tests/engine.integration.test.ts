@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { disableChannel, finishConnect, importChannel, listChannels, setPublishing, startConnect } from '../src/channels.js'
@@ -10,6 +10,7 @@ import { channelActivity, webhookDeliveries, webhooks, type WebhookEventType, at
   postResponses, providerApps, responseChecks } from '../src/db/schema.js'
 import * as schema from '../src/db/schema.js'
 import { cancelJobs, listJobs, payloadHash, reconcileJob, resolveJob, restoreJobs, submitJobs, type SubmitInput } from '../src/jobs/service.js'
+import { autoReconcileJobs, maxAutoReconciles } from '../src/jobs/auto-reconcile.js'
 import { claimNext, executeClaimed, interrupted, lastStartMs, markSent, maxAttempts, requeueUnsent, settleAttempt, sweep, Worker } from '../src/jobs/worker.js'
 import { pauseForRateLimit } from '../src/pause.js'
 import { publishingHealth } from '../src/jobs/health.js'
@@ -604,6 +605,64 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect(await reconcileJob(context, org, job!.id)).toMatchObject({ result: 'too_early' })
       advance(16 * 60_000)
       expect(await reconcileJob(context, org, job!.id)).toMatchObject({ result: 'failed', job: { lastError: 'not_found_on_platform' } })
+    })
+
+    it('reconciles uncertain jobs in the worker after the propagation window, and leaves ambiguous ones for a person', async () => {
+      const [channel] = await connect()
+      const first = submission([channel!.id])
+      await submitJobs(context, first)
+      advance(60 * 60_000)
+      adapter.outcomes = [{ kind: 'uncertain', code: 'response_lost', detail: 'timeout' }]
+      await runDue()
+      const [job] = (await listJobs(context, org, first.postId)).jobs
+      expect(job!.state).toBe('uncertain')
+      // Within the window nothing is read.
+      advance(5 * 60_000)
+      expect(await autoReconcileJobs(context)).toEqual({ checked: 0, published: 0, failed: 0, undecided: 0 })
+      // Ambiguous: stays uncertain, says so, and waits 15 minutes for the next look.
+      advance(11 * 60_000)
+      adapter.reconcileOutcome = { kind: 'ambiguous', detail: '2 posts' }
+      expect(await autoReconcileJobs(context)).toEqual({ checked: 1, published: 0, failed: 0, undecided: 1 })
+      const [looked] = await db.select().from(jobs).where(eq(jobs.id, job!.id))
+      expect(looked).toMatchObject({ state: 'uncertain', autoReconcileCount: 1, autoReconcileAt: new Date(now.getTime() + 15 * 60_000) })
+      const [undecided] = await db.select().from(events).where(and(eq(events.jobId, job!.id), eq(events.kind, 'job.reconcile_undecided')))
+      expect(undecided!.detail).toMatchObject({ result: 'ambiguous', look: 1, detail: '2 posts' })
+      expect(await autoReconcileJobs(context)).toMatchObject({ checked: 0 })
+      // The next look finds the post: published with a reconcile receipt, as through the route.
+      advance(15 * 60_000)
+      adapter.reconcileOutcome = { kind: 'published', externalId: 'found-auto' }
+      expect(await autoReconcileJobs(context)).toEqual({ checked: 1, published: 1, failed: 0, undecided: 0 })
+      expect((await listJobs(context, org, first.postId)).jobs[0]).toMatchObject({ state: 'published', receipt: { externalId: 'found-auto', settledBy: 'reconcile' } })
+      const [reconciled] = await db.select().from(events).where(and(eq(events.jobId, job!.id), eq(events.kind, 'job.reconciled.published')))
+      expect(reconciled!.detail).toEqual({ automatic: true })
+
+      // Not found after the window fails the job; an empty read budget reads nothing.
+      const second = submission([channel!.id])
+      await submitJobs(context, second)
+      advance(60 * 60_000)
+      adapter.outcomes = [{ kind: 'uncertain', code: 'response_lost', detail: 'timeout' }]
+      await runDue()
+      advance(16 * 60_000)
+      const empty = new CallBudget(60, 0, () => now.getTime())
+      expect(await autoReconcileJobs(context, empty)).toMatchObject({ checked: 0 })
+      adapter.reconcileOutcome = { kind: 'not_found' }
+      expect(await autoReconcileJobs(context)).toMatchObject({ checked: 1, failed: 1 })
+      expect((await listJobs(context, org, second.postId)).jobs[0]).toMatchObject({ state: 'failed', lastError: 'not_found_on_platform' })
+
+      // An answer that never becomes clear is looked at five times, then left to a person.
+      const third = submission([channel!.id])
+      await submitJobs(context, third)
+      advance(60 * 60_000)
+      adapter.outcomes = [{ kind: 'uncertain', code: 'response_lost', detail: 'timeout' }]
+      await runDue()
+      adapter.reconcileOutcome = { kind: 'ambiguous', detail: 'still 2' }
+      let looks = 0
+      for (let hour = 0; hour < 72; hour++) {
+        advance(60 * 60_000)
+        looks += (await autoReconcileJobs(context)).checked
+      }
+      expect(looks).toBe(maxAutoReconciles)
+      expect((await listJobs(context, org, third.postId)).jobs[0]).toMatchObject({ state: 'uncertain' })
     })
 
     it('turns attempts abandoned by a crash after sending into uncertain jobs', async () => {

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Uncertain publish jobs are reconciled by the worker, as replies and
+  messages already were. Once the propagation window after the last
+  attempt has passed, a pass every minute (ten jobs at most, from the
+  shared read budget) runs the reconcile route's logic: a clear `published`
+  or `not_found` settles the job with the usual events and outcome; an
+  ambiguous answer or a failed read stays `uncertain` (event
+  `job.reconcile_undecided`) and is looked at again after 15 minutes, 1, 6
+  and 24 hours, then left to a person. Migration `0026` adds
+  `jobs.auto_reconcile_count` and `jobs.auto_reconcile_at` (nullable or
+  defaulted, safe with the previous version running) and a partial index on
+  uncertain jobs.
 - Database connections hold up: an idle connection that fails (a database
   restart, a network drop) is logged and replaced instead of ending the
   process, and an uncaught exception is logged and shuts the engine down
