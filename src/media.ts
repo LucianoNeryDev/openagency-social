@@ -1,6 +1,6 @@
 import { errorFields, log } from './log.js'
 import { createHash, createHmac, hkdfSync } from 'node:crypto'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { recordEvent, type EngineContext } from './context.js'
 import type { Executor } from './db/client.js'
 import { media, mediaChunks } from './db/schema.js'
@@ -17,6 +17,8 @@ export const maxMediaBytes = maxVideoBytes
  * 256 KiB, the unit of YouTube's resumable upload.
  */
 export const mediaChunkBytes = 16 * 1024 * 1024
+/** How long an upload may take: the API's request timeout. */
+export const mediaUploadTimeoutMs = 15 * 60_000
 
 export function sniffMedia(data: Buffer): 'image/jpeg' | 'image/png' | 'video/mp4' | null {
   if (data.length > 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return 'image/jpeg'
@@ -78,6 +80,8 @@ async function* inChunks(body: Buffer | AsyncIterable<Uint8Array>, size: number)
 /** Stores a file as it arrives. A refused or interrupted upload leaves nothing behind. */
 export async function storeMedia(context: EngineContext, organizationId: string, name: string, declaredType: string, body: Buffer | AsyncIterable<Uint8Array>) {
   return context.db.transaction(async transaction => {
+    // The transaction waits for the client between chunks: a slow upload may take the whole request timeout.
+    await transaction.execute(sql.raw(`set local idle_in_transaction_session_timeout = ${mediaUploadTimeoutMs + 60_000}`))
     const hash = createHash('sha256')
     let id: string | undefined
     let limit = 0

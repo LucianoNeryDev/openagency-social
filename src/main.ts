@@ -5,9 +5,10 @@ import type { EngineContext } from './context.js'
 import type { Platform } from './db/schema.js'
 import type { PlatformAdapter } from './platforms/types.js'
 import { createDatabase } from './db/client.js'
+import { acquireEngineLock } from './db/engine-lock.js'
 import { createEngineApp } from './http/app.js'
 import { Worker } from './jobs/worker.js'
-import { checkPublicMediaUrl, publicMediaKey } from './media.js'
+import { checkPublicMediaUrl, mediaUploadTimeoutMs, publicMediaKey } from './media.js'
 import { errorFields, log, registerLogSecrets } from './log.js'
 import { RunnerClient } from './platforms/browser/runner-client.js'
 import { BrowserAdapter } from './platforms/browser/adapter.js'
@@ -25,7 +26,16 @@ const config = loadConfig()
 enableControlEvents(Boolean(config.controlPlaneEventsUrl))
 registerLogSecrets([config.serviceToken, ...config.providerSecrets.values(), ...(config.runner ? [config.runner.token] : []),
   ...(config.anthropicApiKey ? [config.anthropicApiKey] : []), ...(config.liquidApiKey ? [config.liquidApiKey] : [])])
-const { db, pool } = createDatabase(config.databaseUrl)
+// One engine per database: its budgets and quotas live in memory. A deploy's old engine may still be stopping, so wait for it.
+const engineLock = await acquireEngineLock(config.databaseUrl, { waitMs: config.database.engineLockWaitMs, onLost: error => {
+  log('error', 'engine lock lost; stopping', errorFields(error))
+  void shutdown('engine_lock_lost', 1)
+} })
+if (!engineLock) {
+  log('error', 'another engine still holds this database; exiting', { waitedMs: config.database.engineLockWaitMs })
+  process.exit(1)
+}
+const { db, pool } = createDatabase(config.databaseUrl, config.database)
 const runner = config.runner ? new RunnerClient(config.runner) : undefined
 const context: EngineContext = {
   db,
@@ -49,7 +59,7 @@ void checkPublicMediaUrl(config.publicMediaUrl)
 const worker = new Worker(context, config.worker)
 const server = createServer(toNodeListener(createEngineApp(context, config.serviceToken, { worker: () => worker.health() })))
 // Long enough for the largest video; only the dashboard API reaches this port.
-server.requestTimeout = 15 * 60_000
+server.requestTimeout = mediaUploadTimeoutMs
 server.headersTimeout = 10_000
 server.listen(config.port, config.host, () => log('info', 'engine listening', { host: config.host, port: config.port }))
 
@@ -61,16 +71,28 @@ controlEvents?.start()
 log('info', 'answering', { decisionModel: Boolean(context.decisionModel), draftModel: Boolean(context.draftModel), controlEvents: Boolean(controlEvents) })
 
 let stopping = false
-async function shutdown(signal: string) {
+async function shutdown(reason: string, exitCode = 0) {
   if (stopping) return
   stopping = true
-  log('info', 'shutting down', { signal, graceMs: config.worker.shutdownGraceMs })
-  server.close()
-  await worker.stop(config.worker.shutdownGraceMs)
-  await controlEvents?.stop()
-  await pool.end()
-  process.exit(0)
+  log(exitCode ? 'error' : 'info', 'shutting down', { reason, graceMs: config.worker.shutdownGraceMs })
+  // Whatever hangs below, the process ends a little after the grace.
+  setTimeout(() => process.exit(exitCode || 1), config.worker.shutdownGraceMs + 10_000).unref()
+  try {
+    server.close()
+    await worker.stop(config.worker.shutdownGraceMs)
+    await controlEvents?.stop()
+    await pool.end()
+    await engineLock?.release()
+  } catch (error) {
+    log('error', 'shutdown step failed', errorFields(error))
+  }
+  process.exit(exitCode)
 }
 process.on('SIGTERM', signal => void shutdown(signal))
 process.on('SIGINT', signal => void shutdown(signal))
 process.on('unhandledRejection', error => log('error', 'unhandled rejection', errorFields(error)))
+// Unknown state after an exception nothing caught: let the publishes in flight finish, then exit for the orchestrator to restart.
+process.on('uncaughtException', error => {
+  log('error', 'uncaught exception', errorFields(error))
+  void shutdown('uncaught_exception', 1)
+})
