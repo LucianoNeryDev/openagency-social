@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { clock, type EngineContext } from '../context.js'
 import type { Executor } from '../db/client.js'
-import { inboundDrafts, outgoingMessages, postResponses, replies, type DraftKind } from '../db/schema.js'
+import { inboundDrafts, outgoingMessages, postResponses, replies, type AnsweringSettings, type DraftKind } from '../db/schema.js'
 import { riskClears, type RiskAssessment } from './decision.js'
 import { conflict } from '../errors.js'
 import { lockAnswering, minAutoDelaySeconds, readAnswering } from './settings.js'
@@ -139,19 +139,9 @@ export async function checkAutomation(executor: Executor, organizationId: string
       .where(eq(postResponses.id, draft.responseId)).limit(1) : []
     if (!response || response.jobId !== input.jobId || response.externalId !== input.parentExternalId) throw refuse('guard_draft', 'The draft answers another comment')
   }
-  if (draft.outcome !== 'auto') throw refuse('guard_decision', 'The engine did not clear this item for an automatic answer')
-  const answering = await readAnswering(executor, organizationId)
-  const settings = answering?.settings
-  // The stored risk, against the threshold stored with it (or today's, when lower): a decision without both never goes out unseen.
-  const threshold = draft.riskThreshold === null ? null : Math.min(draft.riskThreshold, settings?.riskThreshold ?? draft.riskThreshold)
-  if (!riskClears(draft.riskScore, threshold)) throw refuse('guard_decision', 'The item\'s stored risk does not allow an automatic answer')
-  // A learned answer clears only while learning is on and the answer stands as it was when the draft was made from it.
-  if (draft.learnedAnswerId && (!settings?.learning || !await learnedAnswerUnchanged(executor, draft.learnedAnswerId, draft.createdAt))) {
-    throw refuse('guard_decision', 'The learned answer behind this draft was changed or forgotten, or learning is off')
-  }
-  if (!settings?.enabled || !settings.drafts || !settings.kinds[input.kind === 'message' ? 'messages' : 'comments']) {
-    throw refuse('guard_settings', 'Automatic answering is off for this tenant or this kind')
-  }
+  const state = await automationState(executor, organizationId, draft, input.kind)
+  if (state.refusal) throw refuse(state.refusal.code, state.refusal.message)
+  const { settings } = state
   if (input.revision !== 1) throw refuse('guard_revision', 'Only the unedited first revision of an engine draft is sent automatically')
   if (!draft.draftDigest || draft.draftDigest !== input.digest) throw refuse('guard_digest', 'The text is not the engine\'s draft')
   if (draft.supersededBy) throw refuse('guard_superseded', 'A newer draft superseded this one')
@@ -160,4 +150,48 @@ export async function checkAutomation(executor: Executor, organizationId: string
   const table = input.kind === 'message' ? outgoingMessages : replies
   const [used] = await executor.select({ id: table.id }).from(table).where(eq(table.draftId, input.draftId)).limit(1)
   if (used) throw refuse('guard_used', 'This draft was already submitted for an automatic send')
+}
+
+type StateGuard = Extract<typeof automationGuards[number], 'guard_decision' | 'guard_settings'>
+
+/**
+ * The guards of an automatic send that depend on what can change after the
+ * submission: the decision against the tenant's current risk threshold, a
+ * learned answer with learning still on and the answer unchanged, and the
+ * settings with automatic answering and the kind on. Gives the settings when they pass.
+ */
+async function automationState(executor: Executor, organizationId: string, draft: DraftRow, kind: 'message' | 'comment'):
+  Promise<{ refusal: { code: StateGuard, message: string } } | { refusal: null, settings: AnsweringSettings }> {
+  const refuse = (code: StateGuard, message: string) => ({ refusal: { code, message } })
+  if (draft.outcome !== 'auto') return refuse('guard_decision', 'The engine did not clear this item for an automatic answer')
+  const settings = (await readAnswering(executor, organizationId))?.settings
+  // The stored risk, against the threshold stored with it (or today's, when lower): a decision without both never goes out unseen.
+  const threshold = draft.riskThreshold === null ? null : Math.min(draft.riskThreshold, settings?.riskThreshold ?? draft.riskThreshold)
+  if (!riskClears(draft.riskScore, threshold)) return refuse('guard_decision', 'The item\'s stored risk does not allow an automatic answer')
+  // A learned answer clears only while learning is on and the answer stands as it was when the draft was made from it.
+  if (draft.learnedAnswerId && (!settings?.learning || !await learnedAnswerUnchanged(executor, draft.learnedAnswerId, draft.createdAt))) {
+    return refuse('guard_decision', 'The learned answer behind this draft was changed or forgotten, or learning is off')
+  }
+  if (!settings?.enabled || !settings.drafts || !settings.kinds[kind === 'message' ? 'messages' : 'comments']) {
+    return refuse('guard_settings', 'Automatic answering is off for this tenant or this kind')
+  }
+  return { refusal: null, settings }
+}
+
+/**
+ * The guards of an automatic send again, when the worker claims it: what a
+ * person may have changed since the submission (settings switched off, a
+ * lower risk threshold, learning off, the learned answer changed or
+ * forgotten, the draft gone or superseded). Takes the settings lock, so a
+ * settings change either lands before the claim or waits for its commit.
+ * Returns the refusing guard, or null when the send may go out.
+ */
+export async function recheckAutomation(executor: Executor, organizationId: string, draftId: string | null, kind: 'message' | 'comment'):
+  Promise<typeof automationGuards[number] | null> {
+  await lockAnswering(executor, organizationId)
+  const [draft] = draftId ? await executor.select().from(inboundDrafts)
+    .where(and(eq(inboundDrafts.id, draftId), eq(inboundDrafts.organizationId, organizationId))).limit(1) : []
+  if (!draft || draft.kind !== kind) return 'guard_draft'
+  if (draft.supersededBy) return 'guard_superseded'
+  return (await automationState(executor, organizationId, draft, kind)).refusal?.code ?? null
 }

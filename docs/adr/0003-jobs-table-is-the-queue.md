@@ -25,5 +25,8 @@ sets `running`, and commits before calling the platform. Retries set
 - One source of truth for job state; no extra dependency.
 - Polling adds up to one poll interval (five seconds by default) of delay.
 - Throughput is bounded by one worker process's concurrency. That is far
-  above the expected volume; several processes can share the table safely if
-  needed.
+  above the expected volume. The claims themselves are safe across processes,
+  but budgets and quotas are counted in memory, so one engine runs per
+  database; since 2026-11-30 a session advisory lock taken at start enforces
+  it ([deploy.md](../deploy.md#one-engine-per-database)). Running several
+  would first need those counters in the database.

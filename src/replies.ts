@@ -15,7 +15,7 @@ import { RateLimited, type FindReplyOutcome, type ReplyOutcome } from './platfor
 import { permissionName, replyAvailability } from './reply-availability.js'
 import { changeChannelStatus, emitReplyOutcome } from './webhooks.js'
 import { replyDigest } from './digests.js'
-import { approvalFields, approvalRefinement, approvalRefinementMessage, checkAutomation } from './answering/drafts.js'
+import { approvalFields, approvalRefinement, approvalRefinementMessage, checkAutomation, recheckAutomation } from './answering/drafts.js'
 import { queueControlEvent } from './control-events.js'
 import type { ApprovedVia } from './db/schema.js'
 
@@ -385,7 +385,9 @@ export interface ClaimedReply {
 /**
  * Claims one due reply. Pause and channel state are re-checked under the
  * lock that pause updates take, and `sending` with its lease commits before
- * the platform is called: a crash leaves a lease for the sweeper.
+ * the platform is called: a crash leaves a lease for the sweeper. An
+ * automatic send also passes its guards again under the settings lock, and
+ * is cancelled with the refusing `guard_*` code when one fails now.
  */
 export async function claimNextReply(context: EngineContext): Promise<ClaimedReply | null> {
   for (let skipped = 0; skipped < 50; skipped++) {
@@ -394,11 +396,14 @@ export async function claimNextReply(context: EngineContext): Promise<ClaimedRep
       const [reply] = await transaction.select().from(replies).where(and(eq(replies.state, 'queued'), lte(replies.notBefore, now)))
         .orderBy(asc(replies.notBefore)).limit(1).for('update', { skipLocked: true })
       if (!reply) return null
+      // The settings lock before the controls lock, in the order a submission takes them.
+      const guard = reply.approvedVia === 'automation' ? await recheckAutomation(transaction, reply.organizationId, reply.draftId, 'comment') : null
       await lockControls(transaction, reply.organizationId)
       const controls = await readPublishing(transaction, reply.organizationId)
       const [channel] = await transaction.select({ status: channels.status, platform: channels.platform, providerAppId: channels.providerAppId })
         .from(channels).where(eq(channels.id, reply.channelId)).limit(1)
       let refusal = controls.paused || controls.pausedChannelIds.includes(reply.channelId) ? 'paused'
+        : guard ? guard
         : channel?.status !== 'active' ? 'channel_inactive'
           : now.getTime() - reply.sendAt.getTime() > maxReplyLatenessMs ? 'too_late' : null
       // Submission counted one insert; each try after it may reach Google too, so it needs room in the day's inserts.
@@ -407,7 +412,7 @@ export async function claimNextReply(context: EngineContext): Promise<ClaimedRep
         if (await youtubeInserts(transaction, channel.providerAppId, reply.sendAt) >= youtubeRepliesPerDay) refusal = 'daily_limit'
       }
       if (refusal) {
-        const state: ReplyState = refusal === 'paused' ? 'cancelled' : 'failed'
+        const state: ReplyState = refusal === 'paused' || refusal === guard ? 'cancelled' : 'failed'
         await transaction.update(replies).set({ state, errorCode: refusal, settledAt: now, updatedAt: now }).where(eq(replies.id, reply.id))
         await recordEvent(transaction, { organizationId: reply.organizationId, kind: `reply.${state}`, jobId: reply.jobId, channelId: reply.channelId, detail: { reason: refusal } })
         await emitReplyOutcome(transaction, reply.id, now)

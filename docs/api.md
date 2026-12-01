@@ -337,8 +337,9 @@ States: `queued`, `sending`, `sent`, `failed`, `uncertain`, `cancelled`.
 - The worker claims a due reply and commits `sending` before calling the
   platform, and checks just before the request that the claim still holds:
   a worker that stalled past its lease sends nothing. A paused tenant or
-  channel cancels it (`paused`); an inactive channel or more than an hour
-  past `sendAt` fails it.
+  channel cancels it (`paused`); so does an automatic send whose guards no
+  longer pass (the `guard_*` code, see [Automatic sends](#automatic-sends));
+  an inactive channel or more than an hour past `sendAt` fails it.
 - A request that never left, or a platform rate limit, is tried again after
   1, 2 and 4 minutes, three tries at most and never past the hour.
 - A lost or unreadable answer, a timeout or a 5xx is `uncertain`, and so is a
@@ -485,7 +486,8 @@ approved template may be sent then, which the engine does not do.
 
 States, retries, the sweep and resolution work as for replies: the worker
 claims a due message and checks the claim just before the one request; a
-paused tenant or channel cancels it, an inactive channel, more than an hour
+paused tenant or channel, or an automatic send whose guards no longer pass
+(the `guard_*` code), cancels it, an inactive channel, more than an hour
 past `sendAt` or a window closed by then fails it. A request that never left,
 or a platform rate limit, is tried again after 1, 2 and 4 minutes. A lost
 answer, a timeout or a 5xx is `uncertain`: the worker reads the
@@ -767,6 +769,16 @@ conversation supersedes the older ones there (it also names them in
 | `guard_superseded` | A newer draft superseded it. |
 | `guard_delay` | `sendAt` is earlier than the draft's creation plus `delaySeconds` (never under 60 s). |
 | `guard_used` | An automatic send already took this draft. |
+
+The worker checks again when the send is due, under the same settings lock
+a settings change takes: `guard_draft` (the draft is gone),
+`guard_superseded`, `guard_decision` and `guard_settings` are evaluated
+against the settings stored at that moment. One that fails now cancels the
+queued reply or message (`state: "cancelled"`, `errorCode` the guard's code,
+with the usual `reply.cancelled` or `message.cancelled` event and outcome),
+so switching automatic answering off, lowering `riskThreshold` or turning
+`learning` off stops what was already approved automatically. A person's
+approval is not re-checked.
 
 The 24-hour window, every cap, pause and the other checks of the route
 apply as for a person. `approvedVia: "person"` (or absent) behaves as before

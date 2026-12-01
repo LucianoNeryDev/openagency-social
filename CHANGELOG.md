@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Database connections hold up: an idle connection that fails (a database
+  restart, a network drop) is logged and replaced instead of ending the
+  process, and an uncaught exception is logged and shuts the engine down
+  gracefully (publishes in flight finish) with exit status 1. Runtime
+  connections start with `statement_timeout` (60 s) and
+  `idle_in_transaction_session_timeout` (2 minutes); a media upload raises
+  its own idle limit to its request timeout. New optional variables
+  `DATABASE_POOL_MAX` (default 10), `DATABASE_STATEMENT_TIMEOUT_MS`,
+  `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` and `ENGINE_LOCK_WAIT_MS`.
+- One engine per database, enforced: the engine takes a session advisory
+  lock at start on a connection of its own. A second engine waits up to
+  `ENGINE_LOCK_WAIT_MS` (default 2 minutes) for it, then exits with status
+  1; an engine whose lock connection fails stops. ADR 0003 no longer says
+  several processes may share the database.
+- Automatic sends are checked again when they are due. A reply or DM
+  approved with `approvedVia: "automation"` passes the state-dependent
+  guards once more when the worker claims it, under the settings lock:
+  automatic answering, `drafts` or the kind switched off since the
+  submission, a lower `riskThreshold`, `learning` off or the learned answer
+  changed, or the draft gone or superseded cancels it (`cancelled`, with
+  `errorCode` `guard_settings`, `guard_decision`, `guard_draft` or
+  `guard_superseded`) instead of sending. A person's approval is unchanged.
+- `zod` 4.6.7 (GHSA-mrhx-c7xc-m3w5), `drizzle-orm` 0.45.4 and `pg` 8.23.1.
+  CI runs `pnpm audit --prod --audit-level=high` before the other checks.
 - A caption per channel. Each entry of `POST /v1/jobs`'s `channels` may
   carry its own `content`, which replaces the post's on that channel; the
   job stores it and its check hash covers it (no migration: the job's

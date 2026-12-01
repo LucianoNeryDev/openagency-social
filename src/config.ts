@@ -34,6 +34,12 @@ const environmentSchema = z.object({
   HOST: z.string().default('127.0.0.1').refine(value => loopbackHosts.includes(value), 'the engine binds to loopback only'),
   PORT: z.coerce.number().int().min(1).max(65_535).default(3410),
   DATABASE_URL: singleLine,
+  // Runtime connections (docs/deploy.md#database-connections). 0 turns a timeout off.
+  DATABASE_POOL_MAX: z.coerce.number().int().min(2).max(100).default(10),
+  DATABASE_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(0).max(60 * 60_000).default(60_000),
+  DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: z.coerce.number().int().min(0).max(60 * 60_000).default(120_000),
+  // How long a starting engine waits for another one on the same database to stop (docs/deploy.md).
+  ENGINE_LOCK_WAIT_MS: z.coerce.number().int().min(0).max(30 * 60_000).default(120_000),
   SERVICE_TOKEN: singleLine.refine(value => value.length >= 32, 'service token must be at least 32 characters'),
   TOKEN_KEYS: z.string().transform((value, context) => {
     try { return JSON.parse(value) as unknown } catch {
@@ -94,6 +100,8 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env) {
     host: value.HOST,
     port: value.PORT,
     databaseUrl: value.DATABASE_URL,
+    database: { poolMax: value.DATABASE_POOL_MAX, statementTimeoutMs: value.DATABASE_STATEMENT_TIMEOUT_MS,
+      idleInTransactionTimeoutMs: value.DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS, engineLockWaitMs: value.ENGINE_LOCK_WAIT_MS },
     serviceToken: value.SERVICE_TOKEN,
     keyring: { activeKeyId: value.TOKEN_KEY_ACTIVE, keys: value.TOKEN_KEYS },
     providerSecrets: new Map(Object.entries(value.PROVIDER_APP_SECRETS)),

@@ -1,5 +1,5 @@
-# Checks only: lint, typecheck, tests, the PostgreSQL integration tests, build
-# and a secret scan. No secrets, no deploys.
+# Checks only: dependency audit, lint, typecheck, tests, the PostgreSQL
+# integration tests, build and a secret scan. No secrets, no deploys.
 name: ci
 
 on:
@@ -17,6 +17,10 @@ jobs:
         run: |
           npm install --global pnpm@10.15.0
           pnpm install --frozen-lockfile
+
+      # Known advisories of high or critical severity in runtime dependencies fail the build.
+      - name: Audit
+        run: pnpm audit --prod --audit-level=high
 
       - name: Lint
         run: pnpm lint

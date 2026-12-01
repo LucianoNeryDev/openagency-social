@@ -4,7 +4,7 @@ Where OpenAgency Social is going. OpenAgency Portal is the control plane it is
 normally used with; items that need a change there say so. Released changes are in
 [CHANGELOG.md](CHANGELOG.md).
 
-Updated 2026-11-26.
+Updated 2026-11-30.
 
 ## Done
 
@@ -65,6 +65,20 @@ Updated 2026-11-26.
 
 ## Now
 
+- Hardening before the first clients:
+  - zod upgraded past its published advisory, and a dependency audit in CI.
+  - Automatic answers checked again when they are sent: a reply approved
+    by automation goes out only if the answering settings still allow it
+    (answering on, under the risk threshold, learning on for a learned
+    answer), so turning automatic answers off stops what is already queued,
+    as a pause does.
+  - Uncertain posts reconciled by the worker on its own once the platform
+    has had time to show them; only an ambiguous match waits for a person.
+  - Database connections that survive a PostgreSQL restart: pool errors
+    handled, statement and idle-transaction timeouts, a configurable pool
+    size, and one engine per database enforced with a lock at start.
+  - Retention for media, jobs, attempts and events; uploads never used by
+    a post removed; a storage limit per organization.
 - AI answers for direct messages and comments. A decision model sorts each
   new message or comment into answer automatically, draft for a person, or no
   answer needed; a model drafts the reply with the conversation as context.
@@ -80,6 +94,30 @@ Updated 2026-11-26.
 
 ## Next
 
+- WhatsApp numbers in production, once a WhatsApp Business account in good
+  standing and a real number are available for a live test. Before that:
+  clearer errors from Meta on failed sends, documentation of the token
+  types, quieter logs for a tenant without an organization, and templates
+  and media so a conversation can be reopened after 24 hours.
+- Warnings before access runs out: WhatsApp user tokens (about 60 days) and
+  Meta's 90-day data access, shown in the channel so Portal can warn first.
+- A daily limit counted in each organization's own time zone. Today the day
+  is Europe/Rome's.
+- Read budgets per provider app instead of one for the whole engine, and
+  YouTube's quota counted per app at its current costs and kept across
+  restarts.
+- Comments through Meta's webhooks instead of reading every watched post on
+  a schedule, and Instagram's publishing limit checked before a post is
+  queued.
+- Links in a draft checked against the brand's own before it can be sent
+  automatically.
+- Metrics: queue depth, the oldest due job, uncertain jobs, token expiry,
+  budgets, webhook failures and AI cost.
+- Media kept outside PostgreSQL, in object storage, so backups and restores
+  stay small.
+- Official APIs for Threads and LinkedIn, then Google Business Profile and
+  Bluesky.
+- Release 0.2.0, with tagged releases from then on.
 - Instagram stories, carousels mixing images and video, a first comment,
   and Facebook video and Reels. Needs Portal.
 - Hiding comments.
@@ -102,6 +140,16 @@ Updated 2026-11-26.
     accounts (followers and recent posts with their likes, comments and
     links), YouTube channels (subscribers and each video's numbers), and the
     ads they run from Meta's Ad Library.
+  - A public reader for competitors where no API reads other accounts:
+    TikTok first, then Instagram accounts Business Discovery cannot read and
+    the numbers it leaves out, such as reel views. The reader uses its own
+    accounts, signed in, never a client's, each with its own browser profile
+    and address. It browses at a person's pace (active hours, sessions and
+    breaks, daily budgets that grow while an account stays healthy) and
+    reads as much as those budgets allow. It reads only the accounts a
+    person added as competitors, keeps their public numbers and no comments
+    or followers, and stops an account and alerts the agency admin at the
+    first challenge. Off unless the operator turns it on.
 
 ## Later
 
@@ -109,3 +157,5 @@ Updated 2026-11-26.
   Access feature.
 - Statistics for TikTok, X, LinkedIn, Threads, Pinterest and Reddit, through
   the official APIs where a platform offers them.
+- The public reader for competitors on Facebook Pages (until Meta grants
+  Page Public Content Access), X, LinkedIn and Threads.
