@@ -279,6 +279,58 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
     const mp4Head = Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypisom')])
     async function* pieces(...values: Buffer[]) { yield* values }
 
+    it('deletes media no open or recent job names, keeps the rest, and caps what a tenant stores', async () => {
+      const [channel] = await connect()
+      const day = 86_400_000
+      const store = async (ageMs: number) => {
+        const stored = await storeMedia(context, org, 'a.png', 'image/png', png)
+        await db.update(media).set({ createdAt: new Date(now.getTime() - ageMs) }).where(eq(media.id, stored.id))
+        return stored.id
+      }
+      const unused = await store(8 * day)
+      const fresh = await store(1 * day)
+      const queued = await store(60 * day)
+      const settled = await store(60 * day)
+      const recent = await store(60 * day)
+      for (const [id, state, publishedAgo] of [[queued, 'queued', 0], [settled, 'published', 31 * day], [recent, 'published', 10 * day]] as const) {
+        await db.insert(jobs).values({ organizationId: org, postId: randomUUID(), revision: 1, channelId: channel!.id, payload: { content: 'x', mediaIds: [id],
+          settings: {}, approvedByUserId: 'u1', approvedAt: now.toISOString() }, payloadHash: 'h', publishAt: new Date(now.getTime() - publishedAgo),
+          notBefore: now, state })
+      }
+      // Another tenant's job naming the file does not keep it.
+      await db.insert(jobs).values({ organizationId: 'another-org', postId: randomUUID(), revision: 1, channelId: channel!.id, payload: { content: 'x',
+        mediaIds: [unused], settings: {}, approvedByUserId: 'u1', approvedAt: now.toISOString() }, payloadHash: 'h', publishAt: now, notBefore: now, state: 'queued' })
+      expect(await applyRetention(context)).toMatchObject({ media: 2, mediaBytes: 2 * png.length })
+      expect((await db.select({ id: media.id }).from(media)).map(row => row.id).sort()).toEqual([fresh, queued, recent].sort())
+      expect(await db.select().from(events).where(eq(events.kind, 'media.expired'))).toHaveLength(2)
+      await expect(readMedia(db, org, settled)).rejects.toMatchObject({ status: 404 })
+
+      // Old settled jobs go with their attempts; open ones and younger ones stay.
+      const [old] = await db.insert(jobs).values({ organizationId: org, postId: randomUUID(), revision: 1, channelId: channel!.id, payload: { content: 'x',
+        mediaIds: [], settings: {}, approvedByUserId: 'u1', approvedAt: now.toISOString() }, payloadHash: 'h', publishAt: new Date(now.getTime() - 401 * day),
+        notBefore: now, state: 'published', updatedAt: new Date(now.getTime() - 401 * day) }).returning()
+      await db.insert(attempts).values({ jobId: old!.id, startedAt: new Date(now.getTime() - 401 * day), outcome: 'succeeded' })
+      expect(await applyRetention(context)).toMatchObject({ jobs: 1 })
+      expect(await db.select().from(jobs).where(eq(jobs.id, old!.id))).toEqual([])
+      expect(await db.select().from(attempts).where(eq(attempts.jobId, old!.id))).toEqual([])
+
+      // Events go through the database function, by the database's clock, never under 90 days.
+      const real = { ...context, now: () => new Date() }
+      const at = (days: number) => new Date(Date.now() - days * day)
+      await db.insert(events).values([{ organizationId: org, kind: 'test.old', createdAt: at(401) }, { organizationId: org, kind: 'test.kept', createdAt: at(60) }])
+      expect(await applyRetention({ ...real, retention: { eventsDays: 400 } })).toMatchObject({ events: 1 })
+      expect((await db.select().from(events).where(eq(events.organizationId, org))).map(row => row.kind)).toContain('test.kept')
+      expect((await fixture.runtime.query('select public.purge_events(now(), 1000) as deleted')).rows[0]).toEqual({ deleted: 0 })
+      expect((await db.select().from(events).where(eq(events.kind, 'test.kept')))).toHaveLength(1)
+
+      // The quota: what the tenant stores now, and the upload as it arrives.
+      const quota = { ...context, mediaQuotaBytes: 3 * png.length + 10 }
+      await expect(storeMedia(quota, org, 'b.png', 'image/png', png)).rejects.toMatchObject({ status: 413, code: 'storage_quota_exceeded',
+        detail: { usedBytes: 3 * png.length, quotaBytes: 3 * png.length + 10 } })
+      await expect(storeMedia({ ...context, mediaQuotaBytes: 3 * png.length }, org, 'c.png', 'image/png', png)).rejects.toMatchObject({ code: 'storage_quota_exceeded' })
+      expect(await storeMedia({ ...context, mediaQuotaBytes: 0 }, org, 'd.png', 'image/png', png)).toMatchObject({ sizeBytes: png.length })
+    })
+
     it('stores a video larger than a chunk and reads the same bytes back, in chunks', async () => {
       const whole = Buffer.concat([mp4Head, randomBytes(mediaChunkBytes * 2 + 5)])
       const stored = await storeMedia(context, org, 'long.mp4', 'video/mp4', pieces(whole.subarray(0, 100), whole.subarray(100, mediaChunkBytes + 7), whole.subarray(mediaChunkBytes + 7)))
@@ -1466,7 +1518,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       ])
       await db.update(jobs).set({ publishAt: new Date(now.getTime() - 181 * 86_400_000) }).where(eq(jobs.id, first!.id))
       expect(await applyRetention(context)).toEqual({ postMetricSamples: 1, channelMetricSamples: 1, responses: 1, replies: 0,
-        conversations: 0, directMessages: 0, outgoingMessages: 0, webhookDeliveries: 0, drafts: 0, learnedAnswers: 0 })
+        conversations: 0, directMessages: 0, outgoingMessages: 0, webhookDeliveries: 0, drafts: 0, learnedAnswers: 0, media: 0, mediaBytes: 0, jobs: 0, events: 0 })
       expect((await db.select().from(postResponses)).map(row => row.jobId)).toEqual([second!.id])
       expect(await db.select().from(postMetricSamples)).toHaveLength(2)
 
