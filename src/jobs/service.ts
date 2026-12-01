@@ -191,7 +191,7 @@ export async function listJobs(context: EngineContext, organizationId: string, p
 }
 
 /** Operator action: read the platform and settle an uncertain job. */
-export async function reconcileJob(context: EngineContext, organizationId: string, jobId: string) {
+export async function reconcileJob(context: EngineContext, organizationId: string, jobId: string, options: { automatic?: boolean } = {}) {
   const [job] = await context.db.select().from(jobs).where(and(eq(jobs.organizationId, organizationId), eq(jobs.id, jobId))).limit(1)
   if (!job) throw notFound('Job')
   if (job.state !== 'uncertain') throw conflict('not_uncertain', 'Only uncertain jobs can be reconciled')
@@ -218,7 +218,8 @@ export async function reconcileJob(context: EngineContext, organizationId: strin
     const [updated] = await transaction.update(jobs).set({ ...values, updatedAt: now })
       .where(and(eq(jobs.id, job.id), eq(jobs.state, 'uncertain'))).returning()
     if (!updated) throw conflict('not_uncertain', 'The job changed while reconciling')
-    await recordEvent(transaction, { organizationId, kind: `job.reconciled.${updated.state}`, jobId: job.id, channelId: job.channelId })
+    await recordEvent(transaction, { organizationId, kind: `job.reconciled.${updated.state}`, jobId: job.id, channelId: job.channelId,
+      ...(options.automatic ? { detail: { automatic: true } } : {}) })
     await emitJobOutcome(transaction, updated, now)
     return { job: jobView(updated), result: updated.state }
   })

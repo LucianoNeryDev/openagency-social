@@ -159,7 +159,15 @@ ordinary video.
 
 Job states: `queued`, `running`, `published`, `failed`, `uncertain`,
 `cancelled`. An `uncertain` job is never retried; reconcile or a person
-(resolve) settles it. A receipt's `settledBy` is `worker`, `reconcile` or
+(resolve) settles it. The worker reconciles uncertain jobs itself once the
+15-minute propagation window after their last attempt has passed: a clear
+answer settles the job as the route does (`published` with a `reconcile`
+receipt, or `failed` with `not_found_on_platform`, the same events with
+`detail.automatic: true`, and the same outcome). An `ambiguous` answer, or a
+read that fails, leaves the job `uncertain` and records
+`job.reconcile_undecided`; the worker looks again 15 minutes, 1, 6 and 24
+hours later (five looks in all, from the shared read budget), then leaves
+it to a person. The route and resolve keep working at any time. A receipt's `settledBy` is `worker`, `reconcile` or
 `operator`.
 
 Each attempt records `sentAt`, when the request that can make the post
