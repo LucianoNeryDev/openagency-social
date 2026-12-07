@@ -240,7 +240,7 @@
     applied file. The suite's own names are now `openagency_social[_<env>]`
     with `social_{migrator,runtime,backup}[_<env>]` ([docs/deploy.md](docs/deploy.md#database)).
   - The browser vault opens only logins sealed under `openagency-social-vault
-    v1:<account>`; the `leonessa-vault v1` fallback and `vault reseal` are
+    v1:<account>`; the previous vault label fallback and `vault reseal` are
     gone. Run `vault reseal` with the previous version before deploying this
     one, or store the logins again with `vault put`.
   - The runner's data directory defaults to `/var/lib/openagency-social-runner`
@@ -251,7 +251,7 @@
   - The brand files (`docs/brand/social-*`) carry the OpenAgency Social
     wordmark.
 - The browser vault's HKDF info label is now `openagency-social-vault
-  v1:<account>` (was `leonessa-vault v1:<account>`). Logins are always sealed
+  v1:<account>` (the previous label was agency-specific). Logins are always sealed
   under the new label; the runner opens either, trying the new one first, and
   fails as before when neither authenticates. The stored format and the
   associated data are unchanged. New `vault reseal [--dry-run] [--batch-size
@@ -264,7 +264,7 @@
   `SOCIAL_TEST_POSTGRES_URL` (workflow, README and CONTRIBUTING; the test
   fixture still falls back to `BANDITORE_TEST_POSTGRES_URL`), and the runner's
   default `RUNNER_DATA_DIR` is `/var/lib/openagency-social-runner`. While
-  `RUNNER_DATA_DIR` is unset and the old default `/var/lib/leonessa-browser-runner`
+  `RUNNER_DATA_DIR` is unset and the previous default directory
   exists but the new one does not, the runner keeps using the old directory and
   logs it once, so an existing runner keeps its data. The old directory
   fallback and the old variable name are dropped in wave 3c.
