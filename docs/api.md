@@ -13,6 +13,7 @@ JSON (at most 1 MB) except media uploads. Errors have the shape
 | `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels}`. Called by the dashboard's OAuth callback. |
 | `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, replies, messages}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit). `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
+| `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
 | `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in Europe/Rome. |
 
 ## Media
@@ -1093,3 +1094,65 @@ store the login again under another handle for a second target). `--name`
 sets the channel's display name. A browser job waits for the runner and beats on its attempt,
 so a human takeover of up to two hours is not swept as lost; reconcile reads the
 runner's record of the attempt.
+
+## Erasing a tenant
+
+`DELETE /v1/tenants/:org` with `{ "confirm": "<the same organization ID>" }`
+deletes everything the engine holds for one organization. The control plane
+calls it when it deletes the organization; nothing in the engine asks for it.
+
+Refused before anything changes:
+
+- `400 confirm_mismatch` when `confirm` is not the organization ID in the path
+  (`400 invalid_request` when it is missing).
+- `409 tenant_busy` while work is on its way out, with the counts in
+  `detail.busy` (`jobs`, `replies`, `messages`, each present only when above
+  zero): a job queued (scheduled at any time, or waiting for a retry),
+  running or uncertain, or with an attempt still open; a comment reply or a
+  direct message queued, sending or uncertain. It is Portal's rule for
+  deleting an organization. Cancel them (`POST /v1/jobs/cancel`, the reply and
+  message cancel routes) or settle them (the resolve routes), then ask again.
+
+Otherwise one transaction deletes the tenant's rows from every table:
+channels with their sealed credentials, browser accounts with their sealed
+logins, oauth states, jobs with their attempts and receipts, post and channel
+statistics, comments, replies, conversations, direct and outgoing messages,
+cancelled request keys, AI decisions and drafts, learned answers, answering
+settings, webhooks and their deliveries, control-plane events waiting to be
+sent, media rows with their bytes (stored in the database, in `media_chunks`
+or the older inline `data`), the pause and daily limit, the provider apps the
+tenant owns (one a channel or connect state of another tenant still uses is
+kept), and the tenant's engine events (through the `erase_tenant_events`
+database function, migration `0028`, since the event log is append-only for
+the runtime role). A submission, reply or message for the tenant that arrives
+meanwhile waits for the transaction and then fails, as its channel is gone.
+
+```json
+{
+  "organizationId": "org_123",
+  "rows": 412,
+  "deleted": { "webhook_deliveries": 3, "webhooks": 1, "jobs": 40, "attempts": 41, "media": 12, "media_chunks": 30, "channels": 3, "events": 180, "...": 0 },
+  "runnerProfiles": { "removed": 1, "queued": 0 }
+}
+```
+
+`deleted` names every table by its SQL name, with `0` where there was nothing.
+An unknown or already erased tenant answers `200` with `rows: 0`, so the call
+is safe to repeat.
+
+The browser profiles of the tenant's runner accounts (cookies and sessions)
+live on the runner's volume, with its record of their recent actions. Their
+removal is queued in the same transaction (`runner_profile_removals`, which
+keeps only the account ID) and asked of the runner (`DELETE
+/v1/accounts/:id`) right after the commit: `removed` counts the profiles the
+runner confirmed, `queued` those it did not (unreachable, or still running an
+action), which the worker's hourly retention pass asks for again, after 15
+minutes doubling to a day, until the runner confirms. Without a configured
+runner they stay queued.
+
+What stays: the tenant's posts, comments and messages on the platforms
+themselves; files an attempt uploaded to a platform before publishing; the
+secret of a provider app the tenant owned, in `PROVIDER_APP_SECRETS`, until
+the operator removes it; deleted rows in database backups until those
+expire. The engine logs one line, `tenant erased`, with the organization ID
+and the counts, never the content.

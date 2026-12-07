@@ -54,6 +54,17 @@ describe('engine API', () => {
     expect((await post('/v1/jobs/cancel', 'x'.repeat(1_000_001))).status).toBe(413)
   })
 
+  it('erases a tenant only when the body confirms its ID', async () => {
+    const erase = (body: unknown, org = 'org-1') => fetch(`${base}/v1/tenants/${org}`, { method: 'DELETE', body: JSON.stringify(body),
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` } })
+    expect((await fetch(`${base}/v1/tenants/org-1`, { method: 'DELETE' })).status).toBe(401)
+    expect((await erase({})).status).toBe(400)
+    expect((await erase({ confirm: 'org-1', extra: true })).status).toBe(400)
+    const mismatch = await erase({ confirm: 'org-2' })
+    expect(mismatch.status).toBe(400)
+    expect(await mismatch.json()).toMatchObject({ error: 'confirm_mismatch' })
+  })
+
   it('rejects organization IDs with unexpected characters', async () => {
     const response = await fetch(`${base}/v1/tenants/${encodeURIComponent('org/../x')}/channels`, { headers: { authorization: `Bearer ${token}` } })
     expect(response.status).toBe(400)

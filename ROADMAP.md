@@ -8,6 +8,11 @@ Updated 2026-12-07.
 
 ## Done
 
+- Erasure of one organization on Portal's request
+  (`DELETE /v1/tenants/:org`): every row Social holds for it, sealed
+  logins, media bytes and events included, and its browser profiles on the
+  runner, refused while a post, reply or message is about to go out. Portal
+  can now call it instead of listing what Social keeps.
 - Hardening from the review of 2026-11-30, released 2026-12-01: zod past
   its published advisory and a dependency audit in CI; automatic answers
   checked again when they are sent, so turning them off stops what is
@@ -89,11 +94,6 @@ Updated 2026-12-07.
   - Social on the suite's status page, and its alerts on a second route
     beside the phone.
   - A bot that proposes dependency updates.
-- Erasure of one organization on Portal's request
-  (`DELETE /v1/tenants/:org`): channels, sealed logins, posts, media,
-  messages, drafts, learned answers and webhooks, refused while a post is
-  about to go out. Today Portal's organization deletion can only list what
-  Social keeps.
 
 ## Next
 

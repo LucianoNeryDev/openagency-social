@@ -49,7 +49,7 @@ const executor = new Executor({
 const wake = () => void executor.tick().catch(error => log('error', 'runner tick failed', errorFields(error)))
 const timer = setInterval(wake, 2_000)
 
-const server = createServer(toNodeListener(createRunnerApp(store, config.RUNNER_TOKEN, wake)))
+const server = createServer(toNodeListener(createRunnerApp(store, config.RUNNER_TOKEN, wake, profiles)))
 server.requestTimeout = 30_000
 server.listen(config.RUNNER_PORT, config.RUNNER_HOST, () => log('info', 'runner listening', { host: config.RUNNER_HOST, port: config.RUNNER_PORT }))
 
