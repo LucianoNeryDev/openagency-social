@@ -109,6 +109,19 @@ export class ActionStore {
     return action
   }
 
+  /**
+   * Drops every action of an account, its sealed login and content with them,
+   * for the account's removal. `busy` while one is running or waiting for a
+   * person: nothing is dropped, and the engine asks again later.
+   */
+  forgetAccount(accountId: string): { busy: true } | { busy: false, actions: number } {
+    const owned = [...this.actions.values()].filter(action => action.account.id === accountId)
+    if (owned.some(action => action.state === 'running' || action.state === 'needs_human')) return { busy: true }
+    for (const action of owned) this.actions.delete(action.id)
+    if (owned.length) this.save()
+    return { busy: false, actions: owned.length }
+  }
+
   private save() {
     const cutoff = this.now().getTime() - retentionMs
     for (const [id, action] of this.actions) {

@@ -1,9 +1,10 @@
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { runnerKeyPair, sealSecret } from '../src/crypto/sealed.js'
 import { ActionStore, actionView, type ActionRequest } from '../src/runner/actions.js'
+import { Profiles } from '../src/runner/browser.js'
 import { Executor, ScriptError, type Script } from '../src/runner/executor.js'
 import { totp } from '../src/runner/totp.js'
 
@@ -120,6 +121,23 @@ describe('totp', () => {
   })
 })
 
+describe('runner profiles', () => {
+  it('removes an account\'s profile directory and nothing beside it', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'profiles-'))
+    const other = '7c2a5d1f-9b63-4e4d-8c8f-3a2b4d5e6f70'
+    for (const id of [accountId, other]) {
+      mkdirSync(join(directory, id, 'Default'), { recursive: true })
+      writeFileSync(join(directory, id, 'Default', 'Cookies'), 'session')
+    }
+    const profiles = new Profiles(directory)
+    await profiles.remove(accountId)
+    expect(existsSync(join(directory, accountId))).toBe(false)
+    expect(existsSync(join(directory, other, 'Default', 'Cookies'))).toBe(true)
+    await profiles.remove(accountId)
+    await expect(profiles.remove('../x')).rejects.toThrow('Invalid account ID')
+  })
+})
+
 describe('runner API', () => {
   const token = 'r'.repeat(40)
   async function serve() {
@@ -128,10 +146,11 @@ describe('runner API', () => {
     const { createRunnerApp } = await import('../src/runner/http.js')
     const store = new ActionStore(file())
     const wake = vi.fn()
-    const server = createServer(toNodeListener(createRunnerApp(store, token, wake)))
+    const profiles = { remove: vi.fn().mockResolvedValue(undefined) }
+    const server = createServer(toNodeListener(createRunnerApp(store, token, wake, profiles)))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
-    return { base, wake, close: () => new Promise<void>(resolve => server.close(() => resolve())) }
+    return { base, wake, store, profiles, close: () => new Promise<void>(resolve => server.close(() => resolve())) }
   }
 
   it('needs the token, accepts actions once and never returns the secret', async () => {
@@ -150,6 +169,30 @@ describe('runner API', () => {
       expect(await read.text()).not.toContain(sealed.ciphertext.toString('base64'))
       expect((await post({ authorization: `Bearer ${token}` }, { ...request(), extra: true })).status).toBe(400)
       expect((await fetch(`${base}/v1/actions/${view.id}/cancel`, { method: 'POST', headers: { authorization: `Bearer ${token}` } })).status).toBe(200)
+    } finally {
+      await close()
+    }
+  })
+
+  it('removes an erased account: its actions with the sealed login, then its profile; 409 while it acts', async () => {
+    const { base, store, profiles, close } = await serve()
+    const remove = () => fetch(`${base}/v1/accounts/${accountId}`, { method: 'DELETE', headers: { authorization: `Bearer ${token}` } })
+    try {
+      expect((await fetch(`${base}/v1/accounts/${accountId}`, { method: 'DELETE' })).status).toBe(401)
+      const running = store.submit(request())
+      store.submit(request({ actionId: 'attempt-2', kind: 'login' }))
+      store.update(running.id, { state: 'running' })
+      expect((await remove()).status).toBe(409)
+      expect(profiles.remove).not.toHaveBeenCalled()
+      store.update(running.id, { state: 'succeeded' })
+      const removed = await remove()
+      expect(removed.status).toBe(200)
+      expect(await removed.json()).toEqual({ removed: true, actions: 2 })
+      expect(profiles.remove).toHaveBeenCalledWith(accountId)
+      expect(store.get(running.id)).toBeUndefined()
+      // Again: nothing left, still removed.
+      expect(await (await remove()).json()).toEqual({ removed: true, actions: 0 })
+      expect((await fetch(`${base}/v1/accounts/not-a-uuid`, { method: 'DELETE', headers: { authorization: `Bearer ${token}` } })).status).toBe(400)
     } finally {
       await close()
     }

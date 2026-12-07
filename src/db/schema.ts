@@ -996,3 +996,20 @@ export const controlEvents = pgTable('control_events', {
   check('control_events_counts', sql`attempt_count >= 0 and generation > 0`),
   index('control_events_due').on(table.nextAttemptAt),
 ])
+
+/**
+ * Browser profiles to remove from the runner, by the ID of a browser account
+ * that no longer exists: tenant erasure queues one per account (src/erasure.ts)
+ * and the worker asks the runner until it confirms. No organization: the
+ * tenant is gone, and the account ID is all the runner needs.
+ */
+export const runnerProfileRemovals = pgTable('runner_profile_removals', {
+  browserAccountId: uuid('browser_account_id').primaryKey(),
+  attemptCount: integer('attempt_count').notNull().default(0),
+  nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull(),
+  lastError: text('last_error'),
+  createdAt: createdAt(),
+}, table => [
+  check('runner_profile_removals_attempts', sql`attempt_count >= 0`),
+  index('runner_profile_removals_due').on(table.nextAttemptAt),
+])

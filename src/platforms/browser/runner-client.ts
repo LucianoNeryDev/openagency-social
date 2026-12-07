@@ -52,6 +52,27 @@ export class RunnerClient {
     }
   }
 
+  /**
+   * Removes an erased account from the runner: its actions, sealed login and
+   * browser profile. True once removed (also when there was nothing), false
+   * while the account is acting (409); a failure to reach it throws.
+   */
+  async removeAccount(accountId: string): Promise<boolean> {
+    let response: Response
+    try {
+      response = await this.fetcher(new URL(`/v1/accounts/${encodeURIComponent(accountId)}`, this.options.url), {
+        method: 'DELETE', redirect: 'error', signal: AbortSignal.timeout(20_000),
+        headers: { Authorization: `Bearer ${this.options.token}`, Accept: 'application/json' },
+      })
+    } catch (error) {
+      throw new RunnerError(unreachableCodes.has(causeCode(error) ?? '') ? 'unreachable' : 'lost', 'Runner DELETE /v1/accounts failed')
+    }
+    await response.body?.cancel().catch(() => undefined)
+    if (response.status === 409) return false
+    if (!response.ok) throw new RunnerError(response.status >= 500 ? 'lost' : 'rejected', `Runner DELETE returned ${response.status}`)
+    return true
+  }
+
   private async call(method: 'GET' | 'POST', path: string, body?: unknown): Promise<RunnerAction> {
     let response: Response
     try {

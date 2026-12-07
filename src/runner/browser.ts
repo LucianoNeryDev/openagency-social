@@ -1,4 +1,5 @@
 import { mkdirSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { chromium, type BrowserContext } from 'playwright-core'
 
@@ -38,6 +39,13 @@ export class Profiles {
   async page(accountId: string) {
     const context = await this.context(accountId)
     return context.pages()[0] ?? context.newPage()
+  }
+
+  /** Deletes an account's profile (cookies, sessions, cache), closing it first when it is the open one. */
+  async remove(accountId: string) {
+    if (!/^[0-9a-f-]{36}$/.test(accountId)) throw new Error('Invalid account ID')
+    if (this.open?.accountId === accountId) await this.close()
+    await rm(join(this.directory, accountId), { recursive: true, force: true })
   }
 
   async close() {
