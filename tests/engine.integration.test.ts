@@ -1518,7 +1518,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       ])
       await db.update(jobs).set({ publishAt: new Date(now.getTime() - 181 * 86_400_000) }).where(eq(jobs.id, first!.id))
       expect(await applyRetention(context)).toEqual({ postMetricSamples: 1, channelMetricSamples: 1, responses: 1, replies: 0,
-        conversations: 0, directMessages: 0, outgoingMessages: 0, webhookDeliveries: 0, drafts: 0, learnedAnswers: 0, media: 0, mediaBytes: 0, jobs: 0, events: 0 })
+        conversations: 0, directMessages: 0, outgoingMessages: 0, webhookDeliveries: 0, drafts: 0, learnedAnswers: 0, media: 0, mediaBytes: 0, jobs: 0, events: 0, runnerProfiles: 0 })
       expect((await db.select().from(postResponses)).map(row => row.jobId)).toEqual([second!.id])
       expect(await db.select().from(postMetricSamples)).toHaveLength(2)
 
