@@ -47,7 +47,8 @@ jobs:
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
           --health-timeout 5s
-          --health-retries 12
+          --health-retries 24
+          --health-start-period 300s
     env:
       REQUIRE_DATABASE_TESTS: 'true'
       SOCIAL_TEST_POSTGRES_URL: postgres://postgres:ci-throwaway@postgres:5432/postgres
