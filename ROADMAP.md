@@ -4,10 +4,27 @@ Where OpenAgency Social is going. OpenAgency Portal is the control plane it is
 normally used with; items that need a change there say so. Released changes are in
 [CHANGELOG.md](CHANGELOG.md).
 
-Updated 2026-11-30.
+Updated 2026-12-07.
 
 ## Done
 
+- Hardening from the review of 2026-11-30, released 2026-12-01: zod past
+  its published advisory and a dependency audit in CI; automatic answers
+  checked again when they are sent, so turning them off stops what is
+  already queued; uncertain posts reconciled by the worker on its own;
+  database connections that survive a PostgreSQL restart (pool errors,
+  statement and idle-transaction timeouts, a configurable pool, one engine
+  per database); retention for media, jobs, attempts and events, unused
+  uploads removed and a storage limit per organization.
+- AI answers for direct messages and comments: a decision model sorts each
+  new message or comment into answer automatically, draft for a person, or
+  no answer needed, under a risk threshold; a model drafts the reply with
+  the conversation as context, and revises it from a person's instruction.
+  Social checks its own records again before any automatic send.
+- Events to Portal: a signed nudge (`drafts.available`, `messages.changed`,
+  `replies.changed`, `jobs.changed`) so Portal reads at once instead of on
+  its schedule ([ADR 0005](docs/adr/0005-events-to-the-control-plane.md)).
+- WhatsApp numbers as message-only channels, on staging.
 - Learned answers: an answer a person approved, once the platform confirms
   it, answers the same or a similar DM or comment on that channel again,
   automatically when its risk is low (`learned_answer`, behind the same risk
@@ -65,32 +82,18 @@ Updated 2026-11-30.
 
 ## Now
 
-- Hardening before the first clients:
-  - zod upgraded past its published advisory, and a dependency audit in CI.
-  - Automatic answers checked again when they are sent: a reply approved
-    by automation goes out only if the answering settings still allow it
-    (answering on, under the risk threshold, learning on for a learned
-    answer), so turning automatic answers off stops what is already queued,
-    as a pause does.
-  - Uncertain posts reconciled by the worker on its own once the platform
-    has had time to show them; only an ambiguous match waits for a person.
-  - Database connections that survive a PostgreSQL restart: pool errors
-    handled, statement and idle-transaction timeouts, a configurable pool
-    size, and one engine per database enforced with a lock at start.
-  - Retention for media, jobs, attempts and events; uploads never used by
-    a post removed; a storage limit per organization.
-- AI answers for direct messages and comments. A decision model sorts each
-  new message or comment into answer automatically, draft for a person, or no
-  answer needed; a model drafts the reply with the conversation as context.
-  Portal approves, and Social checks its own records again before any
-  automatic send.
-- Revising a draft from a person's instruction ("make it shorter").
-- Events to Portal: a signed nudge when drafts, messages or reply receipts
-  change, so Portal reads them at once instead of on its schedule.
-- Learned answers in Portal: a page per channel to see, edit and forget
-  them (`/v1/tenants/:org/learned-answers`), the `learning` switch and
-  `learningSimilarity` in the answering settings, and `learned_answer`
-  decisions shown with the answer they came from. Needs Portal.
+- Ready for the first agency clients, who start with automated posts:
+  - One post published to a Facebook Page and to its Instagram account
+    through the operator's partner access, proven in production. The
+    Instagram half waits for an Instagram account linked to the Page.
+  - Social on the suite's status page, and its alerts on a second route
+    beside the phone.
+  - A bot that proposes dependency updates.
+- Erasure of one organization on Portal's request
+  (`DELETE /v1/tenants/:org`): channels, sealed logins, posts, media,
+  messages, drafts, learned answers and webhooks, refused while a post is
+  about to go out. Today Portal's organization deletion can only list what
+  Social keeps.
 
 ## Next
 
@@ -121,6 +124,12 @@ Updated 2026-11-30.
 - Instagram stories, carousels mixing images and video, a first comment,
   and Facebook video and Reels. Needs Portal.
 - Hiding comments.
+- Google Business Profile reviews: new reviews read, answered through the
+  same decision, drafts, risk gate and approval as comments, and their
+  ratings in the statistics. Needs Portal.
+- Clients who connect their own Facebook Pages and Instagram accounts,
+  once Meta's App Review grants Advanced Access, instead of the operator's
+  partner access only.
 - Database and role names chosen by the operator. The migrations accept only
   the fixed pairs listed in [docs/deploy.md](docs/deploy.md#database).
 - What Portal's social analysis needs from the engine:
