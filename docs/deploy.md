@@ -113,7 +113,10 @@ statement stays under the statement timeout. What it keeps, and for how long:
 | Cancelled request keys | 30 days | — |
 
 Everything of a disabled channel (comments, replies, conversations, drafts,
-learned answers) goes when it is disabled. The event log is append-only for
+learned answers) goes when it is disabled. Everything of a tenant goes when the control plane
+erases it (`DELETE /v1/tenants/:org`, [docs/api.md](api.md#erasing-a-tenant)),
+its events through the `erase_tenant_events` database function (migration
+`0028`). The event log is append-only for
 the runtime role: it deletes old events only through the `purge_events`
 database function (migration `0027`), which refuses to delete events younger
 than 90 days whatever it is asked.
@@ -284,6 +287,13 @@ cannot open them:
 RUNNER_PUBLIC_KEY=… pnpm vault put --org <organization> --platform tiktok --handle <handle> < login.json
 pnpm vault link --org <organization> --account <account id> [--page <company id>] [--name <name>]
 ```
+
+When a tenant is erased, the engine asks the runner to remove each of its
+accounts (`DELETE /v1/accounts/:id`): the runner drops the account's actions,
+sealed login included, and deletes its profile directory under
+`RUNNER_DATA_DIR/profiles`. The engine keeps asking until the runner confirms;
+an older runner without the route answers `404`, and the removals wait in the
+queue until it is released.
 
 `login.json` is `{"username", "password", "totp"?}`. The login itself starts
 from the API ([docs/api.md](api.md), browser accounts).

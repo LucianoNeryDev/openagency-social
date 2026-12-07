@@ -3,6 +3,7 @@ import { clock, recordEvent, type EngineContext } from './context.js'
 import type { Executor } from './db/client.js'
 import { deleteExpiredDeliveries } from './webhooks.js'
 import { learnedAnswersRetentionMs } from './answering/learning.js'
+import { removeRunnerProfiles } from './erasure.js'
 import {
   attempts, channelMetricSamples, channels, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, outgoingMessageCancellations, outgoingMessages, postMetricSamples, postResponses, replies,
   replyCancellations, responseChecks,
@@ -162,9 +163,12 @@ export async function applyRetention(context: EngineContext) {
   const mediaExpired = await expireMedia(context, now, settings)
   const jobsExpired = await expireJobs(context, now, settings)
   const eventsExpired = await expireEvents(context, now, settings)
+  // Browser profiles of erased tenants the runner has not confirmed removing yet.
+  const profiles = await removeRunnerProfiles(context)
   return { postMetricSamples: postSamples.length, channelMetricSamples: channelSamples.length, responses: expired.length + disabled.length,
     replies: expiredReplies.length + disabledReplies.length, ...conversationsExpired, webhookDeliveries, drafts: drafts.length,
-    learnedAnswers: learned.length + learnedDisabled.length, ...mediaExpired, jobs: jobsExpired, events: eventsExpired }
+    learnedAnswers: learned.length + learnedDisabled.length, ...mediaExpired, jobs: jobsExpired, events: eventsExpired,
+    runnerProfiles: profiles.removed }
 }
 
 /** Outgoing messages that are settled and no longer looked for. Queued, sending and uncertain ones settle within a day of their send time. */

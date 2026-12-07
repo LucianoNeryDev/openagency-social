@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Erasure of one tenant on the control plane's request: `DELETE
+  /v1/tenants/:org` with `{ "confirm": "<org>" }` deletes, in one
+  transaction, every row the engine holds for the organization (channels
+  and sealed credentials, browser accounts and sealed logins, jobs,
+  attempts, statistics, comments, replies, conversations and messages, AI
+  drafts, learned answers, answering settings, webhooks and deliveries,
+  control events, media with their bytes, pause and limits, the provider
+  apps it owns, its events) and answers the rows deleted per table. It is
+  refused with `409 tenant_busy` and the counts while a job is queued,
+  running or uncertain, or a reply or message is queued, sending or
+  uncertain, Portal's rule for deleting an organization. Erasing an unknown
+  or erased tenant answers `200` with zero rows. The runner gets `DELETE
+  /v1/accounts/:id`, which drops an account's actions and deletes its
+  browser profile; the engine asks it right after the erasure and, while
+  the runner cannot, keeps asking from the hourly retention pass. Migration
+  `0028` adds the `runner_profile_removals` queue (a new table, safe with
+  the previous version running) and the `erase_tenant_events` database
+  function, since the event log stays append-only for the runtime role.
 - Retention and a media quota. The hourly retention pass now deletes media
   no job names 7 days after the upload (`MEDIA_UNUSED_RETENTION_HOURS`,
   168) and media whose jobs are all settled 30 days after the latest

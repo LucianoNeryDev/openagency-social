@@ -197,6 +197,13 @@
       "when": 1796096571334,
       "tag": "0027_purge_events",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1796638547017,
+      "tag": "0028_tenant_erasure",
+      "breakpoints": true
     }
   ]
 }

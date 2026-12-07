@@ -10,7 +10,8 @@ import {
 import { z, ZodError } from 'zod'
 import { disableChannel, finishConnect, listChannels, readPublishing, setPublishing, startConnect } from '../channels.js'
 import type { EngineContext } from '../context.js'
-import { EngineError } from '../errors.js'
+import { EngineError, invalid } from '../errors.js'
+import { eraseTenant } from '../erasure.js'
 import { cancelJobs, listJobs, reconcileJob, resolveJob, resolveJobSchema, restoreJobs, submitJobs } from '../jobs/service.js'
 import { answeringHealth, publishingHealth } from '../jobs/health.js'
 import type { WorkerHealth } from '../jobs/worker.js'
@@ -79,6 +80,13 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.post('/v1/connect/finish', authed(async event => {
     const body = z.strictObject({ organizationId, state: z.string().min(1).max(500), code: z.string().min(1).max(4_000) }).parse(await readJson(event))
     return finishConnect(context, body.organizationId, body.state, body.code)
+  }))
+  // Erasure of one tenant on the control plane's request: everything the engine holds for it (src/erasure.ts).
+  router.delete('/v1/tenants/:org', authed(async event => {
+    const org = organizationId.parse(getRouterParam(event, 'org'))
+    const body = z.strictObject({ confirm: organizationId }).parse(await readJson(event))
+    if (body.confirm !== org) throw invalid('confirm_mismatch', 'confirm must repeat the organization ID')
+    return eraseTenant(context, org)
   }))
   router.get('/v1/tenants/:org/channels', authed(async event => ({ channels: await listChannels(context, organizationId.parse(getRouterParam(event, 'org'))) })))
   router.post('/v1/tenants/:org/channels/:channel/disable', authed(async event => disableChannel(context,

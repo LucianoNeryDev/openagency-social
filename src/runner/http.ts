@@ -3,9 +3,10 @@ import { createApp, createRouter, defineEventHandler, getQuery, getRequestHeader
 import { z, ZodError } from 'zod'
 import { errorFields, log } from '../log.js'
 import { actionRequestSchema, actionView, type ActionStore } from './actions.js'
+import type { Profiles } from './browser.js'
 
 /** The runner's API. Only the engine calls it, over a private network, with its own bearer token. */
-export function createRunnerApp(store: ActionStore, token: string, wake: () => void) {
+export function createRunnerApp(store: ActionStore, token: string, wake: () => void, profiles: Pick<Profiles, 'remove'>) {
   const expected = digest(token)
   const router = createRouter()
   router.get('/healthz', defineEventHandler(() => ({ ok: true })))
@@ -32,6 +33,15 @@ export function createRunnerApp(store: ActionStore, token: string, wake: () => v
     const action = store.cancel(z.uuid().parse(getRouterParam(event, 'id')))
     if (!action) throw new HttpError(404, 'not_found')
     return actionView(action)
+  }))
+  // An account the engine erased: its actions (with the sealed login) and its browser profile go. 409 while it is acting.
+  router.delete('/v1/accounts/:id', authed(async (event) => {
+    const accountId = z.uuid().parse(getRouterParam(event, 'id'))
+    const forgotten = store.forgetAccount(accountId)
+    if (forgotten.busy) throw new HttpError(409, 'account_busy')
+    await profiles.remove(accountId)
+    log('info', 'runner account removed', { accountId, actions: forgotten.actions })
+    return { removed: true, actions: forgotten.actions }
   }))
   const app = createApp()
   app.use(router)
