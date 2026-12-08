@@ -14,10 +14,12 @@ import { riskLevels, type AnsweringCase, type AnsweringContextEntry, type Answer
  * - `risk_above_threshold`: cleared, but the risk score is not strictly below the risk threshold, or the risk is unknown;
  * - `automation_off`: cleared, but automatic sending is off (`enabled: false`);
  * - `no_draft`: cleared, but no usable draft came back (no Anthropic key, the drafting model said it cannot answer, or it failed);
- * - `draft_too_long`: cleared, but the draft does not fit the channel.
+ * - `draft_too_long`: cleared, but the draft does not fit the channel;
+ * - `guard_foreign_link`: cleared, but the draft links to a host that is not the brand's (`links.ts`).
  */
 export const decisionReasons = ['case_never', 'case_always', 'learned_answer', 'above_threshold', 'below_threshold', 'no_reply', 'flagged', 'no_decision_model',
-  'no_decision_prompt', 'decision_failed', 'risk_above_threshold', 'automation_off', 'no_draft', 'draft_too_long'] as const
+  'no_decision_prompt', 'decision_failed', 'risk_above_threshold', 'automation_off', 'no_draft', 'draft_too_long',
+  'guard_foreign_link'] as const
 export type DecisionReason = typeof decisionReasons[number]
 
 export interface Probabilities { full: number, draft: number, none: number }

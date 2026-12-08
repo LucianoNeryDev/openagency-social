@@ -96,7 +96,7 @@ describe.skipIf(!required)('learned answers on PostgreSQL 17', { timeout: 60_000
   const advance = (ms: number) => { now = new Date(now.getTime() + ms) }
   const put = (overrides: Partial<AnsweringSettings> = {}) => putAnswering(context, org, { version: ++version, context: [], settings: {
     enabled: true, drafts: true, kinds: { messages: true, comments: true }, decisionModel: 'd1.1', decisionPrompt: 'Answer shipping questions.', decisionThreshold: 0.9,
-    noneThreshold: 0.8, riskThreshold: 30, replyModel: 'haiku', voice: '', replyContext: '', delaySeconds: 120, cases: [], learning: true, learningSimilarity: 0.85,
+    noneThreshold: 0.8, riskThreshold: 30, replyModel: 'haiku', voice: '', replyContext: '', delaySeconds: 120, cases: [], learning: true, learningSimilarity: 0.85, allowedLinkDomains: [], allowedPhoneNumbers: [],
     ...overrides } })
 
   async function channel() {
@@ -278,6 +278,33 @@ describe.skipIf(!required)('learned answers on PostgreSQL 17', { timeout: 60_000
     await put({ learning: true })
     await db.delete(learnedAnswers)
     await expect(submitMessage(context, org, messageFor(drafts[2]!.conversationId!, drafts[2]!.draftText!, drafts[2]))).rejects.toMatchObject({ code: 'guard_decision' })
+  })
+
+  it('holds a learned answer reused automatically to the link guard', async () => {
+    const page = await channel()
+    await put()
+    const first = await inbound(page, 'Where can I book a table for dinner?')
+    await runAnswering(context)
+    await send(messageFor(first.id, 'Book at https://tavoli.example.org/cena?posti=2, see you soon.'))
+    const [stored] = await learned()
+    advance(minute)
+    const same = await inbound(page, 'where can i book a table for dinner')
+    await runAnswering(context)
+    const kept = await draftOf(same.id)
+    expect(kept).toMatchObject({ outcome: 'review', reason: 'guard_foreign_link', learnedAnswerId: stored!.id, learnedSimilarity: 1, draftModel: 'learned_answer',
+      foreignLinkHosts: ['tavoli.example.org'] })
+    await expect(submitMessage(context, org, messageFor(same.id, kept.draftText!, kept))).rejects.toMatchObject({ code: 'guard_decision' })
+
+    // Once the brand lists the domain, the same reply goes out on its own.
+    await put({ allowedLinkDomains: ['example.org'] })
+    advance(minute)
+    const again = await inbound(page, 'Where can I book a table for dinner?')
+    await runAnswering(context)
+    const cleared = await draftOf(again.id)
+    expect(cleared).toMatchObject({ outcome: 'auto', reason: 'learned_answer', foreignLinkHosts: [] })
+    advance(minute)
+    await send(messageFor(again.id, cleared.draftText!, cleared))
+    expect(await db.select({ state: outgoingMessages.state }).from(outgoingMessages).where(eq(outgoingMessages.draftId, cleared.id))).toEqual([{ state: 'sent' }])
   })
 
   it('with learning off matches nothing and learns nothing', async () => {

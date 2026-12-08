@@ -6,6 +6,7 @@ import { answeringSettings, caseEffects, replyModelChoices, type AnsweringContex
 import { conflict, notFound } from '../errors.js'
 import { advisoryLock } from '../exactly-once.js'
 import { defaultLearningSimilarity } from './learned-match.js'
+import { normalizeDomain, phoneDigits } from './links.js'
 
 const text = (max: number) => z.string().max(max).transform(value => value.replace(/\r\n/g, '\n').trim())
 /** A handle as people write it: `@` and case dropped. */
@@ -17,6 +18,17 @@ export const minAutoDelaySeconds = 60
 export const defaultRiskThreshold = 30
 /** Learning from approved answers, when the dashboard says nothing (and for settings stored before it existed). */
 export const defaultLearning = true
+
+/** A brand domain, normalised (`normalizeDomain`): `https://www.Example.com/shop` is `example.com`. */
+const linkDomain = z.string().max(300).transform((value, context) => {
+  const domain = normalizeDomain(value)
+  if (!domain) context.addIssue({ code: 'custom', message: 'not a domain name' })
+  return domain ?? ''
+})
+/** A brand phone number as written: digits with `+`, spaces, dots, dashes, slashes or brackets, six digits at least. */
+const phoneNumber = z.string().max(40).transform(value => value.trim()).pipe(z.string().regex(/^\+?[\d\s()./-]+$/))
+  .refine(value => phoneDigits(value).length >= 6, 'a phone number needs six digits at least')
+const unique = (values: string[]) => [...new Set(values)]
 
 /** One case of answering; at least one condition (authors or keywords) is set. */
 export const answeringCaseSchema = z.strictObject({
@@ -49,6 +61,8 @@ export const answeringSettingsSchema = z.strictObject({
   cases: z.array(answeringCaseSchema).max(100).refine(cases => new Set(cases.map(item => item.id)).size === cases.length, 'case IDs must be unique'),
   learning: z.boolean().default(defaultLearning),
   learningSimilarity: z.number().min(0.7).max(1).default(defaultLearningSimilarity),
+  allowedLinkDomains: z.array(linkDomain).max(100).default([]).transform(unique),
+  allowedPhoneNumbers: z.array(phoneNumber).max(20).default([]).transform(unique),
 }) satisfies z.ZodType<AnsweringSettings, unknown>
 
 export const answeringContextSchema = z.array(z.strictObject({
@@ -91,7 +105,8 @@ function canonical(value: unknown): string {
 /** Stored settings with the defaults of fields added since they were pushed. */
 export function storedSettings(settings: StoredAnsweringSettings): AnsweringSettings {
   return { ...settings, riskThreshold: settings.riskThreshold ?? defaultRiskThreshold, learning: settings.learning ?? defaultLearning,
-    learningSimilarity: settings.learningSimilarity ?? defaultLearningSimilarity }
+    learningSimilarity: settings.learningSimilarity ?? defaultLearningSimilarity, allowedLinkDomains: settings.allowedLinkDomains ?? [],
+    allowedPhoneNumbers: settings.allowedPhoneNumbers ?? [] }
 }
 
 export async function readAnswering(executor: Executor, organizationId: string): Promise<StoredAnswering | null> {

@@ -379,7 +379,7 @@ export async function claimNextMessage(context: EngineContext): Promise<ClaimedM
         .orderBy(asc(outgoingMessages.notBefore)).limit(1).for('update', { skipLocked: true })
       if (!message) return null
       // The settings lock before the controls lock, in the order a submission takes them.
-      const guard = message.approvedVia === 'automation' ? await recheckAutomation(transaction, message.organizationId, message.draftId, 'message') : null
+      const guard = message.approvedVia === 'automation' ? await recheckAutomation(transaction, message.organizationId, message.draftId, 'message', now) : null
       await lockControls(transaction, message.organizationId)
       const controls = await readPublishing(transaction, message.organizationId)
       const [channel] = await transaction.select().from(channels).where(eq(channels.id, message.channelId)).limit(1)

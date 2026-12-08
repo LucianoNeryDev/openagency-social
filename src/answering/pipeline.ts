@@ -13,6 +13,7 @@ import { lockAnswering, storedSettings } from './settings.js'
 import { DraftError, draftFits, draftFlags, draftLimits, tooLongFlag, type DraftInput, type DraftOutput, type HistoryMessage, type ThreadItem } from './drafting.js'
 import { findLearnedAnswer, recordLearnedUse, type LearnedCandidate } from './learning.js'
 import type { LearnedMatch } from './learned-match.js'
+import { brandLinkAllowlist, foreignLinkHosts } from './links.js'
 
 // The answering step: decide, then draft, for inbound DMs and comments the
 // readers stored. It runs in its own worker pass, after the readers committed,
@@ -252,13 +253,33 @@ async function decideAndDraft(context: EngineContext, candidate: Candidate): Pro
   }
 }
 
+interface Checked extends Drafted {
+  /** The hosts of the draft's links that are not the brand's; null without a draft. */
+  foreignLinkHosts: string[] | null
+}
+
+/**
+ * The link guard on a draft, whatever its decision: the hosts of its links
+ * that are not the brand's (see `links.ts`), kept for the person who sees
+ * it. A cleared (`auto`) item with any goes to a person
+ * (`guard_foreign_link`). A learned answer reused word for word is checked
+ * like any other draft.
+ */
+export function checkLinks(candidate: Pick<Candidate, 'tenant' | 'channel'>, drafted: Drafted): Checked {
+  if (!drafted.draft) return { ...drafted, foreignLinkHosts: null }
+  const { settings, context } = candidate.tenant
+  const hosts = foreignLinkHosts(drafted.draft.text, brandLinkAllowlist(settings, context, candidate.channel.platform))
+  const decision = drafted.decision.outcome === 'auto' && hosts.length ? { ...drafted.decision, outcome: 'review' as const, reason: 'guard_foreign_link' as const } : drafted.decision
+  return { ...drafted, decision, foreignLinkHosts: hosts }
+}
+
 /**
  * Stores one decision and draft, once (a second worker's insert does
  * nothing). A new DM draft supersedes the conversation's older ones that no
  * automatic send has taken: they come back in the outbox with `superseded`.
  * The control plane is told after the commit.
  */
-async function storeDraft(context: EngineContext, candidate: Candidate, drafted: Drafted) {
+async function storeDraft(context: EngineContext, candidate: Candidate, drafted: Checked) {
   return context.db.transaction(async transaction => {
     // Under the settings lock the automatic-send guards take, so a supersede and an automatic submission of the older draft serialize.
     await lockAnswering(transaction, candidate.tenant.organizationId)
@@ -278,7 +299,7 @@ async function storeDraft(context: EngineContext, candidate: Candidate, drafted:
       riskLevel: decision.risk?.level ?? null, riskScore: decision.risk?.score ?? null, riskProbabilities: decision.risk?.probabilities ?? null,
       riskConfidence: decision.risk?.confidence ?? null, riskThreshold: decision.riskThreshold, cost: decision.cost, errorCode: decision.errorCode, draftText: draft?.text ?? null, draftDigest: digest, draftModel: draft?.model ?? null,
       draftLanguage: draft?.output.language.slice(0, 16) ?? null, draftFlags: drafted.flags, draftErrorCode: drafted.draftErrorCode,
-      settingsVersion: candidate.tenant.version, outboxPending: true, outboxAt: now, createdAt: now,
+      foreignLinkHosts: drafted.foreignLinkHosts, settingsVersion: candidate.tenant.version, outboxPending: true, outboxAt: now, createdAt: now,
     }).onConflictDoNothing().returning({ id: inboundDrafts.id })
     if (!created) return null
     if (decision.learnedAnswerId) await recordLearnedUse(transaction, decision.learnedAnswerId, now)
@@ -293,7 +314,7 @@ async function storeDraft(context: EngineContext, candidate: Candidate, drafted:
         probabilities: decision.probabilities, confidence: decision.confidence, risk: decision.risk, riskThreshold: decision.riskThreshold,
         caseId: decision.caseId, learnedAnswerId: decision.learnedAnswerId, learnedSimilarity: decision.learnedSimilarity, cost: decision.cost,
         errorCode: decision.errorCode, drafted: Boolean(draft), draftModel: draft?.model ?? null, draftErrorCode: drafted.draftErrorCode,
-        flags: drafted.flags, settingsVersion: candidate.tenant.version } })
+        flags: drafted.flags, foreignLinks: drafted.foreignLinkHosts?.length ?? null, settingsVersion: candidate.tenant.version } })
     await queueControlEvent(transaction, 'drafts.available', candidate.tenant.organizationId, now)
     return created.id
   })
@@ -320,7 +341,7 @@ export async function runAnswering(context: EngineContext, limit = itemsPerPass)
     ].slice(0, left)
     for (const candidate of candidates) {
       try {
-        const result = await decideAndDraft(context, candidate)
+        const result = checkLinks(candidate, await decideAndDraft(context, candidate))
         if (await storeDraft(context, candidate, result)) drafted++
       } catch (error) {
         failed++

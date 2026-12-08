@@ -1,0 +1,2 @@
+ALTER TABLE "inbound_drafts" ADD COLUMN "foreign_link_hosts" text[];--> statement-breakpoint
+ALTER TABLE "inbound_drafts" ADD CONSTRAINT "inbound_drafts_foreign_link_hosts" CHECK (cardinality(foreign_link_hosts) <= 20);
