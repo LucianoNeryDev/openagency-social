@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql } from 'drizzle-orm'
+import { accessState } from './access.js'
 import { z } from 'zod'
 import type { CallBudget } from './budget.js'
 import { channelTarget, lockControls, readPublishing } from './channels.js'
@@ -381,12 +382,13 @@ export async function claimNextMessage(context: EngineContext): Promise<ClaimedM
       const guard = message.approvedVia === 'automation' ? await recheckAutomation(transaction, message.organizationId, message.draftId, 'message') : null
       await lockControls(transaction, message.organizationId)
       const controls = await readPublishing(transaction, message.organizationId)
-      const [channel] = await transaction.select({ status: channels.status }).from(channels).where(eq(channels.id, message.channelId)).limit(1)
+      const [channel] = await transaction.select().from(channels).where(eq(channels.id, message.channelId)).limit(1)
       const [conversation] = await transaction.select({ lastInboundAt: conversations.lastInboundAt }).from(conversations)
         .where(eq(conversations.id, message.conversationId)).limit(1)
       const refusal = controls.paused || controls.pausedChannelIds.includes(message.channelId) ? 'paused'
         : guard ? guard
         : channel?.status !== 'active' ? 'channel_inactive'
+          : accessState(channel, now) === 'expired' ? 'channel_access_expired'
           : now.getTime() - message.sendAt.getTime() > maxMessageLatenessMs ? 'too_late'
             : !windowOpenAt(conversation?.lastInboundAt ?? null, now) ? 'outside_window' : null
       if (refusal) {

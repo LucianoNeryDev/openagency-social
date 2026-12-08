@@ -262,9 +262,9 @@ describe('WhatsApp connect', () => {
     const accounts = await adapter.finishConnect(app, 'code-1')
     expect(accounts).toEqual([
       { kind: 'whatsapp_number', externalId: '106540352242922', name: 'Bottega (+39 02 1234 5678)', token: 'system-user-token', tokenExpiresAt: null,
-        parentExternalId: '102290129340398', grantedScopes: ['whatsapp_business_management', 'whatsapp_business_messaging'] },
+        parentExternalId: '102290129340398', grantedScopes: ['whatsapp_business_management', 'whatsapp_business_messaging'], access: { expiresAt: null, dataAccessExpiresAt: null } },
       { kind: 'whatsapp_number', externalId: '106540352242923', name: 'WhatsApp 106540352242923', token: 'system-user-token', tokenExpiresAt: null,
-        parentExternalId: '102290129340398', grantedScopes: ['whatsapp_business_management', 'whatsapp_business_messaging'] },
+        parentExternalId: '102290129340398', grantedScopes: ['whatsapp_business_management', 'whatsapp_business_messaging'], access: { expiresAt: null, dataAccessExpiresAt: null } },
     ])
     expect(calls.map(call => `${call.method} ${call.url.pathname}`)).toEqual(['GET /v26.0/oauth/access_token', 'GET /v26.0/debug_token',
       'GET /v26.0/102290129340398/phone_numbers', 'POST /v26.0/102290129340398/subscribed_apps'])
@@ -274,9 +274,13 @@ describe('WhatsApp connect', () => {
     const { calls, adapter } = whatsapp([json({ access_token: 'short', expires_in: 3_600 }), json({ access_token: 'long', expires_in: 5_184_000 }),
       json({ data: { scopes: ['whatsapp_business_management'], granular_scopes: [{ scope: 'whatsapp_business_management', target_ids: ['102290129340398'] }] } }),
       json({ data: [{ id: '106540352242922' }] }), json({ success: true })])
+    const before = Date.now()
     const [account] = await adapter.finishConnect(app, 'code-1')
     expect(calls[1]!.url.searchParams.get('grant_type')).toBe('fb_exchange_token')
     expect(account).toMatchObject({ token: 'long', tokenExpiresAt: expect.any(Date) })
+    // debug_token gave no end: the exchange's 60 days stand for the token.
+    expect(account!.access!.expiresAt!.getTime()).toBeGreaterThanOrEqual(before + 5_184_000_000)
+    expect(account!.access!.dataAccessExpiresAt).toBeNull()
   })
 
   it('says so when the grant covers no WhatsApp account, as with a system-user token configuration', async () => {
@@ -304,7 +308,7 @@ describe('WhatsApp connect', () => {
     const ok = whatsapp([numbers, json({ success: true }), json({ data: { scopes: ['whatsapp_business_messaging'] } })])
     expect(await ok.adapter.connectNumber(app, { token: 'operator-token-0123456789', businessAccountId: '102290129340398', phoneNumberId: '106540352242922' }))
       .toEqual({ kind: 'whatsapp_number', externalId: '106540352242922', name: 'Bottega (+39 02 1234 5678)', token: 'operator-token-0123456789',
-        tokenExpiresAt: null, parentExternalId: '102290129340398', grantedScopes: ['whatsapp_business_messaging'] })
+        tokenExpiresAt: null, parentExternalId: '102290129340398', grantedScopes: ['whatsapp_business_messaging'], access: { expiresAt: null, dataAccessExpiresAt: null } })
     await expect(whatsapp([numbers]).adapter.connectNumber(app, { token: 't'.repeat(20), businessAccountId: '102290129340398', phoneNumberId: '999' }))
       .rejects.toMatchObject({ code: 'number_not_in_account' })
     await expect(whatsapp([numbers, graphError(403, 200, 'Permissions error')]).adapter.connectNumber(app, { token: 't'.repeat(20),
@@ -352,5 +356,23 @@ describe('stored error details', () => {
     expect(safeErrorDetail('x'.repeat(400))).toHaveLength(300)
     expect(safeErrorDetail('  ')).toBeNull()
     expect(safeErrorDetail(undefined)).toBeNull()
+  })
+})
+
+describe('WhatsApp access expiry', () => {
+  const number = { id: 'c1', kind: 'whatsapp_number' as const, externalId: '106540352242922' }
+
+  it('reads when a user token and its data access end at connect, and again at the daily check', async () => {
+    const { adapter } = whatsapp([json({ access_token: 'long-user', expires_in: 5_184_000 }),
+      json({ data: { expires_at: 1_805_000_000, data_access_expires_at: 1_810_000_000, granular_scopes: [{ scope: 'whatsapp_business_management', target_ids: ['102290129340398'] }] } }),
+      json({ data: [{ id: '106540352242922' }] }), json({ success: true })])
+    const [account] = await adapter.finishConnect(app, 'code-1')
+    expect(account!.access).toEqual({ expiresAt: new Date(1_805_000_000_000), dataAccessExpiresAt: new Date(1_810_000_000_000) })
+    const check = whatsapp([json({ id: '106540352242922' }), json({ data: { expires_at: 1_806_000_000, data_access_expires_at: 0 } })])
+    let spent = 0
+    expect(await check.adapter.checkCredential(app, { channel: number, token: 'long-user', spendCall: () => { spent++ } }))
+      .toEqual({ expiresAt: new Date(1_806_000_000_000), dataAccessExpiresAt: null })
+    expect(spent).toBe(1)
+    expect(check.calls.map(call => call.url.pathname)).toEqual(['/v26.0/106540352242922', '/v26.0/debug_token'])
   })
 })

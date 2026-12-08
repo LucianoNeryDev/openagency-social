@@ -27,6 +27,11 @@ makes no approval decisions.
 - **Channel credential** — the token (and refresh token) a channel's owner
   granted through OAuth, or imported from another publisher by an operator.
   Encrypted at rest; never returned by the engine's API.
+- **Access** — how long a channel's grant keeps working without a new
+  login: a token that ends (a Meta user token's 60 days, a Google refresh
+  token Google gives an end) and Meta's 90-day data access. `ok`,
+  `expiring` (within 14 days), `expired` or `unknown`. An expired channel
+  publishes and reads nothing until it is connected again.
 - **Action** — something done on a channel: `publish_post`, `publish_story`,
   `publish_reel`, `reply_comment`, `send_message`, and so on.
 - **Capability** — whether a platform adapter supports an action, and through

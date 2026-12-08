@@ -2,7 +2,8 @@ import { z } from 'zod'
 import type { ChannelKind } from '../../db/schema.js'
 import { EngineError, invalid } from '../../errors.js'
 import { guardRateLimit, rateLimited } from '../meta/classify.js'
-import { GraphClient, GraphError, type GraphCall, type GraphOptions } from '../meta/graph.js'
+import { GraphClient, GraphError, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
+import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from '../meta/token-expiry.js'
 import type {
   ChannelLimits, ChannelTarget, ConnectedAccount, FindReplyOutcome, MediaDownloadInput, MediaDownloadResult, MessageRules, PlatformAdapter,
   PublishOutcome, ReconcileOutcome, ResolvedProviderApp, SendMessageInput, SendMessageOutcome,
@@ -31,6 +32,7 @@ const maxNumbersPerAccount = 100
 
 const tokenSchema = z.object({ access_token: z.string().min(1), expires_in: z.number().optional() })
 const debugTokenSchema = z.object({ data: z.object({
+  ...tokenExpiryFields,
   scopes: z.array(z.string().max(100)).max(200).optional(),
   granular_scopes: z.array(z.object({ scope: z.string(), target_ids: z.array(z.string().regex(/^\d+$/)).max(1000).optional() })).max(100).optional(),
 }) })
@@ -138,6 +140,8 @@ export class WhatsAppAdapter implements PlatformAdapter {
         + 'token with whatsapp_business_management and whatsapp_business_messaging, and the person must pick a WhatsApp account and number in the dialog')
     }
     const expiresAt = token.expires_in ? new Date(Date.now() + token.expires_in * 1_000) : null
+    // The user token lasts about 60 days and is not renewed: debug_token says when it and its data access end.
+    const access = debug ? { ...tokenExpiry(debug), ...(debug.expires_at === undefined ? { expiresAt } : {}) } : undefined
     const accounts: ConnectedAccount[] = []
     for (const businessAccountId of [...new Set(businessAccounts)].slice(0, maxBusinessAccounts)) {
       const numbers = numbersSchema.parse(await this.graph.request('GET', `/${businessAccountId}/phone_numbers`, { token: token.access_token, appSecret: app.secret,
@@ -149,7 +153,7 @@ export class WhatsAppAdapter implements PlatformAdapter {
       })
       for (const value of numbers.data) {
         accounts.push({ kind: 'whatsapp_number', externalId: value.id, name: numberName(value), token: token.access_token, tokenExpiresAt: expiresAt,
-          parentExternalId: businessAccountId, ...(debug?.scopes ? { grantedScopes: debug.scopes } : {}) })
+          parentExternalId: businessAccountId, ...(debug?.scopes ? { grantedScopes: debug.scopes } : {}), ...(access ? { access } : {}) })
       }
     }
     if (!accounts.length) throw new EngineError(400, 'no_whatsapp_number', 'The granted WhatsApp Business Accounts have no phone number')
@@ -175,7 +179,7 @@ export class WhatsAppAdapter implements PlatformAdapter {
     })
     const debug = await this.debugToken(app, input.token)
     return { kind: 'whatsapp_number', externalId: number.id, name: numberName(number), token: input.token, tokenExpiresAt: null,
-      parentExternalId: input.businessAccountId, ...(debug?.scopes ? { grantedScopes: debug.scopes } : {}) }
+      parentExternalId: input.businessAccountId, ...(debug?.scopes ? { grantedScopes: debug.scopes } : {}), ...(debug ? { access: tokenExpiry(debug) } : {}) }
   }
 
   /** Subscribes the app to the business account's webhooks (`messages`), so its numbers' messages and statuses reach the control plane. */
@@ -204,9 +208,12 @@ export class WhatsAppAdapter implements PlatformAdapter {
     return { kind: 'failed', retryable: false, code: 'unsupported_channel', detail: 'WhatsApp numbers take direct messages only' }
   }
 
-  async checkCredential(app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string }) {
+  /** Reads the number with the channel's token, then asks `debug_token` when the token and its data access end (a second call). */
+  async checkCredential(app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string, spendCall?: () => void }) {
     if (!app) throw new Error('WhatsApp numbers need their provider app')
-    await guardRateLimit(() => this.graph.request('GET', `/${input.channel.externalId}`, { token: input.token, appSecret: app.secret, query: { fields: 'id' } }))
+    const spend = spendAfterFirst(input.spendCall)
+    await guardRateLimit(() => this.graph.request('GET', `/${input.channel.externalId}`, { token: input.token, appSecret: app.secret, query: { fields: 'id' }, ...spend }))
+    return readTokenExpiry(this.graph, app, input.token, spend)
   }
 
   async reconcile(): Promise<ReconcileOutcome> {

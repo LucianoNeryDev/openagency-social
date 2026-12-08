@@ -277,9 +277,14 @@ export async function emitMessageOutcome(executor: Executor, id: string, now: Da
 
 type ChannelRow = typeof channels.$inferSelect
 
-/** `channel.status.changed` for a channel now in `status`; `previous` is null for a channel just connected. */
+/**
+ * `channel.status.changed` for a channel now in `status`; `previous` is null
+ * for a channel just connected. The control plane hears `channels.changed`
+ * (ADR 0005) and reads the channel list again.
+ */
 export async function emitChannelStatus(executor: Executor, channel: ChannelRow, previous: ChannelRow['status'] | null, reason: string, now: Date) {
   if (previous === channel.status) return 0
+  await queueControlEvent(executor, 'channels.changed', channel.organizationId, now)
   return emitWebhookEvents(executor, { organizationId: channel.organizationId, type: 'channel.status.changed', channelId: channel.id, occurredAt: now,
     items: [{ channelId: channel.id, platform: channel.platform, kind: channel.kind, name: channel.name, status: channel.status, previousStatus: previous, reason }] })
 }
