@@ -1,4 +1,5 @@
 import { and, asc, eq, isNotNull, isNull, lt, or } from 'drizzle-orm'
+import { recordAccess } from './access.js'
 import type { CallBudget } from './budget.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
 import { channels } from './db/schema.js'
@@ -37,7 +38,9 @@ export async function markNeedsReauth(context: EngineContext, channel: Pick<Chan
 
 /**
  * The daily token check: one cheap read per connected OAuth channel a day,
- * so a revoked or expired login is found before a post is due. A refusal
+ * so a revoked or expired login is found before a post is due, and, on Meta
+ * and WhatsApp, one `debug_token` for when the grant ends (src/access.ts),
+ * both from the shared read budget. A refusal
  * marks the channel `needs_reauth`; a refresh token the platform refuses does
  * the same on the way (src/credentials.ts). Transient errors are tried again
  * at the next pass.
@@ -61,9 +64,14 @@ export async function checkDueTokens(context: EngineContext, budget?: CallBudget
     if (budget && !budget.take(channel.platform)) break
     try {
       const driver = await channelDriver(context, context.db, channel)
-      await adapter.checkCredential(driver.app, { channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token: driver.token,
+      const expiry = await adapter.checkCredential(driver.app, { channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token: driver.token,
         ...(budget ? { spendCall: () => budget.spend(channel.platform) } : {}) })
-      await context.db.update(channels).set({ tokenCheckedAt: clock(context) }).where(eq(channels.id, channel.id))
+      // The grant works: its ends as the platform gave them, or, where it gives none, the ones already known, proved now.
+      await context.db.transaction(async transaction => {
+        const checkedAt = clock(context)
+        await transaction.update(channels).set({ tokenCheckedAt: checkedAt }).where(eq(channels.id, channel.id))
+        await recordAccess(transaction, channel.id, expiry ?? undefined, checkedAt)
+      })
       valid++
     } catch (error) {
       if (error instanceof ReauthRequired) {

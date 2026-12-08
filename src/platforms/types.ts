@@ -12,6 +12,18 @@ export interface ResolvedProviderApp {
   settings: ProviderAppSettings
 }
 
+/**
+ * When a grant stops working without the engine being able to renew it, as
+ * the platform says: `expiresAt` for the token itself (a Meta user token's
+ * 60 days, a Google refresh token Google gives an end), and
+ * `dataAccessExpiresAt` for Meta's data access (90 days). Null where the
+ * platform gives no end (a Page token, a system user's token).
+ */
+export interface AccessExpiry {
+  expiresAt: Date | null
+  dataAccessExpiresAt: Date | null
+}
+
 export interface ConnectedAccount {
   kind: ChannelKind
   externalId: string
@@ -24,6 +36,8 @@ export interface ConnectedAccount {
   grantedScopes?: string[]
   /** The platform account it belongs to: a WhatsApp number's business account (WABA). */
   parentExternalId?: string
+  /** When the grant ends, where the adapter knows; absent when it could not tell (the state stays `unknown` until the daily check). */
+  access?: AccessExpiry
 }
 
 /** A channel's OAuth grant as stored, decrypted. */
@@ -33,6 +47,8 @@ export interface ChannelCredential {
   expiresAt: Date | null
   /** Set by a renewal whose response names the granted permissions (Google's `scope`); never stored with the token. */
   grantedScopes?: string[]
+  /** Set by a renewal whose response says when the grant ends (Google's `refresh_token_expires_in`); never stored with the token. */
+  access?: AccessExpiry
 }
 
 /**
@@ -457,6 +473,15 @@ export type MediaDownloadResult =
   /** Gone at the platform (expired or deleted), too large, or refused. */
   | { kind: 'unavailable', reason: 'gone' | 'too_large' | 'refused' }
 
+/** A platform's own count of what the account published in its rolling window, and the most it allows. */
+export interface PublishingQuota {
+  used: number
+  total: number
+  windowSeconds: number
+  /** The refusal code when it is full. */
+  code: string
+}
+
 export interface PlatformAdapter {
   readonly platform: Platform
   authorizeUrl(app: ResolvedProviderApp, state: string): string
@@ -503,9 +528,17 @@ export interface PlatformAdapter {
   /**
    * One cheap read that proves the channel's token still works (the daily
    * token check). Throws `ReauthRequired` when the platform says the token
-   * is invalid or revoked; any other error is transient.
+   * is invalid or revoked; any other error is transient. Returns when the
+   * grant ends where the platform says so (Meta's `debug_token`, which costs
+   * a second call, spent through `spendCall`); nothing when it does not tell.
    */
-  checkCredential?(app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string, spendCall?: () => void }): Promise<void>
+  checkCredential?(app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string, spendCall?: () => void }): Promise<AccessExpiry | void>
+  /**
+   * The account's live publishing quota, read right before a publish
+   * (Instagram's `content_publishing_limit`): one call. Null when the kind
+   * has none or the read failed; a failed read never stops the publish.
+   */
+  publishingQuota?(app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string }): Promise<PublishingQuota | null>
   /** Refresh when the access token expires within this long. */
   readonly refreshBeforeMs?: number
   /**

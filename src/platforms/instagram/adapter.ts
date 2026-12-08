@@ -82,7 +82,9 @@ export class InstagramLoginAdapter implements PlatformAdapter {
     }))
     const me = meSchema.parse(await this.graph.request('GET', '/me', { token: long.access_token, query: { fields: 'user_id,username' } }))
     return [{ kind: 'instagram_account', externalId: me.user_id, name: me.username ? `@${me.username}` : 'Instagram',
-      token: long.access_token, tokenExpiresAt: new Date(Date.now() + long.expires_in * 1000), ...(short.permissions ? { grantedScopes: short.permissions } : {}) }]
+      token: long.access_token, tokenExpiresAt: new Date(Date.now() + long.expires_in * 1000), ...(short.permissions ? { grantedScopes: short.permissions } : {}),
+      // The 60-day token is renewed by the engine itself (keepAlive), and Instagram's login has no data access period.
+      access: { expiresAt: null, dataAccessExpiresAt: null } }]
   }
 
   async refreshCredential(_app: ResolvedProviderApp, credential: ChannelCredential): Promise<ChannelCredential> {
@@ -113,6 +115,10 @@ export class InstagramLoginAdapter implements PlatformAdapter {
 
   async checkCredential(_app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string, spendCall?: () => void }) {
     await guardRateLimit(() => this.graph.request('GET', '/me', { token: input.token, query: { fields: 'id' }, ...spendAfterFirst(input.spendCall) }))
+  }
+
+  async publishingQuota(_app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string }) {
+    return this.publisher.quota({ token: input.token }, input.channel.externalId)
   }
 
   async reconcile(_app: ResolvedProviderApp | null, input: ReconcileInput): Promise<ReconcileOutcome> {

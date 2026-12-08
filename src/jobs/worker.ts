@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, lte, ne, sql } from 'drizzle-orm'
+import { accessState, refreshAccessStates } from '../access.js'
 import { lockControls, readPublishing } from '../channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from '../context.js'
 import { attempts, channels, jobLanes, jobs, oauthStates, type AttemptUpload, type JobLane, type JobState } from '../db/schema.js'
@@ -70,7 +71,9 @@ export async function claimNext(context: EngineContext, lanes: readonly JobLane[
       const [channel] = await transaction.select().from(channels).where(eq(channels.id, job.channelId)).limit(1)
       const reason = controls.paused || controls.pausedChannelIds.includes(job.channelId) ? 'paused'
         : channel?.status !== 'active' ? 'channel_inactive'
-          : now.getTime() - job.publishAt.getTime() > maxLatenessMs ? 'too_late' : null
+          // Access the platform ended fails at once, with its own code, instead of the platform's refusal.
+          : accessState(channel, now) === 'expired' ? 'channel_access_expired'
+            : now.getTime() - job.publishAt.getTime() > maxLatenessMs ? 'too_late' : null
       if (reason) {
         const state: JobState = reason === 'paused' ? 'cancelled' : 'failed'
         log(reason === 'paused' ? 'info' : 'warn', 'job not started', { jobId: job.id, channelId: job.channelId, reason })
@@ -137,6 +140,12 @@ async function publishClaimed(context: EngineContext, claimed: ClaimedJob): Prom
     if (error instanceof TransientCredentialError) return { kind: 'failed', retryable: true, code: 'token_refresh_failed', detail: error.message }
     if (error instanceof EngineError && error.code === 'platform_unavailable') return { kind: 'failed', retryable: false, code: 'platform_unavailable', detail: error.message }
     return { kind: 'failed', retryable: false, code: 'preparation_failed', detail: error instanceof Error ? error.message : 'Preparation failed' }
+  }
+  // The platform's own count of the account's recent posts (Instagram's publishing limit): one read, and a full account fails before anything is sent.
+  const quota = adapter.publishingQuota ? await adapter.publishingQuota(prepared.app, { channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token: prepared.token }).catch(() => null) : null
+  if (quota && quota.used >= quota.total) {
+    return { kind: 'failed', retryable: false, code: quota.code,
+      detail: `The account published ${quota.used} of its ${quota.total} posts in the last ${Math.round(quota.windowSeconds / 3600)} hours` }
   }
   // Only an optimisation: without them the files are uploaded again.
   const uploads = await earlierUploads(context, job.id, claimed.attemptId).catch(() => [])
@@ -458,6 +467,10 @@ export class Worker {
         this.tokenCheck = checkDueTokens(this.context, this.budget)
           .then(result => { if (result.refused || result.failed) log('info', 'tokens checked', result) })
           .catch(error => log('error', 'token check pass failed', errorFields(error)))
+          // Access moves to expiring and expired with the clock alone: a database-only pass after the check.
+          .then(() => refreshAccessStates(this.context))
+          .then(result => { if (result.changed) log('info', 'access states changed', result) })
+          .catch(error => log('error', 'access state pass failed', errorFields(error)))
           .finally(() => { this.tokenCheck = undefined })
       }
       if (!this.reconcile && Date.now() - this.lastReconcile >= autoReconcileIntervalMs) {

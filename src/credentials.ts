@@ -1,5 +1,6 @@
 import { and, eq, isNotNull, lt } from 'drizzle-orm'
 import { z } from 'zod'
+import { recordAccess } from './access.js'
 import { adapterFor, clock, recordEvent, resolveProviderApp, type EngineContext } from './context.js'
 import { channelTokenContext, openToken, sealToken } from './crypto/envelope.js'
 import type { Executor } from './db/client.js'
@@ -85,6 +86,8 @@ async function refreshChannel(context: EngineContext, channel: typeof channels.$
       }
       await recordEvent(transaction, { organizationId: channel.organizationId, kind: 'channel.token_refreshed', channelId: channel.id,
         detail: { expiresAt: next.expiresAt?.toISOString() ?? null } })
+      // A renewal that says when the grant ends (Google's refresh_token_expires_in) keeps the channel's access current.
+      if (renewed.access) await recordAccess(transaction, channel.id, renewed.access, clock(context))
       return next
     })
   } catch (error) {

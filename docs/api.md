@@ -11,10 +11,64 @@ JSON (at most 1 MB) except media uploads. Errors have the shape
 | --- | --- |
 | `POST /v1/connect/start` | `{organizationId, providerAppId}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. |
 | `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels}`. Called by the dashboard's OAuth callback. |
-| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, replies, messages}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit). `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". |
+| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, replies, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit). `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
 | `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in Europe/Rome. |
+
+### Access expiry
+
+Some grants stop working on a date, whatever the engine does: a Meta user
+token (about 60 days; WhatsApp numbers connected with a user token), Meta's
+data access (90 days after the person last used the app through a login),
+and a Google refresh token Google gives an end (`refresh_token_expires_in`,
+for time-based access). Each channel's `access` says when:
+
+```json
+"access": { "expiresAt": null, "dataAccessExpiresAt": "2027-03-01T09:12:00.000Z", "state": "ok", "checkedAt": "2026-12-08T04:00:00.000Z" }
+```
+
+- `expiresAt`: when the token itself ends; null when it does not (a Page
+  token from a long-lived user token, a system user's token, a Google
+  refresh token without an end) or the engine renews it itself (Instagram's
+  login, renewed ten days ahead).
+- `dataAccessExpiresAt`: when Meta's data access ends; null where it does not
+  apply.
+- `state`: `unknown` until the engine has learned them (`checkedAt` null:
+  an imported channel, a browser channel, or one connected before this was
+  read); `expired` once the earlier of the two has passed; `expiring` within
+  14 days of it (`accessExpiringWithinMs` in `src/access.ts`); else `ok`,
+  also when neither is set.
+- `checkedAt`: when they were last learned or proved.
+
+How it is learned, per platform, always on a call the engine makes anyway
+or on the daily token check, from the shared read budget:
+
+| Platform | At connect | Daily token check | Renewal |
+| --- | --- | --- | --- |
+| `meta` (Pages, linked Instagram accounts) | `debug_token` of the user token: its data access; Page tokens do not expire | the Page or account read, then `debug_token` of the Page token (one more call) | none |
+| `whatsapp` | `debug_token` of the user or system-user token (the exchange's `expires_in` when it gives no end) | the number read, then `debug_token` (one more call) | none |
+| `instagram` (Instagram's login) | no end: the engine renews the token itself | no end | the token's own 60 days, renewed by the engine |
+| `youtube` | `refresh_token_expires_in` when Google sets it, else no end | `channels.list`; gives no end, so the known ones are kept | a renewal that sets `refresh_token_expires_in` |
+
+A check that gives no end keeps the ones already known and moves
+`checkedAt`. Google does not say when a Testing app's refresh tokens end (7
+days) unless it sets `refresh_token_expires_in`; such a token fails its
+renewal and the channel becomes `needs_reauth` (`refresh_refused`). A
+reconnect replaces both ends with the new grant's.
+
+The worker looks every hour for channels whose state moved with the clock.
+Each change of state is recorded (`channel.access_changed`), sends
+`channels.changed` to the control plane and `channel.access.changed` to the
+tenant's webhooks, and logs one line.
+
+While a channel is `expired`: a submission naming it is refused with `409
+channel_access_expired` (`detail`: `channelId`, `expiredAt`); a queued job on
+it fails when due with `lastError` `channel_access_expired`, and replies and
+direct messages with `errorCode` `channel_access_expired`, without a
+platform call; `POST /v1/jobs/restore` answers `channel_access_expired`; and
+its metrics, account, comment and conversation reads are skipped. A new
+login (`connect/finish`) brings it back.
 
 ## Media
 
@@ -82,12 +136,40 @@ It creates one job per channel (`201`). Submitting the same revision again with
 identical content returns the existing jobs (`200`); different content or
 channels for that revision is `409 revision_conflict`. Other refusals:
 `publish_at_too_soon` (under five minutes), `paused`, `channel_inactive`,
-`content_too_long` (`detail`: `channelId`, `length`, `maxLength`,
-`lengthUnit`), `too_many_media`, `invalid_settings`, `daily_limit`,
+`channel_access_expired` (see "Access expiry"), `content_too_long`
+(`detail`: `channelId`, `length`, `maxLength`, `lengthUnit`),
+`too_many_media`, `invalid_settings`, `daily_limit`,
+`instagram_publishing_limit` (below),
 `media_required`, `unsupported_media`, `aspect_ratio`, `not_found`, and for
 videos `video_too_large`, `video_too_short`, `video_too_long` and
 `unsupported_codec`. Videos stored before their length and codecs were read
 are checked for size only.
+
+### Instagram's publishing limit
+
+Instagram lets an account publish 100 posts through the API in a moving 24
+hours, a carousel counting as one
+([Content Publishing, "Rate Limit"](https://developers.facebook.com/docs/instagram-platform/content-publishing#rate-limit),
+read 2026-12-08; the endpoint's reference still shows 50 in its example).
+The engine checks it twice:
+
+- On submit, from its own records, with no platform call: the account's
+  jobs that are queued, running, published or uncertain, on any of the
+  tenant's channels for that Instagram account, by `publishAt`. Instagram
+  counts, at each publish, the posts of the 24 hours that end then
+  (`(t - 24 h, t]`), so the new post must fit in its own window and in the
+  window of every post of the account in the 24 hours after it. Over the
+  limit is `409 instagram_publishing_limit` with `detail` `{channelId,
+  limit, windowHours, nextFreeAt}`: the earliest time, up to a week ahead,
+  at which the post would fit. Posts made outside the engine are not in
+  these records.
+- Right before publishing, one read of the account's
+  `content_publishing_limit` (`quota_usage` and `config.quota_total`, the
+  account's own figures). A full account fails the job, without sending
+  anything, as `instagram_publishing_limit`; a read that fails does not hold
+  the post back.
+
+The limit is `instagramPostsPerWindow` in `src/platforms/meta/instagram.ts`.
 
 ### Text length
 
@@ -167,7 +249,7 @@ ordinary video.
 | Route | Purpose |
 | --- | --- |
 | `POST /v1/jobs/cancel` | `{organizationId, postId, revision}` → per job `cancelled`, or `too_late` with its current state. |
-| `POST /v1/jobs/restore` | `{organizationId, postId, revision}` brings back the jobs a pause cancelled (`cancelled` with `lastError` `paused`), for Portal's "Ripristina" once the pause is lifted → per job `{jobId, channelId, state, result}`. `result` is `restored` (queued again, `lastError` null, to start now or at `publishAt` if still ahead), `paused` (publishing is still paused for its channel), `too_late` (more than 59 minutes past `publishAt`: submit a new revision), `channel_inactive`, `daily_limit` (the channel's day filled up meanwhile) or `not_cancelled_by_pause` (any other state, or cancelled by a person). Unknown post: `404`. |
+| `POST /v1/jobs/restore` | `{organizationId, postId, revision}` brings back the jobs a pause cancelled (`cancelled` with `lastError` `paused`), for Portal's "Ripristina" once the pause is lifted → per job `{jobId, channelId, state, result}`. `result` is `restored` (queued again, `lastError` null, to start now or at `publishAt` if still ahead), `paused` (publishing is still paused for its channel), `too_late` (more than 59 minutes past `publishAt`: submit a new revision), `channel_inactive`, `channel_access_expired`, `daily_limit` (the channel's day filled up meanwhile) or `not_cancelled_by_pause` (any other state, or cancelled by a person). Unknown post: `404`. |
 | `GET /v1/jobs?organizationId=&postId=` | Jobs with state, attempt count, receipt and last error. |
 | `POST /v1/jobs/:id/reconcile` | `{organizationId}`. Reads the platform for an `uncertain` job: `published`, `failed`, `ambiguous` or `too_early`. A post matches when its caption equals the job's once both are normalised (Unicode NFKC, emoji variation selectors and zero-width characters removed, whitespace collapsed), or, when none does, when the first 60 characters of a caption of 20 or more agree and the post appeared within 30 minutes of the attempt (Meta may trim a caption or change its hashtags and emojis). Posts other jobs hold are skipped. On Facebook, posts the Page hid or made with `unpublished` are found in the feed (`include_hidden`) when the published posts have no match. |
 | `POST /v1/jobs/:id/resolve` | A person settles an `uncertain` job: `{organizationId, outcome: "published", externalId, url?, resolvedByUserId}` (the post's platform ID, so metrics and replies keep working; refused with `receipt_taken` when another post of the channel has it) or `{organizationId, outcome: "not_published", resolvedByUserId}` (`failed`, `resolved_not_published`; submit a new revision to post it). Any other state: `409 not_uncertain`. |
@@ -377,7 +459,7 @@ States: `queued`, `sending`, `sent`, `failed`, `uncertain`, `cancelled`.
   go on to the last one, and a reply the worker or a look confirms settles
   it `sent` with `resolution: not_sent` kept.
 - Failure codes include `missing_permission`, `channel_inactive`,
-  `comment_gone`, `text_too_long`, `reply_not_allowed`, `rate_limited`,
+  `channel_access_expired`, `comment_gone`, `text_too_long`, `reply_not_allowed`, `rate_limited`,
   `daily_limit`, `quota_exceeded`, `too_late`, `expired`, `rejected` and
   `resolved_not_sent`. An uncertain reply may say `ambiguous`,
   `platform_id_conflict` or `expired`.
@@ -517,7 +599,7 @@ answer, a timeout or a 5xx is `uncertain`: the worker reads the
 conversation's newest 20 messages 1, 5 and 15 minutes and 1, 3, 6 and 24
 hours after the attempt, for one by the channel's own account with the same
 text. Failure codes include `outside_window`, `missing_permission`,
-`channel_inactive`, `recipient_unavailable` (the person cannot be reached),
+`channel_inactive`, `channel_access_expired`, `recipient_unavailable` (the person cannot be reached),
 `recipient_unknown`, `message_not_allowed`, `rate_limited`, `too_late`,
 `rejected` and `resolved_not_sent`; on WhatsApp also `account_not_registered`,
 `account_locked` and `payment_required`. `errorDetail` keeps the platform's
@@ -906,6 +988,7 @@ allowed: the operator sets it).
 | `messages.changed` | An outgoing message became `sent`, `failed`, `uncertain` or was cancelled by a pause | `GET /v1/tenants/:org/messages` |
 | `replies.changed` | The same for a comment reply | `GET /v1/tenants/:org/replies` |
 | `jobs.changed` | A job changed state: published, failed, uncertain, cancelled, settled by reconcile or a person, or queued again | `GET /v1/jobs` for the organization's posts |
+| `channels.changed` | A channel's `status` changed (connected, needs a new login, disabled, back), or its `access.state` did | `GET /v1/tenants/:org/channels` |
 
 Each is a `POST` with a JSON body and these headers:
 
@@ -960,6 +1043,7 @@ happens. At most 10 webhooks per tenant.
 | `channel.post.created` | A new post, photo, reel or video shows on the account, made through the engine or anywhere else (a YouTube upload shows while still private). | `channelId, platform, kind, name, externalId, type, text, url, publishedAt, privacy?, jobId, postId` |
 | `channel.profile.changed` | The account's name, username, description, website, category or picture changed. | `channelId, platform, kind, name, profile, previous, changed` |
 | `channel.status.changed` | A channel was connected, needs a new login, was disabled, or came back. | `channelId, platform, kind, name, status, previousStatus, reason` |
+| `channel.access.changed` | A channel's access state changed: learned, `expiring`, `expired`, or back after a new login (see "Access expiry"). | `channelId, platform, kind, name, access: {expiresAt, dataAccessExpiresAt, state, checkedAt}, previousState` |
 | `reply.sent` | A comment reply from the dashboard went out (sent by the worker, confirmed by a look, or marked sent by a person). | `replyId, revision, requestKey, jobId, postId, channelId, parentExternalId, platformReplyId, url, errorCode, settledBy` |
 | `reply.failed` | A comment reply failed for good, or a person said it did not go out. | as `reply.sent` |
 | `message.received` | A person's direct message is stored for the first time, oldest first. | `channelId, conversationId, messageId, platform, participant: {name, username}, text, attachments, sentAt` |
@@ -1064,9 +1148,10 @@ job fails; a renewal that fails in transit is retried with the job.
 Once a day the worker proves each connected OAuth channel's token with one
 cheap read from the shared read budget (Meta: the Page, Instagram account or
 WhatsApp number by ID; Instagram's login: `/me`; YouTube: `channels.list`,
-one unit), so a login revoked on the platform is found before a post is due:
-a refusal makes the channel `needs_reauth` (`token_check_refused`). The
-background reads do the same (`read_refused`) when the platform says the token
+one unit), so a login revoked on the platform is found before a post is due.
+On Meta and WhatsApp a second call, `debug_token`, reads when the grant ends
+("Access expiry" under Channels). A refusal makes the channel `needs_reauth`
+(`token_check_refused`). The background reads do the same (`read_refused`) when the platform says the token
 is invalid (Meta OAuthException 190 or 102, Google 401). A missing permission
 for one action does not mark the channel.
 

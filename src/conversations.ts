@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, inArray, isNull, lte, or, sql, type SQL } from 'drizzle-orm'
+import { accessUsable } from './access.js'
 import type { CallBudget } from './budget.js'
 import { channelTarget } from './channels.js'
 import { clock, type EngineContext } from './context.js'
@@ -209,7 +210,7 @@ export async function collectDueConversations(context: EngineContext, budget?: C
   const claimed = await context.db.transaction(async transaction => {
     const rows = await transaction.select({ check: conversationChecks, channel: channels }).from(conversationChecks)
       .innerJoin(channels, eq(channels.id, conversationChecks.channelId))
-      .where(and(lte(conversationChecks.nextCheckAt, now), or(isNull(conversationChecks.backoffUntil), lte(conversationChecks.backoffUntil, now)), messaging))
+      .where(and(lte(conversationChecks.nextCheckAt, now), or(isNull(conversationChecks.backoffUntil), lte(conversationChecks.backoffUntil, now)), messaging, accessUsable(now)))
       .orderBy(asc(conversationChecks.nextCheckAt)).limit(limit).for('update', { of: conversationChecks, skipLocked: true })
     if (rows.length) {
       await transaction.update(conversationChecks).set({ checkedAt: now, nextCheckAt: leaseEnd, updatedAt: now })

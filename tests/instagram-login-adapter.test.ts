@@ -62,6 +62,15 @@ describe('Instagram login connect', () => {
     expect(calls[1]!.url.href.startsWith('https://graph.instagram.com/access_token?')).toBe(true)
     expect(calls[1]!.url.searchParams.get('grant_type')).toBe('ig_exchange_token')
     expect(calls[2]!.url.pathname).toBe('/v26.0/me')
+    // The engine renews the 60-day token itself: no end to warn about.
+    expect(account!.access).toEqual({ expiresAt: null, dataAccessExpiresAt: null })
+  })
+
+  it('reads the account\'s publishing quota from graph.instagram.com', async () => {
+    const { adapter, calls } = instagram([json({ data: [{ quota_usage: 100, config: { quota_total: 100, quota_duration: 86_400 } }] })])
+    expect(await adapter.publishingQuota(app, { channel: { id: 'c1', kind: 'instagram_account', externalId: '17841400000000010' }, token: 'IGAA-token' }))
+      .toEqual({ used: 100, total: 100, windowSeconds: 86_400, code: 'instagram_publishing_limit' })
+    expect(calls[0]!.url.href.startsWith('https://graph.instagram.com/v26.0/17841400000000010/content_publishing_limit?')).toBe(true)
   })
 })
 

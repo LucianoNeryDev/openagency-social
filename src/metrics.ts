@@ -1,4 +1,5 @@
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import { accessUsable } from './access.js'
 import { clock, type EngineContext } from './context.js'
 import { channelMetrics, channels, jobs, postMetrics, postMetricSamples, type Platform } from './db/schema.js'
 import { channelDriver } from './jobs/driver.js'
@@ -51,7 +52,7 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
     .leftJoin(postMetrics, eq(postMetrics.jobId, jobs.id))
     .leftJoin(channelMetrics, eq(channelMetrics.channelId, channels.id))
     .where(and(eq(jobs.state, 'published'), isNotNull(jobs.receipt), gt(jobs.publishAt, new Date(now.getTime() - metricsWindowMs)),
-      eq(channels.status, 'active'), inArray(channels.platform, platforms), isNotNull(channels.providerAppId),
+      eq(channels.status, 'active'), inArray(channels.platform, platforms), isNotNull(channels.providerAppId), accessUsable(now),
       or(isNull(postMetrics.jobId), lte(postMetrics.nextCollectAt, now)), notPaused(now)))
     .orderBy(asc(sql`coalesce(${postMetrics.nextCollectAt}, ${jobs.publishAt})`))
     .limit(limit)

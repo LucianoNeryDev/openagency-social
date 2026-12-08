@@ -53,12 +53,14 @@ describe('Meta connect', () => {
       json({ data: [{ id: '1', name: 'Bottega', access_token: 'page-1', tasks: ['CREATE_CONTENT', 'MANAGE'] }, { id: '2', name: 'Read only', access_token: 'page-2', tasks: ['ANALYZE'] }],
         paging: { cursors: { after: 'cursor-1' }, next: 'https://graph.facebook.com/next' } }),
       json({ data: [{ id: '3', name: 'Client', access_token: 'page-3', tasks: ['CREATE_CONTENT'] }] }),
-      json({ data: { granular_scopes: [{ scope: 'pages_manage_posts', target_ids: ['1', '3'] }] } }),
+      json({ data: { granular_scopes: [{ scope: 'pages_manage_posts', target_ids: ['1', '3'] }], expires_at: 1_805_000_000, data_access_expires_at: 1_810_000_000 } }),
     ])
     const accounts = await adapter.finishConnect(app, 'oauth-code')
+    // A Page token from a long-lived user token does not expire; the user's data access still ends.
+    const access = { expiresAt: null, dataAccessExpiresAt: new Date(1_810_000_000_000) }
     expect(accounts).toEqual([
-      { kind: 'facebook_page', externalId: '1', name: 'Bottega', token: 'page-1', tokenExpiresAt: null },
-      { kind: 'facebook_page', externalId: '3', name: 'Client', token: 'page-3', tokenExpiresAt: null },
+      { kind: 'facebook_page', externalId: '1', name: 'Bottega', token: 'page-1', tokenExpiresAt: null, access },
+      { kind: 'facebook_page', externalId: '3', name: 'Client', token: 'page-3', tokenExpiresAt: null, access },
     ])
     expect(calls[0]!.url.searchParams.get('redirect_uri')).toBe(redirectUri)
     expect(calls[1]!.url.searchParams.get('fb_exchange_token')).toBe('short-user')
@@ -224,8 +226,8 @@ describe('Instagram', () => {
       json({ data: { granular_scopes: [{ scope: 'pages_manage_posts', target_ids: ['1'] }] } }),
     ])
     expect(await adapter.finishConnect(app, 'code')).toEqual([
-      { kind: 'facebook_page', externalId: '1', name: 'Bottega', token: 'page-1', tokenExpiresAt: null },
-      { kind: 'instagram_account', externalId: '178', name: '@bottega.digitale', token: 'page-1', tokenExpiresAt: null },
+      { kind: 'facebook_page', externalId: '1', name: 'Bottega', token: 'page-1', tokenExpiresAt: null, access: { expiresAt: null, dataAccessExpiresAt: null } },
+      { kind: 'instagram_account', externalId: '178', name: '@bottega.digitale', token: 'page-1', tokenExpiresAt: null, access: { expiresAt: null, dataAccessExpiresAt: null } },
     ])
     expect(calls[2]!.url.searchParams.get('fields')).toContain('instagram_business_account{id,username}')
   })
@@ -237,8 +239,8 @@ describe('Instagram', () => {
       json({ id: '1288', name: 'Bottega', access_token: 'page-1288', instagram_business_account: { id: '178', username: 'bottega.digitale' } }),
     ])
     expect(await adapter.finishConnect(app, 'code')).toEqual([
-      { kind: 'facebook_page', externalId: '1288', name: 'Bottega', token: 'page-1288', tokenExpiresAt: null },
-      { kind: 'instagram_account', externalId: '178', name: '@bottega.digitale', token: 'page-1288', tokenExpiresAt: null },
+      { kind: 'facebook_page', externalId: '1288', name: 'Bottega', token: 'page-1288', tokenExpiresAt: null, access: { expiresAt: null, dataAccessExpiresAt: null } },
+      { kind: 'instagram_account', externalId: '178', name: '@bottega.digitale', token: 'page-1288', tokenExpiresAt: null, access: { expiresAt: null, dataAccessExpiresAt: null } },
     ])
     expect(calls[3]!.url.pathname).toBe('/v26.0/debug_token')
     expect(calls[3]!.url.searchParams.get('input_token')).toBe('long-user')
@@ -661,5 +663,41 @@ describe('Meta account activity', () => {
   it('reports rate limits as RateLimited', async () => {
     const { adapter } = fakeGraph([graphError(400, 32)])
     await expect(adapter.accountActivity(app, { channel: page, token: 'page-token-abc' })).rejects.toBeInstanceOf(RateLimited)
+  })
+})
+
+describe('Meta access expiry and publishing quota', () => {
+  const page = { id: 'c1', kind: 'facebook_page' as const, externalId: '1000000000000101' }
+  const account = { id: 'c2', kind: 'instagram_account' as const, externalId: '17841400000000002' }
+
+  it('proves the token, then reads when it and its data access end, spending one budget call for the second request', async () => {
+    const { adapter, calls } = fakeGraph([json({ id: '1000000000000101' }), json({ data: { is_valid: true, expires_at: 0, data_access_expires_at: 1_810_000_000 } })])
+    let spent = 0
+    expect(await adapter.checkCredential(app, { channel: page, token: 'page-token-abc', spendCall: () => { spent++ } }))
+      .toEqual({ expiresAt: null, dataAccessExpiresAt: new Date(1_810_000_000_000) })
+    expect(spent).toBe(1)
+    expect(calls[1]!.url.pathname).toBe('/v26.0/debug_token')
+    expect(calls[1]!.url.searchParams.get('input_token')).toBe('page-token-abc')
+    expect(calls[1]!.headers.Authorization).toBe(`Bearer 111|${app.secret}`)
+  })
+
+  it('still passes the check when debug_token does not answer', async () => {
+    const { adapter } = fakeGraph([json({ id: '1000000000000101' }), graphError(500, 1)])
+    expect(await adapter.checkCredential(app, { channel: page, token: 'page-token-abc' })).toBeUndefined()
+  })
+
+  it('reads an Instagram account\'s publishing quota, and none for a Page', async () => {
+    const { adapter, calls } = fakeGraph([json({ data: [{ quota_usage: 37, config: { quota_total: 100, quota_duration: 86_400 } }] })])
+    expect(await adapter.publishingQuota(app, { channel: account, token: 'page-token-abc' }))
+      .toEqual({ used: 37, total: 100, windowSeconds: 86_400, code: 'instagram_publishing_limit' })
+    expect(calls[0]!.url.pathname).toBe('/v26.0/17841400000000002/content_publishing_limit')
+    expect(calls[0]!.url.searchParams.get('fields')).toBe('quota_usage,config')
+    expect(await adapter.publishingQuota(app, { channel: page, token: 'page-token-abc' })).toBeNull()
+    expect(calls).toHaveLength(1)
+  })
+
+  it('gives no quota when the read fails, so the publish goes ahead', async () => {
+    expect(await fakeGraph([graphError(400, 10)]).adapter.publishingQuota(app, { channel: account, token: 't' })).toBeNull()
+    expect(await fakeGraph([json({ data: [] })]).adapter.publishingQuota(app, { channel: account, token: 't' })).toBeNull()
   })
 })
