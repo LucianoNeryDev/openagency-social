@@ -688,7 +688,8 @@ without Anthropic no drafts are written and items arrive without one.
     "decisionThreshold": 0.9, "noneThreshold": 0.8, "riskThreshold": 30, "replyModel": "haiku",
     "voice": "Warm, short, informal.", "replyContext": "We ship in the EU only.", "delaySeconds": 120,
     "cases": [{ "id": "press", "effect": "never", "label": "Press", "authors": ["some.magazine"], "keywords": [], "channelIds": [] }],
-    "learning": true, "learningSimilarity": 0.85
+    "learning": true, "learningSimilarity": 0.85,
+    "allowedLinkDomains": ["example.com"], "allowedPhoneNumbers": ["+39 06 1234567"]
   },
   "context": [{ "id": "hours", "topic": "opening_hours", "body": "Open 9-18, Monday to Saturday." }]
 }
@@ -707,7 +708,14 @@ condition it sets holds: `authors` (a username or name, `@` and case ignored),
 `learning` (default `true`) turns [learned answers](#learned-answers) on and
 `learningSimilarity` (0.7 to 1, default 0.85) sets how similar a new item
 must be to a learned one; settings stored before they existed read as `true`
-and 0.85. `context` holds up to 500 entries. Each kind is processed only for items first
+and 0.85. `allowedLinkDomains` (up to 100, default empty) are the brand's
+own domains for the [link guard](#links-in-a-draft): each is stored
+normalised (lower case, punycode, without scheme, path, port, `*.`, `www.`
+or trailing dots, so `https://www.Example.com/shop` is `example.com`), and
+anything that is not a domain of two labels or more is refused.
+`allowedPhoneNumbers` (up to 20, default empty) are the brand's numbers, as
+written (digits, `+`, spaces, dots, dashes, slashes, brackets; six digits at
+least). Settings stored before they existed read as empty lists. `context` holds up to 500 entries. Each kind is processed only for items first
 seen after it was last switched on (`drafts` and the kind; `enabledAt`), so
 switching on never drafts the backlog, nor what arrived while the kind was
 off.
@@ -792,7 +800,10 @@ says no answer is needed or raises any flag, `review` (`flagged`); with a
 draft longer than the channel takes, `review` (`draft_too_long`, and the
 draft's flags gain `too_long`). The model's `flags` are `missing_facts`,
 `sensitive`, `complaint`, `legal`, `spam`, `injection_suspected`, `personal`,
-`out_of_scope` and `unanswerable`.
+`out_of_scope` and `unanswerable`. Last, every link in the draft must be the
+brand's: an `auto` item whose draft links elsewhere is `review`
+(`guard_foreign_link`). Every draft records the hosts it was refused for
+(see [Links in a draft](#links-in-a-draft)), whatever its decision.
 
 An item decided from a learned answer is drafted from it. The same text
 (`learnedSimilarity` 1) reuses the approved reply word for word, without the
@@ -804,6 +815,52 @@ its person, goes to the drafting model with the learned answer as an escaped
 to adapt, whose facts and links count as the brand's; it must add nothing
 else and never copy the earlier person's name or details. Without a drafting
 model, or when it fails or objects, the item goes to a person as any other.
+A learned answer is held to the link guard like any other draft: a link a
+person once approved is not the brand's for that alone.
+
+### Links in a draft
+
+A draft goes out automatically only when every link in it is the brand's.
+The engine reads as links: `http(s)` URLs, bare hosts that end in a
+top-level domain (`example.com/path`, `www.example.com`, glued to the word
+before or followed by punctuation), `mailto:` and `tel:` links, and any
+other scheme a platform or phone could open (`javascript:`, `sms:`,
+`whatsapp:`, anything followed by `//`). Plain e-mail addresses and phone
+numbers are not links here. Text is folded first (NFKC, the dots IDNA reads
+as dots, invisible format characters dropped), and hosts are compared in
+lower-case ASCII (punycode), without one leading `www.` or trailing dots.
+
+Allowed:
+
+- a host in `allowedLinkDomains`, or a subdomain of one;
+- a host the tenant's own answering text links to (`replyContext` and the
+  `context` entries), exactly;
+- the channel's own platform and its subdomains: `facebook.com`, `fb.com`,
+  `fb.watch`, `messenger.com`, `m.me` and `instagram.com` on `meta`;
+  `instagram.com` and `ig.me` on `instagram`; `youtube.com` and `youtu.be`
+  on `youtube`; `whatsapp.com` on `whatsapp`; and each browser platform's
+  own domain;
+- a `mailto:` address (recipients and `to`, `cc`, `bcc`) on an allowed host,
+  or one named in the answering text;
+- a `tel:` number in `allowedPhoneNumbers` or written in the answering text
+  (the same digits, ignoring separators and a leading `00`, or the same
+  number with a country code of up to three digits in front).
+
+Never allowed, whatever the lists say: a shortened link (`bit.ly`, `t.co`,
+`goo.gl`, `tinyurl.com`, `ow.ly`, `is.gd`, `buff.ly`, `rebrand.ly`,
+`cutt.ly`, `lnkd.in`, `fb.me`, `amzn.to` and other well-known shorteners and
+their subdomains), and any other scheme. An allowed link must also carry no
+link that is not allowed in its query or fragment (a redirect such as
+`l.facebook.com/l.php?u=…`), two levels down.
+
+The refused hosts are kept on the draft (`draft.foreignLinkHosts` in the
+[outbox](#draft-outbox)): each once, in the order found, at most 20, as a
+host (`example.org`), or for a link with no host to show as its scheme and a
+colon (`tel:`, `javascript:`, `mailto:`, `https:` for a URL that does not
+parse). Never a path, query or full address. Empty when every link is the
+brand's; null for a draft made before the check existed. The automatic-send
+guards check the links again against the settings of that moment
+([Automatic sends](#automatic-sends)).
 
 A newer direct-message draft supersedes the conversation's older ones that no
 automatic send has taken. Decisions and drafts are kept 180 days and go at
@@ -831,7 +888,7 @@ answer.
     "decisionThreshold": 0.9, "noneThreshold": 0.8, "cost": 0.0001,
     "errorCode": null, "settingsVersion": 7
   },
-  "draft": { "text": "…", "digest": "…", "model": "claude-haiku-5-5", "language": "en", "flags": [] },
+  "draft": { "text": "…", "digest": "…", "model": "claude-haiku-5-5", "language": "en", "flags": [], "foreignLinkHosts": [] },
   "draftErrorCode": null, "superseded": false, "supersededBy": null, "supersedes": [],
   "createdAt": "2030-01-01T10:00:00.000Z"
 }
@@ -849,7 +906,9 @@ decision (kept when the risk or a flag sent the item to a person) and
 `learnedSimilarity` how close the item was to it (1: the same text); both
 are null otherwise. The `draft.created` event carries `risk`,
 `riskThreshold`, `learnedAnswerId` and `learnedSimilarity` too.
-`draft` is null for `none` and when nothing
+`draft.foreignLinkHosts` lists the hosts of the draft's links that are not
+the brand's ([Links in a draft](#links-in-a-draft)); the `draft.created`
+event carries their number (`foreignLinks`). `draft` is null for `none` and when nothing
 was drafted (`draftErrorCode` says why drafting failed). `draft.digest` is the
 digest the reply or message route computes for the unedited text. A draft
 superseded after it was acknowledged comes back once more with
@@ -869,6 +928,7 @@ conversation supersedes the older ones there (it also names them in
 | `guard_draft` | The draft is not the tenant's, or answers another conversation or comment. |
 | `guard_decision` | The draft's decision is not `auto`, or its stored risk score is missing, or not strictly below the `riskThreshold` stored with it or the tenant's current one, whichever is lower; or it came from a learned answer and `learning` is now off, or that answer was forgotten, approved again or edited after the draft. |
 | `guard_settings` | The tenant's current settings do not have `enabled`, `drafts` and the kind on. |
+| `guard_foreign_link` | The draft links to a host that is not the brand's under the tenant's current settings and context ([Links in a draft](#links-in-a-draft)); `detail.hosts` lists them. |
 | `guard_revision` | The submission is not revision 1. |
 | `guard_digest` | The digest is not the draft's: the text was edited. |
 | `guard_superseded` | A newer draft superseded it. |
@@ -877,12 +937,17 @@ conversation supersedes the older ones there (it also names them in
 
 The worker checks again when the send is due, under the same settings lock
 a settings change takes: `guard_draft` (the draft is gone),
-`guard_superseded`, `guard_decision` and `guard_settings` are evaluated
-against the settings stored at that moment. One that fails now cancels the
+`guard_superseded`, `guard_decision`, `guard_settings` and
+`guard_foreign_link` are evaluated against the settings stored at that
+moment. A `guard_foreign_link` refusal for other hosts than the draft
+recorded (a domain taken off `allowedLinkDomains` since) stores them in
+`draft.foreignLinkHosts` and puts the draft back in the outbox, with
+`drafts.available`. One that fails now cancels the
 queued reply or message (`state: "cancelled"`, `errorCode` the guard's code,
 with the usual `reply.cancelled` or `message.cancelled` event and outcome),
-so switching automatic answering off, lowering `riskThreshold` or turning
-`learning` off stops what was already approved automatically. A person's
+so switching automatic answering off, lowering `riskThreshold`, turning
+`learning` off or taking a domain off `allowedLinkDomains` stops what was
+already approved automatically. A person's
 approval is not re-checked.
 
 The 24-hour window, every cap, pause and the other checks of the route

@@ -109,6 +109,11 @@ makes no approval decisions.
 - **Automatic send** — a reply or message the dashboard approved
   automatically (`approvedVia: automation`) for an engine draft. The engine
   refuses it unless its own records pass every **guard**.
+- **Brand links** — the hosts a draft may link to without a person: the
+  tenant's `allowedLinkDomains` and their subdomains, hosts its answering
+  context links to, and the channel's own platform; never a link
+  shortener. A draft with any other link is held back
+  (`guard_foreign_link`), and the refused hosts are kept on it.
 - **Control event** — a signed nudge to the dashboard that a pull is due
   (new drafts, message or reply receipts). It carries no content.
 - **Granted scopes** — the permissions a channel's grant holds, as the

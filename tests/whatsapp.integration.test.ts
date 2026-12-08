@@ -328,7 +328,7 @@ describe.skipIf(!required)('WhatsApp on PostgreSQL 17', { timeout: 60_000 }, () 
     } }
     context = { ...context, decisionModel, draftModel }
     await putAnswering(context, org, { version: 1, settings: { enabled: false, drafts: true, kinds: { messages: true, comments: false }, decisionModel: 'd1.1',
-      decisionPrompt: 'Answer opening hours.', decisionThreshold: 0.9, noneThreshold: 0.8, riskThreshold: 30, replyModel: 'haiku', voice: '', replyContext: '', delaySeconds: 120, cases: [], learning: true, learningSimilarity: 0.85 },
+      decisionPrompt: 'Answer opening hours.', decisionThreshold: 0.9, noneThreshold: 0.8, riskThreshold: 30, replyModel: 'haiku', voice: '', replyContext: '', delaySeconds: 120, cases: [], learning: true, learningSimilarity: 0.85, allowedLinkDomains: [], allowedPhoneNumbers: [] },
     context: [] })
     advance(1_000)
     await receive(inbound('Siete aperti domenica?'))

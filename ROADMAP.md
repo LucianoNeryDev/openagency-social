@@ -8,6 +8,13 @@ Updated 2026-12-08.
 
 ## Done
 
+- Links in a draft checked against the brand's own (2026-12-08): a draft
+  that links anywhere but the brand's domains (`allowedLinkDomains`), the
+  hosts its answering context names or the channel's own platform, or
+  through a link shortener, is kept for a person (`guard_foreign_link`)
+  when it is drafted and again when an automatic send is submitted and
+  due; learned answers included. The refused hosts are kept on the draft.
+  Needs Portal to send the brand's domains and show what was refused.
 - Warnings before access runs out (2026-12-08): each channel shows when its
   token and Meta's 90-day data access end, `expiring` two weeks ahead, and
   Portal hears `channels.changed` when that changes; an expired channel
@@ -117,8 +124,6 @@ Updated 2026-12-08.
   restarts.
 - Comments through Meta's webhooks instead of reading every watched post on
   a schedule.
-- Links in a draft checked against the brand's own before it can be sent
-  automatically.
 - Metrics: queue depth, the oldest due job, uncertain jobs, token expiry,
   budgets, webhook failures and AI cost.
 - Media kept outside PostgreSQL, in object storage, so backups and restores
