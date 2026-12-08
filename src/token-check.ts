@@ -45,6 +45,20 @@ export async function markNeedsReauth(context: EngineContext, channel: Pick<Chan
  * the same on the way (src/credentials.ts). Transient errors are tried again
  * at the next pass.
  */
+/**
+ * A platform's definite refusal of the check's read: an HTTP 4xx it marks as
+ * not transient (`failure`, as Meta's Graph client reports it), other than a
+ * rate limit. Its status and codes, never its message; null for anything else.
+ */
+export function refusedRead(error: unknown): { status: number, code?: number, subcode?: number } | null {
+  if (typeof error !== 'object' || error === null || error instanceof RateLimited) return null
+  const failure = (error as { failure?: unknown }).failure
+  if (typeof failure !== 'object' || failure === null) return null
+  const { kind, status, code, subcode, transient } = failure as { kind?: unknown, status?: unknown, code?: unknown, subcode?: unknown, transient?: unknown }
+  if (kind !== 'http' || transient !== false || typeof status !== 'number' || status < 400 || status >= 500 || status === 429) return null
+  return { status, ...(typeof code === 'number' ? { code } : {}), ...(typeof subcode === 'number' ? { subcode } : {}) }
+}
+
 export async function checkDueTokens(context: EngineContext, budget?: CallBudget) {
   const now = clock(context)
   const due = await context.db.select().from(channels)
@@ -80,6 +94,12 @@ export async function checkDueTokens(context: EngineContext, budget?: CallBudget
       } else if (error instanceof EngineError && error.code === 'channel_inactive') {
         // The refresh token was refused on the way: the channel is already marked.
         refused++
+      } else if (refusedRead(error)) {
+        // The platform answered and refused the read, not the login (Meta's code 100 on an account the token can no
+        // longer see, for one): asking again each pass changes nothing, so it waits for the next daily check.
+        await context.db.update(channels).set({ tokenCheckedAt: now }).where(eq(channels.id, channel.id))
+        failed++
+        log('warn', 'token check refused the read', { channelId: channel.id, ...refusedRead(error) })
       } else {
         failed++
         if (!(error instanceof RateLimited)) log('warn', 'token check failed', { channelId: channel.id, ...errorFields(error) })
