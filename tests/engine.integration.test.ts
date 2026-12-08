@@ -897,6 +897,17 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect(second).toBeDefined()
     })
 
+    it('a read the platform refuses waits for the next daily check, without marking the login', async () => {
+      await connect()
+      adapter.checkWith = async () => { throw Object.assign(new Error('Unsupported get request'), { failure: { kind: 'http', status: 400, code: 100, subcode: 33, transient: false, message: 'x' } }) }
+      expect(await checkDueTokens(context)).toMatchObject({ checked: 0, failed: 1 })
+      expect(await checkDueTokens(context)).toMatchObject({ checked: 0, failed: 0 })
+      expect((await listChannels(context, org)).map(channel => channel.status)).toEqual(['active'])
+      advance(25 * 60 * 60_000)
+      adapter.checkWith = async () => undefined
+      expect(await checkDueTokens(context)).toMatchObject({ checked: 1, valid: 1 })
+    })
+
     it('a transient error leaves the channel active and due again', async () => {
       await connect()
       adapter.checkWith = async () => { throw new Error('socket hang up') }

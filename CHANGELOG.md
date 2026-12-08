@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The daily token check no longer asks again every pass when the platform
+  answers with a definite refusal of its read (an HTTP 4xx it does not mark
+  as transient, such as Meta's code 100 for an account the token can no
+  longer see): the channel waits for the next daily check, stays as it is,
+  and the log line names the status and codes instead of the message.
 - Links in a draft checked against the brand's own before it can go out
   automatically. Every link in a draft (`http(s)` URLs, bare hosts and
   `www.` forms, `mailto:` and `tel:` links, other clickable schemes) must be
