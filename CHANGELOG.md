@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- Warnings before a channel's access runs out. Each channel now has
+  `access: {expiresAt, dataAccessExpiresAt, state, checkedAt}` in the
+  channel list: when its token ends (a Meta user token's 60 days, as on
+  WhatsApp numbers connected with a user token; a Google refresh token
+  Google gives an end with `refresh_token_expires_in`), when Meta's 90-day
+  data access ends, and `state` `ok`, `expiring` (within 14 days),
+  `expired` or `unknown` (not learned yet). The engine learns them at
+  connect, at a renewal that tells, and at the daily token check, which on
+  Meta and WhatsApp now also calls `debug_token` (one more call from the
+  shared read budget). An hourly database-only pass moves states with the
+  clock. Each change of state records `channel.access_changed`, sends the
+  new control plane event `channels.changed` (also sent when a channel's
+  status changes) and the new webhook event `channel.access.changed`. An
+  expired channel fails fast: submissions get `409 channel_access_expired`,
+  due jobs, replies and messages fail with that code without a platform
+  call, restore answers `channel_access_expired`, and its metrics, comment
+  and conversation reads are skipped until a new login. Migration `0029`
+  adds four nullable or defaulted `channels` columns and widens the
+  `control_events` and `webhooks` type checks (safe with the previous
+  version running).
+- Instagram's publishing limit (100 API posts per account in a moving 24
+  hours, a carousel counting as one) checked before a post is queued: a
+  submission that would take any 24-hour window of the account over it,
+  counted from the engine's own jobs on every channel of that account, is
+  `409 instagram_publishing_limit` with the window's `nextFreeAt`. Right
+  before publishing, one read of the account's `content_publishing_limit`
+  fails a full account's job with the same code, without sending; a read
+  that fails does not hold the post back.
+
 - Erasure of one tenant on the control plane's request: `DELETE
   /v1/tenants/:org` with `{ "confirm": "<org>" }` deletes, in one
   transaction, every row the engine holds for the organization (channels

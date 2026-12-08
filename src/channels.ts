@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
+import { accessView, recordAccess, type AccessView } from './access.js'
 import { adapterFor, clock, recordEvent, resolveProviderApp, type EngineContext } from './context.js'
 import { storeCredential } from './credentials.js'
 import type { Executor } from './db/client.js'
@@ -32,6 +33,8 @@ export interface ChannelView {
   replies: ReplyAvailability
   /** Whether direct messages can be sent on it, and why not. */
   messages: MessageAvailability
+  /** When its access to the platform ends, and whether that is soon (src/access.ts). */
+  access: AccessView
 }
 
 /** What an adapter is told about a channel. Instagram channels are named @username, which tells the account's own comments. */
@@ -81,6 +84,8 @@ export async function storeConnectedAccount(context: EngineContext, transaction:
   await emitChannelStatus(transaction, channel!, previous, previous ? 'reconnected' : 'connected', clock(context))
   await storeCredential(context, transaction, channel!.id, { accessToken: account.token, expiresAt: account.tokenExpiresAt,
     ...(account.refreshToken ? { refreshToken: account.refreshToken } : {}) })
+  // A new grant: its ends as the platform reported them, or unknown until the daily check reads them.
+  await recordAccess(transaction, channel!.id, account.access ?? null, clock(context))
   await scheduleConversations(context, transaction, channel!)
   await recordEvent(transaction, { organizationId, kind: eventKind, channelId: channel!.id, detail: { providerAppId, externalId: account.externalId } })
   return channel!.id
@@ -145,6 +150,8 @@ export async function importChannel(context: EngineContext, input: ImportedChann
       .returning()
     await emitChannelStatus(transaction, channel!, previous, previous ? 'reconnected' : 'connected', clock(context))
     await storeCredential(context, transaction, channel!.id, input.credential)
+    // Unknown until the daily check reads when the imported grant ends.
+    await recordAccess(transaction, channel!.id, null, clock(context))
     await scheduleConversations(context, transaction, channel!)
     await recordEvent(transaction, { organizationId: input.organizationId, kind: 'channel.imported', channelId: channel!.id,
       detail: { providerAppId: app.id, externalId: input.externalId } })
@@ -156,11 +163,12 @@ export async function listChannels(context: EngineContext, organizationId: strin
   const rows = await context.db.select().from(channels)
     .where(and(eq(channels.organizationId, organizationId), ids ? inArray(channels.id, ids) : undefined))
     .orderBy(channels.name)
+  const now = clock(context)
   return rows.map(row => {
     const limits = adapterFor(context, row.platform).limits(row.kind)
     return { id: row.id, platform: row.platform, kind: row.kind, name: row.name, externalId: row.externalId, status: row.status, ...limits,
       lengthUnit: limits.lengthUnit ?? 'characters',
-      replies: replyAvailability(context, row), messages: messageAvailability(context, row) }
+      replies: replyAvailability(context, row), messages: messageAvailability(context, row), access: accessView(row, now) }
   })
 }
 

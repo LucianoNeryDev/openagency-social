@@ -64,6 +64,20 @@ describe('YouTube connect', () => {
     expect(calls[1]!.headers.Authorization).toBe('Bearer ya29.new')
   })
 
+  it('records when the refresh token ends where Google says, and no end where it does not', async () => {
+    const before = Date.now()
+    const testing = fakeGoogle([json({ access_token: 'ya29.new', expires_in: 3599, refresh_token: '1//refresh', refresh_token_expires_in: 604_799 }),
+      json({ items: [{ id: 'UCexampleChannel0000001a' }] })])
+    const [account] = await testing.adapter.finishConnect(app, 'oauth-code')
+    expect(account!.access!.expiresAt!.getTime()).toBeGreaterThanOrEqual(before + 604_799_000)
+    expect(account!.access!.dataAccessExpiresAt).toBeNull()
+    const production = fakeGoogle([json({ access_token: 'ya29.new', expires_in: 3599, refresh_token: '1//refresh' }), json({ items: [{ id: 'UCexampleChannel0000001a' }] })])
+    expect((await production.adapter.finishConnect(app, 'oauth-code'))[0]!.access).toEqual({ expiresAt: null, dataAccessExpiresAt: null })
+    // A renewal that says nothing leaves what the connect learned alone.
+    expect((await fakeGoogle([json({ access_token: 'ya29.renewed', expires_in: 3599 })]).adapter
+      .refreshCredential(app, { accessToken: 'old', refreshToken: '1//refresh', expiresAt: null })).access).toBeUndefined()
+  })
+
   it('refuses a grant without offline access', async () => {
     await expect(fakeGoogle([json({ access_token: 'ya29.new', expires_in: 3599 })]).adapter.finishConnect(app, 'code')).rejects.toThrow('offline')
   })

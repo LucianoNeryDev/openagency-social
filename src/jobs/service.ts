@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { and, desc, eq, inArray, ne, notInArray, sql } from 'drizzle-orm'
+import { accessEndsAt, accessState } from '../access.js'
 import { lockControls, readPublishing } from '../channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from '../context.js'
 import { emitJobOutcome } from '../webhooks.js'
@@ -11,6 +12,7 @@ import { loadMediaInfo } from '../media.js'
 import type { Executor } from '../db/client.js'
 import { lastStartMs } from './worker.js'
 import { textLength } from '../text-length.js'
+import { checkInstagramLimit } from './publishing-limit.js'
 
 export const minimumLeadMs = 5 * 60_000
 /** Reconcile may only conclude "not published" after this long. */
@@ -72,6 +74,10 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
     for (const target of input.channels) {
       const channel = rows.find(row => row.id === target.channelId)!
       if (channel.status !== 'active') throw conflict('channel_inactive', `Channel ${channel.name} needs to be reconnected`)
+      if (accessState(channel, now) === 'expired') {
+        throw conflict('channel_access_expired', `The platform's access for ${channel.name} has run out: connect it again`,
+          { channelId: channel.id, expiredAt: accessEndsAt(channel)!.toISOString() })
+      }
       // Instagram and the browser runner fetch media from PUBLIC_MEDIA_URL: refused now rather than failing when due.
       if (input.mediaIds.length && !context.publicMedia && (channel.kind === 'instagram_account' || channel.platform === 'instagram' || channel.browserAccountId)) {
         throw invalid('public_media_unavailable', `${channel.name} needs PUBLIC_MEDIA_URL to post media`)
@@ -95,6 +101,7 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
       .groupBy(jobs.channelId)
     const full = counts.find(row => row.count >= controls.maxPostsPerChannelPerDay)
     if (full) throw conflict('daily_limit', `Daily limit of ${controls.maxPostsPerChannelPerDay} posts reached for a channel`, { channelId: full.channelId })
+    for (const channel of rows) await checkInstagramLimit(transaction, input.organizationId, channel, publishAt)
 
     const video = mediaInfo.some(file => file.mimeType.startsWith('video/'))
     const created = await transaction.insert(jobs).values(input.channels.map(target => {
@@ -135,7 +142,7 @@ export async function cancelJobs(context: EngineContext, organizationId: string,
 }
 
 /** Why a job was not brought back by `restoreJobs`; `restored` when it was. */
-export type RestoreResult = 'restored' | 'too_late' | 'paused' | 'channel_inactive' | 'daily_limit' | 'not_cancelled_by_pause'
+export type RestoreResult = 'restored' | 'too_late' | 'paused' | 'channel_inactive' | 'channel_access_expired' | 'daily_limit' | 'not_cancelled_by_pause'
 
 /**
  * Brings back the jobs of a revision that a pause cancelled when they came
@@ -174,8 +181,9 @@ async function restorable(transaction: Executor, job: JobRow, controls: Awaited<
   if (job.state !== 'cancelled' || job.lastError !== 'paused') return 'not_cancelled_by_pause'
   if (controls.paused || controls.pausedChannelIds.includes(job.channelId)) return 'paused'
   if (now.getTime() - job.publishAt.getTime() > lastStartMs) return 'too_late'
-  const [channel] = await transaction.select({ status: channels.status }).from(channels).where(eq(channels.id, job.channelId)).limit(1)
+  const [channel] = await transaction.select().from(channels).where(eq(channels.id, job.channelId)).limit(1)
   if (channel?.status !== 'active') return 'channel_inactive'
+  if (accessState(channel, now) === 'expired') return 'channel_access_expired'
   // Cancelled jobs do not count toward the daily limit, so one brought back must fit again.
   const [count] = await transaction.select({ count: sql<number>`count(*)::int` }).from(jobs)
     .where(and(eq(jobs.organizationId, job.organizationId), eq(jobs.channelId, job.channelId), notInArray(jobs.state, ['cancelled', 'failed']),

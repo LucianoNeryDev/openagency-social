@@ -50,8 +50,10 @@ export const youtubeSettingsSchema = z.strictObject({
 })
 
 // `scope`: the granted scopes, space-delimited, in the code exchange and in renewals.
+// `refresh_token_expires_in`: Google sets it when the refresh token itself ends (time-based access); absent, it does not end by time.
 const tokenSchema = z.object({ access_token: z.string().min(1), expires_in: z.number().int().positive(), refresh_token: z.string().min(1).optional(),
-  scope: z.string().max(4_000).optional() })
+  scope: z.string().max(4_000).optional(), refresh_token_expires_in: z.number().int().positive().optional() })
+const refreshTokenEnd = (seconds: number | undefined) => seconds ? new Date(Date.now() + seconds * 1000) : null
 const scopesOf = (scope: string | undefined) => scope === undefined ? {} : { grantedScopes: scope.split(' ').filter(Boolean) }
 const channelListSchema = z.object({ items: z.array(z.object({
   id: z.string().regex(/^UC[\w-]{22}$/),
@@ -153,7 +155,8 @@ export class YoutubeAdapter implements PlatformAdapter {
       query: { part: 'snippet', mine: 'true', maxResults: '50' } })).payload)
     const expiresAt = new Date(Date.now() + token.expires_in * 1000)
     return items.map(item => ({ kind: 'youtube_channel' as const, externalId: item.id, name: item.snippet?.title ?? item.id,
-      token: token.access_token, refreshToken: token.refresh_token, tokenExpiresAt: expiresAt, ...scopesOf(token.scope) }))
+      token: token.access_token, refreshToken: token.refresh_token, tokenExpiresAt: expiresAt, ...scopesOf(token.scope),
+      access: { expiresAt: refreshTokenEnd(token.refresh_token_expires_in), dataAccessExpiresAt: null } }))
   }
 
   async refreshCredential(app: ResolvedProviderApp, credential: ChannelCredential): Promise<ChannelCredential> {
@@ -163,7 +166,9 @@ export class YoutubeAdapter implements PlatformAdapter {
         client_id: app.externalAppId, client_secret: app.secret, refresh_token: credential.refreshToken, grant_type: 'refresh_token',
       } })).payload)
       return { accessToken: token.access_token, ...(token.refresh_token ? { refreshToken: token.refresh_token } : {}),
-        expiresAt: new Date(Date.now() + token.expires_in * 1000), ...scopesOf(token.scope) }
+        expiresAt: new Date(Date.now() + token.expires_in * 1000), ...scopesOf(token.scope),
+        // Only a renewal that says when the refresh token ends changes what is known; otherwise the connect's answer stands.
+        ...(token.refresh_token_expires_in ? { access: { expiresAt: refreshTokenEnd(token.refresh_token_expires_in), dataAccessExpiresAt: null } } : {}) }
     } catch (error) {
       if (error instanceof GoogleError && error.failure.kind === 'http' && error.failure.reason === 'invalid_grant') throw new ReauthRequired('Google refused the refresh token')
       throw error

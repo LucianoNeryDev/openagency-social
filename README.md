@@ -38,8 +38,9 @@ Across all of them:
 - **Exactly-once where it matters.** Submitting the same post revision twice
   returns the existing jobs. A request that may have reached the platform with
   no confirmed result is marked `uncertain` and never retried automatically.
-- **Pause, cancel, retries, reconciliation**, token renewal and a per-channel
-  daily limit.
+- **Pause, cancel, retries, reconciliation**, token renewal, a warning
+  before a channel's access runs out, a per-channel daily limit and
+  Instagram's publishing limit.
 - **Browser runner** for platforms without a usable API: one persistent,
   logged-in Chromium profile per account, logins sealed to the runner's key
   (the engine stores them but cannot open them), and a person can take over at

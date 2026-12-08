@@ -204,6 +204,13 @@
       "when": 1796638547017,
       "tag": "0028_tenant_erasure",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796707527704,
+      "tag": "0029_access_expiry",
+      "breakpoints": true
     }
   ]
 }

@@ -15,6 +15,9 @@ export const channelKinds = ['facebook_page', 'instagram_account', 'tiktok_accou
 export type ChannelKind = typeof channelKinds[number]
 export const channelStatuses = ['active', 'needs_reauth', 'disabled'] as const
 export type ChannelStatus = typeof channelStatuses[number]
+/** Whether a channel's access to the platform runs out soon (src/access.ts); `unknown` until the engine has learned it. */
+export const accessStates = ['ok', 'expiring', 'expired', 'unknown'] as const
+export type AccessState = typeof accessStates[number]
 export const jobStates = ['queued', 'running', 'published', 'failed', 'uncertain', 'cancelled'] as const
 export type JobState = typeof jobStates[number]
 /** Worker lanes: video and browser jobs have their own slots, so a few long ones cannot hold other posts back. */
@@ -73,12 +76,22 @@ export const channels = pgTable('channels', {
   refusedScopes: text('refused_scopes').array().notNull().default(sql`'{}'::text[]`),
   // When the daily token check last proved the grant works, or found it refused (src/token-check.ts).
   tokenCheckedAt: timestamp('token_checked_at', { withTimezone: true }),
+  // When the platform says the grant ends (a token's own expiry, not one the
+  // engine renews by itself), and when Meta's data access for it ends; null
+  // when it gives none. Learned at connect, renewal and the daily token check.
+  accessExpiresAt: timestamp('access_expires_at', { withTimezone: true }),
+  dataAccessExpiresAt: timestamp('data_access_expires_at', { withTimezone: true }),
+  // When those were last learned; null until then (state `unknown`).
+  accessCheckedAt: timestamp('access_checked_at', { withTimezone: true }),
+  // The state last announced (channels.changed, channel.access.changed); the API works it out from the times above.
+  accessState: text('access_state').$type<AccessState>().notNull().default('unknown'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, table => [
   check('channels_platform', oneOf('platform', platforms)),
   check('channels_kind', oneOf('kind', channelKinds)),
   check('channels_status', oneOf('status', channelStatuses)),
+  check('channels_access_state', oneOf('access_state', accessStates)),
   check('channels_driver', sql`(provider_app_id is null) <> (browser_account_id is null)`),
   unique('channels_app_external_organization').on(table.providerAppId, table.externalId, table.organizationId),
   unique('channels_browser_account').on(table.browserAccountId),
@@ -680,7 +693,7 @@ export const outgoingMessageCancellations = pgTable('outgoing_message_cancellati
 // Webhooks: what a tenant's applications are told, and where.
 export const webhookEventTypes = ['post.published', 'post.failed', 'post.metrics.changed', 'channel.metrics.changed', 'comment.created',
   'channel.post.created', 'channel.profile.changed', 'channel.status.changed', 'reply.sent', 'reply.failed',
-  'message.received', 'message.sent', 'message.failed', 'post.uncertain', 'post.cancelled'] as const
+  'message.received', 'message.sent', 'message.failed', 'post.uncertain', 'post.cancelled', 'channel.access.changed'] as const
 export type WebhookEventType = typeof webhookEventTypes[number]
 export const webhookStatuses = ['active', 'disabled'] as const
 export type WebhookStatus = typeof webhookStatuses[number]
@@ -971,7 +984,7 @@ export const learnedAnswers = pgTable('learned_answers', {
   index('learned_answers_inbound').on(table.inboundAt),
 ])
 
-export const controlEventTypes = ['drafts.available', 'messages.changed', 'replies.changed', 'jobs.changed'] as const
+export const controlEventTypes = ['drafts.available', 'messages.changed', 'replies.changed', 'jobs.changed', 'channels.changed'] as const
 export type ControlEventType = typeof controlEventTypes[number]
 
 /**

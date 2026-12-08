@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm'
+import { accessUsable } from './access.js'
 import { z } from 'zod'
 import type { CallBudget } from './budget.js'
 import { clock, type EngineContext } from './context.js'
@@ -135,7 +136,7 @@ export async function collectDueResponses(context: EngineContext, budget?: CallB
     .leftJoin(responseChecks, eq(responseChecks.jobId, jobs.id))
     .leftJoin(channelMetrics, eq(channelMetrics.channelId, channels.id))
     .where(and(eq(jobs.state, 'published'), isNotNull(jobs.receipt), gt(jobs.publishAt, new Date(now.getTime() - responsesWindowMs)),
-      eq(channels.status, 'active'), inArray(channels.platform, platforms), isNotNull(channels.providerAppId),
+      eq(channels.status, 'active'), inArray(channels.platform, platforms), isNotNull(channels.providerAppId), accessUsable(now),
       or(isNull(responseChecks.jobId), lte(responseChecks.nextCheckAt, now)), notPaused(now)))
     .orderBy(desc(watched), asc(sql`coalesce(${responseChecks.nextCheckAt}, ${now})`), desc(jobs.publishAt))
     .limit(200)

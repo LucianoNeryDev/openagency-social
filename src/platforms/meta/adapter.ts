@@ -17,6 +17,7 @@ import { findDirectMessage, readConversationMessages, readConversations, sendDir
 import { facebookPageMetrics, facebookPostMetrics, instagramAccountMetrics, instagramMediaMetrics } from './metrics.js'
 import { facebookFindReply, facebookReply, facebookThreadTop, instagramFindReply, instagramReply } from './replies.js'
 import { facebookResponses, instagramResponses } from './responses.js'
+import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from './token-expiry.js'
 
 export { classify } from './classify.js'
 
@@ -57,6 +58,7 @@ const pageSchema = z.object({
   instagram_business_account: z.object({ id: z.string().regex(/^\d+$/), username: z.string().max(100).optional() }).optional(),
 })
 const debugTokenSchema = z.object({ data: z.object({
+  ...tokenExpiryFields,
   scopes: z.array(z.string().max(100)).max(200).optional(),
   granular_scopes: z.array(z.object({ scope: z.string(), target_ids: z.array(z.string().regex(/^\d+$/)).max(1000).optional() })).max(100).optional(),
 }) })
@@ -136,8 +138,10 @@ export class MetaAdapter implements PlatformAdapter {
       } }))
       if (value.access_token) pushPage(accounts, value, value.access_token)
     }
-    // Page tokens carry the user's grant: its scopes, narrowed per account where Meta names the targets.
-    const scoped = debug.data.scopes ? accounts.map(account => ({ ...account, grantedScopes: accountScopes(debug.data, account) })) : accounts
+    // Page tokens carry the user's grant: its scopes, narrowed per account where Meta names the targets,
+    // and its data access, which ends with the user's; a Page token from a long-lived user token does not expire itself.
+    const access = tokenExpiry(debug.data, { tokenExpires: false })
+    const scoped = accounts.map(account => ({ ...account, access, ...(debug.data.scopes ? { grantedScopes: accountScopes(debug.data, account) } : {}) }))
     await this.subscribeMessaging(app, scoped)
     return scoped
   }
@@ -225,10 +229,18 @@ export class MetaAdapter implements PlatformAdapter {
       .then(value => createdSchema.safeParse(value).data?.id === id, () => false)
   }
 
+  /** Reads the Page or Instagram account with the channel's token, then asks `debug_token` when its grant ends (a second call). */
   async checkCredential(app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string, spendCall?: () => void }) {
     if (!app) throw new Error('Meta channels need their provider app')
+    const spend = spendAfterFirst(input.spendCall)
     await guardRateLimit(() => this.graph.request('GET', `/${input.channel.externalId}`, { token: input.token, appSecret: app.secret,
-      query: { fields: 'id' }, ...spendAfterFirst(input.spendCall) }))
+      query: { fields: 'id' }, ...spend }))
+    return readTokenExpiry(this.graph, app, input.token, spend)
+  }
+
+  async publishingQuota(app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string }) {
+    if (!app || input.channel.kind !== 'instagram_account') return null
+    return this.instagram.quota({ token: input.token, appSecret: app.secret }, input.channel.externalId)
   }
 
   async reconcile(app: ResolvedProviderApp | null, input: ReconcileInput): Promise<ReconcileOutcome> {

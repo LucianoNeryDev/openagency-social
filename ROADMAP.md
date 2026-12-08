@@ -4,10 +4,18 @@ Where OpenAgency Social is going. OpenAgency Portal is the control plane it is
 normally used with; items that need a change there say so. Released changes are in
 [CHANGELOG.md](CHANGELOG.md).
 
-Updated 2026-12-07.
+Updated 2026-12-08.
 
 ## Done
 
+- Warnings before access runs out (2026-12-08): each channel shows when its
+  token and Meta's 90-day data access end, `expiring` two weeks ahead, and
+  Portal hears `channels.changed` when that changes; an expired channel
+  fails its posts at once with `channel_access_expired` and its reads are
+  skipped. Needs Portal to show and alert on it.
+- Instagram's publishing limit checked before a post is queued
+  (2026-12-08), from the engine's own jobs, and once more against
+  Instagram's own count right before publishing.
 - Erasure of one organization on Portal's request
   (`DELETE /v1/tenants/:org`): every row Social holds for it, sealed
   logins, media bytes and events included, and its browser profiles on the
@@ -102,16 +110,13 @@ Updated 2026-12-07.
   clearer errors from Meta on failed sends, documentation of the token
   types, quieter logs for a tenant without an organization, and templates
   and media so a conversation can be reopened after 24 hours.
-- Warnings before access runs out: WhatsApp user tokens (about 60 days) and
-  Meta's 90-day data access, shown in the channel so Portal can warn first.
 - A daily limit counted in each organization's own time zone. Today the day
   is Europe/Rome's.
 - Read budgets per provider app instead of one for the whole engine, and
   YouTube's quota counted per app at its current costs and kept across
   restarts.
 - Comments through Meta's webhooks instead of reading every watched post on
-  a schedule, and Instagram's publishing limit checked before a post is
-  queued.
+  a schedule.
 - Links in a draft checked against the brand's own before it can be sent
   automatically.
 - Metrics: queue depth, the oldest due job, uncertain jobs, token expiry,

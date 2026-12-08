@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { invalid } from '../../errors.js'
-import type { MediaInfo, PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome } from '../types.js'
+import type { MediaInfo, PublishingQuota, PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome } from '../types.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import { classify } from './classify.js'
 import { pickPost } from '../post-match.js'
@@ -12,6 +12,24 @@ const permalinkSchema = z.object({ permalink: z.string().optional() })
 const mediaListSchema = z.object({
   data: z.array(z.object({ id: z.string(), caption: z.string().optional(), timestamp: z.string().optional(), permalink: z.string().optional() })).max(100),
 })
+
+const quotaSchema = z.object({ data: z.array(z.object({
+  quota_usage: z.number().int().nonnegative(),
+  config: z.object({ quota_total: z.number().int().positive(), quota_duration: z.number().int().positive().optional() }).optional(),
+})).max(10) })
+
+/**
+ * Instagram's content publishing limit: API-published posts per account in
+ * a moving 24 hours, a carousel counting as one ("Rate Limit",
+ * https://developers.facebook.com/docs/instagram-platform/content-publishing#rate-limit,
+ * read 2026-12-08: 100). The endpoint's reference
+ * (https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/content_publishing_limit)
+ * still shows 50 in its example; the check right before a publish reads the
+ * account's own figure (`config.quota_total`) from that endpoint.
+ */
+export const instagramPostsPerWindow = 100
+export const instagramLimitWindowMs = 24 * 60 * 60_000
+export const instagramLimitCode = 'instagram_publishing_limit'
 
 /** Reels settings; image posts take none. */
 const reelSettingsSchema = z.strictObject({
@@ -85,6 +103,18 @@ export function validateInstagram(settings: Record<string, unknown>, media: Medi
  */
 export class InstagramPublisher {
   constructor(private readonly graph: GraphClient, private readonly polls: { image?: ContainerPoll, video?: ContainerPoll } = {}) {}
+
+  /** `GET /{ig-user-id}/content_publishing_limit`: what the account published in the window, and its limit. Null when the read fails. */
+  async quota(call: GraphCall, user: string): Promise<PublishingQuota | null> {
+    try {
+      const entry = quotaSchema.parse(await this.graph.request('GET', `/${user}/content_publishing_limit`, { ...call, query: { fields: 'quota_usage,config' } })).data[0]
+      if (!entry) return null
+      return { used: entry.quota_usage, total: entry.config?.quota_total ?? instagramPostsPerWindow,
+        windowSeconds: entry.config?.quota_duration ?? instagramLimitWindowMs / 1000, code: instagramLimitCode }
+    } catch {
+      return null
+    }
+  }
 
   async publish(call: GraphCall, input: PublishInput): Promise<PublishOutcome> {
     const user = input.channel.externalId

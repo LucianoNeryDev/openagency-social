@@ -1,4 +1,5 @@
 import { and, asc, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import { accessUsable } from './access.js'
 import type { CallBudget } from './budget.js'
 import { clock, type EngineContext } from './context.js'
 import { channelMetrics, channelMetricSamples, channels, type Platform } from './db/schema.js'
@@ -36,7 +37,7 @@ export async function collectDueChannelMetrics(context: EngineContext, budget?: 
   const due = await context.db.select({ channel: channels, failureCount: channelMetrics.failureCount, previous: channelMetrics.values,
     previousAt: channelMetrics.collectedAt }).from(channels)
     .leftJoin(channelMetrics, eq(channelMetrics.channelId, channels.id))
-    .where(and(eq(channels.status, 'active'), inArray(channels.platform, platforms), isNotNull(channels.providerAppId),
+    .where(and(eq(channels.status, 'active'), inArray(channels.platform, platforms), isNotNull(channels.providerAppId), accessUsable(now),
       or(isNull(channelMetrics.channelId), lte(channelMetrics.nextCollectAt, now)), notPaused(now)))
     .orderBy(asc(sql`coalesce(${channelMetrics.nextCollectAt}, ${channels.createdAt})`))
     .limit(limit)

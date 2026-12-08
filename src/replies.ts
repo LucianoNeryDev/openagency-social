@@ -1,4 +1,5 @@
 import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql } from 'drizzle-orm'
+import { accessState } from './access.js'
 import { z } from 'zod'
 import type { CallBudget } from './budget.js'
 import { channelTarget, lockControls, readPublishing } from './channels.js'
@@ -400,11 +401,11 @@ export async function claimNextReply(context: EngineContext): Promise<ClaimedRep
       const guard = reply.approvedVia === 'automation' ? await recheckAutomation(transaction, reply.organizationId, reply.draftId, 'comment') : null
       await lockControls(transaction, reply.organizationId)
       const controls = await readPublishing(transaction, reply.organizationId)
-      const [channel] = await transaction.select({ status: channels.status, platform: channels.platform, providerAppId: channels.providerAppId })
-        .from(channels).where(eq(channels.id, reply.channelId)).limit(1)
+      const [channel] = await transaction.select().from(channels).where(eq(channels.id, reply.channelId)).limit(1)
       let refusal = controls.paused || controls.pausedChannelIds.includes(reply.channelId) ? 'paused'
         : guard ? guard
         : channel?.status !== 'active' ? 'channel_inactive'
+        : accessState(channel, now) === 'expired' ? 'channel_access_expired'
           : now.getTime() - reply.sendAt.getTime() > maxReplyLatenessMs ? 'too_late' : null
       // Submission counted one insert; each try after it may reach Google too, so it needs room in the day's inserts.
       if (!refusal && reply.attemptCount > 0 && channel?.platform === 'youtube' && channel.providerAppId) {
