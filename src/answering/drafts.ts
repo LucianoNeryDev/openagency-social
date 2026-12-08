@@ -2,10 +2,12 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { clock, type EngineContext } from '../context.js'
 import type { Executor } from '../db/client.js'
-import { inboundDrafts, outgoingMessages, postResponses, replies, type AnsweringSettings, type DraftKind } from '../db/schema.js'
+import { channels, inboundDrafts, outgoingMessages, postResponses, replies, type AnsweringSettings, type DraftKind } from '../db/schema.js'
+import { queueControlEvent } from '../control-events.js'
 import { riskClears, type RiskAssessment } from './decision.js'
 import { conflict } from '../errors.js'
-import { lockAnswering, minAutoDelaySeconds, readAnswering } from './settings.js'
+import { lockAnswering, minAutoDelaySeconds, readAnswering, type StoredAnswering } from './settings.js'
+import { brandLinkAllowlist, foreignLinkHosts } from './links.js'
 import { learnedAnswerUnchanged } from './learning.js'
 
 // The dashboard's view of engine drafts: the outbox it pulls, and the
@@ -46,7 +48,8 @@ export interface DraftView {
     errorCode: string | null
     settingsVersion: number
   }
-  draft: { text: string, digest: string, model: string | null, language: string | null, flags: string[] } | null
+  /** `foreignLinkHosts`: the hosts of its links that are not the brand's (`guard_foreign_link`); null for drafts made before the check existed. */
+  draft: { text: string, digest: string, model: string | null, language: string | null, flags: string[], foreignLinkHosts: string[] | null } | null
   /** Why drafting failed, when it did; the item still goes to a person. */
   draftErrorCode: string | null
   superseded: boolean
@@ -70,7 +73,8 @@ export function draftView(row: DraftRow, extra: { jobId: string | null, supersed
       decisionThreshold: row.decisionThreshold, noneThreshold: row.noneThreshold, cost: row.cost, errorCode: row.errorCode,
       settingsVersion: row.settingsVersion },
     draft: row.draftText && row.draftDigest
-      ? { text: row.draftText, digest: row.draftDigest, model: row.draftModel, language: row.draftLanguage, flags: row.draftFlags } : null,
+      ? { text: row.draftText, digest: row.draftDigest, model: row.draftModel, language: row.draftLanguage, flags: row.draftFlags,
+        foreignLinkHosts: row.foreignLinkHosts } : null,
     draftErrorCode: row.draftErrorCode, superseded: row.supersededBy !== null, supersededBy: row.supersededBy, supersedes: extra.supersedes,
     createdAt: row.createdAt.toISOString(),
   }
@@ -99,8 +103,8 @@ export async function ackDraftOutbox(context: EngineContext, ids: string[]) {
 }
 
 /** Guards of an automatic send, in the order they are checked. */
-export const automationGuards = ['guard_draft', 'guard_decision', 'guard_settings', 'guard_revision', 'guard_digest', 'guard_superseded', 'guard_delay',
-  'guard_used'] as const
+export const automationGuards = ['guard_draft', 'guard_decision', 'guard_settings', 'guard_foreign_link', 'guard_revision', 'guard_digest', 'guard_superseded',
+  'guard_delay', 'guard_used'] as const
 
 /** `approvedVia` and `draftId` of a reply or message submission. `person` (or absent) needs no draft and keeps the old behaviour. */
 export const approvalFields = {
@@ -120,7 +124,8 @@ export type AutomationTarget =
  * records allow it: the draft is the tenant's, of this kind and target; its
  * decision is `auto` with a stored risk score strictly below the risk
  * threshold stored with it and below the tenant's current one; the tenant's current settings have automatic sending
- * and the kind on; the submission is revision 1 with the draft's digest
+ * and the kind on; every link in the draft is the brand's as the current settings say (`guard_foreign_link`, with the
+ * refused `hosts` in the detail); the submission is revision 1 with the draft's digest
  * (unedited); a draft from a learned answer has learning on and the answer
  * unchanged since; the draft is not superseded; `sendAt` is at least the delay
  * (never under 60 s) after the draft; and no automatic send used it yet.
@@ -140,7 +145,7 @@ export async function checkAutomation(executor: Executor, organizationId: string
     if (!response || response.jobId !== input.jobId || response.externalId !== input.parentExternalId) throw refuse('guard_draft', 'The draft answers another comment')
   }
   const state = await automationState(executor, organizationId, draft, input.kind)
-  if (state.refusal) throw refuse(state.refusal.code, state.refusal.message)
+  if (state.refusal) throw conflict(state.refusal.code, state.refusal.message, state.refusal.hosts ? { hosts: state.refusal.hosts } : undefined)
   const { settings } = state
   if (input.revision !== 1) throw refuse('guard_revision', 'Only the unedited first revision of an engine draft is sent automatically')
   if (!draft.draftDigest || draft.draftDigest !== input.digest) throw refuse('guard_digest', 'The text is not the engine\'s draft')
@@ -152,19 +157,22 @@ export async function checkAutomation(executor: Executor, organizationId: string
   if (used) throw refuse('guard_used', 'This draft was already submitted for an automatic send')
 }
 
-type StateGuard = Extract<typeof automationGuards[number], 'guard_decision' | 'guard_settings'>
+type StateGuard = Extract<typeof automationGuards[number], 'guard_decision' | 'guard_settings' | 'guard_foreign_link'>
+type StateRefusal = { code: StateGuard, message: string, hosts?: string[] }
 
 /**
  * The guards of an automatic send that depend on what can change after the
  * submission: the decision against the tenant's current risk threshold, a
- * learned answer with learning still on and the answer unchanged, and the
- * settings with automatic answering and the kind on. Gives the settings when they pass.
+ * learned answer with learning still on and the answer unchanged, the
+ * settings with automatic answering and the kind on, and the draft's links
+ * against the brand's current allowlist. Gives the settings when they pass.
  */
 async function automationState(executor: Executor, organizationId: string, draft: DraftRow, kind: 'message' | 'comment'):
-  Promise<{ refusal: { code: StateGuard, message: string } } | { refusal: null, settings: AnsweringSettings }> {
-  const refuse = (code: StateGuard, message: string) => ({ refusal: { code, message } })
+  Promise<{ refusal: StateRefusal } | { refusal: null, settings: AnsweringSettings }> {
+  const refuse = (code: StateGuard, message: string, hosts?: string[]) => ({ refusal: { code, message, ...hosts ? { hosts } : {} } })
   if (draft.outcome !== 'auto') return refuse('guard_decision', 'The engine did not clear this item for an automatic answer')
-  const settings = (await readAnswering(executor, organizationId))?.settings
+  const stored = await readAnswering(executor, organizationId)
+  const settings = stored?.settings
   // The stored risk, against the threshold stored with it (or today's, when lower): a decision without both never goes out unseen.
   const threshold = draft.riskThreshold === null ? null : Math.min(draft.riskThreshold, settings?.riskThreshold ?? draft.riskThreshold)
   if (!riskClears(draft.riskScore, threshold)) return refuse('guard_decision', 'The item\'s stored risk does not allow an automatic answer')
@@ -175,23 +183,39 @@ async function automationState(executor: Executor, organizationId: string, draft
   if (!settings?.enabled || !settings.drafts || !settings.kinds[kind === 'message' ? 'messages' : 'comments']) {
     return refuse('guard_settings', 'Automatic answering is off for this tenant or this kind')
   }
+  const hosts = draft.draftText ? await draftForeignLinks(executor, draft, stored!) : []
+  if (hosts.length) return refuse('guard_foreign_link', `The draft links to hosts that are not the brand's: ${hosts.join(', ')}`, hosts)
   return { refusal: null, settings }
+}
+
+/** The hosts of a draft's links that are not the brand's, under the tenant's current settings and context and its channel's platform. */
+async function draftForeignLinks(executor: Executor, draft: DraftRow, stored: StoredAnswering) {
+  const [channel] = await executor.select({ platform: channels.platform }).from(channels).where(eq(channels.id, draft.channelId)).limit(1)
+  return foreignLinkHosts(draft.draftText ?? '', brandLinkAllowlist(stored.settings, stored.context, channel?.platform ?? null))
 }
 
 /**
  * The guards of an automatic send again, when the worker claims it: what a
  * person may have changed since the submission (settings switched off, a
  * lower risk threshold, learning off, the learned answer changed or
- * forgotten, the draft gone or superseded). Takes the settings lock, so a
- * settings change either lands before the claim or waits for its commit.
- * Returns the refusing guard, or null when the send may go out.
+ * forgotten, a domain taken off the allowlist, the draft gone or
+ * superseded). Takes the settings lock, so a settings change either lands
+ * before the claim or waits for its commit. Returns the refusing guard, or
+ * null when the send may go out. A link refusal with other hosts than the
+ * draft recorded stores them on the draft and puts it back in the outbox,
+ * so the control plane shows what was refused.
  */
-export async function recheckAutomation(executor: Executor, organizationId: string, draftId: string | null, kind: 'message' | 'comment'):
+export async function recheckAutomation(executor: Executor, organizationId: string, draftId: string | null, kind: 'message' | 'comment', now: Date):
   Promise<typeof automationGuards[number] | null> {
   await lockAnswering(executor, organizationId)
   const [draft] = draftId ? await executor.select().from(inboundDrafts)
     .where(and(eq(inboundDrafts.id, draftId), eq(inboundDrafts.organizationId, organizationId))).limit(1) : []
   if (!draft || draft.kind !== kind) return 'guard_draft'
   if (draft.supersededBy) return 'guard_superseded'
-  return (await automationState(executor, organizationId, draft, kind)).refusal?.code ?? null
+  const { refusal } = await automationState(executor, organizationId, draft, kind)
+  if (refusal?.hosts && (draft.foreignLinkHosts ?? []).join('\n') !== refusal.hosts.join('\n')) {
+    await executor.update(inboundDrafts).set({ foreignLinkHosts: refusal.hosts, outboxPending: true, outboxAt: now }).where(eq(inboundDrafts.id, draft.id))
+    await queueControlEvent(executor, 'drafts.available', organizationId, now)
+  }
+  return refusal?.code ?? null
 }

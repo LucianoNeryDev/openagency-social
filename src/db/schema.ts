@@ -827,6 +827,10 @@ export interface AnsweringSettings {
   learning: boolean
   /** 0.7 to 1: how similar a new item's text must be to a learned one (trigram Jaccard) when it is not the same. */
   learningSimilarity: number
+  /** The brand's own domains (normalised): links to them and their subdomains may go out automatically (`guard_foreign_link`). */
+  allowedLinkDomains: string[]
+  /** The brand's own phone numbers, as written: `tel:` links to them may go out automatically. */
+  allowedPhoneNumbers: string[]
 }
 
 export interface AnsweringContextEntry {
@@ -835,9 +839,9 @@ export interface AnsweringContextEntry {
   body: string
 }
 
-/** Settings as stored: those pushed before `riskThreshold` or learning existed lack them (read them through `storedSettings`). */
-export type StoredAnsweringSettings = Omit<AnsweringSettings, 'riskThreshold' | 'learning' | 'learningSimilarity'>
-  & { riskThreshold?: number, learning?: boolean, learningSimilarity?: number }
+/** Settings as stored: those pushed before `riskThreshold`, learning or the link allowlists existed lack them (read them through `storedSettings`). */
+export type StoredAnsweringSettings = Omit<AnsweringSettings, 'riskThreshold' | 'learning' | 'learningSimilarity' | 'allowedLinkDomains' | 'allowedPhoneNumbers'>
+  & { riskThreshold?: number, learning?: boolean, learningSimilarity?: number, allowedLinkDomains?: string[], allowedPhoneNumbers?: string[] }
 
 /** What the dashboard pushed last. No row: the feature is off for the tenant. */
 export const answeringSettings = pgTable('answering_settings', {
@@ -907,6 +911,9 @@ export const inboundDrafts = pgTable('inbound_drafts', {
   draftLanguage: text('draft_language'),
   draftFlags: text('draft_flags').array().notNull().default(sql`'{}'::text[]`),
   draftErrorCode: text('draft_error_code'),
+  // The hosts of the draft's links that are not the brand's (`guard_foreign_link`): a host, or a scheme and a colon (`tel:`), never a path
+  // or query. Empty when every link is the brand's; null without a draft, or for drafts made before the check existed.
+  foreignLinkHosts: text('foreign_link_hosts').array(),
   settingsVersion: integer('settings_version').notNull(),
   supersededBy: uuid('superseded_by'),
   supersededAt: timestamp('superseded_at', { withTimezone: true }),
@@ -925,6 +932,7 @@ export const inboundDrafts = pgTable('inbound_drafts', {
   check('inbound_drafts_text_length', sql`char_length(draft_text) between 1 and 10000`),
   check('inbound_drafts_digest', sql`(draft_text is null) = (draft_digest is null) and (draft_digest is null or draft_digest ~ '^[0-9a-f]{64}$')`),
   check('inbound_drafts_learned', sql`(learned_answer_id is null) = (learned_similarity is null) and learned_similarity between 0 and 1`),
+  check('inbound_drafts_foreign_link_hosts', sql`cardinality(foreign_link_hosts) <= 20`),
   // One decision per inbound DM and per comment.
   uniqueIndex('inbound_drafts_message').on(table.conversationId, table.inboundExternalId).where(sql`kind = 'message'`),
   uniqueIndex('inbound_drafts_comment').on(table.responseId).where(sql`kind = 'comment'`),

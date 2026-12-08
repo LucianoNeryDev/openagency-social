@@ -111,7 +111,7 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
 
   const baseSettings = (overrides: Partial<AnsweringSettings> = {}): AnsweringSettings => ({ enabled: true, drafts: true, kinds: { messages: true, comments: true },
     decisionModel: 'd1.1', decisionPrompt: 'Answer shipping questions.', decisionThreshold: 0.9, noneThreshold: 0.8, riskThreshold: 30, replyModel: 'haiku',
-    voice: 'Friendly.', replyContext: '', delaySeconds: 120, cases: [], learning: true, learningSimilarity: 0.85, ...overrides })
+    voice: 'Friendly.', replyContext: '', delaySeconds: 120, cases: [], learning: true, learningSimilarity: 0.85, allowedLinkDomains: [], allowedPhoneNumbers: [], ...overrides })
   const put = (overrides: Partial<AnsweringSettings> = {}, organizationId = org) =>
     putAnswering(context, organizationId, { version: ++version, settings: baseSettings(overrides), context: [{ id: 'e1', topic: 'shipping', body: 'Three days.' }] })
 
@@ -228,7 +228,7 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
         decision: { outcome: 'review', reason: 'below_threshold', model: 'd1.1-test', probabilities: { full: 0.2, draft: 0.7, none: 0.1 }, confidence: 0.8,
           risk: { level: 'low', score: 7, probabilities: { low: 0.88, medium: 0.1, high: 0.02 }, confidence: 0.81 }, riskThreshold: 30,
           caseId: null, learnedAnswerId: null, learnedSimilarity: null, decisionThreshold: 0.9, noneThreshold: 0.8, cost: 0.0001, errorCode: null, settingsVersion: version },
-        draft: { text: 'Reply: Do you ship to Spain?', digest: first!.draftDigest, model: 'claude-haiku-5-5', language: 'en', flags: [] },
+        draft: { text: 'Reply: Do you ship to Spain?', digest: first!.draftDigest, model: 'claude-haiku-5-5', language: 'en', flags: [], foreignLinkHosts: [] },
         draftErrorCode: null, superseded: false, supersededBy: null, supersedes: [], createdAt: now.toISOString() }])
       const ack = await fetch(`${base}/v1/drafts/outbox/ack`, { method: 'POST', headers, body: JSON.stringify({ ids: [first!.id, randomUUID()] }) })
       expect(await ack.json()).toEqual({ acknowledged: 1 })
@@ -531,6 +531,57 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
       const [row] = await draftsOf(chat.id)
       expect(row, reason).toMatchObject({ outcome: reason === 'above_threshold' ? 'auto' : 'review', reason, draftFlags: flags })
     }
+  })
+
+  it('keeps a cleared draft linking outside the brand for a person, and checks the links again on submission and when the send is due', async () => {
+    const page = await channel()
+    await put({ allowedLinkDomains: ['esempio.it'] })
+    advance(minute)
+    const foreign = await conversation(page)
+    await message(foreign, 'Please auto answer: can I book?')
+    drafter.next = { reply: 'Sì, prenota su https://prenota-facile.example/tavolo?token=abc, a presto!' }
+    await runAnswering(context)
+    const [kept] = await draftsOf(foreign.id)
+    expect(kept).toMatchObject({ outcome: 'review', reason: 'guard_foreign_link', riskScore: 7, foreignLinkHosts: ['prenota-facile.example'] })
+    expect((await listDraftOutbox(context, 10)).items.find(item => item.id === kept!.id)).toMatchObject({ decision: { outcome: 'review', reason: 'guard_foreign_link' },
+      draft: { foreignLinkHosts: ['prenota-facile.example'] } })
+    const [created] = await db.select().from(events).where(eq(events.kind, 'draft.created'))
+    expect(created!.detail).toMatchObject({ reason: 'guard_foreign_link', foreignLinks: 1 })
+
+    // The brand's own links (a subdomain, the platform) clear; a draft without links records none.
+    const own = await conversation(page)
+    await message(own, 'Please auto answer: where do I book?')
+    drafter.next = { reply: 'Prenota su https://shop.esempio.it/tavolo o scrivici su facebook.com/esempio.' }
+    await runAnswering(context)
+    const [auto] = await draftsOf(own.id)
+    expect(auto).toMatchObject({ outcome: 'auto', reason: 'above_threshold', foreignLinkHosts: [] })
+
+    // The domain taken off the list: the submission is refused, with the hosts.
+    await put()
+    await expect(submitMessage(context, org, automaticMessage(auto!))).rejects
+      .toMatchObject({ status: 409, code: 'guard_foreign_link', detail: { hosts: ['shop.esempio.it'] } })
+    await put({ allowedLinkDomains: ['esempio.it'] })
+    await submitMessage(context, org, automaticMessage(auto!))
+    // The control plane has every draft.
+    await db.update(inboundDrafts).set({ outboxPending: false })
+
+    // Taken off again before the send is due: the queued send is cancelled, and the draft comes back with what was refused.
+    await put()
+    advance(3 * minute)
+    expect(await claimNextMessage(context)).toBeNull()
+    expect((await db.select().from(outgoingMessages).where(eq(outgoingMessages.draftId, auto!.id)))[0])
+      .toMatchObject({ state: 'cancelled', errorCode: 'guard_foreign_link' })
+    expect((await draftsOf(own.id))[0]).toMatchObject({ foreignLinkHosts: ['shop.esempio.it'], outboxPending: true })
+    expect((await db.select().from(events).where(eq(events.kind, 'message.cancelled'))).map(event => event.detail)).toEqual([{ reason: 'guard_foreign_link' }])
+
+    // A comment reply is held to the same check.
+    await put({ allowedLinkDomains: ['esempio.it'] })
+    const job = await post(page, day)
+    const asked = await comment(job, 'Please auto answer: price?')
+    drafter.next = { reply: 'Prezzi su bit.ly/prezzi-esempio' }
+    await runAnswering(context)
+    expect((await db.select().from(inboundDrafts).where(eq(inboundDrafts.responseId, asked.id)))[0])
+      .toMatchObject({ outcome: 'review', reason: 'guard_foreign_link', foreignLinkHosts: ['bit.ly'] })
   })
 
   it('does not take the engine\'s own automatic reply for a person\'s answer: a follow-up gets its own draft', async () => {

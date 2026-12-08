@@ -398,7 +398,7 @@ export async function claimNextReply(context: EngineContext): Promise<ClaimedRep
         .orderBy(asc(replies.notBefore)).limit(1).for('update', { skipLocked: true })
       if (!reply) return null
       // The settings lock before the controls lock, in the order a submission takes them.
-      const guard = reply.approvedVia === 'automation' ? await recheckAutomation(transaction, reply.organizationId, reply.draftId, 'comment') : null
+      const guard = reply.approvedVia === 'automation' ? await recheckAutomation(transaction, reply.organizationId, reply.draftId, 'comment', now) : null
       await lockControls(transaction, reply.organizationId)
       const controls = await readPublishing(transaction, reply.organizationId)
       const [channel] = await transaction.select().from(channels).where(eq(channels.id, reply.channelId)).limit(1)

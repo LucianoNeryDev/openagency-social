@@ -49,7 +49,9 @@ Across all of them:
   sorted (answer automatically, draft for a person, or no answer needed) and
   drafted with Claude for the control plane to approve. The engine still
   sends only what was approved, and re-checks its own records before an
-  automatic send ([ADR 0004](docs/adr/0004-engine-drafts-replies.md)).
+  automatic send ([ADR 0004](docs/adr/0004-engine-drafts-replies.md)),
+  including that every link in it is the brand's own
+  ([links in a draft](docs/api.md#links-in-a-draft)).
   Answers a person approved are learned and reused for the same or similar
   messages on that channel, still only below the risk threshold.
 - **Signed webhooks** ([Standard Webhooks](https://www.standardwebhooks.com/))

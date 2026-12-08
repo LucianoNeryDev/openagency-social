@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Links in a draft checked against the brand's own before it can go out
+  automatically. Every link in a draft (`http(s)` URLs, bare hosts and
+  `www.` forms, `mailto:` and `tel:` links, other clickable schemes) must be
+  on the tenant's new `allowedLinkDomains` answering setting (with
+  subdomains), linked from its answering context, or the channel's own
+  platform; `tel:` numbers must be in the new `allowedPhoneNumbers` or the
+  context; shortened links and other schemes never pass. A cleared draft
+  that fails is `review` with the new decision reason `guard_foreign_link`;
+  automatic submissions and the worker's check when a send is due refuse
+  it with `409 guard_foreign_link` (`detail.hosts`) or cancel it with that
+  code. Learned answers reused automatically are checked the same way. The
+  refused hosts (host only, at most 20) are stored on the draft and served
+  as `draft.foreignLinkHosts` in the outbox; `draft.created` carries their
+  number. Migration `0030` adds the nullable `inbound_drafts.foreign_link_hosts`
+  column (safe with the previous version running). Both settings are
+  optional: the control plane should send them only to an engine that has
+  this release, since unknown settings fields are refused.
 - Warnings before a channel's access runs out. Each channel now has
   `access: {expiresAt, dataAccessExpiresAt, state, checkedAt}` in the
   channel list: when its token ends (a Meta user token's 60 days, as on
