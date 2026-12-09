@@ -76,6 +76,12 @@ secret scan. Add or update tests with your change, and
 update the relevant documentation (`README.md`, `docs/`, `CHANGELOG.md`) when it
 changes documented behavior.
 
+Dependency updates come from a Renovate bot as pull requests into `dev`,
+configured in [`renovate.json`](renovate.json): npm minor and patch
+updates, container images and CI actions each in one grouped pull request,
+majors on their own, never merged automatically. Its Dependency Dashboard
+issue lists what is pending.
+
 ## License
 
 By contributing you agree that your work is released under the [MIT

@@ -4,7 +4,7 @@ Where OpenAgency Social is going. OpenAgency Portal is the control plane it is
 normally used with; items that need a change there say so. Released changes are in
 [CHANGELOG.md](CHANGELOG.md).
 
-Updated 2026-12-08.
+Updated 2026-12-09.
 
 ## Done
 
@@ -99,6 +99,11 @@ Updated 2026-12-08.
   came from it ([ADR 0001](docs/adr/0001-own-engine-replaces-postiz.md)).
 - First public release, 0.1.0 (2026-11-13), and the rename to OpenAgency Social
   (2026-11-23).
+- Dependency updates proposed by a bot (2026-12-09): Renovate opens pull
+  requests into `dev` as [renovate.json](renovate.json) sets out, with npm
+  minor and patch updates, container images and CI actions each grouped,
+  majors on their own and nothing merged automatically; its Dependency
+  Dashboard issue lists what is pending.
 
 ## Now
 
@@ -108,7 +113,6 @@ Updated 2026-12-08.
     Instagram half waits for an Instagram account linked to the Page.
   - Social on the suite's status page, and its alerts on a second route
     beside the phone.
-  - A bot that proposes dependency updates.
 
 ## Next
 

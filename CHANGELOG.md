@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Dependency updates proposed by a Renovate bot as pull requests into `dev`
+  (`renovate.json`): grouped npm minor and patch updates, container images
+  and CI actions, majors on their own, nothing merged automatically.
 - The daily token check no longer asks again every pass when the platform
   answers with a definite refusal of its read (an HTTP 4xx it does not mark
   as transient, such as Meta's code 100 for an account the token can no
