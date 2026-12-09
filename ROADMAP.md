@@ -104,6 +104,9 @@ Updated 2026-12-09.
   minor and patch updates, container images and CI actions each grouped,
   majors on their own and nothing merged automatically; its Dependency
   Dashboard issue lists what is pending.
+- On the suite's status page (2026-12-09): "Pubblicazioni social" is up
+  while `/readyz` says `publishing: "ok"`, read through Portal at most once
+  a minute, as one public boolean.
 
 ## Now
 
@@ -111,8 +114,7 @@ Updated 2026-12-09.
   - One post published to a Facebook Page and to its Instagram account
     through the operator's partner access, proven in production. The
     Instagram half waits for an Instagram account linked to the Page.
-  - Social on the suite's status page, and its alerts on a second route
-    beside the phone.
+  - Social's alerts on a second route beside the phone.
 
 ## Next
 
