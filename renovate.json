@@ -1,0 +1,159 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "baseBranchPatterns": [
+    "dev"
+  ],
+  "timezone": "Europe/Rome",
+  "dependencyDashboard": {
+    "enabled": true
+  },
+  "labels": [
+    "dependencies"
+  ],
+  "automerge": false,
+  "prConcurrentLimit": 2,
+  "prHourlyLimit": 1,
+  "osvVulnerabilityAlerts": true,
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The pnpm that CI and the scripts install, kept level with packageManager",
+      "managerFilePatterns": [
+        "/(^|/)\\.forgejo/workflows/[^/]+\\.ya?ml$/",
+        "/(^|/)scripts/[^/]+\\.sh$/"
+      ],
+      "matchStrings": [
+        "pnpm@(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "pnpm",
+      "datasourceTemplate": "npm"
+    },
+    {
+      "customType": "regex",
+      "description": "CI's setup-node version, looked up on nodejs.org (the built-in lookup needs a GitHub token)",
+      "managerFilePatterns": [
+        "/(^|/)\\.forgejo/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "node-version:\\s*['\"]?(?<currentValue>\\d+\\.\\d+\\.\\d+)['\"]?"
+      ],
+      "depNameTemplate": "node",
+      "datasourceTemplate": "node-version",
+      "versioningTemplate": "node"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Propose an npm release only once it is three days old",
+      "matchDatasources": [
+        "npm"
+      ],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "One pull request for every npm minor and patch update",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "npm minor and patch updates",
+      "groupSlug": "npm-non-major",
+      "prPriority": 2
+    },
+    {
+      "description": "One pull request for the CI actions and CI's Node.js 22.x",
+      "matchManagers": [
+        "github-actions",
+        "custom.regex"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "groupName": "CI actions",
+      "groupSlug": "ci-actions",
+      "prPriority": 1
+    },
+    {
+      "description": "One pull request for container image digests and minor and patch tags, in Dockerfiles and CI",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest",
+        "pinDigest"
+      ],
+      "groupName": "container images",
+      "groupSlug": "container-images",
+      "prPriority": 1
+    },
+    {
+      "description": "pnpm moves in package.json, CI and the scripts together",
+      "matchPackageNames": [
+        "pnpm"
+      ],
+      "groupName": "pnpm",
+      "groupSlug": "pnpm"
+    },
+    {
+      "description": "Node.js and its types stay on 22.x; the move to 24 comes as one major pull request, later majors wait for a decision",
+      "matchPackageNames": [
+        "node",
+        "@types/node"
+      ],
+      "allowedVersions": "<25"
+    },
+    {
+      "matchPackageNames": [
+        "node",
+        "@types/node"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "groupName": "Node.js 24",
+      "groupSlug": "node-24"
+    },
+    {
+      "description": "CI's PostgreSQL follows production's major version",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "postgres"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "An entry in pnpm.overrides lifts a package inside its major line; another major there is not an upgrade",
+      "matchDepTypes": [
+        "pnpm.overrides"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "The runner image ships the Chromium that playwright-core drives: they move together",
+      "matchPackageNames": [
+        "playwright-core",
+        "mcr.microsoft.com/playwright"
+      ],
+      "groupName": "Playwright",
+      "groupSlug": "playwright"
+    }
+  ]
+}
