@@ -205,13 +205,17 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
     expect(await runAnswering(context)).toEqual({ drafted: 0, failed: 0 })
 
     advance(minute)
-    await message(chat, 'Hello', { sentAt: new Date(now.getTime() - 2 * second) })
-    await message(chat, 'Do you ship to Spain?')
+    await message(chat, 'Hello', { sentAt: new Date(now.getTime() - 40 * second) })
+    await message(chat, 'Do you ship to Spain?', { sentAt: new Date(now.getTime() - 30 * second) })
     expect(await runAnswering(context)).toEqual({ drafted: 1, failed: 0 })
     expect(await runAnswering(context)).toEqual({ drafted: 0, failed: 0 })
     const [first] = await draftsOf(chat.id)
     expect(first).toMatchObject({ kind: 'message', outcome: 'review', reason: 'below_threshold', decisionModel: 'd1.1-test', draftText: 'Reply: Do you ship to Spain?',
-      draftDigest: messageDigest({ conversationId: chat.id, text: 'Reply: Do you ship to Spain?' }), draftModel: 'claude-haiku-5-5', settingsVersion: version })
+      draftDigest: messageDigest({ conversationId: chat.id, text: 'Reply: Do you ship to Spain?' }), draftModel: 'claude-haiku-5-5', settingsVersion: version,
+      receivedAt: new Date(now.getTime() - 30 * second), receivedAtSource: 'platform' })
+    // The event says when the message arrived, as the platform reported it.
+    const [createdEvent] = await db.select().from(events).where(eq(events.kind, 'draft.created'))
+    expect(createdEvent!.detail).toMatchObject({ receivedAt: new Date(now.getTime() - 30 * second).toISOString(), receivedAtSource: 'platform' })
     // The drafting model saw the conversation, backlog included, oldest first.
     expect(drafter.inputs[0]!.history!.map(item => item.text)).toEqual(['An old question from before', 'Hello', 'Do you ship to Spain?'])
     expect(await db.select().from(controlEvents)).toMatchObject([{ type: 'drafts.available', organizationId: org }])
@@ -229,7 +233,8 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
           risk: { level: 'low', score: 7, probabilities: { low: 0.88, medium: 0.1, high: 0.02 }, confidence: 0.81 }, riskThreshold: 30,
           caseId: null, learnedAnswerId: null, learnedSimilarity: null, decisionThreshold: 0.9, noneThreshold: 0.8, cost: 0.0001, errorCode: null, settingsVersion: version },
         draft: { text: 'Reply: Do you ship to Spain?', digest: first!.draftDigest, model: 'claude-haiku-5-5', language: 'en', flags: [], foreignLinkHosts: [] },
-        draftErrorCode: null, superseded: false, supersededBy: null, supersedes: [], createdAt: now.toISOString() }])
+        draftErrorCode: null, superseded: false, supersededBy: null, supersedes: [],
+        receivedAt: new Date(now.getTime() - 30 * second).toISOString(), receivedAtSource: 'platform', createdAt: now.toISOString() }])
       const ack = await fetch(`${base}/v1/drafts/outbox/ack`, { method: 'POST', headers, body: JSON.stringify({ ids: [first!.id, randomUUID()] }) })
       expect(await ack.json()).toEqual({ acknowledged: 1 })
       expect((await listDraftOutbox(context, 10)).items).toEqual([])

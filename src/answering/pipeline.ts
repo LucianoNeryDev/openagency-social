@@ -3,7 +3,7 @@ import { clock, recordEvent, type EngineContext } from '../context.js'
 import type { Executor } from '../db/client.js'
 import {
   answeringSettings, channels, conversations, directMessages, inboundDrafts, jobs, outgoingMessages, postResponses,
-  type AnsweringContextEntry, type AnsweringSettings, type DraftKind, type Platform,
+  type AnsweringContextEntry, type AnsweringSettings, type DraftKind, type Platform, type ReceivedAtSource,
 } from '../db/schema.js'
 import { queueControlEvent } from '../control-events.js'
 import { errorFields, log } from '../log.js'
@@ -274,6 +274,18 @@ export function checkLinks(candidate: Pick<Candidate, 'tenant' | 'channel'>, dra
 }
 
 /**
+ * When the answered item arrived: the platform's own time for it (a DM's
+ * send time, a comment's publish time), unless that is later than when the
+ * engine first read it, which a platform clock ahead of ours can do; then
+ * the read time.
+ */
+export function receivedAtOf(platformAt: Date, firstSeenAt: Date): { receivedAt: Date, receivedAtSource: ReceivedAtSource } {
+  return platformAt.getTime() <= firstSeenAt.getTime()
+    ? { receivedAt: platformAt, receivedAtSource: 'platform' }
+    : { receivedAt: firstSeenAt, receivedAtSource: 'fetched' }
+}
+
+/**
  * Stores one decision and draft, once (a second worker's insert does
  * nothing). A new DM draft supersedes the conversation's older ones that no
  * automatic send has taken: they come back in the outbox with `superseded`.
@@ -291,6 +303,9 @@ async function storeDraft(context: EngineContext, candidate: Candidate, drafted:
     const target = candidate.kind === 'message'
       ? { conversationId: candidate.conversation.id, inboundExternalId: candidate.message.externalId }
       : { responseId: candidate.response.id, inboundExternalId: candidate.response.externalId }
+    const received = candidate.kind === 'message'
+      ? receivedAtOf(candidate.message.sentAt, candidate.message.firstSeenAt)
+      : receivedAtOf(candidate.response.publishedAt, candidate.response.firstSeenAt)
     const [created] = await transaction.insert(inboundDrafts).values({
       organizationId: candidate.tenant.organizationId, channelId: candidate.channel.id, kind: candidate.kind, ...target,
       outcome: decision.outcome, reason: decision.reason, decisionModel: decision.model, probabilities: decision.probabilities,
@@ -299,7 +314,7 @@ async function storeDraft(context: EngineContext, candidate: Candidate, drafted:
       riskLevel: decision.risk?.level ?? null, riskScore: decision.risk?.score ?? null, riskProbabilities: decision.risk?.probabilities ?? null,
       riskConfidence: decision.risk?.confidence ?? null, riskThreshold: decision.riskThreshold, cost: decision.cost, errorCode: decision.errorCode, draftText: draft?.text ?? null, draftDigest: digest, draftModel: draft?.model ?? null,
       draftLanguage: draft?.output.language.slice(0, 16) ?? null, draftFlags: drafted.flags, draftErrorCode: drafted.draftErrorCode,
-      foreignLinkHosts: drafted.foreignLinkHosts, settingsVersion: candidate.tenant.version, outboxPending: true, outboxAt: now, createdAt: now,
+      foreignLinkHosts: drafted.foreignLinkHosts, settingsVersion: candidate.tenant.version, ...received, outboxPending: true, outboxAt: now, createdAt: now,
     }).onConflictDoNothing().returning({ id: inboundDrafts.id })
     if (!created) return null
     if (decision.learnedAnswerId) await recordLearnedUse(transaction, decision.learnedAnswerId, now)
@@ -314,7 +329,8 @@ async function storeDraft(context: EngineContext, candidate: Candidate, drafted:
         probabilities: decision.probabilities, confidence: decision.confidence, risk: decision.risk, riskThreshold: decision.riskThreshold,
         caseId: decision.caseId, learnedAnswerId: decision.learnedAnswerId, learnedSimilarity: decision.learnedSimilarity, cost: decision.cost,
         errorCode: decision.errorCode, drafted: Boolean(draft), draftModel: draft?.model ?? null, draftErrorCode: drafted.draftErrorCode,
-        flags: drafted.flags, foreignLinks: drafted.foreignLinkHosts?.length ?? null, settingsVersion: candidate.tenant.version } })
+        flags: drafted.flags, foreignLinks: drafted.foreignLinkHosts?.length ?? null, settingsVersion: candidate.tenant.version,
+        receivedAt: received.receivedAt.toISOString(), receivedAtSource: received.receivedAtSource } })
     await queueControlEvent(transaction, 'drafts.available', candidate.tenant.organizationId, now)
     return created.id
   })
