@@ -8,6 +8,10 @@ Updated 2026-12-10.
 
 ## Done
 
+- Retention heartbeat (2026-12-10): `/readyz` reports whether the hourly
+  retention pass keeps running (`retention`), and settled jobs are deleted
+  oldest first on an index of their own
+  ([docs/deploy.md](docs/deploy.md#retention)).
 - Database timeouts by role (2026-12-10): a statement 30 s, a lock wait
   5 s and a transaction idle 60 s for the runtime role, no statement limit
   and a 5 s lock wait for the migrator, set by migration `0032`; bulk

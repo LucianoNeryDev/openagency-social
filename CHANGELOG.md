@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Retention heartbeat ([docs/deploy.md](docs/deploy.md#retention)):
+  `/readyz` reports `retention` (`ok`, `failing`, `stale` after three hours
+  without a completed pass, `off` without a worker) and
+  `retentionLastSucceededAt`. It changes neither `publishing` nor
+  readiness. Settled jobs are deleted oldest first, on a new partial index
+  (`jobs_settled_publish`, migration `0033`).
+
 - Database timeouts by role (migration `0032`, [docs/deploy.md](docs/deploy.md#database-timeouts)).
   The runtime role, and the backup role, get the database's defaults: a
   statement 30 s, a lock wait 5 s, a transaction idle 60 s; the migrator

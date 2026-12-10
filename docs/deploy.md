@@ -145,6 +145,20 @@ small batches, the rest in one transaction allowed 5 minutes a statement
 | AI decisions and drafts, learned answers | 180 days after the item they answer | — |
 | Cancelled request keys | 30 days | — |
 
+Media go one file a transaction, at most 50 a pass; settled jobs (on the
+partial index `jobs_settled_publish`, migration `0033`) and events (in
+`id` order, which is creation order) in statements of at most 1,000 rows,
+20 a pass, oldest first; the next pass goes on. The other deletes are one
+statement each, in one transaction; every table they touch held under
+10,000 rows in production on 2026-12-10.
+
+`/readyz` carries the pass's heartbeat: `retention` is `ok`, `failing`
+(the last pass failed; it logs `retention pass failed`), `stale` (no pass
+completed for three hours while the worker runs) or `off` (no worker in
+this process), with `retentionLastSucceededAt`. It changes neither
+`publishing` nor readiness: a monitor that wants it checks for
+`"retention":"ok"`.
+
 Everything of a disabled channel (comments, replies, conversations, drafts,
 learned answers) goes when it is disabled. Everything of a tenant goes when the control plane
 erases it (`DELETE /v1/tenants/:org`, [docs/api.md](api.md#erasing-a-tenant)),
