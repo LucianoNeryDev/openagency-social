@@ -2,9 +2,11 @@
 # integration tests, build and a secret scan. No secrets, no deploys.
 name: ci
 
+# Push only: a branch's push run already checks the PR's head (the deployer
+# reads the push contexts), and running both doubled the jobs on the shared
+# runners, which made them fail at random.
 on:
   push:
-  pull_request:
 
 jobs:
   checks:
@@ -15,7 +17,7 @@ jobs:
 
       - name: Install
         run: |
-          npm install --global pnpm@10.15.0
+          npm install --global pnpm@10.34.5
           pnpm install --frozen-lockfile
 
       # Known advisories of high or critical severity in runtime dependencies fail the build.
@@ -57,7 +59,7 @@ jobs:
 
       - name: Install
         run: |
-          npm install --global pnpm@10.15.0
+          npm install --global pnpm@10.34.5
           pnpm install --frozen-lockfile
 
       # The suites create the same database and roles, so they run one at a time.
