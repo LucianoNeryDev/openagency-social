@@ -2,7 +2,7 @@ import { and, eq, inArray, lte, notExists, sql } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 import { clock, type EngineContext } from './context.js'
 import { lockControls } from './channels.js'
-import type { Executor } from './db/client.js'
+import { bulkLimits, raiseLimits, type Executor } from './db/client.js'
 import {
   answeringSettings, attempts, browserAccounts, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
   conversationChecks, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, oauthStates, outgoingMessageCancellations,
@@ -78,6 +78,8 @@ export interface TenantErasure {
  */
 export async function eraseTenant(context: EngineContext, organizationId: string): Promise<TenantErasure> {
   const { deleted, accountIds } = await context.db.transaction(async transaction => {
+    // Every row of the tenant in one transaction: past the runtime role's 30 s for a large tenant.
+    await raiseLimits(transaction, bulkLimits)
     // Submissions of jobs, replies and messages take the same lock; the channel locks hold back
     // any other writer that references a channel (a sync, a draft) until this commits.
     await lockControls(transaction, organizationId)

@@ -130,3 +130,24 @@ describe('engine API', () => {
     expect(await response.text()).not.toContain('database touched')
   })
 })
+
+describe('engine API on a database limit', () => {
+  let limited: Server
+  let limitedBase: string
+  // drizzle wraps the driver's error; its cause carries the SQLSTATE.
+  const timeout = () => new Error('Failed query', { cause: Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }) })
+  beforeAll(async () => {
+    const throwing = { db: new Proxy({}, { get() { throw timeout() } }) } as unknown as EngineContext
+    limited = createServer(toNodeListener(createEngineApp(throwing, token)))
+    await new Promise<void>(resolve => limited.listen(0, '127.0.0.1', resolve))
+    limitedBase = `http://127.0.0.1:${(limited.address() as AddressInfo).port}`
+  })
+  afterAll(() => new Promise<void>(resolve => limited.close(() => resolve())))
+
+  it('answers 503 with Retry-After, to be tried again', async () => {
+    const response = await fetch(`${limitedBase}/readyz`)
+    expect(response.status).toBe(503)
+    expect(response.headers.get('retry-after')).toBe('5')
+    expect(await response.json()).toEqual({ error: 'database_busy', message: 'The database is busy; try again shortly' })
+  })
+})
