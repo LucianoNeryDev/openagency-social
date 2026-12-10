@@ -29,7 +29,7 @@ Changes must keep these true:
 
 ## Stack and conventions
 
-- Node 22, TypeScript in strict mode, pnpm. Use zod at every boundary and
+- Node 24, TypeScript in strict mode, pnpm. Use zod at every boundary and
   drizzle-orm with PostgreSQL 17. Prefer `unknown` plus narrowing; do not use
   `any`.
 - The `jobs` table is the queue ([ADR 0003](docs/adr/0003-jobs-table-is-the-queue.md)).
