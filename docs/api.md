@@ -890,6 +890,7 @@ answer.
   },
   "draft": { "text": "…", "digest": "…", "model": "claude-haiku-5-5", "language": "en", "flags": [], "foreignLinkHosts": [] },
   "draftErrorCode": null, "superseded": false, "supersededBy": null, "supersedes": [],
+  "receivedAt": "2030-01-01T09:59:30.000Z", "receivedAtSource": "platform",
   "createdAt": "2030-01-01T10:00:00.000Z"
 }
 ```
@@ -916,6 +917,18 @@ superseded after it was acknowledged comes back once more with
 draft is the authoritative signal. Storing a newer engine draft for a
 conversation supersedes the older ones there (it also names them in
 `supersedes`).
+
+`receivedAt` is when the DM or comment the draft answers arrived, so a
+control plane can measure from the message rather than from the draft
+(`createdAt`). `receivedAtSource` says where it comes from: `platform`, the
+platform's own time for the item (a DM's send time, a comment's publish
+time), or `fetched`, when the engine first read it, used when the
+platform's time is later than that (a platform clock ahead of the
+engine's). It includes how long the item waited to be read: comments are
+read on the post's schedule (see "Responses"), DMs by the conversation sync
+or a WhatsApp notification. For a DM that coalesced a burst it is the
+newest message's. Both are null for drafts made before they were kept
+(migration `0031`). The `draft.created` event carries both too.
 
 ### Automatic sends
 

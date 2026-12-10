@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildDecisionRequest, caseMatches, decide, DecisionError, LiquidDecisionModel, riskClears, riskScore, type DecisionItem, type DecisionModel } from '../src/answering/decision.js'
 import { AnthropicDraftModel, attr, buildDraftPrompt, commentStyle, directMessageStyle, draftFits, registerRule, draftLimits, DraftError, type DraftInput } from '../src/answering/drafting.js'
-import { draftObjection } from '../src/answering/pipeline.js'
+import { draftObjection, receivedAtOf } from '../src/answering/pipeline.js'
 import { answeringPutSchema, answeringSettingsSchema } from '../src/answering/settings.js'
 import { reviseSchema } from '../src/answering/revise.js'
 import { controlPlaneUrlProblem, loadConfig } from '../src/config.js'
@@ -452,5 +452,15 @@ describe('control plane events', () => {
     expect(loadConfig({ ...environment, ANTHROPIC_API_KEY: 'anthropic-secret', LIQUID_API_KEY: 'liquid-secret', CONTROL_PLANE_EVENTS_URL: 'http://127.0.0.1:3000/e' }))
       .toMatchObject({ anthropicApiKey: 'anthropic-secret', liquidApiKey: 'liquid-secret', controlPlaneEventsUrl: 'http://127.0.0.1:3000/e' })
     expect(() => loadConfig({ ...environment, CONTROL_PLANE_EVENTS_URL: 'http://10.1.2.3/e' })).toThrow('Invalid configuration: CONTROL_PLANE_EVENTS_URL')
+  })
+})
+
+describe('receivedAtOf', () => {
+  it('takes the platform\'s time unless it is later than the engine\'s first read', () => {
+    const seen = new Date('2030-01-01T10:00:00.000Z')
+    const sent = new Date('2030-01-01T09:59:30.000Z')
+    expect(receivedAtOf(sent, seen)).toEqual({ receivedAt: sent, receivedAtSource: 'platform' })
+    expect(receivedAtOf(seen, seen)).toEqual({ receivedAt: seen, receivedAtSource: 'platform' })
+    expect(receivedAtOf(new Date('2030-01-01T10:00:05.000Z'), seen)).toEqual({ receivedAt: seen, receivedAtSource: 'fetched' })
   })
 })

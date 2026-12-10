@@ -8,6 +8,10 @@ Updated 2026-12-10.
 
 ## Done
 
+- When an answered item arrived, on each draft (2026-12-10): the draft
+  outbox carries `receivedAt` (the platform's time for the DM or comment,
+  else when the engine read it), so Portal measures draft visibility from
+  the message.
 - Links in a draft checked against the brand's own (2026-12-08): a draft
   that links anywhere but the brand's domains (`allowedLinkDomains`), the
   hosts its answering context names or the channel's own platform, or

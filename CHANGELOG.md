@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Engine drafts say when the item they answer arrived: `receivedAt` and
+  `receivedAtSource` in the draft outbox and on the `draft.created` event.
+  `receivedAt` is the platform's own time for the DM or comment
+  (`platform`), or when the engine first read it (`fetched`) when the
+  platform's time is later than that. It lets the control plane measure
+  draft visibility from the message instead of from the draft. Migration
+  `0031` adds the nullable `inbound_drafts.received_at` and
+  `received_at_source` columns (safe with the previous version running);
+  drafts made before it have both null. Additive: a control plane that
+  ignores the fields is unaffected.
 - CI runs on push only, not again for the pull request: a branch's push run
   already checks the PR's head, and the doubled runs (each Renovate PR ran
   CI twice) loaded the shared runners.
