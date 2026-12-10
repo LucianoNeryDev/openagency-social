@@ -67,7 +67,7 @@
       "prPriority": 2
     },
     {
-      "description": "One pull request for the CI actions and CI's Node.js 22.x",
+      "description": "One pull request for the CI actions and CI's Node.js 24.x",
       "matchManagers": [
         "github-actions",
         "custom.regex"
@@ -105,23 +105,12 @@
       "groupSlug": "pnpm"
     },
     {
-      "description": "Node.js and its types stay on 22.x; the move to 24 comes as one major pull request, later majors wait for a decision",
+      "description": "Node.js and its types stay on 24.x, the LTS line every image and CI job runs; a later major waits for a decision",
       "matchPackageNames": [
         "node",
         "@types/node"
       ],
       "allowedVersions": "<25"
-    },
-    {
-      "matchPackageNames": [
-        "node",
-        "@types/node"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "groupName": "Node.js 24",
-      "groupSlug": "node-24"
     },
     {
       "description": "CI's PostgreSQL follows production's major version",

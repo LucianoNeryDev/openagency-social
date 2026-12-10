@@ -1,6 +1,8 @@
 # Browser runner: Playwright's Ubuntu image (Chromium matching playwright-core
-# 1.64.1) plus a virtual display and noVNC for human takeover.
-FROM node:22-alpine@sha256:c610fcdfb1d5b4740dd70c284ed3cb16bb857e0f7166196e36a5501df7a3aa32 AS build
+# 1.64.1) plus a virtual display and noVNC for human takeover. That image
+# ships Node 24 (24.22.1 in v1.64.1); the build stage uses the engine's
+# pinned Node 24 base, so the code is built and run on the same major.
+FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS build
 WORKDIR /build
 RUN corepack enable
 COPY package.json pnpm-lock.yaml ./
