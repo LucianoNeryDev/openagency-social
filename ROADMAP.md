@@ -8,6 +8,12 @@ Updated 2026-12-10.
 
 ## Done
 
+- Database timeouts by role (2026-12-10): a statement 30 s, a lock wait
+  5 s and a transaction idle 60 s for the runtime role, no statement limit
+  and a 5 s lock wait for the migrator, set by migration `0032`; bulk
+  deletes and waits behind a token renewal raise them for their own
+  transaction, and a request that hits one answers `503` to be tried again
+  ([docs/deploy.md](docs/deploy.md#database-timeouts)).
 - When an answered item arrived, on each draft (2026-12-10): the draft
   outbox carries `receivedAt` (the platform's time for the DM or comment,
   else when the engine read it), so Portal measures draft visibility from

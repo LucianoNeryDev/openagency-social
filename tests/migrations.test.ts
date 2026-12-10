@@ -9,9 +9,11 @@ describe('migrations', () => {
   it('name no database or role: the operator names the roles in database settings', () => {
     expect(migrations.length).toBeGreaterThan(0)
     for (const { name, sql } of migrations) {
-      for (const literal of ['leonessa_', 'dashboard_', 'email_engine_', 'social_engine_', '_production', '_staging', 'current_database()']) {
+      for (const literal of ['leonessa_', 'dashboard_', 'email_engine_', 'social_engine_', '_production', '_staging']) {
         expect(sql.includes(literal), `${name} contains ${literal}`).toBe(false)
       }
+      // current_database() may address the database (ALTER DATABASE %I), never choose behaviour by its name.
+      expect(sql, name).not.toMatch(/current_database\(\)\s*(=|<>|!=|IN\b|LIKE\b)|((?<!:)=|<>|!=)\s*current_database\(\)|CASE\s+current_database\(\)/i)
     }
   })
 

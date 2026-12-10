@@ -71,7 +71,7 @@ database readiness; `/readyz` also reports whether publishing keeps up
 | `WORKER_CONCURRENCY`, `WORKER_VIDEO_SLOTS`, `WORKER_BROWSER_SLOTS` | Optional, defaults 2, 1, 1: jobs at once for standard posts, video posts and browser jobs. Each lane has its own slots, so a few reels or a browser session cannot hold other posts past the one-hour lateness limit |
 | `SHUTDOWN_GRACE_MS` | Optional, default 25000: how long a stopping engine lets publishes finish (below) |
 | `DATABASE_POOL_MAX` | Optional, default 10: runtime connections in the pool (below) |
-| `DATABASE_STATEMENT_TIMEOUT_MS`, `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` | Optional, defaults 60000 and 120000; 0 turns one off (below) |
+| `DATABASE_STATEMENT_TIMEOUT_MS`, `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` | Optional: limits the pool sends over the database's for the runtime role (30 s and 60 s, [below](#database-timeouts)); 0 turns one off |
 | `MEDIA_RETENTION_DAYS`, `MEDIA_UNUSED_RETENTION_HOURS`, `JOBS_RETENTION_DAYS`, `EVENTS_RETENTION_DAYS` | Optional, defaults 30, 168, 400, 400: how long media, settled jobs and events are kept ([Retention](#retention)) |
 | `MEDIA_QUOTA_BYTES` | Optional, default 21474836480 (20 GiB): media one tenant may store; 0 for no quota |
 | `ENGINE_LOCK_WAIT_MS` | Optional, default 120000: how long a starting engine waits for another one on the same database to stop (below) |
@@ -79,24 +79,57 @@ database readiness; `/readyz` also reports whether publishing keeps up
 ### Database connections
 
 The engine keeps a pool of `DATABASE_POOL_MAX` connections, plus one
-connection that holds the engine lock. Every pooled connection starts with
-`statement_timeout` and `idle_in_transaction_session_timeout` set: a statement
-(lock waits included) that runs longer than 60 s fails, and a transaction left
-idle for 2 minutes is ended by the server, so a stuck request cannot hold row
-locks or the queue. A media upload's transaction waits for the client between
-16 MB chunks, so it raises its own idle limit to the upload's request timeout
-(15 minutes) plus one. Count the pool against the server's `max_connections`
-with every other service on it.
+connection that holds the engine lock. Count the pool against the server's
+`max_connections` with every other service on it.
 
-A connection that fails while idle (the server restarted, a network drop) is
-logged and replaced; the engine keeps running. An exception nothing caught is
-logged and the engine shuts down as on `SIGTERM`, letting publishes in flight
-finish, then exits with status 1 for the orchestrator to restart it.
+A connection that fails while idle (the server restarted, a network drop),
+or while a transaction holds it, is logged and replaced; the engine keeps
+running. An exception nothing caught is logged and the engine shuts down as
+on `SIGTERM`, letting publishes in flight finish, then exits with status 1
+for the orchestrator to restart it.
+
+### Database timeouts
+
+Each role has session limits, so a stuck request or worker gives way
+instead of holding row locks and the queue. Migration `0032` sets them, as
+the migrator: only a superuser may set another role's defaults, so the
+runtime and backup roles get the database's defaults (the migrator owns the
+database) and the migrator overrides them for itself in this database.
+
+| Role | `statement_timeout` | `lock_timeout` | `idle_in_transaction_session_timeout` |
+| --- | --- | --- | --- |
+| Runtime (and any role without its own, a superuser's session included) | 30 s | 5 s | 60 s |
+| Backup | the same; `pg_dump` turns all of them off for its own session | | |
+| Migrator | none: data migrations run as long as they need | 5 s | 5 minutes |
+
+`idle_session_timeout` stays off: the engine lock is an idle session for as
+long as the engine runs, and the pool closes idle connections after 30 s.
+
+The runtime defaults sit well above what the engine needs: its transactions
+make no provider, AI or webhook call while open, and the largest production
+table had under 10,000 rows on 2026-12-10. The engine raises them with
+`SET LOCAL`, for the rest of one transaction, where its work needs more:
+
+| Work | Raised to | Why |
+| --- | --- | --- |
+| Renewing a channel's token | lock wait 30 s | A concurrent renewal holds the credential row across its provider call (20 s at most) |
+| Erasing a tenant, disabling a channel | statement 5 minutes, lock wait 30 s | Every row of the tenant or channel goes in one transaction, unbatched, possibly behind a renewal |
+| The hourly retention pass | statement 5 minutes | Its unbatched deletes run in one transaction; a backlog or a shortened period makes them large. Media, jobs and events go in their own batches after it |
+| Storing an upload | idle in transaction 16 minutes | The transaction waits for the client between 16 MB chunks, up to the upload's 15-minute request timeout |
+
+A request that hits a limit (SQLSTATE `57014`, `55P03` or `25P03`) rolls
+back and answers `503 database_busy` with `Retry-After: 5`; the log line
+says which limit (`code`) and the `sqlState`. A worker pass that hits one
+logs it and runs again on its next turn. The migrator's short lock wait
+makes a migration queued behind traffic fail instead of holding the traffic
+behind it: drizzle applies a run's migrations in one transaction, so nothing
+of the run stays, and the deploy is tried again.
 
 ### Retention
 
-The worker deletes expired data once an hour, in small batches, so each
-statement stays under the statement timeout. What it keeps, and for how long:
+The worker deletes expired data once an hour: media, jobs and events in
+small batches, the rest in one transaction allowed 5 minutes a statement
+([Database timeouts](#database-timeouts)). What it keeps, and for how long:
 
 | Data | Kept | Setting |
 | --- | --- | --- |

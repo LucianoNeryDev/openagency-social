@@ -34,10 +34,10 @@ const environmentSchema = z.object({
   HOST: z.string().default('127.0.0.1').refine(value => loopbackHosts.includes(value), 'the engine binds to loopback only'),
   PORT: z.coerce.number().int().min(1).max(65_535).default(3410),
   DATABASE_URL: singleLine,
-  // Runtime connections (docs/deploy.md#database-connections). 0 turns a timeout off.
+  // Runtime connections (docs/deploy.md#database-connections). Unset, the database's limits for the runtime role apply (migration 0032); 0 turns one off.
   DATABASE_POOL_MAX: z.coerce.number().int().min(2).max(100).default(10),
-  DATABASE_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(0).max(60 * 60_000).default(60_000),
-  DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: z.coerce.number().int().min(0).max(60 * 60_000).default(120_000),
+  DATABASE_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(0).max(60 * 60_000).optional(),
+  DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: z.coerce.number().int().min(0).max(60 * 60_000).optional(),
   // Retention and the per-tenant media quota (docs/deploy.md#retention). MEDIA_QUOTA_BYTES 0: no quota.
   MEDIA_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(30),
   MEDIA_UNUSED_RETENTION_HOURS: z.coerce.number().int().min(1).max(87_600).default(168),

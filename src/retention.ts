@@ -1,6 +1,6 @@
 import { and, eq, inArray, lt, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import { clock, recordEvent, type EngineContext } from './context.js'
-import type { Executor } from './db/client.js'
+import { bulkLimits, raiseLimits, type Executor } from './db/client.js'
 import { deleteExpiredDeliveries } from './webhooks.js'
 import { learnedAnswersRetentionMs } from './answering/learning.js'
 import { removeRunnerProfiles } from './erasure.js'
@@ -119,46 +119,54 @@ async function expireEvents(context: EngineContext, now: number, settings: Reten
  * kept a day, so the dashboard learns what became of them: a queued one
  * fails as `expired`, an uncertain one (or one a person said did not go out)
  * is no longer looked for. A reply being sent is left until it settles.
- * Safe to run at any time; each step is independent.
+ * Safe to run at any time. The unbatched steps commit together; media, jobs
+ * and events go in their own batches after them.
  */
 export async function applyRetention(context: EngineContext) {
   const now = clock(context).getTime()
-  const postSamples = await context.db.delete(postMetricSamples)
-    .where(lt(postMetricSamples.collectedAt, new Date(now - postMetricSamplesRetentionMs))).returning({ id: postMetricSamples.id })
-  const channelSamples = await context.db.delete(channelMetricSamples)
-    .where(lt(channelMetricSamples.collectedAt, new Date(now - channelMetricSamplesRetentionMs))).returning({ id: channelMetricSamples.id })
-  const expiredJobs = context.db.select({ id: jobs.id }).from(jobs).where(lt(jobs.publishAt, new Date(now - responsesRetentionMs)))
-  const disabledChannels = context.db.select({ id: channels.id }).from(channels).where(eq(channels.status, 'disabled'))
-  // One delete per condition: each is a semi-join on an index (job, or channel), where an `or` of the two scans the table.
-  const expired = await context.db.delete(postResponses).where(inArray(postResponses.jobId, expiredJobs)).returning({ id: postResponses.id })
-  const disabled = await context.db.delete(postResponses).where(inArray(postResponses.channelId, disabledChannels)).returning({ id: postResponses.id })
-  await context.db.delete(responseChecks).where(inArray(responseChecks.jobId, expiredJobs))
-  await context.db.delete(responseChecks).where(inArray(responseChecks.channelId, disabledChannels))
-  const at = clock(context)
-  for (const expiring of [inArray(replies.jobId, expiredJobs), inArray(replies.channelId, disabledChannels)]) {
-    const failed = await context.db.update(replies).set({ state: 'failed', errorCode: 'expired', settledAt: at, updatedAt: at })
-      .where(and(expiring, eq(replies.state, 'queued'))).returning()
-    // A person's "not sent" stays as they said it; an uncertain reply says why the looks stopped.
-    const stopped = await context.db.update(replies).set({ reconciling: false, errorCode: sql`case when ${replies.state} = 'uncertain' then 'expired' else ${replies.errorCode} end`,
-      updatedAt: at }).where(and(expiring, eq(replies.reconciling, true), inArray(replies.state, ['uncertain', 'failed']))).returning()
-    for (const reply of [...failed, ...stopped]) {
-      await recordEvent(context.db, { organizationId: reply.organizationId, kind: 'reply.expired', jobId: reply.jobId, channelId: reply.channelId,
-        detail: { replyId: reply.replyId, state: reply.state } })
+  // The unbatched deletes, in one transaction allowed bulk deletes' 5 minutes a statement (a backlog, a shortened
+  // period). Its lock waits keep the default 5 s: expired rows are not contended, and the next pass runs within the hour.
+  const { postSamples, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, webhookDeliveries, drafts, learned,
+    learnedDisabled } = await context.db.transaction(async transaction => {
+    await raiseLimits(transaction, { statementMs: bulkLimits.statementMs })
+    const postSamples = await transaction.delete(postMetricSamples)
+      .where(lt(postMetricSamples.collectedAt, new Date(now - postMetricSamplesRetentionMs))).returning({ id: postMetricSamples.id })
+    const channelSamples = await transaction.delete(channelMetricSamples)
+      .where(lt(channelMetricSamples.collectedAt, new Date(now - channelMetricSamplesRetentionMs))).returning({ id: channelMetricSamples.id })
+    const expiredJobs = transaction.select({ id: jobs.id }).from(jobs).where(lt(jobs.publishAt, new Date(now - responsesRetentionMs)))
+    const disabledChannels = transaction.select({ id: channels.id }).from(channels).where(eq(channels.status, 'disabled'))
+    // One delete per condition: each is a semi-join on an index (job, or channel), where an `or` of the two scans the table.
+    const expired = await transaction.delete(postResponses).where(inArray(postResponses.jobId, expiredJobs)).returning({ id: postResponses.id })
+    const disabled = await transaction.delete(postResponses).where(inArray(postResponses.channelId, disabledChannels)).returning({ id: postResponses.id })
+    await transaction.delete(responseChecks).where(inArray(responseChecks.jobId, expiredJobs))
+    await transaction.delete(responseChecks).where(inArray(responseChecks.channelId, disabledChannels))
+    const at = clock(context)
+    for (const expiring of [inArray(replies.jobId, expiredJobs), inArray(replies.channelId, disabledChannels)]) {
+      const failed = await transaction.update(replies).set({ state: 'failed', errorCode: 'expired', settledAt: at, updatedAt: at })
+        .where(and(expiring, eq(replies.state, 'queued'))).returning()
+      // A person's "not sent" stays as they said it; an uncertain reply says why the looks stopped.
+      const stopped = await transaction.update(replies).set({ reconciling: false, errorCode: sql`case when ${replies.state} = 'uncertain' then 'expired' else ${replies.errorCode} end`,
+        updatedAt: at }).where(and(expiring, eq(replies.reconciling, true), inArray(replies.state, ['uncertain', 'failed']))).returning()
+      for (const reply of [...failed, ...stopped]) {
+        await recordEvent(transaction, { organizationId: reply.organizationId, kind: 'reply.expired', jobId: reply.jobId, channelId: reply.channelId,
+          detail: { replyId: reply.replyId, state: reply.state } })
+      }
     }
-  }
-  const settled = (expiring: SQL) => and(expiring, notInArray(replies.state, ['queued', 'sending']), eq(replies.reconciling, false),
-    lt(replies.updatedAt, new Date(now - settledReplyGraceMs)))
-  const expiredReplies = await context.db.delete(replies).where(settled(inArray(replies.jobId, expiredJobs))).returning({ id: replies.id })
-  const disabledReplies = await context.db.delete(replies).where(settled(inArray(replies.channelId, disabledChannels))).returning({ id: replies.id })
-  await context.db.delete(replyCancellations).where(lt(replyCancellations.createdAt, new Date(now - replyCancellationsRetentionMs)))
-  const conversationsExpired = await expireConversations(context.db, now)
-  const webhookDeliveries = await deleteExpiredDeliveries(context.db, at)
-  // Decisions and drafts answer inbound rows: they go after as long, and with a disabled channel (the cascades cover the rest).
-  const drafts = await context.db.delete(inboundDrafts).where(or(lt(inboundDrafts.createdAt, new Date(now - draftsRetentionMs)),
-    inArray(inboundDrafts.channelId, disabledChannels))).returning({ id: inboundDrafts.id })
-  // Learned answers keep a redacted inbound text: as long as the item it came from (inboundAt), and not past a disabled channel.
-  const learned = await context.db.delete(learnedAnswers).where(lt(learnedAnswers.inboundAt, new Date(now - learnedAnswersRetentionMs))).returning({ id: learnedAnswers.id })
-  const learnedDisabled = await context.db.delete(learnedAnswers).where(inArray(learnedAnswers.channelId, disabledChannels)).returning({ id: learnedAnswers.id })
+    const settled = (expiring: SQL) => and(expiring, notInArray(replies.state, ['queued', 'sending']), eq(replies.reconciling, false),
+      lt(replies.updatedAt, new Date(now - settledReplyGraceMs)))
+    const expiredReplies = await transaction.delete(replies).where(settled(inArray(replies.jobId, expiredJobs))).returning({ id: replies.id })
+    const disabledReplies = await transaction.delete(replies).where(settled(inArray(replies.channelId, disabledChannels))).returning({ id: replies.id })
+    await transaction.delete(replyCancellations).where(lt(replyCancellations.createdAt, new Date(now - replyCancellationsRetentionMs)))
+    const conversationsExpired = await expireConversations(transaction, now)
+    const webhookDeliveries = await deleteExpiredDeliveries(transaction, at)
+    // Decisions and drafts answer inbound rows: they go after as long, and with a disabled channel (the cascades cover the rest).
+    const drafts = await transaction.delete(inboundDrafts).where(or(lt(inboundDrafts.createdAt, new Date(now - draftsRetentionMs)),
+      inArray(inboundDrafts.channelId, disabledChannels))).returning({ id: inboundDrafts.id })
+    // Learned answers keep a redacted inbound text: as long as the item it came from (inboundAt), and not past a disabled channel.
+    const learned = await transaction.delete(learnedAnswers).where(lt(learnedAnswers.inboundAt, new Date(now - learnedAnswersRetentionMs))).returning({ id: learnedAnswers.id })
+    const learnedDisabled = await transaction.delete(learnedAnswers).where(inArray(learnedAnswers.channelId, disabledChannels)).returning({ id: learnedAnswers.id })
+    return { postSamples, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, webhookDeliveries, drafts, learned, learnedDisabled }
+  })
   const settings = { ...defaultRetention, ...context.retention }
   const mediaExpired = await expireMedia(context, now, settings)
   const jobsExpired = await expireJobs(context, now, settings)

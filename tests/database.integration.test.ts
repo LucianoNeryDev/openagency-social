@@ -44,10 +44,10 @@ describe.skipIf(!required)('database connections on PostgreSQL 17', { timeout: 6
     await delay(2_000)
     await expect(client.query('select 1')).rejects.toBeTruthy()
     client.release(true)
-    // Defaults: 60 s and 2 minutes; 0 leaves a limit off.
+    // Unset, the database's limits for the runtime role apply (30 s and 1 minute, migration 0032); 0 leaves a limit off.
     const defaults = database({})
-    expect((await defaults.pool.query('show statement_timeout')).rows[0]).toEqual({ statement_timeout: '1min' })
-    expect((await defaults.pool.query('show idle_in_transaction_session_timeout')).rows[0]).toEqual({ idle_in_transaction_session_timeout: '2min' })
+    expect((await defaults.pool.query('show statement_timeout')).rows[0]).toEqual({ statement_timeout: '30s' })
+    expect((await defaults.pool.query('show idle_in_transaction_session_timeout')).rows[0]).toEqual({ idle_in_transaction_session_timeout: '1min' })
     const off = database({ statementTimeoutMs: 0 })
     expect((await off.pool.query('show statement_timeout')).rows[0]).toEqual({ statement_timeout: '0' })
   })

@@ -3,7 +3,7 @@ import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
 import { accessView, recordAccess, type AccessView } from './access.js'
 import { adapterFor, clock, recordEvent, resolveProviderApp, type EngineContext } from './context.js'
 import { storeCredential } from './credentials.js'
-import type { Executor } from './db/client.js'
+import { bulkLimits, raiseLimits, type Executor } from './db/client.js'
 import {
   channelCredentials, channels, conversationChecks, jobs, oauthStates, outgoingMessages, publishingControls, replies, type ChannelKind, type Platform,
 } from './db/schema.js'
@@ -175,6 +175,8 @@ export async function listChannels(context: EngineContext, organizationId: strin
 /** Removes the credential. Refused while a job, a reply or a message on the channel is unsettled. */
 export async function disableChannel(context: EngineContext, organizationId: string, channelId: string) {
   return context.db.transaction(async transaction => {
+    // The channel's comments, messages and drafts go in one transaction, unbatched.
+    await raiseLimits(transaction, bulkLimits)
     const [channel] = await transaction.select().from(channels)
       .where(and(eq(channels.organizationId, organizationId), eq(channels.id, channelId))).for('update').limit(1)
     if (!channel) throw notFound('Channel')
