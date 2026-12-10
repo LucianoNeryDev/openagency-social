@@ -8,6 +8,9 @@ Updated 2026-12-10.
 
 ## Done
 
+- Node 24 LTS (2026-12-10): the image, the browser runner's build and CI
+  run Node 24.24.0 instead of 22, ahead of Node 22's end of support in
+  April 2027; Renovate keeps them on 24.x.
 - Retention heartbeat (2026-12-10): `/readyz` reports whether the hourly
   retention pass keeps running (`retention`), and settled jobs are deleted
   oldest first on an index of their own

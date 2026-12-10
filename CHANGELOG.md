@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Node 24 LTS (24.24.0) instead of 22, whose support ends in April 2027:
+  the engine image and the browser runner's build stage run on
+  `node:24.24.0-alpine` (pinned by digest), CI installs Node 24.24.0 with
+  setup-node instead of the runner's default Node 22, `engines` asks for
+  Node 24 and `@types/node` follows it (24.19.4). The runner's Playwright
+  image already shipped Node 24. Renovate keeps Node and its types on 24.x.
+
 - Retention heartbeat ([docs/deploy.md](docs/deploy.md#retention)):
   `/readyz` reports `retention` (`ok`, `failing`, `stale` after three hours
   without a completed pass, `off` without a worker) and
