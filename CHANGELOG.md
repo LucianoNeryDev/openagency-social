@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Database timeouts by role (migration `0032`, [docs/deploy.md](docs/deploy.md#database-timeouts)).
+  The runtime role, and the backup role, get the database's defaults: a
+  statement 30 s, a lock wait 5 s, a transaction idle 60 s; the migrator
+  has no statement limit and the same 5 s lock wait, so a migration queued
+  behind traffic fails and rolls back instead of holding it. The migration
+  sets them as the migrator, which owns the database: no superuser step.
+  The pool no longer sends its own 60 s and 2-minute limits
+  (`DATABASE_STATEMENT_TIMEOUT_MS` and `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS`
+  now default to the database's). Erasing a tenant, disabling a channel and
+  the retention pass raise the statement limit to 5 minutes for their
+  transaction, and a token renewal waits up to 30 s behind a concurrent one.
+  A request that hits a limit answers `503 database_busy` with
+  `Retry-After` instead of `500`; error logs carry the `sqlState`. A
+  transaction the server ends while it is idle no longer ends the process.
+  The retention pass's unbatched deletes now commit together.
 - Engine drafts say when the item they answer arrived: `receivedAt` and
   `receivedAtSource` in the draft outbox and on the `draft.created` event.
   `receivedAt` is the platform's own time for the DM or comment

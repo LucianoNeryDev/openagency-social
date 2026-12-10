@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { recordAccess } from './access.js'
 import { adapterFor, clock, recordEvent, resolveProviderApp, type EngineContext } from './context.js'
 import { channelTokenContext, openToken, sealToken } from './crypto/envelope.js'
-import type { Executor } from './db/client.js'
+import { bulkLimits, raiseLimits, type Executor } from './db/client.js'
 import { channelCredentials, channels } from './db/schema.js'
 import { EngineError } from './errors.js'
 import { errorFields, log } from './log.js'
@@ -74,6 +74,8 @@ async function refreshChannel(context: EngineContext, channel: typeof channels.$
   const adapter = adapterFor(context, channel.platform)
   try {
     return await context.db.transaction(async transaction => {
+      // A concurrent renewal of the same grant holds the row across its provider call (20 s at most): wait that long, not the default 5 s.
+      await raiseLimits(transaction, { lockMs: bulkLimits.lockMs })
       const current = await readCredential(context, transaction, channel.id, true)
       // Another worker may have renewed it while this one waited for the lock.
       if (!needsRefresh(current, beforeMs, clock(context))) return current

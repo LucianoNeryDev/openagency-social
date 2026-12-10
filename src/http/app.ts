@@ -5,12 +5,12 @@ import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 import { sql } from 'drizzle-orm'
 import {
   createApp, createRouter, defineEventHandler, getQuery, getRequestHeader, getRouterParam, readRawBody,
-  setResponseHeaders, setResponseStatus, type EventHandlerRequest, type H3Event,
+  setResponseHeader, setResponseHeaders, setResponseStatus, type EventHandlerRequest, type H3Event,
 } from 'h3'
 import { z, ZodError } from 'zod'
 import { disableChannel, finishConnect, listChannels, readPublishing, setPublishing, startConnect } from '../channels.js'
 import type { EngineContext } from '../context.js'
-import { EngineError, invalid } from '../errors.js'
+import { databaseTimeoutOf, EngineError, invalid } from '../errors.js'
 import { eraseTenant } from '../erasure.js'
 import { cancelJobs, listJobs, reconcileJob, resolveJob, resolveJobSchema, restoreJobs, submitJobs } from '../jobs/service.js'
 import { answeringHealth, publishingHealth } from '../jobs/health.js'
@@ -331,6 +331,13 @@ function route(handler: Handler) {
     } catch (error) {
       if (error instanceof EngineError) return respond(event, error.status, { error: error.code, message: error.message, ...(error.detail ? { detail: error.detail } : {}) })
       if (error instanceof ZodError) return respond(event, 400, { error: 'invalid_request', message: 'Invalid request', issues: error.issues.map(issue => ({ path: issue.path.join('.'), message: issue.message })) })
+      const timeout = databaseTimeoutOf(error)
+      if (timeout) {
+        // A database limit ended the request and its transaction rolled back: worth trying again shortly.
+        log('warn', 'request hit a database limit', { method: event.method, path: event.path.split('?')[0], code: timeout, ...errorFields(error) })
+        setResponseHeader(event, 'Retry-After', 5)
+        return respond(event, 503, { error: 'database_busy', message: 'The database is busy; try again shortly' })
+      }
       log('error', 'request failed', { method: event.method, path: event.path.split('?')[0], ...errorFields(error) })
       return respond(event, 500, { error: 'internal', message: 'Internal error' })
     }

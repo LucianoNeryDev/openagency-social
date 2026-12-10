@@ -1,4 +1,5 @@
 import { redact } from './crypto/redact.js'
+import { sqlStateOf } from './errors.js'
 
 let secrets: readonly string[] = []
 
@@ -13,6 +14,8 @@ export function log(level: 'info' | 'warn' | 'error', message: string, fields: R
   else process.stdout.write(`${line}\n`)
 }
 
+/** The error's name and message, and a PostgreSQL error's SQLSTATE (`sqlState`, e.g. 57014 for a statement timeout). */
 export function errorFields(error: unknown) {
-  return error instanceof Error ? { error: error.name, detail: error.message } : { error: String(error) }
+  const sqlState = sqlStateOf(error)
+  return error instanceof Error ? { error: error.name, detail: error.message, ...(sqlState ? { sqlState } : {}) } : { error: String(error) }
 }
