@@ -2,9 +2,11 @@
 # integration tests, build and a secret scan. No secrets, no deploys.
 name: ci
 
+# Push only: a branch's push run already checks the PR's head (the deployer
+# reads the push contexts), and running both doubled the jobs on the shared
+# runners, which made them fail at random.
 on:
   push:
-  pull_request:
 
 jobs:
   checks:
