@@ -24,6 +24,8 @@ export const draftsRetentionMs = 180 * dayMs
 export const settledReplyGraceMs = dayMs
 /** How often the worker deletes what has expired. */
 export const retentionIntervalMs = 60 * 60_000
+/** Retention is stale when no pass has completed for this long (three passes) while the worker runs. */
+export const retentionStaleAfterMs = 3 * retentionIntervalMs
 
 /** How long uploaded media, settled jobs and their attempts, and engine events are kept (docs/deploy.md#retention). */
 export interface RetentionSettings {
@@ -88,8 +90,9 @@ async function expireJobs(context: EngineContext, now: number, settings: Retenti
   const before = new Date(now - settings.jobsDays * dayMs)
   let deleted = 0
   for (let batch = 0; batch < maxBatches; batch++) {
+    // Oldest first, on the partial index `jobs_settled_publish`.
     const ids = (await context.db.select({ id: jobs.id }).from(jobs)
-      .where(and(inArray(jobs.state, [...settledJobStates]), lt(jobs.publishAt, before), lt(jobs.updatedAt, before))).limit(purgeBatch)).map(row => row.id)
+      .where(and(inArray(jobs.state, [...settledJobStates]), lt(jobs.publishAt, before), lt(jobs.updatedAt, before))).orderBy(jobs.publishAt).limit(purgeBatch)).map(row => row.id)
     if (!ids.length) break
     await context.db.transaction(async transaction => {
       await transaction.delete(attempts).where(inArray(attempts.jobId, ids))
@@ -215,4 +218,38 @@ export async function forgetChannelResponses(executor: Executor, channelId: stri
   await executor.delete(postResponses).where(eq(postResponses.channelId, channelId))
   await executor.delete(responseChecks).where(eq(responseChecks.channelId, channelId))
   await executor.delete(replies).where(eq(replies.channelId, channelId))
+}
+
+export type RetentionStatus = 'ok' | 'failing' | 'stale' | 'off'
+export interface RetentionReport { retention: RetentionStatus, retentionLastSucceededAt: string | null }
+
+/**
+ * The retention pass's heartbeat, for readiness (`retention` in `/readyz`, docs/deploy.md#retention): `failing` when the
+ * last pass failed, `stale` when no pass completed within `retentionStaleAfterMs` (counted from the worker's start), `off`
+ * when this process runs no worker.
+ */
+export class RetentionHeartbeat {
+  private startedAt: number | null = null
+  private lastSucceededAt: Date | null = null
+  private lastFailedAt: Date | null = null
+
+  start(now = Date.now()) {
+    this.startedAt = now
+  }
+
+  succeeded(now = new Date()) {
+    this.lastSucceededAt = now
+  }
+
+  failed(now = new Date()) {
+    this.lastFailedAt = now
+  }
+
+  report(now = Date.now()): RetentionReport {
+    const since = Math.max(this.lastSucceededAt?.getTime() ?? 0, this.startedAt ?? 0)
+    const status: RetentionStatus = this.startedAt === null ? 'off'
+      : this.lastFailedAt && (!this.lastSucceededAt || this.lastFailedAt > this.lastSucceededAt) ? 'failing'
+        : now - since > retentionStaleAfterMs ? 'stale' : 'ok'
+    return { retention: status, retentionLastSucceededAt: this.lastSucceededAt?.toISOString() ?? null }
+  }
 }

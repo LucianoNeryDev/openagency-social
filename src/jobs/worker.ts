@@ -15,7 +15,7 @@ import { collectDueResponses, responsesIntervalMs } from '../responses.js'
 import { repliesIntervalMs, runReplies, sweepReplies } from '../replies.js'
 import { collectDueConversations, conversationsIntervalMs } from '../conversations.js'
 import { messagesIntervalMs, runMessages, sweepMessages } from '../messages.js'
-import { applyRetention, retentionIntervalMs } from '../retention.js'
+import { applyRetention, retentionIntervalMs, RetentionHeartbeat, type RetentionReport } from '../retention.js'
 import { checkDueTokens, tokenCheckIntervalMs } from '../token-check.js'
 import { answeringIntervalMs, runAnswering } from '../answering/pipeline.js'
 import { AttemptClosedError, type PublishOutcome } from '../platforms/types.js'
@@ -304,6 +304,8 @@ export interface WorkerHealth {
   /** When the last tick finished; null before the first. */
   lastTickAt: Date | null
   pollMs: number
+  /** The hourly retention pass's heartbeat. */
+  retention?: RetentionReport
 }
 
 export class Worker {
@@ -334,6 +336,7 @@ export class Worker {
   private conversations: Promise<void> | undefined
   private messages: Promise<void> | undefined
   private retention: Promise<void> | undefined
+  private readonly retentionHeartbeat = new RetentionHeartbeat()
   // Webhook deliveries: a few requests at once, outside the job slots.
   private webhooks: Promise<void> | undefined
   // AI answers: decides and drafts what the readers stored, after they committed. Holds no reading or sending code.
@@ -361,12 +364,13 @@ export class Worker {
 
   start() {
     this.enabled = true
+    this.retentionHeartbeat.start()
     this.timer = setInterval(() => void this.tick(), this.options.pollMs)
     void this.tick()
   }
 
   health(): WorkerHealth {
-    return { enabled: this.enabled, lastTickAt: this.lastTickAt, pollMs: this.options.pollMs }
+    return { enabled: this.enabled, lastTickAt: this.lastTickAt, pollMs: this.options.pollMs, retention: this.retentionHeartbeat.report() }
   }
 
   /**
@@ -484,8 +488,14 @@ export class Worker {
         this.lastRetention = Date.now()
         // In the background: a slow or failing sweep must not hold back job claims.
         this.retention = applyRetention(this.context)
-          .then(deleted => { if (Object.values(deleted).some(Boolean)) log('info', 'expired data deleted', deleted) })
-          .catch(error => log('error', 'retention pass failed', errorFields(error)))
+          .then(deleted => {
+            this.retentionHeartbeat.succeeded()
+            if (Object.values(deleted).some(Boolean)) log('info', 'expired data deleted', deleted)
+          })
+          .catch(error => {
+            this.retentionHeartbeat.failed()
+            log('error', 'retention pass failed', errorFields(error))
+          })
           .finally(() => { this.retention = undefined })
       }
       while (!this.stopping) {

@@ -70,7 +70,10 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   // and `answering` are for monitoring (docs/api.md). No tenant data.
   router.get('/readyz', route(async () => {
     await context.db.execute(sql`select 1`)
-    return { ok: true, ...await publishingHealth(context, options.worker?.()), ...await answeringHealth(context) }
+    const worker = options.worker?.()
+    // The hourly retention pass's heartbeat (docs/deploy.md#retention); it changes neither publishing nor readiness.
+    return { ok: true, ...await publishingHealth(context, worker), ...await answeringHealth(context),
+      ...worker?.retention ?? { retention: 'off', retentionLastSucceededAt: null } }
   }))
 
   router.post('/v1/connect/start', authed(async event => {
