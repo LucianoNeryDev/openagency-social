@@ -301,8 +301,10 @@ to start) or `off` (no worker in this process); `worker.lastTickAt`; and
 `failing` when the decision or drafting call failed for at least two items in
 the last hour and succeeded for no more (a provider out of funds, a revoked
 key), `ok`, or `off` without `ANTHROPIC_API_KEY`, with `answeringLastHour`
-(`failed`, `drafted`). Publishing does not depend on answering. Monitoring
-alerts on anything but `ok`.
+(`failed`, `drafted`). Publishing does not depend on answering. It also
+reports `retention`, the hourly retention pass's heartbeat (`ok`,
+`failing`, `stale` or `off`, [deploy.md](deploy.md#retention)), with
+`retentionLastSucceededAt`. Monitoring alerts on anything but `ok`.
 
 ## Post metrics
 

@@ -213,6 +213,8 @@ export const jobs = pgTable('jobs', {
   index('jobs_post').on(table.organizationId, table.postId),
   // A tenant's jobs newest first: the whole-tenant responses status list.
   index('jobs_organization_publish').on(table.organizationId, table.publishAt, table.id),
+  // Retention (src/retention.ts): settled jobs go JOBS_RETENTION_DAYS after their publishAt, the oldest first.
+  index('jobs_settled_publish').on(table.publishAt).where(sql`state in ('published', 'failed', 'cancelled')`),
 ])
 
 export const metricNames = ['views', 'reach', 'likes', 'comments', 'shares', 'saves'] as const
