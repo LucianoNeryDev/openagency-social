@@ -869,6 +869,10 @@ export const riskLevels = ['low', 'medium', 'high'] as const
 export type RiskLevel = typeof riskLevels[number]
 export interface RiskProbabilities { low: number, medium: number, high: number }
 
+/** Where a draft's `receivedAt` comes from: the platform's own time for the item, or when the engine first read it. */
+export const receivedAtSources = ['platform', 'fetched'] as const
+export type ReceivedAtSource = typeof receivedAtSources[number]
+
 /**
  * The engine's decision about one inbound DM or comment, and its draft. The
  * draft is model output about third-party content: it goes with the inbound
@@ -915,6 +919,10 @@ export const inboundDrafts = pgTable('inbound_drafts', {
   // or query. Empty when every link is the brand's; null without a draft, or for drafts made before the check existed.
   foreignLinkHosts: text('foreign_link_hosts').array(),
   settingsVersion: integer('settings_version').notNull(),
+  // When the answered DM or comment arrived: the platform's own time for it (`platform`), or when the engine first read it (`fetched`)
+  // when the platform's time is later than that. Null for drafts made before it was kept.
+  receivedAt: timestamp('received_at', { withTimezone: true }),
+  receivedAtSource: text('received_at_source').$type<ReceivedAtSource>(),
   supersededBy: uuid('superseded_by'),
   supersededAt: timestamp('superseded_at', { withTimezone: true }),
   // In the dashboard's outbox until acknowledged; a draft superseded later comes back once more.
@@ -933,6 +941,8 @@ export const inboundDrafts = pgTable('inbound_drafts', {
   check('inbound_drafts_digest', sql`(draft_text is null) = (draft_digest is null) and (draft_digest is null or draft_digest ~ '^[0-9a-f]{64}$')`),
   check('inbound_drafts_learned', sql`(learned_answer_id is null) = (learned_similarity is null) and learned_similarity between 0 and 1`),
   check('inbound_drafts_foreign_link_hosts', sql`cardinality(foreign_link_hosts) <= 20`),
+  check('inbound_drafts_received_at', sql`(received_at is null) = (received_at_source is null)`),
+  check('inbound_drafts_received_at_source', oneOf('received_at_source', receivedAtSources)),
   // One decision per inbound DM and per comment.
   uniqueIndex('inbound_drafts_message').on(table.conversationId, table.inboundExternalId).where(sql`kind = 'message'`),
   uniqueIndex('inbound_drafts_comment').on(table.responseId).where(sql`kind = 'comment'`),

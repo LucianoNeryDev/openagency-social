@@ -4,10 +4,14 @@ Where OpenAgency Social is going. OpenAgency Portal is the control plane it is
 normally used with; items that need a change there say so. Released changes are in
 [CHANGELOG.md](CHANGELOG.md).
 
-Updated 2026-12-09.
+Updated 2026-12-10.
 
 ## Done
 
+- When an answered item arrived, on each draft (2026-12-10): the draft
+  outbox carries `receivedAt` (the platform's time for the DM or comment,
+  else when the engine read it), so Portal measures draft visibility from
+  the message.
 - Links in a draft checked against the brand's own (2026-12-08): a draft
   that links anywhere but the brand's domains (`allowedLinkDomains`), the
   hosts its answering context names or the channel's own platform, or
@@ -107,6 +111,12 @@ Updated 2026-12-09.
 - On the suite's status page (2026-12-09): "Pubblicazioni social" is up
   while `/readyz` says `publishing: "ok"`, read through Portal at most once
   a minute, as one public boolean.
+- Alerts on a second route beside the phone (2026-12-10): when
+  "Pubblicazioni social" turns down on the status page, the status Worker
+  alerts on ntfy and by email from Cloudflare
+  (`status@alerts.futurevector.org` to the operator), so a dead o1 still
+  reaches the inbox; it repeats every 6 hours and says when publishing is
+  back (cluster-nomad `docs/openagency-status.md`).
 
 ## Now
 
@@ -114,7 +124,9 @@ Updated 2026-12-09.
   - One post published to a Facebook Page and to its Instagram account
     through the operator's partner access, proven in production. The
     Instagram half waits for an Instagram account linked to the Page.
-  - Social's alerts on a second route beside the phone.
+  - The o1 watchdog's Social alerts (why publishing stopped) on the
+    second route too, through the status Worker's `POST /alert`: an
+    infrastructure apply. That publishing stopped already goes by email.
 
 ## Next
 

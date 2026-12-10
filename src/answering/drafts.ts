@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { clock, type EngineContext } from '../context.js'
 import type { Executor } from '../db/client.js'
-import { channels, inboundDrafts, outgoingMessages, postResponses, replies, type AnsweringSettings, type DraftKind } from '../db/schema.js'
+import { channels, inboundDrafts, outgoingMessages, postResponses, replies, type AnsweringSettings, type DraftKind, type ReceivedAtSource } from '../db/schema.js'
 import { queueControlEvent } from '../control-events.js'
 import { riskClears, type RiskAssessment } from './decision.js'
 import { conflict } from '../errors.js'
@@ -56,6 +56,9 @@ export interface DraftView {
   supersededBy: string | null
   /** Older drafts of the same conversation this one superseded. */
   supersedes: string[]
+  /** When the answered DM or comment arrived (`receivedAtSource`: the platform's own time, or when the engine first read it); null for drafts made before it was kept. */
+  receivedAt: string | null
+  receivedAtSource: ReceivedAtSource | null
   createdAt: string
 }
 
@@ -76,7 +79,7 @@ export function draftView(row: DraftRow, extra: { jobId: string | null, supersed
       ? { text: row.draftText, digest: row.draftDigest, model: row.draftModel, language: row.draftLanguage, flags: row.draftFlags,
         foreignLinkHosts: row.foreignLinkHosts } : null,
     draftErrorCode: row.draftErrorCode, superseded: row.supersededBy !== null, supersededBy: row.supersededBy, supersedes: extra.supersedes,
-    createdAt: row.createdAt.toISOString(),
+    receivedAt: row.receivedAt?.toISOString() ?? null, receivedAtSource: row.receivedAtSource, createdAt: row.createdAt.toISOString(),
   }
 }
 
