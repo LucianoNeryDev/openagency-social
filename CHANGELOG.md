@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- CI runs on push only, not again for the pull request: a branch's push run
+  already checks the PR's head, and the doubled runs (each Renovate PR ran
+  CI twice) loaded the shared runners.
 - Dependency updates proposed by a Renovate bot as pull requests into `dev`
   (`renovate.json`): grouped npm minor and patch updates, container images
   and CI actions, majors on their own, nothing merged automatically.
