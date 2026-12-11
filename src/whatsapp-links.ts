@@ -1,0 +1,449 @@
+import { randomUUID } from 'node:crypto'
+import { and, eq, ne, sql } from 'drizzle-orm'
+import { recordAccess } from './access.js'
+import { clock, recordEvent, type EngineContext } from './context.js'
+import { queueControlEvent } from './control-events.js'
+import { openToken, sealToken } from './crypto/envelope.js'
+import type { Executor } from './db/client.js'
+import { channels, conversations, directMessages, whatsappLinkKeys } from './db/schema.js'
+import { EngineError, notFound } from './errors.js'
+import { errorFields, log } from './log.js'
+import {
+  linkedMessageId, linkedRecipientPattern, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedMessage, type LinkedSocket,
+  type LinkedStatus, type LinkedTransport,
+} from './platforms/whatsapp/linked.js'
+import type { SendMessageInput, SendMessageOutcome } from './platforms/types.js'
+import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
+import { applyStatuses, findConversation, storeChange } from './whatsapp.js'
+
+// WhatsApp accounts linked by QR code (ADR 0007): the pairing a person
+// watches, one live connection per linked channel, and what arrives on it.
+// The engine runs once per database, so each session connects once.
+
+type Channel = typeof channels.$inferSelect
+
+/** How long a QR code can be scanned before the attempt is dropped. */
+const defaultPairingMs = 3 * 60_000
+/** A finished pairing can still be asked about for this long. */
+const pairingMemoryMs = 10 * 60_000
+const maxPendingPairings = 10
+const sendTimeoutMs = 30_000
+const maxBackoffMs = 5 * 60_000
+/** A session that connected elsewhere is not fought for: it is tried again later. */
+const replacedDelayMs = 5 * 60_000
+/** Messages written this long before the link are the person's history, which the engine leaves alone. */
+const historySlackMs = 60_000
+
+export type PairingState = 'starting' | 'qr' | 'connected' | 'failed' | 'expired'
+
+export interface PairingView {
+  id: string
+  state: PairingState
+  /** The text to draw as a QR code, while `state` is `qr`. It changes every few seconds. */
+  qr: string | null
+  channelId: string | null
+  error: 'number_linked_elsewhere' | 'connection_failed' | null
+  expiresAt: string
+}
+
+const keyContext = (channelId: string, name: string) => `whatsapp-link:${channelId}:${name}`
+
+/**
+ * A session's keys: in memory while the QR code waits to be scanned, then
+ * sealed in the database under the channel it became. Writes run in order.
+ */
+export class SessionStore implements LinkAuthStore {
+  private readonly cache = new Map<string, string | null>()
+  private channelId: string | null
+  private closed = false
+  private tail: Promise<unknown> = Promise.resolve()
+
+  constructor(private readonly context: EngineContext, channelId: string | null = null) {
+    this.channelId = channelId
+  }
+
+  async get(name: string) {
+    const cached = this.cache.get(name)
+    if (cached !== undefined) return cached
+    if (!this.channelId) return null
+    const [row] = await this.context.db.select().from(whatsappLinkKeys)
+      .where(and(eq(whatsappLinkKeys.channelId, this.channelId), eq(whatsappLinkKeys.name, name))).limit(1)
+    const value = row ? openToken(this.context.keyring, row, keyContext(this.channelId, name)) : null
+    // A write made while this read waited is newer.
+    if (!this.cache.has(name)) this.cache.set(name, value)
+    return this.cache.get(name)!
+  }
+
+  async set(entries: [string, string | null][]) {
+    for (const [name, value] of entries) this.cache.set(name, value)
+    await this.queue(async () => {
+      if (this.channelId && !this.closed) await this.write(this.context.db, this.channelId, entries)
+    })
+  }
+
+  /** Saves everything held in memory as the channel's session, replacing any earlier one. */
+  async attach(executor: Executor, channelId: string) {
+    await executor.delete(whatsappLinkKeys).where(eq(whatsappLinkKeys.channelId, channelId))
+    await this.write(executor, channelId, [...this.cache])
+  }
+
+  /** After `attach` committed: later writes go to the database. */
+  async attached(channelId: string) {
+    this.channelId = channelId
+    // Anything written while the transaction ran is saved again.
+    await this.set([...this.cache])
+  }
+
+  /** No more writes; resolves once those under way finished. */
+  async close() {
+    this.closed = true
+    await this.tail
+  }
+
+  private async queue(task: () => Promise<void>) {
+    const run = this.tail.then(task)
+    this.tail = run.catch(() => undefined)
+    await run
+  }
+
+  private async write(executor: Executor, channelId: string, entries: [string, string | null][]) {
+    for (const [name, value] of entries) {
+      if (value === null) {
+        await executor.delete(whatsappLinkKeys).where(and(eq(whatsappLinkKeys.channelId, channelId), eq(whatsappLinkKeys.name, name)))
+        continue
+      }
+      const sealed = sealToken(this.context.keyring, value, keyContext(channelId, name))
+      const values = { keyId: sealed.keyId, nonce: sealed.nonce, ciphertext: sealed.ciphertext, updatedAt: clock(this.context) }
+      await executor.insert(whatsappLinkKeys).values({ channelId, name, ...values })
+        .onConflictDoUpdate({ target: [whatsappLinkKeys.channelId, whatsappLinkKeys.name], set: values })
+    }
+  }
+}
+
+interface Connection {
+  store: SessionStore
+  channelId: string | null
+  socket: LinkedSocket | null
+  open: boolean
+  stopped: boolean
+  attempts: number
+  /** Events of an earlier socket are ignored. */
+  generation: number
+  timer: NodeJS.Timeout | null
+  /** What arrives is handled one at a time, in order. */
+  work: Promise<unknown>
+}
+
+interface Pairing extends Omit<PairingView, 'expiresAt'> {
+  organizationId: string
+  expiresAt: Date
+  connection: Connection
+  timer: NodeJS.Timeout
+}
+
+export class WhatsAppLinks {
+  private readonly pairings = new Map<string, Pairing>()
+  private readonly connections = new Map<string, Connection>()
+  private stopped = false
+
+  constructor(private readonly context: EngineContext, private readonly transport: LinkedTransport, private readonly options: { pairingMs?: number } = {}) {}
+
+  /** Connects every linked channel; called once, when the engine starts. */
+  async start() {
+    const rows = await this.context.db.select({ id: channels.id }).from(channels)
+      .where(and(eq(channels.kind, 'whatsapp_linked'), eq(channels.status, 'active')))
+    for (const { id } of rows) {
+      const connection = this.connection(new SessionStore(this.context, id), id)
+      this.connections.set(id, connection)
+      await this.connect(connection, null)
+    }
+  }
+
+  async stop() {
+    this.stopped = true
+    for (const pairing of this.pairings.values()) clearTimeout(pairing.timer)
+    const all = [...this.connections.values(), ...[...this.pairings.values()].map(pairing => pairing.connection)]
+    this.pairings.clear()
+    this.connections.clear()
+    await Promise.all([...new Set(all)].map(async connection => {
+      await this.drop(connection)
+      await connection.work
+      await connection.store.close()
+    }))
+  }
+
+  /** Starts a new pairing, replacing the tenant's pending one. */
+  async startPairing(organizationId: string): Promise<PairingView> {
+    for (const pairing of this.pairings.values()) {
+      if (pairing.organizationId === organizationId && (pairing.state === 'starting' || pairing.state === 'qr')) await this.end(pairing, 'expired', null)
+    }
+    if ([...this.pairings.values()].filter(pairing => pairing.state === 'starting' || pairing.state === 'qr').length >= maxPendingPairings) {
+      throw new EngineError(429, 'rate_limited', 'Too many WhatsApp links are waiting to be scanned; try again in a few minutes')
+    }
+    const lifetime = this.options.pairingMs ?? defaultPairingMs
+    const connection = this.connection(new SessionStore(this.context), null)
+    const pairing: Pairing = {
+      id: randomUUID(), organizationId, state: 'starting', qr: null, channelId: null, error: null,
+      expiresAt: new Date(clock(this.context).getTime() + lifetime), connection,
+      timer: setTimeout(() => void this.end(pairing, 'expired', null), lifetime),
+    }
+    pairing.timer.unref()
+    this.pairings.set(pairing.id, pairing)
+    await this.connect(connection, pairing)
+    return view(pairing)
+  }
+
+  pairing(organizationId: string, id: string): PairingView {
+    return view(this.find(organizationId, id))
+  }
+
+  async cancelPairing(organizationId: string, id: string) {
+    const pairing = this.find(organizationId, id)
+    if (pairing.state === 'starting' || pairing.state === 'qr') await this.end(pairing, 'expired', null)
+    return { cancelled: true }
+  }
+
+  /** One text message from a linked account. */
+  async send(input: SendMessageInput): Promise<SendMessageOutcome> {
+    if (!linkedRecipientPattern.test(input.recipientExternalId)) {
+      return { kind: 'failed', retryable: false, code: 'recipient_unknown', detail: 'Not a WhatsApp address' }
+    }
+    const connection = this.connections.get(input.channel.id)
+    const socket = connection?.open ? connection.socket : null
+    if (!socket) return { kind: 'failed', retryable: true, code: 'unreachable', detail: 'WhatsApp is not connected' }
+    const messageId = linkedMessageId(input.outgoingId ?? randomUUID())
+    let timer: NodeJS.Timeout | undefined
+    try {
+      await Promise.race([
+        socket.send(input.recipientExternalId, input.text, messageId),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('No answer from WhatsApp in time')), sendTimeoutMs) }),
+      ])
+    } catch (error) {
+      // It may have left: never sent again by itself.
+      return { kind: 'uncertain', code: 'response_lost', detail: error instanceof Error ? error.message : 'Send failed' }
+    } finally {
+      clearTimeout(timer)
+    }
+    if (input.readExternalId) await socket.markRead(input.recipientExternalId, input.readExternalId).catch(() => undefined)
+    return { kind: 'sent', externalId: messageId }
+  }
+
+  /** A channel was disconnected or erased: the device is removed from the account and its session forgotten. */
+  async unlink(channelId: string) {
+    const connection = this.connections.get(channelId)
+    this.connections.delete(channelId)
+    if (connection) {
+      connection.stopped = true
+      await connection.store.close()
+      await connection.socket?.logout().catch((error: unknown) => log('warn', 'whatsapp logout failed; remove the device on the phone', { channelId, ...errorFields(error) }))
+      await this.drop(connection)
+    }
+    await this.context.db.delete(whatsappLinkKeys).where(eq(whatsappLinkKeys.channelId, channelId))
+  }
+
+  /** Resolves once everything received so far has been handled. */
+  async idle() {
+    await Promise.all([...this.connections.values(), ...[...this.pairings.values()].map(pairing => pairing.connection)].map(connection => connection.work))
+  }
+
+  private find(organizationId: string, id: string) {
+    const pairing = this.pairings.get(id)
+    if (!pairing || pairing.organizationId !== organizationId) throw notFound('WhatsApp link')
+    return pairing
+  }
+
+  private connection(store: SessionStore, channelId: string | null): Connection {
+    return { store, channelId, socket: null, open: false, stopped: false, attempts: 0, generation: 0, timer: null, work: Promise.resolve() }
+  }
+
+  private async connect(connection: Connection, pairing: Pairing | null) {
+    if (this.stopped || connection.stopped) return
+    const generation = ++connection.generation
+    const current = () => connection.generation === generation && !connection.stopped && !this.stopped
+    const then = (task: () => Promise<void>) => {
+      if (!current()) return
+      connection.work = connection.work.then(task).catch((error: unknown) => {
+        log('error', 'whatsapp link event failed', { channelId: connection.channelId, ...errorFields(error) })
+      })
+    }
+    try {
+      const socket = await this.transport(connection.store, {
+        qr: code => {
+          if (current() && pairing && !connection.channelId) Object.assign(pairing, { state: 'qr', qr: code })
+        },
+        open: account => then(() => this.opened(connection, pairing, account)),
+        closed: reason => then(() => this.closed(connection, pairing, reason)),
+        messages: found => then(() => this.received(connection, found)),
+        statuses: found => then(() => this.reported(connection, found)),
+      })
+      if (!current()) {
+        await socket.close().catch(() => undefined)
+        return
+      }
+      connection.socket = socket
+    } catch (error) {
+      log('warn', 'whatsapp connection failed', { channelId: connection.channelId, ...errorFields(error) })
+      if (connection.channelId) this.retry(connection, null, backoff(connection))
+      else if (pairing) await this.end(pairing, 'failed', 'connection_failed')
+    }
+  }
+
+  private retry(connection: Connection, pairing: Pairing | null, delayMs: number) {
+    if (this.stopped || connection.stopped) return
+    if (connection.timer) clearTimeout(connection.timer)
+    connection.timer = setTimeout(() => void this.connect(connection, pairing), delayMs)
+    connection.timer.unref()
+  }
+
+  private async closed(connection: Connection, pairing: Pairing | null, reason: LinkCloseReason) {
+    connection.open = false
+    connection.socket = null
+    if (reason === 'restart') {
+      this.retry(connection, pairing, 0)
+      return
+    }
+    if (!connection.channelId) {
+      // The QR codes ran out, or WhatsApp refused the attempt.
+      if (pairing) await this.end(pairing, pairing.state === 'qr' ? 'expired' : 'failed', pairing.state === 'qr' ? null : 'connection_failed')
+      return
+    }
+    const channelId = connection.channelId
+    if (reason === 'logged_out') {
+      connection.stopped = true
+      this.connections.delete(channelId)
+      await connection.store.close()
+      await this.context.db.transaction(async transaction => {
+        const [channel] = await transaction.select().from(channels).where(eq(channels.id, channelId)).for('update').limit(1)
+        if (!channel || channel.status !== 'active') return
+        await changeChannelStatus(transaction, channelId, 'needs_reauth', 'logged_out', clock(this.context))
+        await recordEvent(transaction, { organizationId: channel.organizationId, kind: 'channel.needs_reauth', channelId, detail: { reason: 'logged_out' } })
+        await transaction.delete(whatsappLinkKeys).where(eq(whatsappLinkKeys.channelId, channelId))
+      })
+      log('warn', 'whatsapp device was removed; scan a new QR code', { channelId })
+      return
+    }
+    this.retry(connection, null, reason === 'replaced' ? replacedDelayMs : backoff(connection))
+  }
+
+  private async opened(connection: Connection, pairing: Pairing | null, account: LinkedAccount) {
+    connection.attempts = 0
+    if (connection.channelId) {
+      connection.open = true
+      log('info', 'whatsapp connected', { channelId: connection.channelId })
+      return
+    }
+    if (!pairing) return
+    const channelId = await this.createChannel(pairing.organizationId, connection.store, account)
+    if (!channelId) {
+      await connection.socket?.logout().catch(() => undefined)
+      await this.end(pairing, 'failed', 'number_linked_elsewhere')
+      return
+    }
+    const previous = this.connections.get(channelId)
+    if (previous) await this.drop(previous)
+    await connection.store.attached(channelId)
+    connection.channelId = channelId
+    connection.open = true
+    this.connections.set(channelId, connection)
+    clearTimeout(pairing.timer)
+    Object.assign(pairing, { state: 'connected', qr: null, channelId })
+    setTimeout(() => this.pairings.delete(pairing.id), pairingMemoryMs).unref()
+    log('info', 'whatsapp linked', { channelId })
+  }
+
+  /** The tenant's channel for the account, new or linked again; null when another tenant has it linked. */
+  private async createChannel(organizationId: string, store: SessionStore, account: LinkedAccount) {
+    const name = (account.name ? `${account.name} (+${account.phone})` : `+${account.phone}`).slice(0, 200)
+    return this.context.db.transaction(async transaction => {
+      const now = clock(this.context)
+      await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`whatsapp-link:${account.phone}`}, 0))`)
+      const [elsewhere] = await transaction.select({ id: channels.id }).from(channels).where(and(eq(channels.kind, 'whatsapp_linked'),
+        eq(channels.externalId, account.phone), ne(channels.status, 'disabled'), ne(channels.organizationId, organizationId))).limit(1)
+      if (elsewhere) return null
+      const [existing] = await transaction.select().from(channels).where(and(eq(channels.kind, 'whatsapp_linked'),
+        eq(channels.externalId, account.phone), eq(channels.organizationId, organizationId)))
+        .orderBy(sql`${channels.status} = 'disabled'`).limit(1).for('update')
+      const [channel] = existing
+        ? await transaction.update(channels).set({ name, status: 'active', refusedScopes: [], updatedAt: now,
+          // Linked again after a disconnect: what came in between is history.
+          ...(existing.status === 'disabled' ? { createdAt: now } : {}) }).where(eq(channels.id, existing.id)).returning()
+        : await transaction.insert(channels).values({ organizationId, platform: 'whatsapp', kind: 'whatsapp_linked', externalId: account.phone, name,
+          createdAt: now, updatedAt: now }).returning()
+      await emitChannelStatus(transaction, channel!, existing?.status ?? null, existing ? 'reconnected' : 'connected', now)
+      // A linked device has no expiry date to watch.
+      await recordAccess(transaction, channel!.id, { expiresAt: null, dataAccessExpiresAt: null }, now)
+      await store.attach(transaction, channel!.id)
+      await recordEvent(transaction, { organizationId, kind: 'channel.whatsapp_linked', channelId: channel!.id })
+      return channel!.id
+    })
+  }
+
+  private async channelOf(connection: Connection): Promise<Channel | null> {
+    if (!connection.channelId) return null
+    const [channel] = await this.context.db.select().from(channels).where(eq(channels.id, connection.channelId)).limit(1)
+    return channel?.status === 'active' ? channel : null
+  }
+
+  private async received(connection: Connection, found: LinkedMessage[]) {
+    const channel = await this.channelOf(connection)
+    if (!channel) return
+    const recent = found.filter(message => message.sentAt.getTime() >= channel.createdAt.getTime() - historySlackMs)
+    const inbound = recent.filter(message => !message.fromMe)
+    if (inbound.length) {
+      await storeChange(this.context, channel, { businessAccountId: '', phoneNumberId: channel.externalId, messages: inbound, statuses: [] })
+    }
+    for (const message of recent.filter(message => message.fromMe)) await this.storeOwn(channel, message)
+  }
+
+  /**
+   * A message written on the phone, in a conversation the engine holds: the
+   * thread shows it, and the answering step sees that a person answered.
+   */
+  private async storeOwn(channel: Channel, message: LinkedMessage) {
+    await this.context.db.transaction(async transaction => {
+      const now = clock(this.context)
+      const conversation = await findConversation(transaction, channel.id, message.customer)
+      if (!conversation) return
+      const inserted = await transaction.insert(directMessages).values({ organizationId: channel.organizationId, channelId: channel.id,
+        conversationId: conversation.id, externalId: message.externalId, direction: 'out', text: message.text, attachments: message.attachments,
+        sentAt: message.sentAt, firstSeenAt: now })
+        .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning({ id: directMessages.id })
+      if (!inserted.length) return
+      await transaction.update(conversations).set({ lastMessageAt: sql`greatest(${conversations.lastMessageAt}, ${message.sentAt}::timestamptz)`, updatedAt: now })
+        .where(eq(conversations.id, conversation.id))
+      await queueControlEvent(transaction, 'messages.changed', channel.organizationId, now)
+    })
+  }
+
+  private async reported(connection: Connection, found: LinkedStatus[]) {
+    const channel = await this.channelOf(connection)
+    if (!channel) return
+    await applyStatuses(this.context, channel, found.map(status => ({ ...status, outgoingId: null,
+      errorCode: status.status === 'failed' ? 'delivery_failed' : null })))
+  }
+
+  private async drop(connection: Connection) {
+    connection.stopped = true
+    connection.open = false
+    if (connection.timer) clearTimeout(connection.timer)
+    const socket = connection.socket
+    connection.socket = null
+    await socket?.close().catch(() => undefined)
+  }
+
+  private async end(pairing: Pairing, state: 'failed' | 'expired', error: PairingView['error']) {
+    if (pairing.state !== 'starting' && pairing.state !== 'qr') return
+    clearTimeout(pairing.timer)
+    Object.assign(pairing, { state, qr: null, error })
+    setTimeout(() => this.pairings.delete(pairing.id), pairingMemoryMs).unref()
+    await this.drop(pairing.connection)
+  }
+}
+
+function backoff(connection: Connection) {
+  return Math.min(maxBackoffMs, 2_000 * 2 ** Math.min(connection.attempts++, 10))
+}
+
+function view(pairing: Pairing): PairingView {
+  return { id: pairing.id, state: pairing.state, qr: pairing.qr, channelId: pairing.channelId, error: pairing.error, expiresAt: pairing.expiresAt.toISOString() }
+}

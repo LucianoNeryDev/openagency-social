@@ -69,7 +69,7 @@ describe.skipIf(!required)('channel access and Instagram\'s publishing limit on 
   afterAll(async () => { await fixture?.cleanup() }, 30_000)
 
   beforeEach(async () => {
-    await fixture.migrator.query('truncate control_events, webhook_deliveries, webhooks, post_responses, response_checks, attempts, jobs, events, oauth_states, channel_credentials, channels, publishing_controls cascade')
+    await fixture.migrator.query('truncate control_events, webhook_deliveries, webhooks, post_responses, response_checks, attempts, jobs, events, oauth_states, channel_credentials, whatsapp_link_keys, channels, publishing_controls cascade')
     adapter = new FakeAdapter()
     now = new Date('2030-01-01T10:00:00Z')
     org = `org-${randomUUID()}`

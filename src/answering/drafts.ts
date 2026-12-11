@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { clock, type EngineContext } from '../context.js'
 import type { Executor } from '../db/client.js'
-import { channels, inboundDrafts, outgoingMessages, postResponses, replies, type AnsweringSettings, type DraftKind, type ReceivedAtSource } from '../db/schema.js'
+import { channels, directMessages, inboundDrafts, outgoingMessages, postResponses, replies, type AnsweringSettings, type DraftKind, type ReceivedAtSource } from '../db/schema.js'
 import { queueControlEvent } from '../control-events.js'
 import { riskClears, type RiskAssessment } from './decision.js'
 import { conflict } from '../errors.js'
@@ -160,7 +160,7 @@ export async function checkAutomation(executor: Executor, organizationId: string
   if (used) throw refuse('guard_used', 'This draft was already submitted for an automatic send')
 }
 
-type StateGuard = Extract<typeof automationGuards[number], 'guard_decision' | 'guard_settings' | 'guard_foreign_link'>
+type StateGuard = Extract<typeof automationGuards[number], 'guard_decision' | 'guard_settings' | 'guard_foreign_link' | 'guard_superseded'>
 type StateRefusal = { code: StateGuard, message: string, hosts?: string[] }
 
 /**
@@ -186,9 +186,25 @@ async function automationState(executor: Executor, organizationId: string, draft
   if (!settings?.enabled || !settings.drafts || !settings.kinds[kind === 'message' ? 'messages' : 'comments']) {
     return refuse('guard_settings', 'Automatic answering is off for this tenant or this kind')
   }
+  if (kind === 'message' && await answeredOnPhone(executor, draft)) return refuse('guard_superseded', 'A person already answered from the phone')
   const hosts = draft.draftText ? await draftForeignLinks(executor, draft, stored!) : []
   if (hosts.length) return refuse('guard_foreign_link', `The draft links to hosts that are not the brand's: ${hosts.join(', ')}`, hosts)
   return { refusal: null, settings }
+}
+
+/**
+ * Whether a person answered the drafted message from a linked WhatsApp's own
+ * phone: an outgoing message after it that the engine did not send.
+ */
+async function answeredOnPhone(executor: Executor, draft: DraftRow) {
+  if (!draft.conversationId) return false
+  const result = await executor.execute(sql`select 1 from ${directMessages} inbound
+    join ${channels} channel on channel.id = inbound.channel_id and channel.kind = 'whatsapp_linked'
+    join ${directMessages} answer on answer.conversation_id = inbound.conversation_id and answer.direction = 'out' and answer.sent_at > inbound.sent_at
+    where inbound.conversation_id = ${draft.conversationId} and inbound.external_id = ${draft.inboundExternalId}
+      and not exists (select 1 from ${outgoingMessages} engine where engine.channel_id = answer.channel_id and engine.platform_message_id = answer.external_id)
+    limit 1`)
+  return result.rows.length > 0
 }
 
 /** The hosts of a draft's links that are not the brand's, under the tenant's current settings and context and its channel's platform. */

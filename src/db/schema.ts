@@ -7,11 +7,12 @@ const updatedAt = () => timestamp('updated_at', { withTimezone: true }).notNull(
 
 // `instagram` is Instagram's own login (accounts without a Facebook Page); `meta` covers Pages and the Instagram accounts linked to them.
 // `tiktok`, `x`, `linkedin`, `threads`, `pinterest` and `reddit` are driven through the browser runner.
-// `whatsapp` is the WhatsApp Business Platform (Cloud API), connected through a Meta app of its own record.
+// `whatsapp` is WhatsApp: the Business Platform (Cloud API, `whatsapp_number`), connected through a Meta app of its own record,
+// or an account linked as a companion device by QR code (`whatsapp_linked`, ADR 0007), which has no provider app.
 export const platforms = ['meta', 'tiktok', 'youtube', 'instagram', 'x', 'linkedin', 'threads', 'pinterest', 'reddit', 'whatsapp'] as const
 export type Platform = typeof platforms[number]
 export const channelKinds = ['facebook_page', 'instagram_account', 'tiktok_account', 'youtube_channel', 'x_account',
-  'linkedin_profile', 'linkedin_page', 'threads_account', 'pinterest_account', 'reddit_account', 'whatsapp_number'] as const
+  'linkedin_profile', 'linkedin_page', 'threads_account', 'pinterest_account', 'reddit_account', 'whatsapp_number', 'whatsapp_linked'] as const
 export type ChannelKind = typeof channelKinds[number]
 export const channelStatuses = ['active', 'needs_reauth', 'disabled'] as const
 export type ChannelStatus = typeof channelStatuses[number]
@@ -59,7 +60,7 @@ export const providerApps = pgTable('provider_apps', {
 export const channels = pgTable('channels', {
   id: uuid('id').primaryKey().defaultRandom(),
   organizationId: text('organization_id').notNull(),
-  // API channels come from a provider app's OAuth; browser channels from a vault login.
+  // API channels come from a provider app's OAuth; browser channels from a vault login; a linked WhatsApp has neither.
   providerAppId: text('provider_app_id').references(() => providerApps.id),
   browserAccountId: uuid('browser_account_id').references(() => browserAccounts.id),
   platform: text('platform').$type<Platform>().notNull(),
@@ -92,7 +93,10 @@ export const channels = pgTable('channels', {
   check('channels_kind', oneOf('kind', channelKinds)),
   check('channels_status', oneOf('status', channelStatuses)),
   check('channels_access_state', oneOf('access_state', accessStates)),
-  check('channels_driver', sql`(provider_app_id is null) <> (browser_account_id is null)`),
+  check('channels_driver', sql`case when kind = 'whatsapp_linked' then provider_app_id is null and browser_account_id is null
+    else (provider_app_id is null) <> (browser_account_id is null) end`),
+  // A WhatsApp account is linked to one channel at a time.
+  uniqueIndex('channels_linked_number').on(table.externalId).where(sql`kind = 'whatsapp_linked' and status <> 'disabled'`),
   unique('channels_app_external_organization').on(table.providerAppId, table.externalId, table.organizationId),
   unique('channels_browser_account').on(table.browserAccountId),
   index('channels_organization').on(table.organizationId),
@@ -108,6 +112,22 @@ export const channelCredentials = pgTable('channel_credentials', {
   expiresAt: timestamp('expires_at', { withTimezone: true }),
   refreshedAt: timestamp('refreshed_at', { withTimezone: true }).notNull().defaultNow(),
 })
+
+/**
+ * A linked WhatsApp's session (ADR 0007): its device identity and Signal keys,
+ * one sealed value per name, bound to the channel and the name. Whoever holds
+ * them can read and send as the account, so they are never returned.
+ */
+export const whatsappLinkKeys = pgTable('whatsapp_link_keys', {
+  channelId: uuid('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  keyId: text('key_id').notNull(),
+  nonce: bytea('nonce').notNull(),
+  ciphertext: bytea('ciphertext').notNull(),
+  updatedAt: updatedAt(),
+}, table => [
+  primaryKey({ columns: [table.channelId, table.name] }),
+])
 
 export const oauthStates = pgTable('oauth_states', {
   stateHash: text('state_hash').primaryKey(),

@@ -28,6 +28,7 @@ control plane ── approved revision ──► engine ──► platform APIs 
 | Instagram (through a Page or Instagram's own login) | Images, carousels, reels | Account and posts | Read and reply | Yes |
 | YouTube | Videos | Channel and videos | Read and reply | — |
 | WhatsApp business numbers (Cloud API) | — | — | — | Yes |
+| WhatsApp accounts linked by QR code (unofficial) | — | — | — | Yes |
 | TikTok, X, LinkedIn (profiles and Pages), Threads, Pinterest, Reddit | Through the browser runner | — | — | — |
 
 Across all of them:

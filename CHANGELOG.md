@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- WhatsApp accounts linked by QR code, the way WhatsApp Web is
+  ([ADR 0007](docs/adr/0007-whatsapp-linked-devices.md), channel kind
+  `whatsapp_linked`, migration `0034`): one-to-one chats from the link
+  onward reach the inbox, answers are sent from the account, and a reply
+  written on the phone holds back the automatic one. The session is sealed
+  in the database. No configuration needed. It uses an unofficial protocol
+  (Baileys), so WhatsApp may ban an account that uses it.
+
 - Node 24 LTS (24.24.0) instead of 22, whose support ends in April 2027:
   the engine image and the browser runner's build stage run on
   `node:24.24.0-alpine` (pinned by digest), CI installs Node 24.24.0 with
