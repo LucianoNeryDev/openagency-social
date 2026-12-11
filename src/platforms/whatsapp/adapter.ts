@@ -26,6 +26,9 @@ const whatsappMessageRules: MessageRules = {
   platform: 'whatsapp', permission: whatsappMessagingScope, maxLength: whatsappTextLimit, unit: 'characters', inbound: 'webhook',
 }
 
+/** A linked account holds no permissions: the linked device can message or it is gone. */
+const linkedMessageRules: MessageRules = { ...whatsappMessageRules, permission: 'linked_device' }
+
 /** Business accounts and numbers read per connect. */
 const maxBusinessAccounts = 20
 const maxNumbersPerAccount = 100
@@ -95,7 +98,8 @@ export class WhatsAppAdapter implements PlatformAdapter {
   private readonly graph: GraphClient
   private readonly fetcher: typeof fetch
 
-  constructor(private readonly options: GraphOptions & { redirectUri: string }) {
+  /** `sendLinked` sends from an account linked by QR code (src/whatsapp-links.ts), which has no provider app. */
+  constructor(private readonly options: GraphOptions & { redirectUri: string, sendLinked?: (input: SendMessageInput) => Promise<SendMessageOutcome> }) {
     this.graph = new GraphClient(options)
     this.fetcher = options.fetch ?? fetch
   }
@@ -221,6 +225,7 @@ export class WhatsAppAdapter implements PlatformAdapter {
   }
 
   messageRules(kind: ChannelKind) {
+    if (kind === 'whatsapp_linked') return this.options.sendLinked ? linkedMessageRules : null
     return kind === 'whatsapp_number' ? whatsappMessageRules : null
   }
 
@@ -232,6 +237,7 @@ export class WhatsAppAdapter implements PlatformAdapter {
    * second request never changes the outcome.
    */
   async sendMessage(app: ResolvedProviderApp | null, input: SendMessageInput): Promise<SendMessageOutcome> {
+    if (input.channel.kind === 'whatsapp_linked' && this.options.sendLinked) return this.options.sendLinked(input)
     if (!app || input.channel.kind !== 'whatsapp_number') return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
     const recipient = recipientField(input.recipientExternalId)
     if (!recipient) return { kind: 'failed', retryable: false, code: 'recipient_unknown', detail: 'Not a WhatsApp user ID' }

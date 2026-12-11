@@ -13,7 +13,8 @@ makes no approval decisions.
 - **Platform** — a social network family with one API surface: `meta`
   (Facebook Pages and the Instagram accounts linked to them), `instagram`
   (Instagram accounts connected with Instagram's own login, without a Page),
-  `youtube`, `whatsapp` (WhatsApp business numbers, through the Cloud API),
+  `youtube`, `whatsapp` (WhatsApp business numbers through the Cloud API, and
+  accounts linked by QR code),
   and the browser platforms `tiktok`, `x`, `linkedin`, `threads`, `pinterest`
   and `reddit`.
 - **Provider app** — a developer application registered on a platform (a Meta
@@ -23,7 +24,11 @@ makes no approval decisions.
 - **Channel** — one connected account on a platform (a Facebook Page, an
   Instagram professional account, an X user, a WhatsApp business phone
   number). A channel belongs to exactly one
-  tenant and was authorized through exactly one provider app.
+  tenant and was authorized through exactly one provider app (a browser
+  channel and a linked WhatsApp account have none).
+- **Linked device** — a WhatsApp account connected by scanning a QR code, as
+  WhatsApp Web is: channel kind `whatsapp_linked`. The engine holds the
+  connection and the sealed session ([ADR 0007](docs/adr/0007-whatsapp-linked-devices.md)).
 - **Channel credential** — the token (and refresh token) a channel's owner
   granted through OAuth, or imported from another publisher by an operator.
   Encrypted at rest; never returned by the engine's API.

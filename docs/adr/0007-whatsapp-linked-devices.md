@@ -1,0 +1,52 @@
+# ADR 0007: WhatsApp accounts can be linked by QR code, as a companion device
+
+- Status: Accepted
+- Date: 2026-12-11
+
+## Context
+
+The Cloud API ([ADR 0006](0006-whatsapp-numbers.md)) needs a WhatsApp
+Business Account in good standing, a number moved to it and, for other
+people's accounts, Meta's review. That keeps small businesses, whose number
+lives in the WhatsApp app on their phone, from using the inbox at all.
+
+WhatsApp's own multi-device feature links a computer by QR code, and the
+phone keeps working. Libraries speak that protocol. It is not an API Meta
+offers to third parties.
+
+## Decision
+
+- **A second channel kind**, `whatsapp_linked`, on the `whatsapp` platform:
+  no provider app, no browser account. It uses the same conversations,
+  decisions, drafts, approval, risk threshold and send guards as every
+  other direct message.
+- **Pairing** is started by the control plane, which shows the QR code until
+  it is scanned (`POST /v1/tenants/:org/whatsapp/links`). Pairings live in
+  memory and expire after three minutes.
+- **The engine holds the connection** (one engine runs per database), with
+  [Baileys](https://github.com/WhiskeySockets/Baileys). No extra service.
+- **The session is a credential**: device identity and Signal keys are
+  sealed with the engine's token key, one row each (`whatsapp_link_keys`),
+  never returned, and deleted when the channel is disconnected, erased or
+  removed from the phone.
+- **Only one-to-one chats, only from the link onward.** Groups, statuses and
+  channels are ignored, and past chats are never requested.
+- **A reply written on the phone counts.** It is stored in the thread, and an
+  automatic answer for what it answered is refused (`guard_superseded`).
+- The 24-hour answering window and the per-channel send limits apply as for
+  the Cloud API, though this protocol would not enforce a window.
+
+## Consequences
+
+- WhatsApp's terms do not allow unofficial clients. An account can be
+  **banned**, more likely when it sends automatically or to people who did
+  not write first. The control plane says so where the QR code is shown.
+- The protocol changes without notice; the library has to be kept current,
+  and a break stops every linked account until it is.
+- Whoever has the database and the token key can act as the linked account,
+  and every one-to-one chat from the link onward reaches the engine,
+  including private ones when a personal number is linked. With answering
+  on, their text goes to the decision and drafting models.
+- Received media is shown as its kind only; it cannot be downloaded yet.
+- Sends are text only. An uncertain one is left to a person: there is no
+  conversation to read back.

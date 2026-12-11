@@ -118,6 +118,7 @@ const platformKinds: Record<Platform, readonly ChannelKind[]> = {
   meta: ['facebook_page', 'instagram_account'], instagram: ['instagram_account'], youtube: ['youtube_channel'],
   // Browser platforms have no OAuth grants to import.
   tiktok: [], x: [], linkedin: [], threads: [], pinterest: [], reddit: [],
+  // `whatsapp_linked` has no grant to import: it is linked by QR code.
   whatsapp: ['whatsapp_number'],
 }
 
@@ -174,7 +175,7 @@ export async function listChannels(context: EngineContext, organizationId: strin
 
 /** Removes the credential. Refused while a job, a reply or a message on the channel is unsettled. */
 export async function disableChannel(context: EngineContext, organizationId: string, channelId: string) {
-  return context.db.transaction(async transaction => {
+  const result = await context.db.transaction(async transaction => {
     // The channel's comments, messages and drafts go in one transaction, unbatched.
     await raiseLimits(transaction, bulkLimits)
     const [channel] = await transaction.select().from(channels)
@@ -195,8 +196,11 @@ export async function disableChannel(context: EngineContext, organizationId: str
     await forgetChannelConversations(transaction, channelId)
     await changeChannelStatus(transaction, channelId, 'disabled', 'disabled', clock(context))
     await recordEvent(transaction, { organizationId, kind: 'channel.disabled', channelId })
-    return { disabled: true }
+    return { disabled: true, linked: channel.kind === 'whatsapp_linked' }
   })
+  // A linked WhatsApp is also removed from the account, and its session deleted.
+  if (result.linked) await context.whatsappLinks?.unlink(channelId)
+  return { disabled: result.disabled }
 }
 
 export const defaultDailyLimit = 10

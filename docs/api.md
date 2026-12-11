@@ -659,6 +659,30 @@ and not tried again, 131005 `missing_permission`, 133010
 `payment_required`, 131000 and 5xx `uncertain`. Failed statuses use the
 same codes in `deliveryErrorCode`.
 
+### Linked by QR code
+
+A WhatsApp account can instead be linked as a companion device
+([ADR 0007](adr/0007-whatsapp-linked-devices.md)): channel kind
+`whatsapp_linked`, no provider app, `externalId` the phone number in digits.
+This is not an official API, and WhatsApp may ban the account.
+
+| Request | Answer |
+| --- | --- |
+| `POST /v1/tenants/:org/whatsapp/links` | `201 {link}`: starts a pairing, replacing the tenant's pending one |
+| `GET /v1/tenants/:org/whatsapp/links/:link` | `{link}`; ask every two seconds while it is `starting` or `qr` |
+| `DELETE /v1/tenants/:org/whatsapp/links/:link` | `{cancelled: true}` |
+
+`link` is `{id, state, qr, channelId, error, expiresAt}`. `state` is
+`starting`, `qr` (draw `qr` as a QR code; it changes every few seconds),
+`connected` (`channelId` is set), `expired` or `failed` (`error`:
+`number_linked_elsewhere` or `connection_failed`). The person scans it in
+WhatsApp under Settings, Linked devices.
+
+The channel then behaves like any message channel. Disconnecting it
+(`DELETE` on the channel) removes the device from the account. If the person
+removes it on the phone, the channel turns `needs_reauth`; linking the same
+number again brings the same channel back.
+
 ## AI answers
 
 The engine can decide, for every new direct message and comment, whether it

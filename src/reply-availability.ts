@@ -41,6 +41,8 @@ export function replyAvailability(context: EngineContext, channel: AvailabilityC
 /** Whether direct messages can be sent on a channel. */
 export function messageAvailability(context: EngineContext, channel: AvailabilityChannel): MessageAvailability {
   const adapter = context.adapters.get(channel.platform)
-  const rules = channel.providerAppId && adapter?.sendMessage ? adapter.messageRules?.(channel.kind) ?? null : null
+  // A linked WhatsApp account has no provider app.
+  const connected = channel.providerAppId || channel.kind === 'whatsapp_linked'
+  const rules = connected && adapter?.sendMessage ? adapter.messageRules?.(channel.kind) ?? null : null
   return availability(channel, rules, adapter?.replyRules?.(channel.kind)?.permission)
 }

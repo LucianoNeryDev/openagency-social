@@ -74,7 +74,7 @@ export async function receiveWhatsAppNotification(context: EngineContext, body: 
 }
 
 /** The stored conversation with this person: by business-scoped user ID, else by phone number (the key before Meta gave one). */
-async function findConversation(executor: Executor, channelId: string, customer: WhatsAppCustomer) {
+export async function findConversation(executor: Executor, channelId: string, customer: WhatsAppCustomer) {
   const keys = [customer.userId, customer.phone].filter((value): value is string => Boolean(value))
   const rows = await executor.select().from(conversations).where(and(eq(conversations.channelId, channelId), inArray(conversations.externalId, keys)))
   return rows.find(row => row.externalId === customer.userId) ?? rows[0] ?? null
@@ -87,7 +87,7 @@ async function findConversation(executor: Executor, channelId: string, customer:
  * message moves the 24-hour window. Webhooks hear of each message the first
  * time it is stored, oldest first.
  */
-async function storeChange(context: EngineContext, channel: Channel, change: WhatsAppChange) {
+export async function storeChange(context: EngineContext, channel: Channel, change: WhatsAppChange) {
   const now = clock(context)
   const horizon = now.getTime() - messagesRetentionMs
   const byPerson = new Map<string, WhatsAppInbound[]>()
@@ -131,6 +131,8 @@ async function storeChange(context: EngineContext, channel: Channel, change: Wha
         items: received.map(message => ({ channelId: channel.id, conversationId: updated!.id, messageId: message.id, platform: 'whatsapp',
           participant: { name: updated!.participantName, username: updated!.participantUsername }, text: message.text, attachments: message.attachments,
           sentAt: message.sentAt.toISOString() })) })
+      // A linked account's messages come to the engine alone: the dashboard is told to read them (Cloud API notifications pass through it).
+      if (channel.kind === 'whatsapp_linked') await queueControlEvent(transaction, 'messages.changed', channel.organizationId, now)
       return inserted.length
     })
   }
@@ -153,7 +155,7 @@ const deliveryRank: Record<DeliveryStatus, number> = { sent: 1, delivered: 2, re
  * a message whose send is still open or uncertain records the `wamid`, and
  * the reconciliation settles an uncertain one at its next look, at once.
  */
-async function applyStatuses(context: EngineContext, channel: Channel, statuses: WhatsAppStatus[]) {
+export async function applyStatuses(context: EngineContext, channel: Channel, statuses: WhatsAppStatus[]) {
   let changed = 0
   for (const status of [...statuses].sort((a, b) => a.at.getTime() - b.at.getTime())) {
     changed += await context.db.transaction(async transaction => {

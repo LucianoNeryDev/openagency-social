@@ -10,7 +10,7 @@ import {
   answeringSettings, attempts, browserAccounts, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
   conversationChecks, conversations, directMessages, events, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, oauthStates,
   outgoingMessageCancellations, outgoingMessages, postMetrics, postMetricSamples, postResponses, providerApps, publishingControls, replies,
-  replyCancellations, responseChecks, runnerProfileRemovals, webhookDeliveries, webhooks,
+  replyCancellations, responseChecks, runnerProfileRemovals, webhookDeliveries, webhooks, whatsappLinkKeys,
 } from '../src/db/schema.js'
 import { eraseTenant, erasedTables, removeRunnerProfiles } from '../src/erasure.js'
 import { createEngineApp } from '../src/http/app.js'
@@ -51,6 +51,7 @@ describe.skipIf(!required)('tenant erasure on PostgreSQL 17', () => {
     await db.insert(channels).values({ organizationId: org, browserAccountId: account!.id, platform: 'tiktok', kind: 'tiktok_account', externalId: 'bottega', name: '@bottega' })
     const channelId = apiChannel!.id
     await db.insert(channelCredentials).values({ channelId, keyId: 'k1', nonce: bytes(), ciphertext: bytes() })
+    await db.insert(whatsappLinkKeys).values({ channelId, name: 'creds', keyId: 'k1', nonce: bytes(), ciphertext: bytes() })
     await db.insert(oauthStates).values({ stateHash: hex(`state-${org}`), organizationId: org, providerAppId: appId, expiresAt: now })
     await db.insert(publishingControls).values({ organizationId: org, paused: true })
     const [file] = await db.insert(media).values({ organizationId: org, name: 'a.png', mimeType: 'image/png', sizeBytes: 3, sha256: hex(org) }).returning()
@@ -108,6 +109,7 @@ describe.skipIf(!required)('tenant erasure on PostgreSQL 17', () => {
     counts.attempts = await child('select count(*) from attempts where job_id in (select id from jobs where organization_id = $1)')
     counts.media_chunks = await child('select count(*) from media_chunks where media_id in (select id from media where organization_id = $1)')
     counts.channel_credentials = await child('select count(*) from channel_credentials where channel_id in (select id from channels where organization_id = $1)')
+    counts.whatsapp_link_keys = await child('select count(*) from whatsapp_link_keys where channel_id in (select id from channels where organization_id = $1)')
     return counts
   }
 
