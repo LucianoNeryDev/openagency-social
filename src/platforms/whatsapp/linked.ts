@@ -1,0 +1,68 @@
+import { createHash } from 'node:crypto'
+import type { DeliveryStatus } from '../../db/schema.js'
+import type { WhatsAppInbound } from './webhook.js'
+
+// A WhatsApp account linked as a companion device, the way WhatsApp Web is
+// (ADR 0007). These are the types between the engine (src/whatsapp-links.ts)
+// and the library that speaks the protocol (./baileys.ts); tests use their
+// own transport.
+
+/** The session's identity and Signal keys, as strings by name. `null` removes one. */
+export interface LinkAuthStore {
+  get(name: string): Promise<string | null>
+  set(entries: [name: string, value: string | null][]): Promise<void>
+}
+
+export interface LinkedAccount {
+  /** The account's phone number, digits only. */
+  phone: string
+  name: string | null
+}
+
+/**
+ * One message of a one-to-one chat. For `fromMe` (written on the phone or
+ * another linked device) `customer` is the person it went to.
+ */
+export type LinkedMessage = WhatsAppInbound & { fromMe: boolean }
+
+export interface LinkedStatus {
+  externalId: string
+  status: DeliveryStatus
+  at: Date
+}
+
+/**
+ * Why a connection ended. `restart`: WhatsApp asks to connect again at once
+ * (it does right after a QR code is scanned). `logged_out`: the device was
+ * removed; only a new QR code brings it back. `replaced`: the same session
+ * connected elsewhere. `lost`: anything that may pass.
+ */
+export type LinkCloseReason = 'restart' | 'logged_out' | 'replaced' | 'lost'
+
+export interface LinkedEvents {
+  qr(code: string): void
+  open(account: LinkedAccount): void
+  closed(reason: LinkCloseReason): void
+  messages(messages: LinkedMessage[]): void
+  statuses(statuses: LinkedStatus[]): void
+}
+
+export interface LinkedSocket {
+  /** `recipient`: a phone number in digits, or an `…@lid` address. Resolves once WhatsApp's server took the message. */
+  send(recipient: string, text: string, messageId: string): Promise<void>
+  markRead(recipient: string, messageId: string): Promise<void>
+  /** Removes this device from the account. */
+  logout(): Promise<void>
+  /** Ends the connection and keeps the session. */
+  close(): Promise<void>
+}
+
+export type LinkedTransport = (store: LinkAuthStore, events: LinkedEvents) => Promise<LinkedSocket>
+
+/** What a recipient looks like: a phone number, or WhatsApp's private ID for a person who hides it. */
+export const linkedRecipientPattern = /^(?:\d{5,20}|\d{5,30}@lid)$/
+
+/** The message ID a send carries: derived from the engine's outgoing message, in the shape WhatsApp Web uses. */
+export function linkedMessageId(outgoingId: string) {
+  return `3EB0${createHash('sha256').update(outgoingId).digest('hex').slice(0, 18).toUpperCase()}`
+}

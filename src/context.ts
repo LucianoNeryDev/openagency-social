@@ -10,6 +10,7 @@ import type { PlatformAdapter, ResolvedProviderApp } from './platforms/types.js'
 import type { WebhookSender } from './webhook-sender.js'
 import type { DecisionModel } from './answering/decision.js'
 import type { DraftModel } from './answering/drafting.js'
+import type { WhatsAppLinks } from './whatsapp-links.js'
 
 export interface EngineContext {
   db: Database
@@ -26,6 +27,8 @@ export interface EngineContext {
   decisionModel?: DecisionModel
   /** The drafting model (Anthropic); without it nothing is drafted. Neither model has tools. */
   draftModel?: DraftModel
+  /** WhatsApp accounts linked by QR code (ADR 0007). */
+  whatsappLinks?: WhatsAppLinks
   now?: () => Date
   /** How long media, jobs and events are kept (src/retention.ts); the defaults where absent. */
   retention?: Partial<RetentionSettings>

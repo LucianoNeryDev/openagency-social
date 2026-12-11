@@ -7,7 +7,7 @@ import {
   answeringSettings, attempts, browserAccounts, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
   conversationChecks, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, oauthStates, outgoingMessageCancellations,
   outgoingMessages, postMetrics, postMetricSamples, postResponses, providerApps, publishingControls, replies, replyCancellations, responseChecks,
-  runnerProfileRemovals, webhookDeliveries, webhooks,
+  runnerProfileRemovals, webhookDeliveries, webhooks, whatsappLinkKeys,
 } from './db/schema.js'
 import { conflict } from './errors.js'
 import { errorFields, log } from './log.js'
@@ -22,7 +22,7 @@ import { RunnerError } from './platforms/browser/runner-client.js'
 export const erasedTables = [
   'webhook_deliveries', 'webhooks', 'inbound_drafts', 'learned_answers', 'outgoing_messages', 'outgoing_message_cancellations', 'direct_messages',
   'conversations', 'conversation_checks', 'replies', 'reply_cancellations', 'post_responses', 'response_checks', 'post_metric_samples', 'post_metrics',
-  'channel_metric_samples', 'channel_metrics', 'channel_activity', 'attempts', 'jobs', 'media_chunks', 'media', 'channel_credentials', 'channels',
+  'channel_metric_samples', 'channel_metrics', 'channel_activity', 'attempts', 'jobs', 'media_chunks', 'media', 'channel_credentials', 'whatsapp_link_keys', 'channels',
   'browser_accounts', 'oauth_states', 'provider_apps', 'answering_settings', 'publishing_controls', 'control_events', 'events',
 ] as const
 export type ErasedTable = typeof erasedTables[number]
@@ -77,7 +77,7 @@ export interface TenantErasure {
  * confirms. Idempotent: an unknown or erased tenant answers zero counts.
  */
 export async function eraseTenant(context: EngineContext, organizationId: string): Promise<TenantErasure> {
-  const { deleted, accountIds } = await context.db.transaction(async transaction => {
+  const { deleted, accountIds, linkedIds } = await context.db.transaction(async transaction => {
     // Every row of the tenant in one transaction: past the runtime role's 30 s for a large tenant.
     await raiseLimits(transaction, bulkLimits)
     // Submissions of jobs, replies and messages take the same lock; the channel locks hold back
@@ -88,13 +88,19 @@ export async function eraseTenant(context: EngineContext, organizationId: string
     if (Object.keys(busy).length) throw conflict('tenant_busy', 'Work is still on its way out: cancel it or wait for it to settle', { busy })
     const accountIds = (await transaction.select({ id: browserAccounts.id }).from(browserAccounts)
       .where(eq(browserAccounts.organizationId, organizationId)).for('update')).map(row => row.id)
+    const linkedIds = (await transaction.select({ id: channels.id }).from(channels)
+      .where(and(eq(channels.organizationId, organizationId), eq(channels.kind, 'whatsapp_linked')))).map(row => row.id)
     const deleted = await deleteTenantRows(transaction, organizationId)
     if (accountIds.length) {
       await transaction.insert(runnerProfileRemovals).values(accountIds.map(browserAccountId => ({ browserAccountId, nextAttemptAt: clock(context) })))
         .onConflictDoNothing()
     }
-    return { deleted, accountIds }
+    return { deleted, accountIds, linkedIds }
   })
+  // Their rows are gone: the devices are removed from the accounts too.
+  for (const channelId of linkedIds) {
+    await context.whatsappLinks?.unlink(channelId).catch((error: unknown) => log('error', 'whatsapp unlink after erasure failed', { organizationId, ...errorFields(error) }))
+  }
   // The erasure is committed: a failure here leaves the removals queued for the worker, not a failed answer.
   const removed = accountIds.length ? await removeRunnerProfiles(context, accountIds).then(result => result.removed, (error: unknown) => {
     log('error', 'runner profile removal after erasure failed', { organizationId, ...errorFields(error) })
@@ -139,6 +145,7 @@ async function deleteTenantRows(transaction: Executor, organizationId: string) {
     media_chunks: () => transaction.delete(mediaChunks).where(inArray(mediaChunks.mediaId, tenantMedia)),
     media: () => transaction.delete(media).where(ofTenant(media.organizationId)),
     channel_credentials: () => transaction.delete(channelCredentials).where(inArray(channelCredentials.channelId, tenantChannels)),
+    whatsapp_link_keys: () => transaction.delete(whatsappLinkKeys).where(inArray(whatsappLinkKeys.channelId, tenantChannels)),
     channels: () => transaction.delete(channels).where(ofTenant(channels.organizationId)),
     browser_accounts: () => transaction.delete(browserAccounts).where(ofTenant(browserAccounts.organizationId)),
     oauth_states: () => transaction.delete(oauthStates).where(ofTenant(oauthStates.organizationId)),

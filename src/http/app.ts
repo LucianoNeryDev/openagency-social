@@ -226,6 +226,22 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     setResponseStatus(event, 201)
     return result
   }))
+  // A WhatsApp account linked by QR code, as WhatsApp Web is (ADR 0007): start, watch until scanned, or give up.
+  const links = () => {
+    if (!context.whatsappLinks) throw new EngineError(503, 'platform_unavailable', 'WhatsApp linking is not available')
+    return context.whatsappLinks
+  }
+  router.post('/v1/tenants/:org/whatsapp/links', authed(async event => {
+    const link = await links().startPairing(organizationId.parse(getRouterParam(event, 'org')))
+    setResponseStatus(event, 201)
+    return { link }
+  }))
+  router.get('/v1/tenants/:org/whatsapp/links/:link', authed(async event => {
+    setResponseHeader(event, 'cache-control', 'no-store')
+    return { link: links().pairing(organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'link'))) }
+  }))
+  router.delete('/v1/tenants/:org/whatsapp/links/:link', authed(async event => links().cancelPairing(
+    organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'link')))))
   // A received attachment's bytes, read from the platform on request (WhatsApp keeps media IDs, never URLs).
   router.get('/v1/tenants/:org/conversations/:conversation/messages/:message/attachments/:index', authed(async event => {
     const file = await readAttachment(context, organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'conversation')),

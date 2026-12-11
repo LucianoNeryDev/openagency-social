@@ -16,6 +16,8 @@ import { browserRules } from './platforms/browser/rules.js'
 import { InstagramLoginAdapter } from './platforms/instagram/adapter.js'
 import { MetaAdapter } from './platforms/meta/adapter.js'
 import { WhatsAppAdapter } from './platforms/whatsapp/adapter.js'
+import { baileysTransport } from './platforms/whatsapp/baileys.js'
+import { WhatsAppLinks } from './whatsapp-links.js'
 import { YoutubeAdapter } from './platforms/youtube/adapter.js'
 import { LiquidDecisionModel } from './answering/decision.js'
 import { AnthropicDraftModel } from './answering/drafting.js'
@@ -48,7 +50,8 @@ const context: EngineContext = {
     ['meta', new MetaAdapter({ version: config.meta.graphVersion, redirectUri: config.meta.redirectUri })],
     ['instagram', new InstagramLoginAdapter({ version: config.meta.graphVersion, ...(config.instagram.redirectUri ? { redirectUri: config.instagram.redirectUri } : {}) })],
     // WhatsApp numbers connect through the same Login for Business callback as Pages.
-    ['whatsapp', new WhatsAppAdapter({ version: config.meta.graphVersion, redirectUri: config.meta.redirectUri })],
+    ['whatsapp', new WhatsAppAdapter({ version: config.meta.graphVersion, redirectUri: config.meta.redirectUri,
+      sendLinked: input => whatsappLinks.send(input) })],
     ['youtube', new YoutubeAdapter(config.google.redirectUri ? { redirectUri: config.google.redirectUri } : {})],
     ...(runner ? Object.values(browserRules).map(rules => [rules.platform, new BrowserAdapter(runner, rules)] as const) : []),
   ]),
@@ -56,6 +59,10 @@ const context: EngineContext = {
   ...(config.anthropicApiKey ? { draftModel: new AnthropicDraftModel({ apiKey: config.anthropicApiKey }) } : {}),
   ...(config.publicMediaUrl ? { publicMedia: { baseUrl: config.publicMediaUrl, key: publicMediaKey(config.serviceToken), lifetimeMs: 60 * 60_000 } } : {}),
 }
+
+// Accounts linked by QR code connect from the engine itself (ADR 0007).
+const whatsappLinks = new WhatsAppLinks(context, baileysTransport)
+context.whatsappLinks = whatsappLinks
 
 void checkPublicMediaUrl(config.publicMediaUrl)
 const worker = new Worker(context, config.worker)
@@ -66,6 +73,7 @@ server.headersTimeout = 10_000
 server.listen(config.port, config.host, () => log('info', 'engine listening', { host: config.host, port: config.port }))
 
 if (config.worker.enabled) worker.start()
+void whatsappLinks.start().catch((error: unknown) => log('error', 'whatsapp links did not start', errorFields(error)))
 // Events to the control plane, after the commits that queued them (ADR 0005).
 const controlEvents = config.controlPlaneEventsUrl
   ? new ControlEventSender(context, { url: config.controlPlaneEventsUrl, key: controlEventKey(config.serviceToken) }) : undefined
@@ -82,6 +90,7 @@ async function shutdown(reason: string, exitCode = 0) {
   try {
     server.close()
     await worker.stop(config.worker.shutdownGraceMs)
+    await whatsappLinks.stop()
     await controlEvents?.stop()
     await pool.end()
     await engineLock?.release()

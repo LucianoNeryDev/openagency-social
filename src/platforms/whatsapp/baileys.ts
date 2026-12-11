@@ -1,0 +1,170 @@
+import makeWASocket, {
+  BufferJSON, DisconnectReason, initAuthCreds, isJidGroup, isJidNewsletter, isLidUser, isPnUser, jidDecode, jidNormalizedUser,
+  makeCacheableSignalKeyStore, normalizeMessageContent, proto, toNumber, WAMessageStatus, type AuthenticationCreds, type SignalDataSet,
+  type SignalDataTypeMap, type SignalKeyStore, type WAMessage,
+} from 'baileys'
+import type { DeliveryStatus, MessageAttachment } from '../../db/schema.js'
+import { errorFields, log } from '../../log.js'
+import type { LinkAuthStore, LinkCloseReason, LinkedMessage, LinkedStatus, LinkedTransport } from './linked.js'
+
+// The linked-device protocol, through Baileys. It is not an official WhatsApp
+// API (ADR 0007). Everything received here is untrusted third-party content.
+
+const maxTextLength = 5_000
+const maxNameLength = 200
+/** Sent texts kept so WhatsApp can ask for one again when the other phone could not decrypt it. */
+const maxRemembered = 200
+
+/** Baileys logs keys and message contents at its lower levels: none of it is kept. */
+const quiet = {
+  level: 'silent',
+  child: () => quiet,
+  trace: () => undefined,
+  debug: () => undefined,
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+}
+
+const encode = (value: unknown) => JSON.stringify(value, BufferJSON.replacer)
+const decode = (value: string): unknown => JSON.parse(value, BufferJSON.reviver)
+
+async function authState(store: LinkAuthStore) {
+  const saved = await store.get('creds')
+  const creds = saved ? decode(saved) as AuthenticationCreds : initAuthCreds()
+  const keys: SignalKeyStore = {
+    async get<T extends keyof SignalDataTypeMap>(type: T, ids: string[]) {
+      const found: Record<string, SignalDataTypeMap[T]> = {}
+      for (const id of ids) {
+        const raw = await store.get(`${type}:${id}`)
+        if (!raw) continue
+        const value = decode(raw)
+        found[id] = (type === 'app-state-sync-key'
+          ? proto.Message.AppStateSyncKeyData.fromObject(value as Record<string, unknown>) : value) as SignalDataTypeMap[T]
+      }
+      return found
+    },
+    async set(data: SignalDataSet) {
+      await store.set(Object.entries(data).flatMap(([type, values]) => Object.entries(values ?? {})
+        .map(([id, value]): [string, string | null] => [`${type}:${id}`, value ? encode(value) : null])))
+    },
+  }
+  return { creds, keys, saveCreds: () => store.set([['creds', encode(creds)]]) }
+}
+
+const clip = (value: string, length: number) => Array.from(value).slice(0, length).join('').trim()
+
+/** The text and the kinds of anything else in a message; null for what is not a message to the person (reactions, edits, key exchanges). */
+export function messageContent(message: WAMessage['message']): { text: string, attachments: MessageAttachment[] } | null {
+  const content = normalizeMessageContent(message)
+  if (!content || content.protocolMessage || content.reactionMessage || content.pollUpdateMessage) return null
+  const text = content.conversation ?? content.extendedTextMessage?.text ?? content.imageMessage?.caption ?? content.videoMessage?.caption
+    ?? content.documentMessage?.caption ?? ''
+  const attachments: MessageAttachment[] = []
+  if (content.imageMessage) attachments.push({ type: 'image' })
+  if (content.videoMessage || content.ptvMessage) attachments.push({ type: 'video' })
+  if (content.audioMessage) attachments.push({ type: 'audio' })
+  if (content.documentMessage) {
+    attachments.push({ type: 'file', ...(content.documentMessage.fileName ? { name: clip(content.documentMessage.fileName, maxNameLength) } : {}) })
+  }
+  if (content.stickerMessage) attachments.push({ type: 'sticker' })
+  if (content.locationMessage || content.liveLocationMessage) attachments.push({ type: 'location' })
+  if (content.contactMessage || content.contactsArrayMessage) attachments.push({ type: 'contacts' })
+  // Anything unrecognised is shown as such, and flags the message for a person.
+  if (!text && !attachments.length) attachments.push({ type: 'unsupported' })
+  return { text: clip(text, maxTextLength), attachments }
+}
+
+/** A message of a one-to-one chat; null for groups, statuses, channels and the account's chat with itself. */
+export function linkedMessage(message: WAMessage, ownUsers: ReadonlySet<string>): LinkedMessage | null {
+  const { remoteJid, remoteJidAlt, id, fromMe } = message.key
+  if (!remoteJid || !id) return null
+  const addresses = [remoteJid, remoteJidAlt].filter((value): value is string => Boolean(value)).map(value => jidNormalizedUser(value))
+  const phoneAddress = addresses.find(value => isPnUser(value))
+  const privateAddress = addresses.find(value => isLidUser(value))
+  if (!isPnUser(remoteJid) && !isLidUser(remoteJid)) return null
+  if (addresses.some(value => ownUsers.has(jidDecode(value)?.user ?? ''))) return null
+  const phone = phoneAddress ? jidDecode(phoneAddress)?.user ?? null : null
+  const content = messageContent(message.message)
+  if (!content) return null
+  const seconds = toNumber(message.messageTimestamp)
+  return {
+    externalId: id, fromMe: Boolean(fromMe), sentAt: seconds ? new Date(seconds * 1_000) : new Date(), ...content,
+    customer: { userId: privateAddress ?? null, phone, name: !fromMe && message.pushName ? clip(message.pushName, maxNameLength) : null, username: null },
+  }
+}
+
+function deliveryStatus(status: number): DeliveryStatus | null {
+  if (status === WAMessageStatus.ERROR) return 'failed'
+  if (status === WAMessageStatus.SERVER_ACK) return 'sent'
+  if (status === WAMessageStatus.DELIVERY_ACK) return 'delivered'
+  if (status === WAMessageStatus.READ || status === WAMessageStatus.PLAYED) return 'read'
+  return null
+}
+
+function closeReason(error: unknown): LinkCloseReason {
+  const status = (error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode
+  if (status === DisconnectReason.restartRequired) return 'restart'
+  if (status === DisconnectReason.loggedOut || status === DisconnectReason.forbidden || status === DisconnectReason.multideviceMismatch) return 'logged_out'
+  if (status === DisconnectReason.connectionReplaced) return 'replaced'
+  return 'lost'
+}
+
+const address = (recipient: string) => recipient.includes('@') ? recipient : `${recipient}@s.whatsapp.net`
+
+export const baileysTransport: LinkedTransport = async (store, events) => {
+  const { creds, keys, saveCreds } = await authState(store)
+  const sent = new Map<string, proto.IMessage>()
+  const socket = makeWASocket({
+    auth: { creds, keys: makeCacheableSignalKeyStore(keys, quiet) },
+    logger: quiet,
+    // The phone keeps ringing: the linked device never shows the account as online.
+    markOnlineOnConnect: false,
+    // Past chats are never asked for: only messages from now on are handled.
+    syncFullHistory: false,
+    shouldSyncHistoryMessage: () => false,
+    emitOwnEvents: false,
+    shouldIgnoreJid: jid => Boolean(isJidGroup(jid) || isJidNewsletter(jid) || jid.endsWith('@broadcast')),
+    getMessage: async key => key.id ? sent.get(key.id) : undefined,
+  })
+  const ownUsers = () => new Set([socket.user?.id, (socket.user as { lid?: string } | undefined)?.lid]
+    .map(value => jidDecode(value)?.user).filter((value): value is string => Boolean(value)))
+  socket.ev.on('creds.update', () => void saveCreds().catch((error: unknown) => log('error', 'whatsapp session not saved', errorFields(error))))
+  socket.ev.on('connection.update', update => {
+    if (update.qr) events.qr(update.qr)
+    if (update.connection === 'open') {
+      const phone = jidDecode(socket.user?.id)?.user
+      if (phone) events.open({ phone, name: socket.user?.name ?? null })
+    }
+    if (update.connection === 'close') events.closed(closeReason(update.lastDisconnect?.error))
+  })
+  socket.ev.on('messages.upsert', ({ messages }) => {
+    const own = ownUsers()
+    const found = messages.map(message => linkedMessage(message, own)).filter((value): value is LinkedMessage => value !== null)
+    if (found.length) events.messages(found)
+  })
+  socket.ev.on('messages.update', updates => {
+    const statuses: LinkedStatus[] = []
+    for (const { key, update } of updates) {
+      const status = key.fromMe && key.id && typeof update.status === 'number' ? deliveryStatus(update.status) : null
+      if (status) statuses.push({ externalId: key.id!, status, at: new Date() })
+    }
+    if (statuses.length) events.statuses(statuses)
+  })
+  return {
+    async send(recipient, text, messageId) {
+      sent.set(messageId, { conversation: text })
+      if (sent.size > maxRemembered) sent.delete(sent.keys().next().value!)
+      await socket.sendMessage(address(recipient), { text }, { messageId })
+    },
+    async markRead(recipient, messageId) {
+      await socket.readMessages([{ remoteJid: address(recipient), id: messageId, fromMe: false }])
+    },
+    async logout() {
+      await socket.logout()
+    },
+    async close() {
+      await socket.end(undefined)
+    },
+  }
+}

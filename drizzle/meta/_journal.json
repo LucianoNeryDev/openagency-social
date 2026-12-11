@@ -239,6 +239,13 @@
       "when": 1796886429670,
       "tag": "0033_retention_index",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797003053258,
+      "tag": "0034_whatsapp_linked",
+      "breakpoints": true
     }
   ]
 }

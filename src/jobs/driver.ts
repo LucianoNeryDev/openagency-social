@@ -15,6 +15,11 @@ Promise<{ app: ResolvedProviderApp | null, token: string, browserAccount?: Brows
     return { app: null, token: '', browserAccount: { id: account.id, handle: account.handle,
       sealed: { ephemeralPublicKey: account.ephemeralPublicKey, nonce: account.nonce, ciphertext: account.ciphertext } } }
   }
+  // Its session lives with the connection (src/whatsapp-links.ts): there is no token to hand over.
+  if (channel.kind === 'whatsapp_linked') {
+    if (channel.status !== 'active') throw new EngineError(409, 'channel_inactive', 'WhatsApp needs a new QR code')
+    return { app: null, token: '' }
+  }
   if (!channel.providerAppId) throw new EngineError(409, 'channel_inactive', 'Channel has no provider app')
   const app = await resolveProviderApp(context, executor, channel.providerAppId)
   return { app, token: await channelAccessToken(context, channel, app) }
