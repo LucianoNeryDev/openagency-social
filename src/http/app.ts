@@ -19,6 +19,7 @@ import { errorFields, log } from '../log.js'
 import { maxMediaBytes, readMedia, storeMedia } from '../media.js'
 import { maxHistoryDays, readChannelMetrics } from '../channel-metrics.js'
 import { readMetricHistory, readMetrics } from '../metrics.js'
+import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
 import { readResponses, watchResponses } from '../responses.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
@@ -141,6 +142,12 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.get('/v1/jobs', authed(async event => {
     const query = z.object({ organizationId, postId: identifier }).parse(getQuery(event))
     return listJobs(context, query.organizationId, query.postId)
+  }))
+  // Prometheus gauges for the queue, channels, replies, messages and webhook deliveries (docs/api.md#engine-metrics). Engine-wide: no tenant
+  // scope, and no name, ID or content in a label.
+  router.get('/v1/engine/metrics', authed(async event => {
+    setResponseHeaders(event, { 'content-type': prometheusContentType, 'cache-control': 'no-store' })
+    return renderEngineMetrics(context)
   }))
   // Latest numbers of published jobs, for the dashboard's post list.
   router.get('/v1/tenants/:org/metrics', authed(async event => {
