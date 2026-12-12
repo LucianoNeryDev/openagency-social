@@ -154,7 +154,6 @@ Updated 2026-12-12.
   - Touches: a new `src/http/` route and its query module, `src/jobs/health.ts`
     for the oldest due job, `docs/api.md`, tests.
   - Depends on: nothing. `/v1/tenants/:org/metrics` stays the posts' numbers.
-  - tier:haiku
 - Engine metrics for AI calls and call budgets:
   - Goal: the cost and latency of answers, and how near the read budgets are,
     show on the same route.
@@ -167,7 +166,6 @@ Updated 2026-12-12.
     `src/answering/pipeline.ts`, `src/budget.ts`, the metrics module,
     `docs/api.md`, tests.
   - Depends on: engine metrics for the queue, channels and webhooks.
-  - tier:haiku
 - Read budgets per provider app:
   - Goal: one busy app cannot use up the reads of the others.
   - Done when: the per-minute, burst and YouTube daily budgets are counted per
@@ -179,7 +177,6 @@ Updated 2026-12-12.
     `src/channel-activity.ts`, `src/messages.ts`, tests.
   - Depends on: nothing; with the AI-call metrics, the second of the two
     reports the units left per app.
-  - tier:haiku
 - More post numbers from Meta:
   - Goal: profile visits and follows an Instagram post brought, and watch time
     on reels, are kept with the post's other numbers.
@@ -191,7 +188,6 @@ Updated 2026-12-12.
   - Touches: `src/platforms/meta/metrics.ts`, `src/db/schema.ts` (the metric
     names; no migration), `docs/api.md`, tests.
   - Depends on: nothing.
-  - tier:haiku
 - A daily limit counted in each organization's own time zone:
   - Goal: "a day" for the per-channel limit is the organization's day.
   - Done when: the publishing settings take an optional IANA time zone,
@@ -202,7 +198,6 @@ Updated 2026-12-12.
   - Touches: `src/db/schema.ts` and one migration, `src/channels.ts`,
     `src/jobs/service.ts`, `docs/api.md`, tests.
   - Depends on: nothing.
-  - tier:sonnet
 
 ## Next
 
