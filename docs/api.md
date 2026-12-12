@@ -349,6 +349,41 @@ last full day and need the insights permission (`read_insights`,
 `instagram_manage_insights` or `instagram_business_manage_insights`). YouTube
 reports `followers` (unless hidden), `totalViews` and `posts`.
 
+## Engine metrics
+
+`GET /v1/engine/metrics` (service token) answers the engine as a whole in
+Prometheus text (`text/plain; version=0.0.4`), for the monitoring that watches
+it: work that is stuck, and access that is about to end before a post fails.
+It is not tenant-scoped; `/v1/tenants/:org/metrics` stays the posts' numbers.
+Each figure is a current count, all read in one transaction. No label holds a
+name, an ID or content: labels are the enumerated kinds, platforms, statuses
+and states below, and every series is present, at 0 when nothing has it.
+
+| Series | Labels | Meaning |
+| --- | --- | --- |
+| `openagency_social_jobs` | `kind` (channel kind), `state` | Publishing jobs. Settled jobs count until retention removes them. |
+| `openagency_social_jobs_oldest_due_seconds` | | Seconds the oldest queued job whose `notBefore` has passed has waited; 0 when none waits. |
+| `openagency_social_jobs_uncertain` | | Jobs in state `uncertain`, also in the first series. |
+| `openagency_social_replies` | `state` | Comment replies. |
+| `openagency_social_messages` | `state` | Direct messages sent from the dashboard. |
+| `openagency_social_channels` | `platform`, `status` | Channels. |
+| `openagency_social_channel_access_expired` | `platform` | Enabled channels whose access has run out: the earlier of the token's end and Meta's data access end. |
+| `openagency_social_channel_access_expiring` | `platform` | Enabled channels whose access runs out within seven days and has not yet. |
+| `openagency_social_webhook_deliveries` | `state` | Webhook deliveries kept (30 days), by state. |
+
+Job, reply, message and delivery counts scan the stored rows, so scrape the
+route every minute or so, not per second. Disabled channels appear in the
+channels series only. The access series use the times the platform gave and a
+seven-day window; the channel's `accessState` in the API says `expiring` from
+fourteen days out. States: jobs are `queued`, `running`, `published`,
+`failed`, `uncertain` and `cancelled`; replies and messages are `queued`,
+`sending`, `sent`, `failed`, `uncertain` and `cancelled`; deliveries are
+`pending`, `delivered` and `failed`.
+
+```sh
+curl -s -H "Authorization: Bearer $SERVICE_TOKEN" http://127.0.0.1:<port>/v1/engine/metrics
+```
+
 ## Responses
 
 Comments and replies on published posts, read newest first, at most about 300

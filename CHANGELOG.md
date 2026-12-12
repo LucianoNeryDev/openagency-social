@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Engine metrics ([docs/api.md](docs/api.md#engine-metrics)):
+  `GET /v1/engine/metrics`, behind the service token, answers Prometheus
+  text with publishing jobs by channel kind and state, the age of the oldest
+  due queued job, uncertain jobs, replies and messages by state, channels by
+  platform and status, access that has expired or runs out within seven
+  days, and webhook deliveries by state. No name, ID or content is in a
+  label. `/v1/tenants/:org/metrics` is unchanged. The oldest due job is found
+  by the query `/readyz` uses too.
+
 - WhatsApp accounts linked by QR code, the way WhatsApp Web is
   ([ADR 0007](docs/adr/0007-whatsapp-linked-devices.md), channel kind
   `whatsapp_linked`, migration `0034`): one-to-one chats from the link

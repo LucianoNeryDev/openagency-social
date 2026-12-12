@@ -39,6 +39,12 @@ describe('engine API', () => {
     }
   })
 
+  it('refuses engine metrics without the service token before touching the database', async () => {
+    const response = await fetch(`${base}/v1/engine/metrics`)
+    expect(response.status).toBe(401)
+    expect(await response.json()).toEqual({ error: 'unauthorized', message: 'Invalid service token' })
+  })
+
   it('validates submissions before touching the database', async () => {
     const response = await post('/v1/jobs', { organizationId: 'org', postId: 'p', revision: 0, channels: [] })
     expect(response.status).toBe(400)
