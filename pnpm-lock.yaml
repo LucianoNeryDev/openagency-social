@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       baileys:
-        specifier: 7.1.1
-        version: 7.1.1
+        specifier: 7.2.0
+        version: 7.2.0
       drizzle-orm:
         specifier: 0.45.4
         version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
@@ -860,10 +860,6 @@ packages:
   '@vitest/utils@4.1.12':
     resolution: {integrity: sha512-Q3awXrwOfEV+qc3WmO5ONyE0yO7Q1gQ9/oyHxGLZ/pl7N3NO/ZztqQwKLuwMkV+CA1JYSIeO3gkHnRDIo4AVaA==}
 
-  '@whiskeysockets/baileys-core@0.6.1':
-    resolution: {integrity: sha512-7ih5z4WpnU7B7Lo7S+NBECvBxdC7IAjxbWDY1AjR4bcycShrTN+W2hnX+0zLMwC4xmNuMXlMpcrisg8gOumclw==}
-    engines: {node: '>=20.0.0'}
-
   acorn-jsx@5.3.2:
     resolution: {integrity: sha512-rq9s+JNhf0IChjtDXxllJ7g41oZk5SlXtp0LHwyA5cejwn7vKmKp4pPri6YEePv2PU65sAsegbXtIinmDFDXgQ==}
     peerDependencies:
@@ -892,8 +888,8 @@ packages:
     resolution: {integrity: sha512-drQflkpZlOfcmvOfJLNknQFncbo5grCFRPPIk4uSD4tmZ1JSCoSeWHbbVmBNgj2ScT59YPRvC9N0xsatrqLutg==}
     engines: {node: '>=20.0.0'}
 
-  baileys@7.1.1:
-    resolution: {integrity: sha512-oN/OY4A/n9Yd2LiGuOxZuI38pR8IRKmLTUY30vYclRZI/13Pf1PU6oerz/6wO7tg3ddNvEaYkFNgbF130/RKIQ==}
+  baileys@7.2.0:
+    resolution: {integrity: sha512-gnaIalct437AIBpjLUEMSUDTqllhtFZ6gHJ9nHaZPihW7TEEzGwSpfk65TrUAgyfObMx/wGpDBi8ERv2reW4Xg==}
     engines: {node: '>=20.0.0'}
     peerDependencies:
       audio-decode: ^2.1.3
@@ -1478,8 +1474,8 @@ packages:
     resolution: {integrity: sha512-dYDWdjSl5RNb7SgPxGQcRU+GtvP7s2fpkrY0r432PcOIaZ0/rBcxEZnQN67iJhFuQiVw754JDoPruPCNdGsbjg==}
     engines: {node: '>=12.0.0'}
 
-  protococktail@2.1029496320.0:
-    resolution: {integrity: sha512-TUnPhA/EFr9yPUSINa66HliuzH9KinfZ1ZKiQz+gv1K5rj4TRSySzswuTC0BuZLPETgwAWMhUGM9ZuLedtwJ0Q==}
+  protococktail@3.1058448691.0:
+    resolution: {integrity: sha512-859rKEIiZhtSDaMdhedXumQGvFmRIjk1U03sVgGYxXV8CnMXKIJAsFAHGl1QVJXlBwrVvHujmWF1joqSNy/Ifw==}
     engines: {node: '>=20.0.0'}
 
   punycode@2.3.1:
@@ -2313,8 +2309,6 @@ snapshots:
       convert-source-map: 2.0.0
       tinyrainbow: 3.2.0
 
-  '@whiskeysockets/baileys-core@0.6.1': {}
-
   acorn-jsx@5.3.2(acorn@8.19.0):
     dependencies:
       acorn: 8.19.0
@@ -2338,18 +2332,18 @@ snapshots:
 
   baileys-core@0.6.1: {}
 
-  baileys@7.1.1:
+  baileys@7.2.0:
     dependencies:
       '@cacheable/node-cache': 1.7.6
       '@hapi/boom': 9.1.4
-      '@whiskeysockets/baileys-core': 0.6.1
       async-mutex: 0.5.0
+      baileys-core: 0.6.1
       libsignal: 7.0.1
       long: 5.3.2
       lru-cache: 11.6.0
       music-metadata: 11.16.1
       pino: 9.14.0
-      protococktail: 2.1029496320.0
+      protococktail: 3.1058448691.0
       ws: 8.23.2
     transitivePeerDependencies:
       - bufferutil
@@ -2886,7 +2880,7 @@ snapshots:
       '@types/node': 24.19.4
       long: 5.3.2
 
-  protococktail@2.1029496320.0:
+  protococktail@3.1058448691.0:
     dependencies:
       long: 5.3.2
       protobufjs: 7.6.6
