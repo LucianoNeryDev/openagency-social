@@ -31,7 +31,7 @@
     "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm build"
   },
   "dependencies": {
-    "baileys": "7.1.1",
+    "baileys": "7.2.0",
     "drizzle-orm": "0.45.4",
     "h3": "1.15.11",
     "pg": "8.23.1",
