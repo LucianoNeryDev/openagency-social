@@ -210,6 +210,7 @@ export async function setPublishing(context: EngineContext, organizationId: stri
   return context.db.transaction(async transaction => {
     if (timeZone !== undefined) await assertTimeZone(transaction, timeZone)
     await lockControls(transaction, organizationId)
+    if (timeZone !== undefined) await assertZoneMayChange(transaction, organizationId, timeZone)
     const values = { paused, pausedChannelIds: [...new Set(pausedChannelIds)].sort(), updatedAt: clock(context),
       ...(maxPostsPerChannelPerDay === undefined ? {} : { maxPostsPerChannelPerDay }),
       ...(timeZone === undefined ? {} : { timeZone }) }
@@ -240,6 +241,17 @@ async function assertTimeZone(executor: Executor, timeZone: string) {
   }
   const found = await executor.execute(sql`select 1 from pg_timezone_names where name = ${timeZone}`)
   if (!found.rows.length) throw refused()
+}
+
+/**
+ * A new zone moves jobs between days, and a claim does not count the daily limit
+ * again: the zone stays while a job is unsettled. Needs the tenant lock.
+ */
+async function assertZoneMayChange(executor: Executor, organizationId: string, timeZone: string) {
+  if ((await readPublishing(executor, organizationId)).timeZone === timeZone) return
+  const [unsettled] = await executor.select({ id: jobs.id }).from(jobs)
+    .where(and(eq(jobs.organizationId, organizationId), inArray(jobs.state, ['queued', 'running', 'uncertain']))).limit(1)
+  if (unsettled) throw conflict('time_zone_has_queued_jobs', 'Cancel or settle the queued posts before changing the time zone')
 }
 
 /** Serializes pause updates with job claims for one tenant. */

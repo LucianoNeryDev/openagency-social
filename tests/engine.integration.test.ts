@@ -325,6 +325,28 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       }
     })
 
+    it('refuses a new time zone while a job is unsettled, and takes other changes', async () => {
+      const [channel] = await connect()
+      expect(await setPublishing(context, org, false, [], 1, 'Europe/Rome')).toMatchObject({ timeZone: 'Europe/Rome' })
+      // Both fit in Rome, on two days; in New York they would share 1 January.
+      const inputs = ['2030-01-01T22:30:00Z', '2030-01-01T23:30:00Z'].map(publishAt => submission([channel!.id], { publishAt }))
+      for (const input of inputs) await submitJobs(context, input)
+
+      const refused = { status: 409, code: 'time_zone_has_queued_jobs' }
+      await expect(setPublishing(context, org, true, [], 5, 'America/New_York')).rejects.toMatchObject(refused)
+      expect(await setPublishing(context, org, false, [], 1, 'Europe/Rome')).toMatchObject({ timeZone: 'Europe/Rome' })
+      expect(await setPublishing(context, org, true, [], 2)).toMatchObject({ paused: true, maxPostsPerChannelPerDay: 2, timeZone: 'Europe/Rome' })
+      for (const state of ['running', 'uncertain'] as const) {
+        await context.db.update(jobs).set({ state }).where(eq(jobs.organizationId, org))
+        await expect(setPublishing(context, org, false, [], 2, 'America/New_York')).rejects.toMatchObject(refused)
+      }
+      expect(await setPublishing(context, org, false, [])).toMatchObject({ timeZone: 'Europe/Rome' })
+
+      await context.db.update(jobs).set({ state: 'queued' }).where(eq(jobs.organizationId, org))
+      for (const input of inputs) await cancelJobs(context, org, input.postId, 1)
+      expect(await setPublishing(context, org, false, [], 2, 'America/New_York')).toMatchObject({ timeZone: 'America/New_York' })
+    })
+
     it('refuses media owned by another tenant', async () => {
       const [channel] = await connect()
       const foreign = await storeMedia(context, 'another-org', 'a.png', 'image/png', png)
