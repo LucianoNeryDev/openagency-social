@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Engine metrics for AI calls
+  ([docs/api.md](docs/api.md#engine-metrics), migration `0036`): each
+  decision, drafting and revision call's duration, outcome and error, the
+  decision's reported cost and the drafting API's tokens are kept on the rows
+  the answer already writes (the item's decision and draft, and the
+  revision's `draft.revised` event), and `GET /v1/engine/metrics` adds the
+  last 24 hours' calls, failures, tokens, cost and median and 95th percentile
+  duration. A decision reply that could not be used now keeps its cost, and a
+  revision whose model call fails now writes its `draft.revised` event too.
+
 - The per-channel daily limit counts each organization's own day:
   `PUT /v1/tenants/:org/publishing` takes an optional IANA `timeZone`, and the
   publishing settings answer it ([docs/api.md](docs/api.md), migration
