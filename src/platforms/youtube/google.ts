@@ -46,11 +46,6 @@ export interface GoogleRequest {
    * (`late`), and one that is sent is abandoned by the deadline.
    */
   deadlineInMs?: () => number
-  /**
-   * Sent without a reservation, so it does not depend on the database: only
-   * for the upload-status probe. Ignored for a request that takes units.
-   */
-  unreserved?: boolean
 }
 
 export interface GoogleResponse {
@@ -98,7 +93,7 @@ const allowedHosts = new Set(['oauth2.googleapis.com', 'www.googleapis.com', 'yo
  * JSON over HTTPS to Google's OAuth and YouTube Data APIs only. The one place
  * the engine sends a request to Google: each is sent only after `reserve`
  * has committed its units of YouTube's daily read share (src/budget.ts),
- * except the upload-status probe (`unreserved`, no units).
+ * except the upload-status probe (`probeUpload`, no units).
  */
 export class GoogleClient {
   private readonly fetcher: typeof fetch
@@ -112,7 +107,20 @@ export class GoogleClient {
     this.stopwatch = options.stopwatch ?? stopwatch
   }
 
-  async request(method: 'GET' | 'POST' | 'PUT', target: string, call: GoogleRequest = {}): Promise<GoogleResponse> {
+  request(method: 'GET' | 'POST' | 'PUT', target: string, call: GoogleRequest = {}): Promise<GoogleResponse> {
+    return this.send(method, target, call, false)
+  }
+
+  /**
+   * Asks an upload session how far it got: an empty PUT that takes no units,
+   * sent without a reservation so it does not depend on the database. Nothing
+   * else can be sent that way.
+   */
+  probeUpload(session: string, token: string, sizeBytes: number): Promise<GoogleResponse> {
+    return this.send('PUT', session, { token, headers: { 'Content-Range': `bytes */${sizeBytes}` }, accept: [308] }, true)
+  }
+
+  private async send(method: 'GET' | 'POST' | 'PUT', target: string, call: GoogleRequest, probe: boolean): Promise<GoogleResponse> {
     const url = new URL(target)
     if (url.protocol !== 'https:' || !allowedHosts.has(url.hostname)) throw new Error('Invalid Google URL')
     for (const [key, value] of Object.entries(call.query ?? {})) url.searchParams.set(key, value)
@@ -138,7 +146,7 @@ export class GoogleClient {
     const timeoutMs = units > 0 ? Math.min(call.timeoutMs ?? googleTimeoutMs, googleTimeoutMs) : call.timeoutMs ?? googleTimeoutMs
     // Started before the reservation's statement: the database's clock read its time after this, so the time since is never less than the day has moved on.
     const sinceReserving = this.stopwatch()
-    const reservation = call.unreserved && units === 0 ? undefined : await this.reserveFor(method, url, units)
+    const reservation = probe && units === 0 ? undefined : await this.reserveFor(method, url, units)
     // The day the units were counted on must still have more than the cut-off left as the request starts (src/budget.ts),
     // however long this process waited since the reservation committed, and the caller's deadline must not have passed.
     // Both are checked with nothing awaited between them and the send.

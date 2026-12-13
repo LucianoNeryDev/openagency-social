@@ -263,7 +263,7 @@ export class YoutubeAdapter implements PlatformAdapter {
   /** Reads an upload session after a lost response: a finished video, a definite non-upload, or null when unknown. */
   private async sessionState(session: string, token: string, video: MediaFile): Promise<PublishOutcome | null> {
     try {
-      const status = await this.google.request('PUT', session, { token, headers: { 'Content-Range': `bytes */${video.sizeBytes}` }, accept: [308], unreserved: true })
+      const status = await this.google.probeUpload(session, token, video.sizeBytes)
       if (status.status === 308) return { kind: 'failed', retryable: true, code: 'upload_incomplete', detail: 'The upload did not finish; nothing was published' }
       const parsed = videoSchema.safeParse(status.payload)
       return parsed.success ? { kind: 'published', externalId: parsed.data.id, url: `https://youtu.be/${parsed.data.id}` } : null

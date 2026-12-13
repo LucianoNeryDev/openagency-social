@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { youtubeCutoffSeconds, type ReserveUnits } from '../src/budget.js'
 import { YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
-import { GoogleError, type Stopwatch } from '../src/platforms/youtube/google.js'
+import { GoogleClient, GoogleError, type Stopwatch } from '../src/platforms/youtube/google.js'
 import { RateLimited, ReauthRequired, type MediaInfo, type PublishInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { mediaFile } from './fixtures/media.js'
 import { granted } from './fixtures/reservation.js'
@@ -242,6 +242,21 @@ describe('YouTube upload-status probe', () => {
       expect(calls[2]!.headers['Content-Range']).toBe(`bytes */${video.sizeBytes}`)
       expect(reservations).toBe(2)
     }
+  })
+
+  it('is the only request sent without a reservation: no write can ask to be', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+    const client = new GoogleClient({ fetch: fetcher, reserve: async () => { throw new Error('Connection terminated unexpectedly') } })
+    const call = { json: {}, unreserved: true }
+    for (const [method, url] of [
+      ['POST', 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable'],
+      ['PUT', session],
+      ['POST', 'https://www.googleapis.com/youtube/v3/comments'],
+      ['POST', 'https://www.googleapis.com/upload/youtube/v3/thumbnails/set'],
+    ] as const) {
+      await expect(client.request(method, url, call)).rejects.toMatchObject({ failure: { kind: 'unreachable' } })
+    }
+    expect(fetcher).not.toHaveBeenCalled()
   })
 })
 
