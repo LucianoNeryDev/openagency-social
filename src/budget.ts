@@ -188,24 +188,24 @@ function reservation(row: ReservationRow | undefined, refund: () => () => Promis
 
 /** How long after a held-back try the share is asked again when the database says it has already started over, and the least a held-back try waits. */
 export const shareRetryDelayMs = 60_000
+/** The most times a post waits for the share (`shareRetryAt`); these waits are counted apart from its attempts (src/jobs/worker.ts). */
+export const maxShareDeferrals = 10
 
 /**
- * When a job or reply this engine's own budget held back (`heldBack`:
- * nothing was sent) is tried again, and whether the try counts. The
- * database's clock decides, never this process's time of day: `resetsInMs`
- * is how long the share had left until it starts over by that clock when it
- * refused. While that is ahead, the try waits that long on this process's
- * clock (at least `shareRetryDelayMs`), so the next one reaches the database
- * after its reset whatever the two clocks say, and it does not count. When
+ * When a post this engine's own budget held back (`heldBack`: nothing was
+ * sent) is tried again. The database's clock decides, never this process's
+ * time of day: `resetsInMs` is how long the share had left until it starts
+ * over by that clock when it refused. While that is ahead, the try waits that
+ * long on this process's clock (at least `shareRetryDelayMs`), so the next
+ * one reaches the database after its reset whatever the two clocks say. When
  * the database says the reset has passed and the share refused all the same,
- * or did not say (`undefined`), the try comes `shareRetryDelayMs` later and
- * counts, so such refusals end with the attempts. The caller still ends the
- * job or reply when the time is past its last start, or the try counts and
- * none is left.
+ * or did not say (`undefined`), it comes `shareRetryDelayMs` later. Every
+ * wait counts toward the post's `maxShareDeferrals`, so no refusal repeats
+ * without end, one whose duration went stale across midnight included. A
+ * reply does not wait: the refusal counts as one of its tries (src/replies.ts).
  */
-export function heldBackRetry(resetsInMs: number | undefined, now: Date): { at: Date, counts: boolean } {
-  const ahead = resetsInMs !== undefined && resetsInMs > 0
-  return { at: new Date(now.getTime() + (ahead ? Math.max(resetsInMs, shareRetryDelayMs) : shareRetryDelayMs)), counts: !ahead }
+export function shareRetryAt(resetsInMs: number | undefined, now: Date) {
+  return new Date(now.getTime() + Math.max(resetsInMs ?? 0, shareRetryDelayMs))
 }
 
 /** A daily share a reader checks before it starts a read. */

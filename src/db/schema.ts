@@ -216,6 +216,8 @@ export const jobs = pgTable('jobs', {
   // Earliest next execution after a retryable failure.
   notBefore: timestamp('not_before', { withTimezone: true }).notNull(),
   attemptCount: integer('attempt_count').notNull().default(0),
+  // Times YouTube's daily share held the job back until it starts over, counted apart from its attempts (src/jobs/worker.ts).
+  shareDeferrals: integer('share_deferrals').notNull().default(0),
   receipt: jsonb('receipt').$type<JobReceipt>(),
   lastError: text('last_error'),
   // The worker's looks at an uncertain job (src/jobs/auto-reconcile.ts): how many so far, and when the next is due (null: after the propagation window).

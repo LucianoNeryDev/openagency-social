@@ -69,7 +69,7 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     // Noon: twelve hours of the day left by the database's clock, which the request checks again as it starts.
     expect(await share.reserve(youtubeDailyReadUnits - 2, noon)).toMatchObject({ reserved: true, resetsAt: midnight, dayEndsInMs: 12 * 3_600_000 })
     // Three units would go past the share: refused whole, nothing added.
-    // A refusal says how long the day has left by the database's clock too: a held-back try waits by it (src/budget.ts `heldBackRetry`).
+    // A refusal says how long the day has left by the database's clock too: a held-back post waits by it (src/budget.ts `shareRetryAt`).
     expect(await share.reserve(3, noon)).toEqual({ reserved: false, resetsAt: midnight, dayEndsInMs: 12 * 3_600_000 })
     expect(await days()).toEqual([{ day: '2026-12-13', units: 2_498 }])
     expect(await share.reserve(1, noon)).toMatchObject({ reserved: true })

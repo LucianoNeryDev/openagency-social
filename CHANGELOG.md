@@ -19,7 +19,11 @@
   stopped after its reservation cannot send into the next day), and every
   request to Google gives up after 30 seconds. A request that provably never
   reached Google (refused before the send, or failed in the DNS lookup or
-  the connection) gives its units back, once; any other failure keeps them.
+  because the connection was refused) gives its units back, once; any other
+  failure keeps them. A YouTube reply or post whose request failed with an
+  unreachable host or network (`EHOSTUNREACH`, `ENETUNREACH`) or undici's
+  connect timeout is now uncertain, as after a timeout, instead of being
+  sent again.
   A connect that fails after its state was spent says to start the
   authorization again and that nothing was saved (`detail.restart: true`):
   `429 rate_limited` with `Retry-After` for the daily share or Google's own
@@ -36,18 +40,21 @@
   empty list, now with `saved: false`. `Retry-After` after Google's
   `quotaExceeded` counts to the Pacific midnight the database gives, so the
   23- and 25-hour days are right, and is `1` once that midnight has passed.
-  A post or reply the share holds back (a thumbnail or a reply that does not
-  fit) waits as long as the database says is left until the share starts
-  over (at least a minute), whatever the engine's clock says, and the try
-  does not count against its attempts; when the database says the reset has
-  passed and the share still refuses, it is asked again a minute later and
-  the try counts. When the next try would come after its last start, the
-  refusal counts and it fails at once instead of being queued past its
-  deadline. A refusal by Google still counts. A reply's last start is now 15
-  seconds before its hour, not a minute: a retry whose backoff passes it
-  goes there, one refused at or after it with a try left fails as
-  `too_late`, and none is sent once the hour has passed between its claim
-  and its request. A renewal the provider refuses no longer
+  A post the share holds back (its thumbnail does not fit) waits as long as
+  the database says is left until the share starts over (at least a
+  minute), whatever the engine's clock says, or a minute when the database
+  says the reset has passed; the wait does not count against its attempts
+  but counts toward a cap of 10 waits per post (migration `0038`,
+  `jobs.share_deferrals`), and when the next try would come after its last
+  start the refusal counts and it fails at once. A reply the share refuses
+  counts it as one of its three tries, with the usual backoff. A refusal by
+  Google still counts. A reply's last start is now 15 seconds before its
+  hour, not a minute: a retry whose backoff passes it goes there, one
+  refused at or after it with a try left is queued again at once, and it
+  fails as `too_late` only once the hour has passed. None is sent after the
+  hour: YouTube's adapter checks the deadline again after its quota
+  reservation, just before the request, and gives the request no longer
+  than the time left (at most 30 seconds). A renewal the provider refuses no longer
   marks a channel `needs_reauth` when it was connected again meanwhile, and
   a renewal and a reconnect lock the channel row before the credential's, so
   neither can deadlock the other. A token refresh no longer holds a database connection

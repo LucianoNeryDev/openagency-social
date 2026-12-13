@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { youtubeCutoffSeconds, type ReserveUnits } from '../src/budget.js'
 import { YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
 import { GoogleError, type Stopwatch } from '../src/platforms/youtube/google.js'
@@ -10,7 +10,7 @@ const app: ResolvedProviderApp = { id: 'google-test', platform: 'youtube', exter
 const redirectUri = 'https://dash-api.example.com/api/social/connect/youtube/callback'
 const session = 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=abc'
 
-interface Call { method: string, url: URL, headers: Record<string, string>, body: unknown }
+interface Call { method: string, url: URL, headers: Record<string, string>, body: unknown, signal?: AbortSignal }
 type Reply = (call: Call) => Response | Promise<Response>
 
 function fakeGoogle(replies: Reply[], options: { redirectUri?: string, reserve?: ReserveUnits, stopwatch?: Stopwatch } = { redirectUri }) {
@@ -24,7 +24,8 @@ function fakeGoogle(replies: Reply[], options: { redirectUri?: string, reserve?:
     return granted({ onRefund: () => refunded.push(units) })
   })
   const fetcher = (async (input: URL | string | Request, init?: RequestInit) => {
-    const call: Call = { method: init?.method ?? 'GET', url: new URL(String(input)), headers: init?.headers as Record<string, string>, body: init?.body }
+    const call: Call = { method: init?.method ?? 'GET', url: new URL(String(input)), headers: init?.headers as Record<string, string>, body: init?.body,
+      signal: init?.signal ?? undefined }
     calls.push(call)
     const reply = replies.shift()
     if (!reply) throw new Error(`Unexpected call ${call.method} ${call.url}`)
@@ -434,7 +435,7 @@ describe('YouTube read share', () => {
       if (!options?.check) left -= units
       return granted()
     }
-    // Held back by the share, not refused by Google: they wait for the share to start over, and the try does not count (src/jobs/worker.ts, src/replies.ts).
+    // Held back by the share, not refused by Google: a post waits for the share to start over (src/jobs/worker.ts); a reply counts it as a try (src/replies.ts).
     const reply = fakeGoogle([], { redirectUri, reserve })
     expect(await reply.adapter.reply(app, { channel, token: 'ya29.access', postExternalId: 'vid00000001', targetExternalId: 'Ug1', text: 'Grazie!' }))
       .toEqual({ kind: 'failed', retryable: true, code: 'rate_limited', detail: expect.any(String), heldBack: true, retryAt: resetsAt })
@@ -521,13 +522,13 @@ describe('YouTube read share', () => {
       const outcome = await google.adapter.metrics(app, { channel, token: 'ya29.access', externalId: 'vid00000001' }).catch((error: unknown) => error)
       return { outcome, refunded: google.refunded }
     }
-    // The DNS lookup, a refused connection, the connect timeout: no connection, so not a byte of the request was written.
-    for (const code of ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT']) {
+    // The DNS lookup or a refused connection: no connection, so not a byte of the request was written.
+    for (const code of ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED']) {
       expect(await read(failed(code)), code).toMatchObject({ outcome: { failure: { kind: 'unreachable' } }, refunded: [1] })
     }
-    // A host or network that cannot be reached is still `unreachable`, but may in principle end a connection that already carried the request: kept.
-    for (const code of ['EHOSTUNREACH', 'ENETUNREACH']) {
-      expect(await read(failed(code)), code).toMatchObject({ outcome: { failure: { kind: 'unreachable' } }, refunded: [] })
+    // An unreachable host or network can also end a connection that already carried the request, and the connect timeout is a timeout: lost, kept.
+    for (const code of ['EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT']) {
+      expect(await read(failed(code)), code).toMatchObject({ outcome: { failure: { kind: 'lost' } }, refunded: [] })
     }
     // Ambiguous: a timeout or a reset after the request may have been written, or any answer from Google. Kept.
     expect(await read(timeout)).toMatchObject({ outcome: { failure: { kind: 'lost' } }, refunded: [] })
@@ -535,5 +536,66 @@ describe('YouTube read share', () => {
     expect(await read(failed('UND_ERR_SOCKET'))).toMatchObject({ outcome: { failure: { kind: 'lost' } }, refunded: [] })
     expect(await read(apiError(500, 'backendError'))).toMatchObject({ outcome: { failure: { kind: 'http', status: 500 } }, refunded: [] })
     expect(await read(apiError(403, 'quotaExceeded'))).toMatchObject({ outcome: expect.any(RateLimited), refunded: [] })
+  })
+  // Item 2 of the review at d5fad86: only a failure that proves nothing was written is tried again.
+  it('leaves a comment insert that failed with EHOSTUNREACH or any other ambiguous network error uncertain; one refused or not resolved is tried again', async () => {
+    // As Node 24's fetch gives them: a TypeError whose cause carries the system or undici code.
+    const failed = (code: string, syscall?: string) => () => { throw new TypeError('fetch failed', { cause: Object.assign(new Error(code), { code, syscall }) }) }
+    const send = async (reply: Reply) => {
+      const google = fakeGoogle([reply])
+      const outcome = await google.adapter.reply(app, { channel, token: 'ya29.access', postExternalId: 'vid00000001', targetExternalId: 'Ug1', text: 'Grazie!' })
+      return { outcome, refunded: google.refunded }
+    }
+    for (const reply of [failed('EHOSTUNREACH', 'connect'), failed('ENETUNREACH', 'connect'), failed('ECONNRESET', 'read'), failed('UND_ERR_SOCKET'),
+      failed('UND_ERR_CONNECT_TIMEOUT'), timeout]) {
+      expect(await send(reply)).toEqual({ outcome: { kind: 'uncertain', code: 'response_lost', detail: expect.any(String) }, refunded: [] })
+    }
+    for (const reply of [failed('ECONNREFUSED', 'connect'), failed('ENOTFOUND', 'getaddrinfo'), failed('EAI_AGAIN', 'getaddrinfo')]) {
+      expect(await send(reply)).toEqual({ outcome: { kind: 'failed', retryable: true, code: 'unreachable', detail: expect.any(String) }, refunded: [50] })
+    }
+  })
+
+  describe('a reply\'s deadline', () => {
+    afterEach(() => { vi.restoreAllMocks() })
+    const created = json({ id: 'Ug1.reply', snippet: { textDisplay: 'Grazie!', publishedAt: '2030-01-01T10:00:00Z' } })
+    const replyInput = (deadlineInMs: () => number) => ({ channel, token: 'ya29.access', postExternalId: 'vid00000001', targetExternalId: 'Ug1', text: 'Grazie!',
+      deadlineInMs })
+
+    // I1: the time left is read after the reservation, with nothing awaited between it and the request.
+    it('sends nothing when the quota reservation returns after the deadline, gives the units back, and answers too_late', async () => {
+      // The engine's clock at 59m45s after sendAt; the reservation takes 20 s.
+      let clock = 59 * 60_000 + 45_000
+      const refunded: number[] = []
+      const reserve: ReserveUnits = async units => {
+        clock += 20_000
+        return granted({ onRefund: () => refunded.push(units) })
+      }
+      const google = fakeGoogle([created], { redirectUri, reserve })
+      expect(await google.adapter.reply(app, replyInput(() => 60 * 60_000 - clock)))
+        .toEqual({ kind: 'failed', retryable: false, code: 'too_late', detail: expect.stringContaining('not sent') })
+      expect(google.calls).toHaveLength(0)
+      expect(refunded).toEqual([50])
+      // At exactly the deadline it is too late as well, as the claim says (src/replies.ts `replyDeadlineInMs`).
+      const atDeadline = fakeGoogle([created], { redirectUri })
+      expect(await atDeadline.adapter.reply(app, replyInput(() => 0))).toMatchObject({ kind: 'failed', code: 'too_late' })
+      expect(atDeadline.calls).toHaveLength(0)
+    })
+
+    it('gives a request started 15 s before the deadline 15 s, not 30, and leaves one the deadline cut short uncertain', async () => {
+      const timeouts = vi.spyOn(AbortSignal, 'timeout')
+      const started = fakeGoogle([created], { redirectUri })
+      expect(await started.adapter.reply(app, replyInput(() => 15_000))).toMatchObject({ kind: 'sent', externalId: 'Ug1.reply' })
+      expect(timeouts.mock.calls).toEqual([[15_000]])
+      // Far from the deadline, Google's own 30 s.
+      await fakeGoogle([created], { redirectUri }).adapter.reply(app, replyInput(() => 40 * 60_000))
+      expect(timeouts.mock.calls.at(-1)).toEqual([30_000])
+      vi.restoreAllMocks()
+      // A request Google does not answer: the real timer aborts it when the 50 ms left have passed, long before 30 s, and it may have arrived.
+      const hanging = fakeGoogle([({ signal }) => new Promise<Response>((_resolve, reject) => signal!.addEventListener('abort', () => reject(signal!.reason as Error)))],
+        { redirectUri })
+      const before = performance.now()
+      expect(await hanging.adapter.reply(app, replyInput(() => 50))).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
+      expect(performance.now() - before).toBeLessThan(5_000)
+    }, 10_000)
   })
 })

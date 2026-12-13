@@ -160,7 +160,7 @@ export type PublishOutcome =
    * `heldBack`: this engine's own budget (YouTube's daily share) refused it
    * before anything was sent; `retryAt` is when the budget starts over and
    * `retryInMs` how long that was by the database's clock, which decides
-   * when it is tried again and whether the try counts (`heldBackRetry`).
+   * when it is tried again (`shareRetryAt`).
    */
   | { kind: 'failed', retryable: boolean, code: string, detail: string, reauth?: boolean, retryAt?: Date, heldBack?: boolean, retryInMs?: number }
   /** The request may have reached the platform and no result was confirmed. */
@@ -330,13 +330,20 @@ export interface ReplyInput {
   /** The comment the reply is posted under: its thread's top-level comment. */
   targetExternalId: string
   text: string
+  /**
+   * How long is left until the reply's deadline, read just before the
+   * request: at 0 or less nothing is sent (`too_late`), and a request is
+   * abandoned by the deadline. Only YouTube's adapter reads it.
+   */
+  deadlineInMs?: () => number
 }
 
 /**
  * The platform did not create the reply. `retryable`: nothing was sent and
  * trying again may work. `permission`: the grant lacks it. `reauth`: the
  * grant is gone. `heldBack`, `retryAt` and `retryInMs`: this engine's own
- * budget refused it before it was sent, as for posts.
+ * budget refused it before it was sent, as for posts; a reply counts it as a
+ * try all the same (src/replies.ts).
  */
 export type ReplyFailure = { kind: 'failed', retryable: boolean, code: string, detail: string, permission?: string, reauth?: boolean, retryAt?: Date,
   heldBack?: boolean, retryInMs?: number }

@@ -5,11 +5,13 @@ import { RateLimited } from '../types.js'
 
 /**
  * `unreachable`: the request never left this host, so nothing was created.
- * `lost`: the request may have been delivered.
+ * `lost`: the request may have been delivered. `late`: the caller's deadline
+ * had passed when it would have been sent, so it was not.
  */
 export type GoogleFailure =
   | { kind: 'unreachable' }
   | { kind: 'lost' }
+  | { kind: 'late' }
   | { kind: 'http', status: number, reason?: string, message: string }
 
 /**
@@ -35,6 +37,12 @@ export interface GoogleRequest {
   timeoutMs?: number
   /** Statuses other than 2xx that are an answer, not an error (308 for an unfinished upload). */
   accept?: number[]
+  /**
+   * How long is left until the caller's deadline (a reply's, src/replies.ts),
+   * read just before the request is sent: at 0 or less it is not sent
+   * (`late`), and one that is sent is abandoned by the deadline.
+   */
+  deadlineInMs?: () => number
 }
 
 export interface GoogleResponse {
@@ -50,15 +58,17 @@ const maxResponseBytes = 2_000_000
  * started before the cut-off (src/budget.ts) is over before midnight Pacific.
  */
 export const googleTimeoutMs = 30_000
-const unreachableCodes = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'])
 /**
- * Failures that can only happen before a connection exists, so before a byte
- * of the request is written: the DNS lookup, a refused connection, undici's
- * connect timeout (TCP and TLS). Their units are given back. An unreachable
- * host or network (EHOSTUNREACH, ENETUNREACH) can in principle also end a
- * connection that already carried the request, so those keep their units.
+ * The only failures that prove not a byte of the request was written: the
+ * DNS lookup (`getaddrinfo`) and a refused connection (a reset answering the
+ * SYN; a reset on an open connection is ECONNRESET). Node 24's fetch gives
+ * them as the cause's code. They are `unreachable`, and their units are
+ * given back. Every other failure is `lost`, as a timeout is: an unreachable
+ * host or network (EHOSTUNREACH, ENETUNREACH) can also end a connection that
+ * already carried the request, and so can a reset or a closed socket
+ * (ECONNRESET, UND_ERR_SOCKET); undici's connect timeout is a timeout.
  */
-const neverSentCodes = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT'])
+const neverSentCodes = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED'])
 
 /**
  * Starts a stopwatch; the function it returns reads the milliseconds since.
@@ -121,21 +131,27 @@ export class GoogleClient {
     const sinceReserving = this.stopwatch()
     const reservation = await this.reserveFor(method, url, units)
     // The day the units were counted on must still have more than the cut-off left as the request starts (src/budget.ts),
-    // however long this process waited since the reservation committed. Checked with nothing awaited between it and the send.
+    // however long this process waited since the reservation committed, and the caller's deadline must not have passed.
+    // Both are checked with nothing awaited between them and the send.
     const dayLeftMs = reservation.dayEndsInMs - sinceReserving()
+    const deadlineInMs = call.deadlineInMs?.()
     if (units > 0 && dayLeftMs < youtubeCutoffSeconds * 1000) {
       await this.giveBack(reservation, method, url)
       throw new RateLimited(`YouTube's day is closing or has closed since the reservation; Google ${method} ${url.pathname} not sent`, 'app', reservation.resetsAt,
         dayLeftMs)
     }
+    if (deadlineInMs !== undefined && deadlineInMs <= 0) {
+      await this.giveBack(reservation, method, url)
+      throw new GoogleError({ kind: 'late' }, `The deadline passed before Google ${method} ${url.pathname}; not sent`, reservation.resetsAt)
+    }
     let response: Response
     try {
-      response = await this.fetcher(url, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) })
+      response = await this.fetcher(url, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(Math.min(timeoutMs, deadlineInMs ?? timeoutMs)) })
     } catch (error) {
       const code = errorCode(error)
-      if (code && neverSentCodes.has(code)) await this.giveBack(reservation, method, url)
-      throw new GoogleError(code && unreachableCodes.has(code) ? { kind: 'unreachable' } : { kind: 'lost' }, `Google ${method} ${url.pathname} failed: ${code ?? 'network'}`,
-        reservation.resetsAt)
+      const unsent = code !== undefined && neverSentCodes.has(code)
+      if (unsent) await this.giveBack(reservation, method, url)
+      throw new GoogleError({ kind: unsent ? 'unreachable' : 'lost' }, `Google ${method} ${url.pathname} failed: ${code ?? 'network'}`, reservation.resetsAt)
     }
     let payload: unknown
     try {

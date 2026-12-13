@@ -353,11 +353,14 @@ quota resets on. Every request to Google reserves its units in the database
 committed. A restart does not refill the day. A unit stays spent when its
 request then fails, since Google may have counted it, unless the request
 provably never reached Google: it was refused before it was sent (see near
-midnight, below), or it failed in the DNS lookup or the connection
-(`ENOTFOUND`, `EAI_AGAIN`, `ECONNREFUSED`, undici's connect timeout). Those
-units are given back to the day they were counted on, once per reservation,
-never taking the day below zero. A timeout, a reset, an unreachable host or
-network, or any answer from Google keeps them.
+midnight, below, and a reply's deadline), or it failed in the DNS lookup or
+because the connection was refused (`ENOTFOUND`, `EAI_AGAIN`,
+`ECONNREFUSED`). Those units are given back to the day they were counted on,
+once per reservation, never taking the day below zero. A timeout (undici's
+connect timeout included), a reset or closed connection, an unreachable host
+or network (`EHOSTUNREACH`, `ENETUNREACH`, which can also end a connection
+that already carried the request), or any answer from Google keeps them, and
+a reply or post request that failed so is uncertain, never sent again.
 
 | Request | Units from the share |
 | --- | --- |
@@ -368,23 +371,24 @@ network, or any answer from Google keeps them.
 | The OAuth token endpoint (code exchange, refresh) | 0: outside the Data API quota |
 
 A request that would go past the share is not sent: YouTube's channels
-pause until midnight Pacific time, as for Google's own `quotaExceeded`; a
-reply is held back (its attempt's error is `rate_limited`) and queued again
-for that midnight; a post with a thumbnail is checked for the thumbnail's 50
-units before anything is uploaded and is held back the same way when they do
-not fit (when the share runs out during the upload itself, the video is
-published without its thumbnail). The database's clock decides when it
-is tried again, never the engine's time of day: the refusal says how long
-the share had left until it starts over by that clock, and the try waits
-that long (at least a minute) on the engine's clock and does not count
-against the post's or reply's attempts. When the database says the reset
-has already passed and the share refuses all the same, the try comes a
-minute later and counts, so such refusals end with the attempts. A try is
-never queued past its last start (a post's is a minute inside its lateness
-limit, a reply's 15 seconds): when the next one would come after it, the
-refusal counts and it fails at once, a post as `rate_limited` and a reply
-as `too_late`. A refusal by Google of a request that was sent counts as
-usual.
+pause until midnight Pacific time, as for Google's own `quotaExceeded`. A
+reply the share refuses fails that try as `rate_limited`, which counts as
+one of its three tries and is retried with the usual backoff (see
+[Replies](#replies)); it does not wait for midnight. A post
+with a thumbnail is checked for the thumbnail's 50 units before anything is
+uploaded and is held back when they do not fit (when the share runs out
+during the upload itself, the video is published without its thumbnail).
+The database's clock decides when a held-back post is tried again, never
+the engine's time of day: the refusal says how long the share had left
+until it starts over by that clock, and the post waits that long (at least
+a minute) on the engine's clock; when the database says the reset has
+already passed and the share refuses all the same, it waits a minute. Such
+a wait does not count against the post's attempts, but every one counts
+toward a cap of 10 per post; with the cap reached, or when the next try
+would come after its last start (a minute inside its lateness limit), the
+refusal counts and the post fails at once (`rate_limited`, or
+`retries_exhausted:rate_limited` at the cap). A refusal by Google of a
+request that was sent counts as usual.
 Midnight is the database's, with the time zone's rules, so the days the
 clocks change are 23 or 25 hours long, and so is the wait. When the
 reservation itself fails (the database refuses it), the request is not sent
@@ -597,14 +601,18 @@ States: `queued`, `sending`, `sent`, `failed`, `uncertain`, `cancelled`.
   channel cancels it (`paused`); so does an automatic send whose guards no
   longer pass (the `guard_*` code, see [Automatic sends](#automatic-sends));
   an inactive channel or more than an hour past `sendAt` fails it.
-- A request that never left, or a platform rate limit, is tried again after
-  1, 2 and 4 minutes, three tries at most, and no later than its last start
-  (15 seconds before the hour): a retry whose backoff passes it goes there.
-  One refused at or after its last start with a try left fails as
-  `too_late`, and so does one whose claim the hour passed before its
-  request (a token renewal or a thread read that took that long): nothing
-  is sent after the hour.
-- A lost or unreadable answer, a timeout or a 5xx is `uncertain`, and so is a
+- A request that never left (the DNS lookup failed, or the connection was
+  refused), a platform rate limit, or YouTube's daily share refusing it, is
+  tried again after 1, 2 and 4 minutes, three tries at most, and no later
+  than its last start (15 seconds before the hour): a retry whose backoff
+  passes it goes there, and one refused at or after it is queued again at
+  once. It fails as `too_late` only once the hour has passed: at its claim,
+  just before its request (a token renewal, a thread read or YouTube's quota
+  reservation that took that long), or when its refusal came back after it.
+  Nothing is sent after the hour, and a YouTube request still in flight is
+  abandoned at the hour (it is then uncertain).
+- A lost or unreadable answer, a timeout, any other network failure (a reset,
+  an unreachable host or network) or a 5xx is `uncertain`, and so is a
   reply whose worker died after the claim (five minutes later). An uncertain
   reply is never sent again: the worker looks under the comment for a reply
   by the channel's own account with the same text 1, 5 and 15 minutes and 1,

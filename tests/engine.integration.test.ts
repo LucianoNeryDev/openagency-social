@@ -22,7 +22,7 @@ import {
   RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelCredential, type ConnectedAccount, type MediaInfo, type MetricsInput,
   type MetricsResult, type PlatformAdapter, type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileOutcome, type ResponsesInput, type ResponsesResult,
 } from '../src/platforms/types.js'
-import { CallBudget } from '../src/budget.js'
+import { CallBudget, maxShareDeferrals, shareRetryDelayMs } from '../src/budget.js'
 import { collectDueChannelMetrics, readChannelMetrics } from '../src/channel-metrics.js'
 import { createEngineApp } from '../src/http/app.js'
 import { collectDueResponses, readResponses, watchResponses } from '../src/responses.js'
@@ -768,6 +768,39 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
         if ((await listJobs(context, org, input.postId)).jobs[0]!.state !== 'queued') break
       }
       expect((await listJobs(context, org, input.postId)).jobs[0]!.state).toBe('failed')
+    })
+
+    // I3, I4: the waits for YouTube's share are counted apart from a post's tries and capped; Google's refusals count as tries.
+    it('counts each wait for the share apart from the post\'s tries, asks again a minute after a reset the database says has passed, and caps the waits', async () => {
+      const [channel] = await connect()
+      const input = submission([channel!.id])
+      await submitJobs(context, input)
+      advance(60 * 60_000)
+      const held = (retryInMs: number): PublishOutcome => ({ kind: 'failed', retryable: true, code: 'rate_limited', detail: 'share used up', heldBack: true, retryInMs })
+      const job = async () => (await db.select().from(jobs).where(eq(jobs.postId, input.postId)))[0]!
+      // The database says the share started over 5 s ago and refused all the same: asked again after the fixed delay, the try given back.
+      adapter.outcomes = [held(-5_000)]
+      await runDue()
+      expect(await job()).toMatchObject({ state: 'queued', attemptCount: 0, shareDeferrals: 1, notBefore: new Date(now.getTime() + shareRetryDelayMs) })
+      // Google's own refusal of a sent request counts as a try, and leaves the waits as they were.
+      now = (await job()).notBefore
+      adapter.outcomes = [{ kind: 'failed', retryable: true, code: 'rate_limited', detail: '429' }]
+      await runDue()
+      expect(await job()).toMatchObject({ state: 'queued', attemptCount: 1, shareDeferrals: 1 })
+      // A refusal whose duration went stale across midnight says 30 s are left every time: each wait counts, up to the cap.
+      for (let wait = 2; wait <= maxShareDeferrals; wait++) {
+        now = (await job()).notBefore
+        adapter.outcomes = [held(30_000)]
+        await runDue()
+        expect(await job()).toMatchObject({ state: 'queued', attemptCount: 1, shareDeferrals: wait, notBefore: new Date(now.getTime() + shareRetryDelayMs) })
+      }
+      // One more is never queued: the refusal counts and the post ends, well before its last start.
+      now = (await job()).notBefore
+      adapter.outcomes = [held(30_000)]
+      await runDue()
+      expect(await job()).toMatchObject({ state: 'failed', attemptCount: 2, shareDeferrals: maxShareDeferrals, lastError: 'retries_exhausted:rate_limited' })
+      expect(now.getTime()).toBeLessThan(new Date(input.publishAt).getTime() + lastStartMs)
+      expect(await claimNext(context)).toBeNull()
     })
 
     it('hands a retry the uploads earlier attempts kept, the newest per file', async () => {

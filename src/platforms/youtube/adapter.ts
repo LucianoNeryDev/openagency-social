@@ -412,12 +412,15 @@ export class YoutubeAdapter implements PlatformAdapter {
     return kind === 'youtube_channel' ? { permission: youtubeReplyScope, maxLength: 10_000 } : null
   }
 
-  /** `comments.insert` with the top-level comment as `parentId`: 50 units of the daily share, reserved before it is sent. */
+  /**
+   * `comments.insert` with the top-level comment as `parentId`: 50 units of the daily share, reserved before it is sent, and sent only
+   * while the reply's deadline has not passed (`deadlineInMs`).
+   */
   async reply(_app: ResolvedProviderApp | null, input: ReplyInput): Promise<ReplyOutcome> {
     let created: z.infer<typeof commentSchema>
     try {
       created = commentSchema.parse((await this.google.request('POST', `${api}/comments`, { token: input.token, query: { part: 'snippet' },
-        json: { snippet: { parentId: input.targetExternalId, textOriginal: input.text } } })).payload)
+        json: { snippet: { parentId: input.targetExternalId, textOriginal: input.text } }, ...(input.deadlineInMs ? { deadlineInMs: input.deadlineInMs } : {}) })).payload)
     } catch (error) {
       return classifyReply(error)
     }
@@ -454,8 +457,8 @@ const replyRefusals: Record<string, string> = {
 }
 
 /**
- * Refused by the daily share before it was sent (src/platforms/youtube/google.ts): nothing reached YouTube, so it waits for the share to
- * start over, by the database's clock (`retryInMs`), without counting as a try (src/budget.ts `heldBackRetry`).
+ * Refused by the daily share before it was sent (src/platforms/youtube/google.ts): nothing reached YouTube. A post waits for the share to
+ * start over, by the database's clock (`retryInMs`; src/jobs/worker.ts); a reply counts it as a try like any other (src/replies.ts).
  */
 function heldBack(error: RateLimited) {
   return { kind: 'failed' as const, retryable: true, code: 'rate_limited', detail: error.message, heldBack: true, ...(error.until ? { retryAt: error.until } : {}),
@@ -468,6 +471,7 @@ function classifyReply(error: unknown): ReplyOutcome {
   if (!(error instanceof GoogleError)) return { kind: 'uncertain', code: 'unexpected_response', detail: 'Unreadable success response' }
   const failure = error.failure
   if (failure.kind === 'unreachable') return { kind: 'failed', retryable: true, code: 'unreachable', detail: error.message }
+  if (failure.kind === 'late') return { kind: 'failed', retryable: false, code: 'too_late', detail: error.message }
   if (failure.kind === 'lost') return { kind: 'uncertain', code: 'response_lost', detail: error.message }
   const detail = `HTTP ${failure.status}${failure.reason ? ` ${failure.reason}` : ''}: ${failure.message}`
   // The project's daily quota is gone until midnight Pacific: retrying within the hour cannot help.
@@ -522,6 +526,7 @@ function classify(error: unknown, sent: boolean): PublishOutcome {
   }
   const failure = error.failure
   if (failure.kind === 'unreachable') return { kind: 'failed', retryable: true, code: 'unreachable', detail: error.message }
+  if (failure.kind === 'late') return { kind: 'failed', retryable: false, code: 'too_late', detail: error.message }
   if (failure.kind === 'lost') {
     return sent ? { kind: 'uncertain', code: 'response_lost', detail: error.message } : { kind: 'failed', retryable: true, code: 'response_lost', detail: error.message }
   }
