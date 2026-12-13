@@ -1,27 +1,31 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { sql } from 'drizzle-orm'
 import { toNodeListener } from 'h3'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import type { AiCallOutcome } from '../src/answering/ai-calls.js'
 import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
 import {
-  channelKinds, channels, channelStatuses, conversations, jobStates, jobs, outgoingMessages, outgoingMessageStates, platforms, providerApps, replies,
-  replyStates, webhookDeliveries, webhookDeliveryStates,
+  channelKinds, channels, channelStatuses, conversations, events, inboundDrafts, jobStates, jobs, outgoingMessages, outgoingMessageStates, platforms,
+  providerApps, replies, replyStates, webhookDeliveries, webhookDeliveryStates,
 } from '../src/db/schema.js'
+import { eraseTenant } from '../src/erasure.js'
 import { createEngineApp } from '../src/http/app.js'
 import { createWebhook } from '../src/webhooks.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
 const required = process.env.REQUIRE_DATABASE_TESTS === 'true'
-const minute = 60_000
+const second = 1_000
+const minute = 60 * second
 const hour = 60 * minute
 const day = 24 * hour
 const token = 'e'.repeat(48)
 const hex = (value: string) => createHash('sha256').update(value).digest('hex')
 
-// Every sample line: the metric name, labels with enumerated values only, and an integer value.
-const sampleLine = /^openagency_social_[a-z_]+(\{[a-z_]+="[a-z_]+"(,[a-z_]+="[a-z_]+")*\})? \d+$/
+// Every sample line: the metric name, labels with enumerated values only, and a number that is not negative.
+const sampleLine = /^openagency_social_[a-z0-9_]+(\{[a-z_]+="[a-z_]+"(,[a-z_]+="[a-z_]+")*\})? \d+(\.\d+)?$/
 
 /** Value of the one sample with exactly these labels; fails when it is absent. */
 function valueOf(text: string, series: string) {
@@ -58,7 +62,7 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
   }, 30_000)
 
   beforeEach(async () => {
-    await fixture.migrator.query('truncate webhook_deliveries, webhooks, jobs, channels cascade')
+    await fixture.migrator.query('truncate webhook_deliveries, webhooks, jobs, channels, events cascade')
     now = new Date('2030-01-01T10:00:00Z')
   })
 
@@ -88,7 +92,16 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
 
     const expected = channelKinds.length * jobStates.length + 1 + 1 + replyStates.length + outgoingMessageStates.length
       + platforms.length * channelStatuses.length + platforms.length * 2 + webhookDeliveryStates.length
+      // Model calls by kind and outcome (no revision failed series), input and output tokens of the drafting and revision calls, and the decisions' cost.
+      + 3 * 2 - 1 + 2 + 2 + 1
     expect(samples).toHaveLength(expected)
+    expect(response.text).not.toContain('openagency_social_ai_calls{kind="revision",outcome="failed"}')
+    expect(valueOf(response.text, 'openagency_social_ai_input_tokens{kind="draft"}')).toBe(0)
+    expect(valueOf(response.text, 'openagency_social_ai_cost_usd')).toBe(0)
+    // No call, no duration: the families are described and have no series, not one at 0.
+    expect(response.text).toContain('# TYPE openagency_social_ai_call_duration_median_seconds gauge')
+    expect(response.text).toContain('# TYPE openagency_social_ai_call_duration_p95_seconds gauge')
+    expect(samples.filter(line => line.startsWith('openagency_social_ai_call_duration'))).toEqual([])
     expect(valueOf(response.text, 'openagency_social_jobs{kind="facebook_page",state="queued"}')).toBe(0)
     expect(valueOf(response.text, 'openagency_social_jobs_oldest_due_seconds')).toBe(0)
     expect(valueOf(response.text, 'openagency_social_channels{platform="youtube",status="needs_reauth"}')).toBe(0)
@@ -201,6 +214,128 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
     // The clock moves the age: ten minutes later the same job has waited 100 minutes.
     now = new Date(now.getTime() + 10 * minute)
     expect(valueOf(await metricsText(), 'openagency_social_jobs_oldest_due_seconds')).toBe(100 * 60)
+  })
+
+  /** A tenant's Page and a conversation on it, for the rows the answers write. */
+  async function tenant(organizationId = `org-${randomUUID()}`) {
+    const [page] = await db.insert(channels).values({ organizationId, providerAppId: 'meta-agency', platform: 'meta', kind: 'facebook_page',
+      externalId: `page-${randomUUID()}`, name: 'Bottega Rossi' }).returning()
+    const [chat] = await db.insert(conversations).values({ organizationId, channelId: page!.id, platform: 'messenger', externalId: `t_${randomUUID()}`,
+      updatedTime: now, lastMessageAt: now }).returning()
+    return { organizationId, channelId: page!.id, conversationId: chat!.id }
+  }
+
+  interface Figures {
+    decision?: { outcome: AiCallOutcome, ms: number | null, cost?: number | null, errorCode?: string }
+    draft?: { outcome: AiCallOutcome, ms: number | null, input?: number | null, output?: number | null, errorCode?: string }
+  }
+
+  /** One item's decision-and-draft row, written `ago` before the scrape, with the figures its calls left. */
+  async function item(owner: Awaited<ReturnType<typeof tenant>>, ago: number, figures: Figures) {
+    const at = new Date(now.getTime() - ago)
+    await db.insert(inboundDrafts).values({ organizationId: owner.organizationId, channelId: owner.channelId, kind: 'message',
+      conversationId: owner.conversationId, inboundExternalId: `m_${randomUUID()}`, outcome: figures.decision?.outcome === 'failed' ? 'skipped' : 'review',
+      reason: figures.decision?.outcome === 'failed' ? 'decision_failed' : 'below_threshold', decisionThreshold: 0.9, noneThreshold: 0.8, settingsVersion: 1,
+      cost: figures.decision?.cost ?? null, errorCode: figures.decision?.errorCode ?? null, draftErrorCode: figures.draft?.errorCode ?? null,
+      decisionCallOutcome: figures.decision?.outcome ?? null, decisionCallMs: figures.decision?.ms ?? null,
+      draftCallOutcome: figures.draft?.outcome ?? null, draftCallMs: figures.draft?.ms ?? null,
+      draftInputTokens: figures.draft?.input ?? null, draftOutputTokens: figures.draft?.output ?? null, outboxAt: at, createdAt: at })
+  }
+
+  /** One revision's `draft.revised` event, written `ago` before the scrape. */
+  async function revision(owner: Awaited<ReturnType<typeof tenant>>, ago: number, call: Record<string, unknown>) {
+    await db.insert(events).values({ organizationId: owner.organizationId, channelId: owner.channelId, kind: 'draft.revised',
+      detail: { kind: 'message', conversationId: owner.conversationId, fromScratch: false, model: 'claude-haiku-5-5', flags: [], drafted: true,
+        errorCode: null, inputTokens: null, outputTokens: null, ...call }, createdAt: new Date(now.getTime() - ago) })
+  }
+
+  it('adds up the last 24 hours of model calls from the rows the answers wrote', async () => {
+    const owner = await tenant()
+    await item(owner, minute, { decision: { outcome: 'ok', ms: 100, cost: 0.0001 }, draft: { outcome: 'ok', ms: 1_000, input: 500, output: 40 } })
+    await item(owner, hour, { decision: { outcome: 'ok', ms: 200, cost: 0.0002 },
+      draft: { outcome: 'failed', ms: 3_000, input: 600, output: 2, errorCode: 'refused' } })
+    // A malformed decision keeps what it was charged; a drafting call that never answered has no tokens.
+    await item(owner, 23 * hour, { decision: { outcome: 'failed', ms: 900, cost: 0.0004, errorCode: 'malformed' },
+      draft: { outcome: 'failed', ms: 30_000, errorCode: 'unreachable' } })
+    // Decided without a model call, or before the figures were kept: a row with a cost and no outcome is not a call.
+    await item(owner, minute, {})
+    await db.update(inboundDrafts).set({ cost: 9 }).where(sql`decision_call_outcome is null`)
+    await revision(owner, minute, { outcome: 'ok', durationMs: 500, inputTokens: 700, outputTokens: 60 })
+    await revision(owner, 2 * hour, { outcome: 'ok', durationMs: 1_500 })
+    // A revision event from before the figures were kept.
+    await db.insert(events).values({ organizationId: owner.organizationId, channelId: owner.channelId, kind: 'draft.revised',
+      detail: { kind: 'message', drafted: true }, createdAt: new Date(now.getTime() - minute) })
+    // A day old or older is out of the window, whatever it was.
+    await item(owner, day, { decision: { outcome: 'ok', ms: 60_000, cost: 5 }, draft: { outcome: 'ok', ms: 60_000, input: 9_999, output: 9_999 } })
+    await revision(owner, 2 * day, { outcome: 'ok', durationMs: 60_000, inputTokens: 9_999, outputTokens: 9_999 })
+
+    const text = await metricsText()
+    const samples = text.split('\n').filter(line => line && !line.startsWith('#'))
+    expect(samples.every(line => sampleLine.test(line))).toBe(true)
+    expect(valueOf(text, 'openagency_social_ai_calls{kind="decision",outcome="ok"}')).toBe(2)
+    expect(valueOf(text, 'openagency_social_ai_calls{kind="decision",outcome="failed"}')).toBe(1)
+    expect(valueOf(text, 'openagency_social_ai_calls{kind="draft",outcome="ok"}')).toBe(1)
+    expect(valueOf(text, 'openagency_social_ai_calls{kind="draft",outcome="failed"}')).toBe(2)
+    expect(valueOf(text, 'openagency_social_ai_calls{kind="revision",outcome="ok"}')).toBe(2)
+    expect(text).not.toContain('openagency_social_ai_calls{kind="revision",outcome="failed"}')
+    expect(valueOf(text, 'openagency_social_ai_input_tokens{kind="draft"}')).toBe(1_100)
+    expect(valueOf(text, 'openagency_social_ai_output_tokens{kind="draft"}')).toBe(42)
+    expect(valueOf(text, 'openagency_social_ai_input_tokens{kind="revision"}')).toBe(700)
+    expect(valueOf(text, 'openagency_social_ai_output_tokens{kind="revision"}')).toBe(60)
+    expect(valueOf(text, 'openagency_social_ai_cost_usd')).toBe(0.0007)
+    // 100, 200, 900 ms: the 95th percentile lies nine tenths of the way from the middle one to the longest.
+    expect(valueOf(text, 'openagency_social_ai_call_duration_median_seconds{kind="decision"}')).toBe(0.2)
+    expect(valueOf(text, 'openagency_social_ai_call_duration_p95_seconds{kind="decision"}')).toBe(0.83)
+    expect(valueOf(text, 'openagency_social_ai_call_duration_median_seconds{kind="draft"}')).toBe(3)
+    expect(valueOf(text, 'openagency_social_ai_call_duration_p95_seconds{kind="draft"}')).toBe(27.3)
+    expect(valueOf(text, 'openagency_social_ai_call_duration_median_seconds{kind="revision"}')).toBe(1)
+    expect(valueOf(text, 'openagency_social_ai_call_duration_p95_seconds{kind="revision"}')).toBe(1.45)
+    for (const secret of [owner.organizationId, owner.channelId, owner.conversationId, 'Bottega Rossi', 'refused', 'malformed', 'unreachable']) {
+      expect(text).not.toContain(secret)
+    }
+  })
+
+  it('leaves out rows stamped after the scrape, and gives no percentile without a duration', async () => {
+    const owner = await tenant()
+    await item(owner, -minute, { decision: { outcome: 'ok', ms: 100, cost: 1 }, draft: { outcome: 'ok', ms: 200, input: 10, output: 1 } })
+    await revision(owner, -second, { outcome: 'ok', durationMs: 300, inputTokens: 10, outputTokens: 1 })
+    // Calls that kept no duration count, and have no percentile.
+    await item(owner, minute, { decision: { outcome: 'ok', ms: null, cost: null } })
+    await revision(owner, minute, { outcome: 'ok', durationMs: null })
+
+    const text = await metricsText()
+    expect(valueOf(text, 'openagency_social_ai_calls{kind="decision",outcome="ok"}')).toBe(1)
+    expect(valueOf(text, 'openagency_social_ai_calls{kind="draft",outcome="ok"}')).toBe(0)
+    expect(valueOf(text, 'openagency_social_ai_calls{kind="revision",outcome="ok"}')).toBe(1)
+    expect(text).not.toContain('openagency_social_ai_calls{kind="revision",outcome="failed"}')
+    expect(valueOf(text, 'openagency_social_ai_input_tokens{kind="draft"}')).toBe(0)
+    expect(valueOf(text, 'openagency_social_ai_cost_usd')).toBe(0)
+    expect(text.split('\n').filter(line => line.startsWith('openagency_social_ai_call_duration'))).toEqual([])
+  })
+
+  it('loses an erased tenant\'s calls with its rows', async () => {
+    const erased = await tenant()
+    const kept = await tenant()
+    await item(erased, minute, { decision: { outcome: 'ok', ms: 100, cost: 0.5 }, draft: { outcome: 'ok', ms: 1_000, input: 500, output: 40 } })
+    await revision(erased, minute, { outcome: 'ok', durationMs: 700, inputTokens: 300, outputTokens: 30 })
+    await item(kept, minute, { decision: { outcome: 'failed', ms: 400, cost: 0.25, errorCode: 'malformed' } })
+
+    const before = await metricsText()
+    expect(valueOf(before, 'openagency_social_ai_calls{kind="decision",outcome="ok"}')).toBe(1)
+    expect(valueOf(before, 'openagency_social_ai_calls{kind="revision",outcome="ok"}')).toBe(1)
+    expect(valueOf(before, 'openagency_social_ai_cost_usd')).toBe(0.75)
+
+    expect((await eraseTenant(context, erased.organizationId)).deleted).toMatchObject({ inbound_drafts: 1, events: 1 })
+    const after = await metricsText()
+    expect(valueOf(after, 'openagency_social_ai_calls{kind="decision",outcome="ok"}')).toBe(0)
+    expect(valueOf(after, 'openagency_social_ai_calls{kind="decision",outcome="failed"}')).toBe(1)
+    expect(valueOf(after, 'openagency_social_ai_calls{kind="draft",outcome="ok"}')).toBe(0)
+    expect(valueOf(after, 'openagency_social_ai_calls{kind="revision",outcome="ok"}')).toBe(0)
+    expect(valueOf(after, 'openagency_social_ai_input_tokens{kind="draft"}')).toBe(0)
+    expect(valueOf(after, 'openagency_social_ai_input_tokens{kind="revision"}')).toBe(0)
+    expect(valueOf(after, 'openagency_social_ai_cost_usd')).toBe(0.25)
+    expect(valueOf(after, 'openagency_social_ai_call_duration_median_seconds{kind="decision"}')).toBe(0.4)
+    expect(after.split('\n').filter(line => /^openagency_social_ai_call_duration_[a-z0-9_]+\{kind="(draft|revision)"\}/.test(line))).toEqual([])
   })
 
   async function metricsText() {

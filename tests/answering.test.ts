@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { failedDraftCall, revisionCallDetail, storedFigure, type AiCall } from '../src/answering/ai-calls.js'
 import { buildDecisionRequest, caseMatches, decide, DecisionError, LiquidDecisionModel, riskClears, riskScore, type DecisionItem, type DecisionModel } from '../src/answering/decision.js'
 import { AnthropicDraftModel, attr, buildDraftPrompt, commentStyle, directMessageStyle, draftFits, registerRule, draftLimits, DraftError, type DraftInput } from '../src/answering/drafting.js'
-import { draftObjection, receivedAtOf } from '../src/answering/pipeline.js'
+import { callFigures, draftObjection, receivedAtOf } from '../src/answering/pipeline.js'
 import { answeringPutSchema, answeringSettingsSchema } from '../src/answering/settings.js'
 import { reviseSchema } from '../src/answering/revise.js'
 import { controlPlaneUrlProblem, loadConfig } from '../src/config.js'
@@ -233,6 +234,44 @@ describe('decision', () => {
     const limited = new LiquidDecisionModel({ apiKey: 'k', fetch: async () => new Response('', { status: 429 }) })
     await expect(limited.decide({ model: 'd1.1', state, questions })).rejects.toMatchObject({ code: 'rate_limited' })
   })
+
+  it('reports the one decision call of an item with its duration and cost, or why it failed', async () => {
+    const calls: AiCall[] = []
+    const onCall = (call: AiCall) => calls.push(call)
+    const decided = await decide({ settings, context: [], item: item(), flagged: false, model: fakeDecision({ choice: 'draft', full: 0.1, draft: 0.8, none: 0.1 }).model, onCall })
+    expect(decided.cost).toBe(0.0001)
+    const failing: DecisionModel = { decide: async () => { throw new DecisionError('rate_limited', 'slow down') } }
+    expect(await decide({ settings, context: [], item: item(), flagged: false, model: failing, onCall })).toMatchObject({ errorCode: 'rate_limited', cost: null })
+    // Answered, but not every question asked: the call failed and was still paid for.
+    const partial: DecisionModel = { decide: async () => ({ model: 'd1.1', cost: 0.0003 }) }
+    expect(await decide({ settings, context: [], item: item(), flagged: false, model: partial, onCall }))
+      .toMatchObject({ outcome: 'skipped', reason: 'decision_failed', errorCode: 'malformed', cost: 0.0003 })
+    // The risk asked alone, for a never case, is the call too.
+    await decide({ settings, context: [], item: item({ author: { name: null, handle: 'some.handle' } }), flagged: false, model: partial, onCall })
+    // Without a model nothing is called.
+    await decide({ settings, context: [], item: item(), flagged: false, model: undefined, onCall })
+    const tokens = { inputTokens: null, outputTokens: null }
+    expect(calls).toEqual([
+      { outcome: 'ok', durationMs: expect.any(Number), errorCode: null, cost: 0.0001, ...tokens },
+      { outcome: 'failed', durationMs: expect.any(Number), errorCode: 'rate_limited', cost: null, ...tokens },
+      { outcome: 'failed', durationMs: expect.any(Number), errorCode: 'malformed', cost: 0.0003, ...tokens },
+      { outcome: 'failed', durationMs: expect.any(Number), errorCode: 'malformed', cost: 0.0003, ...tokens },
+    ])
+    expect(calls.every(call => Number.isInteger(call.durationMs) && call.durationMs >= 0)).toBe(true)
+  })
+
+  it('keeps the cost Liquid reported for a reply it could not use', async () => {
+    const calls: AiCall[] = []
+    const reply = (body: unknown) => new LiquidDecisionModel({ apiKey: 'liquid-key-for-tests', fetch: async () => Response.json(body) })
+    const malformed = reply({ model: 'd1.1', answers: { answer: { type: 'choice', choice: 'full', confidence: 0.9, probabilities: { full: 0.9, draft: 0.1, none: 0 } },
+      risk: 'low' }, usage: { cost: 0.0004 } })
+    expect(await decide({ settings, context: [], item: item(), flagged: false, model: malformed, onCall: call => calls.push(call) }))
+      .toMatchObject({ outcome: 'skipped', reason: 'decision_failed', errorCode: 'malformed', cost: 0.0004 })
+    expect(calls).toEqual([{ outcome: 'failed', durationMs: expect.any(Number), errorCode: 'malformed', cost: 0.0004, inputTokens: null, outputTokens: null }])
+    // Unreadable, and no cost reported: none is made up.
+    await expect(reply({ answers: 'x' }).decide({ model: 'd1.1', ...buildDecisionRequest(settings, [], item()) }))
+      .rejects.toMatchObject({ code: 'malformed', cost: undefined })
+  })
 })
 
 const draftBase: DraftInput = { kind: 'message', channel: { name: 'Example Shop', platform: 'meta' }, voice: 'Friendly.', replyContext: 'We ship in the EU.',
@@ -383,6 +422,50 @@ describe('Anthropic drafting model', () => {
       .rejects.toMatchObject({ code: 'invalid_output' })
     const failing = new AnthropicDraftModel({ apiKey: 'k', fetch: async () => new Response('', { status: 529 }) })
     await expect(failing.draft({ ...draftBase, history: [] }, 'haiku')).rejects.toMatchObject({ code: 'http_529' })
+  })
+
+  it('reads the token usage over every attempt of a fallback, from drafts and from calls that yield none', async () => {
+    const run = (usage: unknown, stop = 'end_turn') => new AnthropicDraftModel({ apiKey: 'k',
+      fetch: answer({ model: 'm', stop_reason: stop, content: [{ type: 'text', text: JSON.stringify(output) }], usage }) }).draft({ ...draftBase, history: [] }, 'sonnet')
+    expect((await run({ input_tokens: 100, output_tokens: 20, cache_creation_input_tokens: 5, cache_read_input_tokens: null })).usage)
+      .toEqual({ inputTokens: 105, outputTokens: 20 })
+    // The top-level counts are the answering attempt's only.
+    expect((await run({ input_tokens: 110, output_tokens: 30, iterations: [{ type: 'message', input_tokens: 100, output_tokens: 7 },
+      { type: 'fallback_message', input_tokens: 110, output_tokens: 30 }] })).usage).toEqual({ inputTokens: 210, outputTokens: 37 })
+    await expect(run({ input_tokens: 90, output_tokens: 3 }, 'refusal')).rejects.toMatchObject({ code: 'refused', usage: { inputTokens: 90, outputTokens: 3 } })
+    // Absent, unreadable or partial usage is none, never 0, and never fails a draft.
+    for (const usage of [undefined, 'a lot', { input_tokens: 12 }, { input_tokens: -1, output_tokens: 2 }]) expect(await run(usage)).not.toHaveProperty('usage')
+  })
+
+  it('records the tokens of a 200 whose content is unusable, as a failed call', async () => {
+    const started = performance.now()
+    const draft = new AnthropicDraftModel({ apiKey: 'k', fetch: answer({ model: 'm', stop_reason: 'end_turn', content: null,
+      usage: { input_tokens: 91, output_tokens: 3 } }) }).draft({ ...draftBase, history: [] }, 'haiku')
+    const error = await draft.then(() => undefined, (thrown: unknown) => thrown)
+    expect(error).toMatchObject({ code: 'malformed', usage: { inputTokens: 91, outputTokens: 3 } })
+    expect(failedDraftCall(started, error)).toEqual({ outcome: 'failed', durationMs: expect.any(Number), errorCode: 'malformed', cost: null,
+      inputTokens: 91, outputTokens: 3 })
+    // One that never reached the API reported nothing.
+    expect(failedDraftCall(started, new Error('socket hang up'))).toMatchObject({ errorCode: 'error', inputTokens: null, outputTokens: null })
+  })
+})
+
+describe('AI-call figures on the rows', () => {
+  it('keeps only whole numbers an integer column holds, so a figure never fails its row', () => {
+    expect([0, 91, 2_147_483_647].map(storedFigure)).toEqual([0, 91, 2_147_483_647])
+    expect([2_147_483_648, 2 ** 60, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, null, undefined].map(storedFigure)).toEqual(Array(8).fill(null))
+  })
+
+  it('writes the decision and drafting calls into the item\'s columns, null without a call', () => {
+    const ok: AiCall = { outcome: 'ok', durationMs: 120, errorCode: null, cost: 0.0001, inputTokens: null, outputTokens: null }
+    const failed: AiCall = { outcome: 'failed', durationMs: 2_500, errorCode: 'refused', cost: null, inputTokens: 91, outputTokens: 3 }
+    expect(callFigures({ decisionCall: ok, draftCall: failed })).toEqual({ decisionCallMs: 120, decisionCallOutcome: 'ok', draftCallMs: 2_500,
+      draftCallOutcome: 'failed', draftInputTokens: 91, draftOutputTokens: 3 })
+    expect(callFigures({ decisionCall: null })).toEqual({ decisionCallMs: null, decisionCallOutcome: null, draftCallMs: null, draftCallOutcome: null,
+      draftInputTokens: null, draftOutputTokens: null })
+    expect(callFigures({ draftCall: { ...failed, durationMs: Number.NaN, inputTokens: 2 ** 40, outputTokens: -3 } }))
+      .toMatchObject({ draftCallMs: null, draftCallOutcome: 'failed', draftInputTokens: null, draftOutputTokens: null })
+    expect(revisionCallDetail(ok)).toEqual({ outcome: 'ok', durationMs: 120, errorCode: null, inputTokens: null, outputTokens: null })
   })
 })
 

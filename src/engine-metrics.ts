@@ -1,14 +1,21 @@
 import { and, count, eq, isNotNull, ne, sql } from 'drizzle-orm'
+import { aiCallKinds, aiCallOutcomes } from './answering/ai-calls.js'
 import { clock, type EngineContext } from './context.js'
 import type { Executor } from './db/client.js'
 import {
-  channelKinds, channels, channelStatuses, jobs, jobStates, outgoingMessages, outgoingMessageStates, platforms, replies, replyStates,
-  webhookDeliveries, webhookDeliveryStates,
+  channelKinds, channels, channelStatuses, events, inboundDrafts, jobs, jobStates, outgoingMessages, outgoingMessageStates, platforms, replies,
+  replyStates, webhookDeliveries, webhookDeliveryStates,
 } from './db/schema.js'
 import { oldestDueJob, waitingSecondsSince } from './jobs/health.js'
 
 /** Access that runs out within this long counts as expiring in the engine's metrics (a week, unlike the API's two weeks). */
 export const engineAccessExpiringMs = 7 * 24 * 60 * 60_000
+
+/** The model-call figures cover this long, back from the scrape. */
+export const engineAiCallWindowMs = 24 * 60 * 60_000
+
+/** The calls whose API reports tokens: the drafting model's. */
+const tokenKinds = ['draft', 'revision'] as const
 
 /** One sample of a gauge: its labels are enumerated values only (no names, IDs or content). */
 export interface MetricSample {
@@ -23,16 +30,94 @@ export interface MetricFamily {
 }
 
 /**
- * The queue, channels, replies, messages and webhook deliveries, as gauges
- * read in one read-only transaction. Every combination of the label values
- * is present, at 0 when nothing has it, so a series never disappears.
+ * The queue, channels, replies, messages, webhook deliveries and the last 24
+ * hours' model calls, as gauges read in one read-only transaction. Every
+ * combination of the label values is present, at 0 when nothing has it, so a
+ * series never disappears; the call durations are the exception, absent
+ * without a call to measure.
  */
 export async function readEngineMetrics(context: EngineContext): Promise<MetricFamily[]> {
   const now = clock(context)
   return context.db.transaction(async transaction => {
     const counts = await countsByState(transaction, now)
-    return families(counts)
+    return [...families(counts), ...aiCallFamilies(await aiCallFigures(transaction, now))]
   }, { accessMode: 'read only', isolationLevel: 'repeatable read' })
+}
+
+interface AiCallFigures {
+  calls: Map<string, number>
+  cost: number
+  inputTokens: Map<string, number>
+  outputTokens: Map<string, number>
+  durations: Array<{ kind: string, median: number | null, p95: number | null }>
+}
+
+/**
+ * The model calls kept on the rows the answers wrote (src/answering/ai-calls.ts),
+ * stamped in the 24 hours up to the scrape and not after it: the decision and
+ * drafting calls on each item's row, the revisions on their `draft.revised`
+ * events. A failed revision writes no event, so it is not in the figures.
+ * Rows from before the figures were kept have no outcome and are left out.
+ * Erasing a tenant deletes those rows, so its calls leave the figures.
+ */
+async function aiCallFigures(executor: Executor, now: Date): Promise<AiCallFigures> {
+  const from = sql`${new Date(now.getTime() - engineAiCallWindowMs).toISOString()}::timestamptz`
+  const to = sql`${now.toISOString()}::timestamptz`
+  const drafts = sql`${inboundDrafts} where ${inboundDrafts.createdAt} > ${from} and ${inboundDrafts.createdAt} <= ${to}`
+  // An event's figure that is not a JSON number counts as none, rather than failing the scrape.
+  const detail = (key: string) => sql`case when jsonb_typeof(${events.detail} -> ${key}::text) = 'number' then (${events.detail} ->> ${key}::text)::numeric end`
+  const calls = sql`with calls as (
+    select 'decision' as kind, ${inboundDrafts.decisionCallOutcome} as outcome, ${inboundDrafts.decisionCallMs}::numeric as ms,
+      nullif(${inboundDrafts.cost}::numeric, 'NaN'::numeric) as cost, null::numeric as input_tokens, null::numeric as output_tokens
+      from ${drafts} and ${inboundDrafts.decisionCallOutcome} is not null
+    union all
+    select 'draft', ${inboundDrafts.draftCallOutcome}, ${inboundDrafts.draftCallMs}::numeric, null, ${inboundDrafts.draftInputTokens}::numeric,
+      ${inboundDrafts.draftOutputTokens}::numeric
+      from ${drafts} and ${inboundDrafts.draftCallOutcome} is not null
+    union all
+    select 'revision', ${events.detail} ->> 'outcome', ${detail('durationMs')}, null, ${detail('inputTokens')}, ${detail('outputTokens')}
+      from ${events} where ${events.kind} = 'draft.revised' and ${events.detail} ->> 'outcome' is not null
+        and ${events.createdAt} > ${from} and ${events.createdAt} <= ${to}
+  )`
+  const byOutcome = await executor.execute<{ kind: string, outcome: string, calls: number, cost: string, input_tokens: string, output_tokens: string }>(sql`${calls}
+    select kind, outcome, count(*)::int as calls, coalesce(sum(cost), 0)::text as cost, coalesce(sum(input_tokens), 0)::text as input_tokens,
+      coalesce(sum(output_tokens), 0)::text as output_tokens
+    from calls group by kind, outcome`)
+  // Null when no call of the kind kept a duration.
+  const durations = await executor.execute<{ kind: string, median: number | null, p95: number | null }>(sql`${calls}
+    select kind, percentile_cont(0.5) within group (order by ms) as median, percentile_cont(0.95) within group (order by ms) as p95
+    from calls group by kind`)
+  const sumBy = (field: 'input_tokens' | 'output_tokens') => byOutcome.rows.reduce((all, row) =>
+    all.set(row.kind, (all.get(row.kind) ?? 0) + Number(row[field])), new Map<string, number>())
+  return {
+    calls: new Map(byOutcome.rows.map(row => [pairKey(row.kind, row.outcome), Number(row.calls)])),
+    cost: byOutcome.rows.filter(row => row.kind === 'decision').reduce((all, row) => all + Number(row.cost), 0),
+    inputTokens: sumBy('input_tokens'),
+    outputTokens: sumBy('output_tokens'),
+    durations: durations.rows.map(row => ({ kind: row.kind, median: row.median === null ? null : Number(row.median), p95: row.p95 === null ? null : Number(row.p95) })),
+  }
+}
+
+function aiCallFamilies(figures: AiCallFigures): MetricFamily[] {
+  // A kind of call without a measured one has no series: a duration of 0 would read as a fast call.
+  const seconds = (field: 'median' | 'p95') => aiCallKinds.flatMap(kind => figures.durations.filter(row => row.kind === kind)
+    .flatMap(row => row[field] === null ? [] : [{ labels: { kind }, value: Math.round(row[field]) / 1000 }]))
+  return [
+    // A failed revision writes no event, so no series says it failed: a 0 there would be a measured zero that is not one.
+    { name: 'openagency_social_ai_calls', help: 'Decision, drafting and revision model calls in the last 24 hours, by outcome. Revisions count only when answered; a failed revision is not counted.',
+      samples: aiCallKinds.flatMap(kind => aiCallOutcomes.filter(outcome => kind !== 'revision' || outcome === 'ok')
+        .map(outcome => ({ labels: { kind, outcome }, value: figures.calls.get(pairKey(kind, outcome)) ?? 0 }))) },
+    { name: 'openagency_social_ai_input_tokens', help: 'Input tokens, cached input included, of the drafting and revision calls in the last 24 hours, as the API reported them.',
+      samples: tokenKinds.map(kind => ({ labels: { kind }, value: figures.inputTokens.get(kind) ?? 0 })) },
+    { name: 'openagency_social_ai_output_tokens', help: 'Output tokens of the drafting and revision calls in the last 24 hours, as the API reported them.',
+      samples: tokenKinds.map(kind => ({ labels: { kind }, value: figures.outputTokens.get(kind) ?? 0 })) },
+    { name: 'openagency_social_ai_cost_usd', help: 'USD the decision model reported for its calls in the last 24 hours, failed ones included. The drafting API reports none.',
+      samples: [{ labels: {}, value: figures.cost }] },
+    { name: 'openagency_social_ai_call_duration_median_seconds', help: 'Median duration of the model calls in the last 24 hours, failed ones included.',
+      samples: seconds('median') },
+    { name: 'openagency_social_ai_call_duration_p95_seconds', help: '95th percentile duration of the model calls in the last 24 hours, failed ones included.',
+      samples: seconds('p95') },
+  ]
 }
 
 /** Keys of the two-label counts; the NUL separator cannot occur in the enumerated values. */

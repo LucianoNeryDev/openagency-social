@@ -355,9 +355,11 @@ reports `followers` (unless hidden), `totalViews` and `posts`.
 Prometheus text (`text/plain; version=0.0.4`), for the monitoring that watches
 it: work that is stuck, and access that is about to end before a post fails.
 It is not tenant-scoped; `/v1/tenants/:org/metrics` stays the posts' numbers.
-Each figure is a current count, all read in one transaction. No label holds a
-name, an ID or content: labels are the enumerated kinds, platforms, statuses
-and states below, and every series is present, at 0 when nothing has it.
+It also answers what the model calls of the last 24 hours did and cost. Every
+figure is a gauge, all read in one transaction. No label holds a name, an ID
+or content: labels are the enumerated kinds, outcomes, platforms, statuses and
+states below, and every series is present, at 0 when nothing has it, except
+the two duration series.
 
 | Series | Labels | Meaning |
 | --- | --- | --- |
@@ -370,6 +372,12 @@ and states below, and every series is present, at 0 when nothing has it.
 | `openagency_social_channel_access_expired` | `platform` | Enabled channels whose access has run out: the earlier of the token's end and Meta's data access end. |
 | `openagency_social_channel_access_expiring` | `platform` | Enabled channels whose access runs out within seven days and has not yet. |
 | `openagency_social_webhook_deliveries` | `state` | Webhook deliveries kept (30 days), by state. |
+| `openagency_social_ai_calls` | `kind` (`decision`, `draft`, `revision`), `outcome` (`ok`, `failed`; a revision is only `ok`) | Model calls in the last 24 hours: an item's decision and drafting calls, and the revisions a person asked for that the model answered. A failed revision writes no event, so it has no series. |
+| `openagency_social_ai_input_tokens` | `kind` (`draft`, `revision`) | Input tokens of those drafting calls, cached input included. |
+| `openagency_social_ai_output_tokens` | `kind` (`draft`, `revision`) | Output tokens of those drafting calls. |
+| `openagency_social_ai_cost_usd` | | USD the decision model reported for its calls. |
+| `openagency_social_ai_call_duration_median_seconds` | `kind` | Median duration of those calls. |
+| `openagency_social_ai_call_duration_p95_seconds` | `kind` | 95th percentile duration of those calls. |
 
 Job, reply, message and delivery counts scan the stored rows, so scrape the
 route every minute or so, not per second. Disabled channels appear in the
@@ -379,6 +387,34 @@ fourteen days out. States: jobs are `queued`, `running`, `published`,
 `failed`, `uncertain` and `cancelled`; replies and messages are `queued`,
 `sending`, `sent`, `failed`, `uncertain` and `cancelled`; deliveries are
 `pending`, `delivered` and `failed`.
+
+A model call's figures are kept on the row its answer writes anyway, never in
+a write of their own: an item's decision and drafting calls on its decision
+and draft (migration `0036`), and a revision on its `draft.revised` event (see
+[Revising a draft](#revising-a-draft)). Each is the call's duration, its
+outcome and error code, the decision's reported cost, and the drafting call's
+input and output tokens, and none of the prompt or the answer. The answer
+waits for nothing more than it did, and erasing an organization removes its
+calls with those rows. A call that failed is counted and measured like any
+other, with what it reported: a decision reply that could not be used keeps
+its cost, and a drafting call that yielded no draft (refused, cut off,
+unreadable) keeps its tokens, read before the rest of the response is
+checked. Tokens are those of every attempt, fallbacks included (the response's
+`usage.iterations`); a response that reports none counts none, never a guess.
+The drafting API reports no cost and the decision model no tokens, so
+`ai_cost_usd` is the decision calls' alone. A figure the row cannot hold is
+left out rather than failing the answer. Items decided before the figures
+were kept are not counted. A revision whose model call fails is the
+exception: it writes no event (the `502` and the logs show it), so revision
+failures are not in the figures, and the scrape has no `revision` series
+with `outcome` `failed`.
+
+The window is the 24 hours before the scrape, and nothing stamped after it.
+Percentiles are computed from the window's durations, interpolating linearly
+between the two nearest (PostgreSQL's `percentile_cont`). A kind with no
+measured call in the window has no duration series: the `# HELP` and `# TYPE`
+lines are there, with no sample, never 0. The revision figures scan the event
+log, which has no index on its time for this, so keep to a scrape a minute.
 
 ```sh
 curl -s -H "Authorization: Bearer $SERVICE_TOKEN" http://127.0.0.1:<port>/v1/engine/metrics
@@ -1109,7 +1145,11 @@ answer, `503 drafting_unavailable` without `ANTHROPIC_API_KEY`, `409
 answering_not_configured` for a tenant without answering settings (nothing
 is sent to a model), `404 not_found` for a conversation or comment that is
 not the tenant's. The
-engine stores only an audit event, without text.
+engine stores only an audit event, `draft.revised`, without text, for a call
+the model answered, with what the call took for the
+[engine metrics](#engine-metrics) (`outcome`, `durationMs`, `errorCode`,
+`inputTokens`, `outputTokens`). A failed revision writes no event: the `502`
+and the logs show it, and the metrics do not count it.
 
 ## Control plane events
 

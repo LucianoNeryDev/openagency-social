@@ -8,9 +8,10 @@ import {
 import { queueControlEvent } from '../control-events.js'
 import { errorFields, log } from '../log.js'
 import { messageDigest, replyDigest } from '../digests.js'
+import { answeredDraftCall, draftErrorCode, failedDraftCall, storedFigure, type AiCall } from './ai-calls.js'
 import { decide, type Decision, type DecisionItem } from './decision.js'
 import { lockAnswering, storedSettings } from './settings.js'
-import { DraftError, draftFits, draftFlags, draftLimits, tooLongFlag, type DraftInput, type DraftOutput, type HistoryMessage, type ThreadItem } from './drafting.js'
+import { draftFits, draftFlags, draftLimits, tooLongFlag, type DraftInput, type DraftOutput, type HistoryMessage, type ThreadItem } from './drafting.js'
 import { findLearnedAnswer, recordLearnedUse, type LearnedCandidate } from './learning.js'
 import type { LearnedMatch } from './learned-match.js'
 import { brandLinkAllowlist, foreignLinkHosts } from './links.js'
@@ -169,6 +170,12 @@ interface Drafted {
   /** The drafting model's flags, kept even when it wrote no text, plus `too_long` when the channel cannot take the text. */
   flags: string[]
   draftErrorCode: string | null
+  /**
+   * What the decision call and the drafting call took, kept on the item's row
+   * (ai-calls.ts); absent or null when there was no such call.
+   */
+  decisionCall?: AiCall | null
+  draftCall?: AiCall | null
 }
 
 /**
@@ -218,9 +225,12 @@ async function decideAndDraft(context: EngineContext, candidate: Candidate): Pro
       post: candidate.job.payload.content }
   const learned = settings.learning
     ? await findLearnedAnswer(context.db, { channelId: candidate.channel.id, kind: candidate.kind }, item.text, settings.learningSimilarity) : null
+  // The call's figures stay in memory until the item's row is written: no write of their own.
+  const measured: { decisionCall: AiCall | null } = { decisionCall: null }
   let decision = await decide({ settings, context: entries, item, flagged: item.attachments.length > 0, model: context.decisionModel,
-    learned: learned && { id: learned.candidate.id, similarity: learned.similarity } })
-  if (decision.outcome === 'none') return { decision, draft: null, flags: [], draftErrorCode: null }
+    learned: learned && { id: learned.candidate.id, similarity: learned.similarity }, onCall: call => { measured.decisionCall = call } })
+  const { decisionCall } = measured
+  if (decision.outcome === 'none') return { decision, draft: null, flags: [], draftErrorCode: null, decisionCall }
   const match = learned && decision.learnedAnswerId === learned.candidate.id ? learned : null
   const reused = match && learnedDraft(match)
   if (reused) {
@@ -229,27 +239,33 @@ async function decideAndDraft(context: EngineContext, candidate: Candidate): Pro
     const objection = draftObjection(reused, maxLength)
     if (decision.outcome === 'auto' && objection) decision = { ...decision, outcome: 'review', reason: objection }
     const flags = draftFits(maxLength, reused.reply!) ? [] : [tooLongFlag]
-    return { decision, draft: { text: reused.reply!, model: learnedDraftModel, output: reused }, flags, draftErrorCode: null }
+    return { decision, draft: { text: reused.reply!, model: learnedDraftModel, output: reused }, flags, draftErrorCode: null, decisionCall }
   }
   if (!context.draftModel) {
-    return { decision: decision.outcome === 'auto' ? { ...decision, outcome: 'review', reason: 'no_draft' } : decision, draft: null, flags: [], draftErrorCode: null }
+    return { decision: decision.outcome === 'auto' ? { ...decision, outcome: 'review', reason: 'no_draft' } : decision, draft: null, flags: [],
+      draftErrorCode: null, decisionCall }
   }
   const input = await draftInputFor(context, candidate.kind === 'message'
     ? { kind: 'message', channel: candidate.channel, conversationId: candidate.conversation.id, upTo: candidate.message.sentAt }
     : { kind: 'comment', channel: candidate.channel, response: candidate.response, job: candidate.job }, settings, entries, decision.outcome === 'auto')
   if (match) input.learned = { inbound: match.candidate.inboundText, reply: match.candidate.replyText }
+  const started = performance.now()
+  let draftCall: AiCall | null = null
   try {
     const result = await context.draftModel.draft(input, settings.replyModel)
+    draftCall = answeredDraftCall(started, result.usage)
     const text = result.output.reply
     const objection = draftObjection(result.output, input.maxLength)
     if (decision.outcome === 'auto' && objection) decision = { ...decision, outcome: 'review', reason: objection }
     // A text the channel cannot take says so, for the person who edits it.
     const flags = text && !draftFits(input.maxLength, text) ? [...result.output.flags, tooLongFlag] : result.output.flags
-    return { decision, draft: text ? { text, model: result.model, output: result.output } : null, flags, draftErrorCode: null }
+    return { decision, draft: text ? { text, model: result.model, output: result.output } : null, flags, draftErrorCode: null, decisionCall, draftCall }
   } catch (error) {
     log('warn', 'drafting failed', { kind: candidate.kind, channelId: candidate.channel.id, ...errorFields(error) })
     if (decision.outcome === 'auto') decision = { ...decision, outcome: 'review', reason: 'no_draft' }
-    return { decision, draft: null, flags: [], draftErrorCode: error instanceof DraftError ? error.code : 'error' }
+    // A call that answered keeps its figures even when what came back could not be handled.
+    draftCall ??= failedDraftCall(started, error)
+    return { decision, draft: null, flags: [], draftErrorCode: draftErrorCode(error), decisionCall, draftCall }
   }
 }
 
@@ -313,7 +329,7 @@ async function storeDraft(context: EngineContext, candidate: Candidate, drafted:
       decisionThreshold: decision.decisionThreshold, noneThreshold: decision.noneThreshold,
       riskLevel: decision.risk?.level ?? null, riskScore: decision.risk?.score ?? null, riskProbabilities: decision.risk?.probabilities ?? null,
       riskConfidence: decision.risk?.confidence ?? null, riskThreshold: decision.riskThreshold, cost: decision.cost, errorCode: decision.errorCode, draftText: draft?.text ?? null, draftDigest: digest, draftModel: draft?.model ?? null,
-      draftLanguage: draft?.output.language.slice(0, 16) ?? null, draftFlags: drafted.flags, draftErrorCode: drafted.draftErrorCode,
+      draftLanguage: draft?.output.language.slice(0, 16) ?? null, draftFlags: drafted.flags, draftErrorCode: drafted.draftErrorCode, ...callFigures(drafted),
       foreignLinkHosts: drafted.foreignLinkHosts, settingsVersion: candidate.tenant.version, ...received, outboxPending: true, outboxAt: now, createdAt: now,
     }).onConflictDoNothing().returning({ id: inboundDrafts.id })
     if (!created) return null
@@ -334,6 +350,20 @@ async function storeDraft(context: EngineContext, candidate: Candidate, drafted:
     await queueControlEvent(transaction, 'drafts.available', candidate.tenant.organizationId, now)
     return created.id
   })
+}
+
+/**
+ * The item's call figures as its row keeps them, in the same insert as the
+ * decision and the draft. A figure the column cannot hold is left out (null),
+ * so it never fails the row.
+ */
+export function callFigures(drafted: Pick<Drafted, 'decisionCall' | 'draftCall'>) {
+  const { decisionCall, draftCall } = drafted
+  return {
+    decisionCallMs: storedFigure(decisionCall?.durationMs), decisionCallOutcome: decisionCall?.outcome ?? null,
+    draftCallMs: storedFigure(draftCall?.durationMs), draftCallOutcome: draftCall?.outcome ?? null,
+    draftInputTokens: storedFigure(draftCall?.inputTokens), draftOutputTokens: storedFigure(draftCall?.outputTokens),
+  }
 }
 
 /** Tenants with DMs or comments switched on. */

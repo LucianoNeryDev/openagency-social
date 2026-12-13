@@ -143,8 +143,8 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     const query = z.object({ organizationId, postId: identifier }).parse(getQuery(event))
     return listJobs(context, query.organizationId, query.postId)
   }))
-  // Prometheus gauges for the queue, channels, replies, messages and webhook deliveries (docs/api.md#engine-metrics). Engine-wide: no tenant
-  // scope, and no name, ID or content in a label.
+  // Prometheus gauges for the queue, channels, replies, messages, webhook deliveries and model calls
+  // (docs/api.md#engine-metrics). Engine-wide: no tenant scope, and no name, ID or content in a label.
   router.get('/v1/engine/metrics', authed(async event => {
     setResponseHeaders(event, { 'content-type': prometheusContentType, 'cache-control': 'no-store' })
     return renderEngineMetrics(context)

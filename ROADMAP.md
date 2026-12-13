@@ -4,10 +4,21 @@ Where OpenAgency Social is going. OpenAgency Portal is the control plane it is
 normally used with; items that need a change there say so. Released changes are in
 [CHANGELOG.md](CHANGELOG.md).
 
-Updated 2026-12-12.
+Updated 2026-12-13.
 
 ## Done
 
+- Engine metrics for AI calls (2026-12-13): each decision, drafting and
+  revision call's duration, outcome and error, the decision's reported cost
+  (kept for a reply it could not use) and the drafting API's tokens (also
+  for a call that yielded no draft) are kept on the rows the answer already
+  writes: the item's decision-and-draft row (migration `0036`, nullable
+  columns) and the revision's `draft.revised` event. No write of their own,
+  and erasure removes them with those rows. `GET /v1/engine/metrics` adds
+  the last 24 hours' calls, failures, tokens, cost and median and 95th
+  percentile duration ([docs/api.md](docs/api.md#engine-metrics)). A failed
+  revision writes no event, so revision failures are not in these figures.
+  What is left of the YouTube daily read units is issue #81.
 - A daily limit counted in each organization's own time zone (2026-12-13):
   the publishing settings take an optional IANA `timeZone`, `Europe/Rome`
   until one is set, and submission and restore count that day (migration
@@ -158,18 +169,6 @@ Updated 2026-12-12.
   - Touches: a new `src/http/` route and its query module, `src/jobs/health.ts`
     for the oldest due job, `docs/api.md`, tests.
   - Depends on: nothing. `/v1/tenants/:org/metrics` stays the posts' numbers.
-- Engine metrics for AI calls and call budgets:
-  - Goal: the cost and latency of answers, and how near the read budgets are,
-    show on the same route.
-  - Done when: the drafting call's token usage is read from the response and
-    kept, with each decision and draft call's duration and the decision's
-    reported cost, in the event log; the metrics give the last 24 hours'
-    calls, failures, tokens, cost and median and 95th percentile duration,
-    and what is left of the YouTube daily read units. No migration.
-  - Touches: `src/answering/drafting.ts`, `src/answering/decision.ts`,
-    `src/answering/pipeline.ts`, `src/budget.ts`, the metrics module,
-    `docs/api.md`, tests.
-  - Depends on: engine metrics for the queue, channels and webhooks.
 - Read budgets per provider app:
   - Goal: one busy app cannot use up the reads of the others.
   - Done when: the per-minute, burst and YouTube daily budgets are counted per

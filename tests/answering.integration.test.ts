@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm'
 import { toNodeListener } from 'h3'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { DecisionModel } from '../src/answering/decision.js'
-import type { DraftInput, DraftModel, DraftOutput } from '../src/answering/drafting.js'
+import { DraftError, type DraftInput, type DraftModel, type DraftOutput, type TokenUsage } from '../src/answering/drafting.js'
 import { listDraftOutbox } from '../src/answering/drafts.js'
 import { runAnswering } from '../src/answering/pipeline.js'
 import { reviseDraft } from '../src/answering/revise.js'
@@ -70,12 +70,17 @@ class FakeDrafter implements DraftModel {
   inputs: DraftInput[] = []
   next?: Partial<DraftOutput>
   failing = false
+  /** What the API reported it used; none when unset. */
+  usage?: TokenUsage
+  /** Thrown instead of answering, when set. */
+  failure?: Error
   async draft(input: DraftInput) {
     this.inputs.push(input)
+    if (this.failure) throw this.failure
     if (this.failing) throw new Error('credit balance too low')
     const answered = input.kind === 'message' ? input.history?.at(-1)?.text : input.comment?.text
     const output: DraftOutput = { needsReply: true, reply: `Reply: ${answered ?? 'nothing'}`, language: 'en', summary: 'A question.', flags: [], ...this.next }
-    return { model: 'claude-haiku-5-5', output }
+    return { model: 'claude-haiku-5-5', output, ...this.usage ? { usage: this.usage } : {} }
   }
 }
 
@@ -213,6 +218,9 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
     expect(first).toMatchObject({ kind: 'message', outcome: 'review', reason: 'below_threshold', decisionModel: 'd1.1-test', draftText: 'Reply: Do you ship to Spain?',
       draftDigest: messageDigest({ conversationId: chat.id, text: 'Reply: Do you ship to Spain?' }), draftModel: 'claude-haiku-5-5', settingsVersion: version,
       receivedAt: new Date(now.getTime() - 30 * second), receivedAtSource: 'platform' })
+    // What the two model calls took is on the same row: no write of its own. This drafting model reports no tokens: null, not 0.
+    expect(first).toMatchObject({ decisionCallOutcome: 'ok', decisionCallMs: expect.any(Number), cost: 0.0001, errorCode: null,
+      draftCallOutcome: 'ok', draftCallMs: expect.any(Number), draftInputTokens: null, draftOutputTokens: null, draftErrorCode: null })
     // The event says when the message arrived, as the platform reported it.
     const [createdEvent] = await db.select().from(events).where(eq(events.kind, 'draft.created'))
     expect(createdEvent!.detail).toMatchObject({ receivedAt: new Date(now.getTime() - 30 * second).toISOString(), receivedAtSource: 'platform' })
@@ -705,6 +713,20 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
     const [event] = await db.select().from(events).where(eq(events.kind, 'draft.revised'))
     expect(JSON.stringify(event!.detail)).not.toMatch(/Spain|three days|Yes we do/)
     expect(await db.select().from(inboundDrafts)).toEqual([])
+    // The revision's event keeps what its call took; this drafting model reports no tokens.
+    expect(event!.detail).toMatchObject({ outcome: 'ok', durationMs: expect.any(Number), errorCode: null, inputTokens: null, outputTokens: null })
+    const revisions = () => db.select({ detail: events.detail }).from(events).where(eq(events.kind, 'draft.revised')).orderBy(events.id)
+
+    // A call that fails writes no event, whatever it used, and the person gets the model's failure.
+    drafter.failure = new DraftError('malformed', 'Unexpected Anthropic response', { inputTokens: 91, outputTokens: 3 })
+    await expect(reviseDraft(context, org, { kind: 'message', conversationId: chat.id, current: null, instruction: 'Write one' }))
+      .rejects.toMatchObject({ status: 502, code: 'drafting_failed', detail: { code: 'malformed' } })
+    expect(await revisions()).toHaveLength(1)
+    drafter.failure = undefined
+    drafter.usage = { inputTokens: 1_200, outputTokens: 80 }
+    await reviseDraft(context, org, { kind: 'message', conversationId: chat.id, current: 'Yes', instruction: 'Warmer' })
+    expect((await revisions()).at(-1)!.detail).toMatchObject({ outcome: 'ok', inputTokens: 1_200, outputTokens: 80, drafted: true })
+    drafter.usage = undefined
 
     drafter.next = { reply: null, flags: ['unanswerable'] }
     await expect(reviseDraft(context, org, { kind: 'message', conversationId: chat.id, current: null, instruction: 'Write one' }))
@@ -720,6 +742,42 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
     expect(drafter.inputs).toHaveLength(calls)
     await expect(reviseDraft({ ...context, draftModel: undefined }, org, { kind: 'message', conversationId: chat.id, current: null, instruction: 'x' }))
       .rejects.toMatchObject({ status: 503, code: 'drafting_unavailable' })
+  })
+
+  it('keeps on the item\'s row what a failed drafting call used, and a decision that was charged for a reply it could not use', async () => {
+    const page = await channel()
+    await put()
+    const chat = await conversation(page)
+    await message(chat, 'Do you ship to Spain?')
+    // A 200 whose content could not be used: the call failed, and its tokens count.
+    drafter.failure = new DraftError('malformed', 'Unexpected Anthropic response', { inputTokens: 91, outputTokens: 3 })
+    context.decisionModel = { decide: async () => ({ model: 'd1.1-test', cost: 0.0004 }) }
+    expect(await runAnswering(context)).toEqual({ drafted: 1, failed: 0 })
+    const [row] = await draftsOf(chat.id)
+    expect(row).toMatchObject({ outcome: 'skipped', reason: 'decision_failed', errorCode: 'malformed', cost: 0.0004, decisionCallOutcome: 'failed',
+      decisionCallMs: expect.any(Number), draftText: null, draftErrorCode: 'malformed', draftCallOutcome: 'failed', draftCallMs: expect.any(Number),
+      draftInputTokens: 91, draftOutputTokens: 3 })
+  })
+
+  it('stores the same decision and draft when the call figures cannot be stored', async () => {
+    const page = await channel()
+    await put()
+    const stored = async (usage: TokenUsage | undefined) => {
+      drafter.usage = usage
+      const chat = await conversation(page)
+      await message(chat, 'Do you ship to Spain?')
+      expect(await runAnswering(context)).toEqual({ drafted: 1, failed: 0 })
+      return (await draftsOf(chat.id))[0]!
+    }
+    const plain = await stored({ inputTokens: 500, outputTokens: 40 })
+    // Out of the integer columns' range, negative or fractional: such a figure is left out, and the row, the draft and the event stand.
+    const unstorable = await stored({ inputTokens: 2 ** 40, outputTokens: -3.5 })
+    expect(plain).toMatchObject({ draftInputTokens: 500, draftOutputTokens: 40 })
+    expect(unstorable).toMatchObject({ draftInputTokens: null, draftOutputTokens: null, draftCallOutcome: 'ok' })
+    const reply = (row: typeof inboundDrafts.$inferSelect) => ({ outcome: row.outcome, reason: row.reason, draftText: row.draftText, draftModel: row.draftModel,
+      draftFlags: row.draftFlags, draftErrorCode: row.draftErrorCode, cost: row.cost, decisionCallOutcome: row.decisionCallOutcome })
+    expect(reply(unstorable)).toEqual(reply(plain))
+    expect(await db.select().from(events).where(eq(events.kind, 'draft.created'))).toHaveLength(2)
   })
 
   it('fails closed without the models, and forgets drafts with the channel and after 180 days', async () => {

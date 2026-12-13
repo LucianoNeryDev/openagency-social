@@ -888,6 +888,9 @@ export type DraftKind = typeof draftKinds[number]
 /** `auto` (full), `review` (draft), `none` (no answer needed), `skipped` (not decided: treated as review). */
 export const decisionOutcomes = ['auto', 'review', 'none', 'skipped'] as const
 export type DecisionOutcome = typeof decisionOutcomes[number]
+/** How a decision, drafting or revision call ended: it answered, or it did not (src/answering/ai-calls.ts). */
+export const aiCallOutcomes = ['ok', 'failed'] as const
+export type AiCallOutcome = typeof aiCallOutcomes[number]
 /** How risky answering an item without a person would be, as the decision model chose. */
 export const riskLevels = ['low', 'medium', 'high'] as const
 export type RiskLevel = typeof riskLevels[number]
@@ -939,6 +942,15 @@ export const inboundDrafts = pgTable('inbound_drafts', {
   draftLanguage: text('draft_language'),
   draftFlags: text('draft_flags').array().notNull().default(sql`'{}'::text[]`),
   draftErrorCode: text('draft_error_code'),
+  // What the decision call and the drafting call took (src/answering/ai-calls.ts): null without such a call, and for items decided before
+  // they were kept (migration 0036). The outcome is `ok` or `failed`; the error codes and the decision's cost are the columns above. The
+  // tokens are the drafting API's, null when it reported none. The engine metrics add them up over the last 24 hours.
+  decisionCallMs: integer('decision_call_ms'),
+  decisionCallOutcome: text('decision_call_outcome').$type<AiCallOutcome>(),
+  draftCallMs: integer('draft_call_ms'),
+  draftCallOutcome: text('draft_call_outcome').$type<AiCallOutcome>(),
+  draftInputTokens: integer('draft_input_tokens'),
+  draftOutputTokens: integer('draft_output_tokens'),
   // The hosts of the draft's links that are not the brand's (`guard_foreign_link`): a host, or a scheme and a colon (`tel:`), never a path
   // or query. Empty when every link is the brand's; null without a draft, or for drafts made before the check existed.
   foreignLinkHosts: text('foreign_link_hosts').array(),

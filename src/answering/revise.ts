@@ -4,7 +4,8 @@ import { recordEvent, type EngineContext } from '../context.js'
 import { channels, conversations, jobs, postResponses } from '../db/schema.js'
 import { conflict, EngineError, notFound } from '../errors.js'
 import { errorFields, log } from '../log.js'
-import { DraftError, draftFits, tooLongFlag } from './drafting.js'
+import { answeredDraftCall, draftErrorCode, revisionCallDetail } from './ai-calls.js'
+import { draftFits, tooLongFlag } from './drafting.js'
 import { draftInputFor } from './pipeline.js'
 import { readAnswering } from './settings.js'
 
@@ -23,9 +24,11 @@ export type ReviseInput = z.infer<typeof reviseSchema>
  * A person asks for a new version of a draft, or for a first one. Same
  * context as the engine's own drafts; the instruction is the only trusted
  * instruction, the current text is the person's, the inbound text stays
- * data. Synchronous; nothing is stored but an audit event without text.
- * Refused for a tenant without answering settings, and a text longer than
- * the channel takes is refused rather than returned.
+ * data. Synchronous; nothing is stored but an audit event without text,
+ * `draft.revised`, which also keeps what the call took (ai-calls.ts). A call
+ * that fails writes no event: the 502 and the log show it, and the engine
+ * metrics do not count it. Refused for a tenant without answering settings,
+ * and a text longer than the channel takes is refused rather than returned.
  */
 export async function reviseDraft(context: EngineContext, organizationId: string, input: ReviseInput) {
   if (!context.draftModel) throw new EngineError(503, 'drafting_unavailable', 'No drafting model is configured')
@@ -51,17 +54,19 @@ export async function reviseDraft(context: EngineContext, organizationId: string
     draftInput = await draftInputFor(context, { kind: 'comment', channel: row.channel, response: row.response, job: row.job },
       answering.settings, answering.context, true)
   }
+  const started = performance.now()
   let result
   try {
     result = await context.draftModel.draft({ ...draftInput, revise: { current: input.current, instruction: input.instruction } },
       answering.settings.replyModel)
   } catch (error) {
     log('warn', 'revision failed', { kind: input.kind, channelId, ...errorFields(error) })
-    throw new EngineError(502, 'drafting_failed', 'The drafting model did not answer', { code: error instanceof DraftError ? error.code : 'error' })
+    throw new EngineError(502, 'drafting_failed', 'The drafting model did not answer', { code: draftErrorCode(error) })
   }
   await recordEvent(context.db, { organizationId, kind: 'draft.revised', channelId, detail: { kind: input.kind,
     ...(input.kind === 'message' ? { conversationId: input.conversationId } : { responseId: input.responseId }),
-    fromScratch: input.current === null, model: result.model, flags: result.output.flags, drafted: Boolean(result.output.reply) } })
+    fromScratch: input.current === null, model: result.model, flags: result.output.flags, drafted: Boolean(result.output.reply),
+    ...revisionCallDetail(answeredDraftCall(started, result.usage)) } })
   if (!result.output.reply) {
     throw new EngineError(422, 'no_draft', 'The drafting model could not write this reply', { flags: result.output.flags, model: result.model })
   }
