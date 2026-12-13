@@ -65,7 +65,12 @@ class FakeAdapter implements PlatformAdapter {
     await input.beforeVisible?.()
     return this.outcomes.shift() ?? { kind: 'published' as const, externalId: `post-${this.published.length}` }
   }
-  async reconcile() { return this.reconcileOutcome }
+  /** Thrown by `reconcile` instead of answering, e.g. a platform limit that refused the read. */
+  reconcileError: Error | undefined
+  async reconcile() {
+    if (this.reconcileError) throw this.reconcileError
+    return this.reconcileOutcome
+  }
   metricsCalls: MetricsInput[] = []
   metricsWith: (input: MetricsInput) => Promise<MetricsResult> = async () => ({ values: { likes: 3, comments: 1, views: 40 }, unavailable: ['reach'] })
   async metrics(_app: unknown, input: MetricsInput) {
@@ -756,6 +761,45 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect(await reconcileJob(context, org, job!.id)).toMatchObject({ result: 'failed', job: { lastError: 'not_found_on_platform' } })
     })
 
+    it('gives back a look the platform\'s limit refused, waits until it ends, and answers 429 to a person meanwhile', async () => {
+      const [channel] = await connect()
+      const input = submission([channel!.id])
+      await submitJobs(context, input)
+      advance(60 * 60_000)
+      adapter.outcomes = [{ kind: 'uncertain', code: 'response_lost', detail: 'timeout' }]
+      await runDue()
+      const [job] = (await listJobs(context, org, input.postId)).jobs
+      advance(16 * 60_000)
+      // As YouTube's daily read share refuses a read: nothing was sent, so it is not a look.
+      const until = new Date(now.getTime() + 5 * 60 * 60_000)
+      adapter.reconcileError = new RateLimited('YouTube\'s daily read share is used up', 'app', until)
+      expect(await autoReconcileJobs(context)).toEqual({ checked: 0, published: 0, failed: 0, undecided: 0 })
+      const [waiting] = await db.select().from(jobs).where(eq(jobs.id, job!.id))
+      expect(waiting).toMatchObject({ state: 'uncertain', autoReconcileCount: 0, autoReconcileAt: until })
+      expect(await db.select().from(events).where(and(eq(events.jobId, job!.id), eq(events.kind, 'job.reconcile_undecided')))).toHaveLength(0)
+      advance(60 * 60_000)
+      expect(await autoReconcileJobs(context)).toMatchObject({ checked: 0 })
+
+      const token = 'engine-token'
+      const server = createServer(toNodeListener(createEngineApp(context, token)))
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+      try {
+        const result = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/jobs/${job!.id}/reconcile`,
+          { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ organizationId: org }) })
+        expect(result.status).toBe(429)
+        expect(Number(result.headers.get('retry-after'))).toBeGreaterThan(0)
+        expect(await result.json()).toMatchObject({ error: 'rate_limited', detail: { until: until.toISOString() } })
+      } finally {
+        server.close()
+      }
+
+      // Once it ends, the next look is the first.
+      advance(4 * 60 * 60_000)
+      adapter.reconcileError = undefined
+      adapter.reconcileOutcome = { kind: 'published', externalId: 'found-later' }
+      expect(await autoReconcileJobs(context)).toEqual({ checked: 1, published: 1, failed: 0, undecided: 0 })
+    })
+
     it('reconciles uncertain jobs in the worker after the propagation window, and leaves ambiguous ones for a person', async () => {
       const [channel] = await connect()
       const first = submission([channel!.id])
@@ -1338,14 +1382,15 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect(await collectDueChannelMetrics(context, new CallBudget(60, 6, () => 0))).toEqual({ collected: 2, failed: 0 })
     })
 
-    it('counts every request of a read toward the platform\'s daily share, as it does for YouTube', async () => {
-      await published(['One', 'Two', 'Three'])
-      adapter.metricsWith = fiveRequests({ values: { likes: 1 }, unavailable: [] })
-      adapter.accountWith = fiveRequests({ values: { followers: 1 }, unavailable: [] })
-      // A share of seven: the first read spends five, the second starts with two left and finishes, the third is skipped.
-      const dailyShare = () => new CallBudget(1_000, 1_000, () => 0, { meta: 7 })
-      expect(await collectDueMetrics(context, 20, dailyShare())).toEqual({ collected: 2, failed: 0 })
-      expect(await collectDueChannelMetrics(context, dailyShare())).toEqual({ collected: 2, failed: 0 })
+    it('leaves out a platform whose daily share has no unit left, as it does YouTube\'s', async () => {
+      await published(['One', 'Two'])
+      const usedUp = new CallBudget(1_000, 1_000, () => 0, { meta: { hasUnitLeft: async () => false } })
+      expect(await collectDueMetrics(context, 20, usedUp)).toEqual({ collected: 0, failed: 0 })
+      expect(await collectDueChannelMetrics(context, usedUp)).toEqual({ collected: 0, failed: 0 })
+      expect(adapter.metricsCalls).toHaveLength(0)
+      expect(adapter.accountCalls).toHaveLength(0)
+      // Nothing was read, so the minute bucket is untouched.
+      expect(Array.from({ length: 1_000 }, () => usedUp.take()).every(Boolean)).toBe(true)
     })
 
     it('pauses every read on a rate-limited channel for an hour', async () => {

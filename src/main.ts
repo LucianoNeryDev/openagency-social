@@ -19,6 +19,7 @@ import { WhatsAppAdapter } from './platforms/whatsapp/adapter.js'
 import { baileysTransport } from './platforms/whatsapp/baileys.js'
 import { WhatsAppLinks } from './whatsapp-links.js'
 import { YoutubeAdapter } from './platforms/youtube/adapter.js'
+import { YoutubeReadShare } from './budget.js'
 import { LiquidDecisionModel } from './answering/decision.js'
 import { AnthropicDraftModel } from './answering/drafting.js'
 import { ControlEventSender, controlEventKey, enableControlEvents } from './control-events.js'
@@ -28,7 +29,7 @@ const config = loadConfig()
 enableControlEvents(Boolean(config.controlPlaneEventsUrl))
 registerLogSecrets([config.serviceToken, ...config.providerSecrets.values(), ...(config.runner ? [config.runner.token] : []),
   ...(config.anthropicApiKey ? [config.anthropicApiKey] : []), ...(config.liquidApiKey ? [config.liquidApiKey] : [])])
-// One engine per database: its budgets and quotas live in memory. A deploy's old engine may still be stopping, so wait for it.
+// One engine per database: its minute read budget and other quotas live in memory (YouTube's daily share is in the database). A deploy's old engine may still be stopping, so wait for it.
 const engineLock = await acquireEngineLock(config.databaseUrl, { waitMs: config.database.engineLockWaitMs, onLost: error => {
   log('error', 'engine lock lost; stopping', errorFields(error))
   void shutdown('engine_lock_lost', 1)
@@ -38,6 +39,8 @@ if (!engineLock) {
   process.exit(1)
 }
 const { db, pool } = createDatabase(config.databaseUrl, config.database)
+// Every request to Google reserves its units here first.
+const youtubeShare = new YoutubeReadShare(db)
 const runner = config.runner ? new RunnerClient(config.runner) : undefined
 const context: EngineContext = {
   db,
@@ -52,7 +55,7 @@ const context: EngineContext = {
     // WhatsApp numbers connect through the same Login for Business callback as Pages.
     ['whatsapp', new WhatsAppAdapter({ version: config.meta.graphVersion, redirectUri: config.meta.redirectUri,
       sendLinked: input => whatsappLinks.send(input) })],
-    ['youtube', new YoutubeAdapter(config.google.redirectUri ? { redirectUri: config.google.redirectUri } : {})],
+    ['youtube', new YoutubeAdapter({ ...(config.google.redirectUri ? { redirectUri: config.google.redirectUri } : {}), reserve: units => youtubeShare.reserve(units) })],
     ...(runner ? Object.values(browserRules).map(rules => [rules.platform, new BrowserAdapter(runner, rules)] as const) : []),
   ]),
   ...(config.liquidApiKey ? { decisionModel: new LiquidDecisionModel({ apiKey: config.liquidApiKey }) } : {}),

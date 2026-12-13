@@ -45,8 +45,8 @@ export async function collectDueChannelMetrics(context: EngineContext, budget?: 
   let collected = 0
   let failed = 0
   for (const { channel, failureCount, previous, previousAt } of due) {
-    if (budget && !budget.allows(channel.platform)) continue
-    if (budget && !budget.take(channel.platform)) break
+    if (budget && !(await budget.allows(channel.platform))) continue
+    if (budget && !budget.take()) break
     const base = { channelId: channel.id, organizationId: channel.organizationId }
     // A webhook watching the account (numbers, profile or posts) has it read every 30 minutes.
     const watching = await watchedEventTypes(context.db, channel.organizationId, channel.id)
@@ -56,7 +56,7 @@ export async function collectDueChannelMetrics(context: EngineContext, budget?: 
       const slowDown = new SlowDown()
       const result = await context.adapters.get(channel.platform)!.accountMetrics!(app, {
         channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token, now: clock(context),
-        spendCall: () => budget?.spend(channel.platform), slowDown: slowDown.note,
+        spendCall: () => budget?.spend(), slowDown: slowDown.note,
       })
       const finished = clock(context)
       await context.db.transaction(async transaction => {

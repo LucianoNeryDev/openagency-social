@@ -8,7 +8,7 @@ import { refreshIdleCredentials, TransientCredentialError } from '../credentials
 import { EngineError } from '../errors.js'
 import { errorFields, log } from '../log.js'
 import { loadMedia, publicMediaUrl } from '../media.js'
-import { CallBudget } from '../budget.js'
+import { CallBudget, YoutubeReadShare } from '../budget.js'
 import { collectDueChannelMetrics } from '../channel-metrics.js'
 import { collectDueMetrics, metricsIntervalMs } from '../metrics.js'
 import { collectDueResponses, responsesIntervalMs } from '../responses.js'
@@ -345,10 +345,13 @@ export class Worker {
   private tokenCheck: Promise<void> | undefined
   // Uncertain publish jobs: read the platform once the propagation window has passed, from the shared read budget.
   private reconcile: Promise<void> | undefined
-  // Post, account and comment reads share about 60 platform calls a minute; each request spends one.
-  private readonly budget = new CallBudget()
+  // Post, account and comment reads share about 60 platform calls a minute; each request spends one. YouTube's channels
+  // are left out of a pass once its daily read share (in the database) has no unit left.
+  private readonly budget: CallBudget
 
-  constructor(private readonly context: EngineContext, private readonly options: { concurrency: number, pollMs: number, slots?: Partial<LaneSlots> }) {}
+  constructor(private readonly context: EngineContext, private readonly options: { concurrency: number, pollMs: number, slots?: Partial<LaneSlots> }) {
+    this.budget = new CallBudget(60, 10, Date.now, { youtube: new YoutubeReadShare(context.db) })
+  }
 
   /** Slots per lane: standard posts take `concurrency`, videos and browser jobs one each unless set. */
   private slots(): LaneSlots {

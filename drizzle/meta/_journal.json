@@ -260,6 +260,13 @@
       "when": 1797153363354,
       "tag": "0036_ai_call_usage",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1797153369456,
+      "tag": "0037_youtube_quota_days",
+      "breakpoints": true
     }
   ]
 }

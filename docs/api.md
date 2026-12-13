@@ -3,7 +3,11 @@
 The engine listens on loopback only. Every route except `/healthz` and
 `/readyz` needs `Authorization: Bearer <service token>`. Request bodies are
 JSON (at most 1 MB) except media uploads. Errors have the shape
-`{ "error": "<code>", "message": "…" }`; validation errors add `issues`.
+`{ "error": "<code>", "message": "…" }`; validation errors add `issues`. A
+route that needs a platform read the platform's limit refuses (YouTube's
+[daily read share](#youtubes-daily-read-share), for one: `connect/finish`
+and reconcile) answers `429 rate_limited` with `Retry-After` and, when the
+end is known, `detail.until`; nothing past the limit was sent.
 
 ## Channels
 
@@ -264,7 +268,8 @@ receipt, or `failed` with `not_found_on_platform`, the same events with
 read that fails, leaves the job `uncertain` and records
 `job.reconcile_undecided`; the worker looks again 15 minutes, 1, 6 and 24
 hours later (five looks in all, from the shared read budget), then leaves
-it to a person. The route and resolve keep working at any time. A receipt's `settledBy` is `worker`, `reconcile` or
+it to a person. A read the platform's limit refuses is not a look: the job
+waits until the limit ends. The route and resolve keep working at any time. A receipt's `settledBy` is `worker`, `reconcile` or
 `operator`.
 
 Each attempt records `sentAt`, when the request that can make the post
@@ -331,6 +336,20 @@ post:
 
 A channel connected before its app asked for an insights permission keeps
 reporting those metrics as unavailable until it is connected again.
+
+### YouTube's daily read share
+
+A Google project has 10,000 YouTube Data API units a day, and an upload
+takes 1,600 of them, so the engine's reads keep to 2,500 units per Pacific
+day, the day Google's quota resets on. Every request to Google reserves its
+units in the database (`youtube_quota_days`) first and is sent only once the
+reservation has committed: each read (`GET` under `/youtube/v3/`) takes one
+unit, uploads, thumbnails, replies and the token endpoint none. A restart
+does not refill the day. A read that would go past the share is not sent:
+YouTube's channels pause until midnight Pacific time, as for Google's own
+`quotaExceeded`. When the reservation itself fails (the database refuses
+it), the request is not sent either. A unit stays spent when its request
+then fails.
 
 ## Metric history and account metrics
 

@@ -609,7 +609,7 @@ async function rivalFor(executor: Executor, reply: Reply) {
  */
 export async function reconcileDueReplies(context: EngineContext, budget?: CallBudget, limit = reconcilesPerPass) {
   const now = clock(context)
-  const blocked = budget ? [...context.adapters.keys()].filter(platform => !budget.allows(platform)) : []
+  const blocked = budget ? await budget.usedUp(context.adapters.keys()) : []
   const due = await context.db.select({ reply: replies, channel: channels, receipt: jobs.receipt }).from(replies)
     .innerJoin(channels, eq(channels.id, replies.channelId)).innerJoin(jobs, eq(jobs.id, replies.jobId))
     .where(and(lookingFor, lte(replies.notBefore, now), blocked.length ? notInArray(channels.platform, blocked) : undefined))
@@ -617,7 +617,7 @@ export async function reconcileDueReplies(context: EngineContext, budget?: CallB
   let found = 0
   for (const { reply, channel, receipt } of due) {
     // The minute bucket is shared by every platform: when it is empty, the rest wait for the next pass.
-    if (budget && !budget.take(channel.platform)) break
+    if (budget && !budget.take()) break
     const check = reply.reconcileCount + 1
     const attempted = (reply.attemptedAt ?? reply.updatedAt).getTime()
     const nextDelay = replyReconcileDelaysMs[check]
@@ -636,7 +636,7 @@ export async function reconcileDueReplies(context: EngineContext, budget?: CallB
         .where(and(eq(replies.channelId, channel.id), ne(replies.id, reply.id), isNotNull(replies.platformReplyId)))
       const result = await adapter.findReply(driver.app, { channel: channelTarget(channel), token: driver.token, postExternalId: receipt.externalId,
         targetExternalId: reply.targetExternalId, text: reply.text, since: new Date(attempted - replyReconcileSkewMs),
-        excludeExternalIds: others.flatMap(row => row.id ? [row.id] : []), ...(budget ? { spendCall: () => budget.spend(channel.platform) } : {}) })
+        excludeExternalIds: others.flatMap(row => row.id ? [row.id] : []), ...(budget ? { spendCall: () => budget.spend() } : {}) })
       if (await recordLook(context, reply, result, nextDelay === undefined)) found++
     } catch (error) {
       if (error instanceof RateLimited) {

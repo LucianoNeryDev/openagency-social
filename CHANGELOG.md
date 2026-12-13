@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- YouTube's daily read share is kept in the database
+  ([docs/api.md](docs/api.md#youtubes-daily-read-share), migration `0037`):
+  every request to Google reserves its units per Pacific day first and is
+  sent only once the reservation has committed, so a restart no longer
+  refills the 2,500 units. Reads that were not counted before (the second
+  read of a reconcile and of an account's activity, a manual reconcile,
+  channel discovery at connect) now are. A read past the share, or one whose
+  reservation fails, is not sent. A reconcile route or connect that needs a
+  refused read answers `429 rate_limited`, and an automatic reconcile keeps
+  its look for after the reset.
+
 - Engine metrics for AI calls
   ([docs/api.md](docs/api.md#engine-metrics), migration `0036`): each
   decision, drafting and revision call's duration, outcome and error, the

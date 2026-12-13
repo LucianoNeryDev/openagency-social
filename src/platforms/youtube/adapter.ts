@@ -10,6 +10,7 @@ import {
   type ResponsesInput, type ResponsesResult,
 } from '../types.js'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
+import type { ReserveUnits } from '../../budget.js'
 import { GoogleClient, GoogleError } from './google.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import { activityPostsPerRead, clipText } from '../activity.js'
@@ -126,7 +127,8 @@ export class YoutubeAdapter implements PlatformAdapter {
   readonly refreshBeforeMs = 10 * 60_000
   private readonly google: GoogleClient
 
-  constructor(private readonly options: { redirectUri?: string, fetch?: typeof fetch, uploadTimeoutMs?: number } = {}) {
+  /** `reserve`: YouTube's daily read share (src/budget.ts); no request to Google is sent without it. */
+  constructor(private readonly options: { redirectUri?: string, fetch?: typeof fetch, uploadTimeoutMs?: number, reserve: ReserveUnits }) {
     this.google = new GoogleClient(options)
   }
 
@@ -361,6 +363,11 @@ export class YoutubeAdapter implements PlatformAdapter {
           part: 'snippet,replies', videoId: input.externalId, order: 'time', maxResults: '100', textFormat: 'plainText', ...(pageToken ? { pageToken } : {}),
         } }))).payload)
       } catch (error) {
+        // A later page refused for the quota (the read share used up, or Google's own limit): keep what was read, and the channel pauses after it is stored.
+        if (page > 0 && error instanceof RateLimited) {
+          input.slowDown?.(error)
+          break
+        }
         const reason = page === 0 ? commentsRefusal(error) : null
         if (reason) return { kind: 'unavailable', reason }
         throw error
@@ -431,6 +438,8 @@ const replyRefusals: Record<string, string> = {
 
 /** A refused reply is definite; only a request that may have arrived without a readable answer is uncertain. */
 function classifyReply(error: unknown): ReplyOutcome {
+  // Refused before it was sent (src/platforms/youtube/google.ts): nothing reached YouTube.
+  if (error instanceof RateLimited) return { kind: 'failed', retryable: true, code: 'rate_limited', detail: error.message }
   if (!(error instanceof GoogleError)) return { kind: 'uncertain', code: 'unexpected_response', detail: 'Unreadable success response' }
   const failure = error.failure
   if (failure.kind === 'unreachable') return { kind: 'failed', retryable: true, code: 'unreachable', detail: error.message }
@@ -488,6 +497,8 @@ function commentsRefusal(error: unknown): string | null {
 
 /** `sent` is true for the request that creates the video. */
 function classify(error: unknown, sent: boolean): PublishOutcome {
+  // Refused before it was sent (src/platforms/youtube/google.ts): nothing reached YouTube.
+  if (error instanceof RateLimited) return { kind: 'failed', retryable: true, code: 'rate_limited', detail: error.message }
   if (!(error instanceof GoogleError)) {
     return sent ? { kind: 'uncertain', code: 'unexpected_response', detail: 'Unreadable success response' }
       : { kind: 'failed', retryable: true, code: 'unexpected_response', detail: 'Unreadable response before upload' }

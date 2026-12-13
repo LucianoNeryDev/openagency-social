@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import type { ReserveUnits } from '../src/budget.js'
 import { YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
+import { GoogleError } from '../src/platforms/youtube/google.js'
 import { RateLimited, ReauthRequired, type MediaInfo, type PublishInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { mediaFile } from './fixtures/media.js'
 
@@ -10,8 +12,14 @@ const session = 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=
 interface Call { method: string, url: URL, headers: Record<string, string>, body: unknown }
 type Reply = (call: Call) => Response | Promise<Response>
 
-function fakeGoogle(replies: Reply[], options: { redirectUri?: string } = { redirectUri }) {
+function fakeGoogle(replies: Reply[], options: { redirectUri?: string, reserve?: ReserveUnits } = { redirectUri }) {
   const calls: Call[] = []
+  // Units reserved before each request, in order; every reservation commits unless the test says otherwise.
+  const reserved: number[] = []
+  const reserve: ReserveUnits = options.reserve ?? (async units => {
+    reserved.push(units)
+    return { reserved: true }
+  })
   const fetcher = (async (input: URL | string | Request, init?: RequestInit) => {
     const call: Call = { method: init?.method ?? 'GET', url: new URL(String(input)), headers: init?.headers as Record<string, string>, body: init?.body }
     calls.push(call)
@@ -19,7 +27,7 @@ function fakeGoogle(replies: Reply[], options: { redirectUri?: string } = { redi
     if (!reply) throw new Error(`Unexpected call ${call.method} ${call.url}`)
     return reply(call)
   }) as typeof fetch
-  return { calls, adapter: new YoutubeAdapter({ ...options, fetch: fetcher }) }
+  return { calls, reserved, adapter: new YoutubeAdapter({ ...options, fetch: fetcher, reserve }) }
 }
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => () =>
@@ -260,7 +268,7 @@ describe('YouTube analytics', () => {
     expect(Object.fromEntries(calls[0]!.url.searchParams)).toEqual({ part: 'statistics', id: channel.externalId })
   })
 
-  it('reads account numbers in one request, which the collector pays for out of the daily share', async () => {
+  it('reads account numbers in one request, which reserves its own unit of the daily share', async () => {
     const { adapter, calls } = fakeGoogle([json({ items: [{ statistics: { viewCount: '9000', subscriberCount: '120', videoCount: '19' } }] })])
     let spent = 0
     await adapter.accountMetrics(null, { channel, token: 'ya29.access', spendCall: () => { spent++ } })
@@ -323,5 +331,82 @@ describe('YouTube account activity', () => {
   it('treats the daily quota as a rate limit', async () => {
     const { adapter } = fakeGoogle([apiError(403, 'quotaExceeded')])
     await expect(adapter.accountActivity(null, { channel, token: 'ya29.access' })).rejects.toBeInstanceOf(RateLimited)
+  })
+})
+
+describe('YouTube read share', () => {
+  const channel = { id: 'c1', kind: 'youtube_channel' as const, externalId: 'UCexampleChannel0000001a' }
+  const reconcileInput = { attemptId: 'attempt-1', channel, token: 'ya29.access', content: 'desc', settings, since: new Date('2026-10-25T10:00:00Z'), excludeExternalIds: [] }
+  const resetsAt = new Date('2030-01-02T08:00:00Z')
+  const refused: ReserveUnits = async () => ({ reserved: false, resetsAt })
+  const failing: ReserveUnits = async () => { throw new Error('permission denied for table youtube_quota_days') }
+  // Every path that sends a request to Google, as the engine's callers use it.
+  const paths = (adapter: YoutubeAdapter) => ({
+    'connect (code exchange and channel discovery)': () => adapter.finishConnect(app, 'code-1'),
+    'token refresh': () => adapter.refreshCredential(app, { accessToken: 'old', refreshToken: '1//refresh', expiresAt: new Date() }),
+    'publish (upload session)': () => adapter.publish(app, input()),
+    'token check': () => adapter.checkCredential(app, { channel, token: 'ya29.access' }),
+    'reconcile (manual and automatic)': () => adapter.reconcile(app, reconcileInput),
+    'post metrics': () => adapter.metrics(app, { channel, token: 'ya29.access', externalId: 'vid00000001' }),
+    'account metrics': () => adapter.accountMetrics(app, { channel, token: 'ya29.access' }),
+    'account activity': () => adapter.accountActivity(app, { channel, token: 'ya29.access' }),
+    'comments': () => adapter.responses(app, { channel, token: 'ya29.access', externalId: 'vid00000001' }),
+    'reply': () => adapter.reply(app, { channel, token: 'ya29.access', postExternalId: 'vid00000001', targetExternalId: 'Ug1', text: 'Grazie!' }),
+    'reply lookup': () => adapter.findReply(app, { channel, token: 'ya29.access', postExternalId: 'vid00000001', targetExternalId: 'Ug1', text: 'Grazie!',
+      since: new Date('2030-01-01T00:00:00Z'), excludeExternalIds: [] }),
+  })
+
+  it('reserves before every request: a unit for each Data API read, none for the token endpoint or the upload', async () => {
+    const connect = fakeGoogle([json({ access_token: 'ya29.access', expires_in: 3599, refresh_token: '1//refresh' }), json({ items: [] })])
+    await connect.adapter.finishConnect(app, 'code-1')
+    expect(connect.reserved).toEqual([0, 1])
+    const publish = fakeGoogle([opened, json({ id: 'dQw4w9WgXcQ' })])
+    await publish.adapter.publish(app, input())
+    expect(publish.reserved).toEqual([0, 0])
+    // Both of reconcile's reads are paid for, not only the first.
+    const reconcile = fakeGoogle([json({ items: [{ id: channel.externalId, contentDetails: { relatedPlaylists: { uploads: 'UUexampleChannel0000001a' } } }] }), json({ items: [] })])
+    await reconcile.adapter.reconcile(app, reconcileInput)
+    expect(reconcile.reserved).toEqual([1, 1])
+  })
+
+  it('sends nothing on any path when the share refuses the reservation', async () => {
+    for (const name of Object.keys(paths(fakeGoogle([]).adapter)) as (keyof ReturnType<typeof paths>)[]) {
+      const { adapter, calls } = fakeGoogle([], { redirectUri, reserve: refused })
+      const outcome = await paths(adapter)[name]().then(value => ({ value }), (error: unknown) => ({ error }))
+      expect(calls, name).toHaveLength(0)
+      if ('error' in outcome) {
+        expect(outcome.error, name).toBeInstanceOf(RateLimited)
+        expect(outcome.error, name).toMatchObject({ scope: 'app', until: resetsAt })
+      } else {
+        // Writes report the refusal as not sent, never as uncertain.
+        expect(outcome.value, name).toMatchObject({ kind: 'failed', retryable: true, code: 'rate_limited' })
+      }
+    }
+  })
+
+  it('sends nothing on any path when the reservation itself fails', async () => {
+    for (const name of Object.keys(paths(fakeGoogle([]).adapter)) as (keyof ReturnType<typeof paths>)[]) {
+      const { adapter, calls } = fakeGoogle([], { redirectUri, reserve: failing })
+      const outcome = await paths(adapter)[name]().then(value => ({ value }), (error: unknown) => ({ error }))
+      expect(calls, name).toHaveLength(0)
+      if ('error' in outcome) {
+        expect(outcome.error, name).toBeInstanceOf(GoogleError)
+        expect(outcome.error, name).toMatchObject({ failure: { kind: 'unreachable' }, message: expect.stringContaining('not sent') })
+      } else {
+        expect(outcome.value, name).toMatchObject({ kind: 'failed', retryable: true, code: 'unreachable' })
+      }
+    }
+  })
+
+  it('keeps the comment pages read before the share refuses the next one, and asks the channel to wait', async () => {
+    let left = 1
+    const reserve: ReserveUnits = async units => units <= left ? (left -= units, { reserved: true }) : { reserved: false, resetsAt }
+    const thread = { snippet: { topLevelComment: { id: 'Ug1', snippet: { textDisplay: 'Bello', publishedAt: '2030-01-01T10:00:00Z' } }, totalReplyCount: 0 } }
+    const { adapter, calls } = fakeGoogle([json({ nextPageToken: 'page-2', items: [thread] })], { redirectUri, reserve })
+    const limits: RateLimited[] = []
+    const result = await adapter.responses(null, { channel, token: 'ya29.access', externalId: 'vid00000001', slowDown: limit => { limits.push(limit) } })
+    expect(calls).toHaveLength(1)
+    expect(result).toMatchObject({ kind: 'ok', responses: [{ externalId: 'Ug1' }] })
+    expect(limits).toEqual([expect.objectContaining({ scope: 'app', until: resetsAt })])
   })
 })

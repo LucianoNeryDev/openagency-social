@@ -1,4 +1,7 @@
+import { youtubeReadUnits, type ReserveUnits } from '../../budget.js'
 import { redactText } from '../../crypto/redact.js'
+import { errorFields, log } from '../../log.js'
+import { RateLimited } from '../types.js'
 
 /**
  * `unreachable`: the request never left this host, so nothing was created.
@@ -38,12 +41,18 @@ const maxResponseBytes = 2_000_000
 const unreachableCodes = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'])
 const allowedHosts = new Set(['oauth2.googleapis.com', 'www.googleapis.com', 'youtube.googleapis.com'])
 
-/** JSON over HTTPS to Google's OAuth and YouTube Data APIs only. */
+/**
+ * JSON over HTTPS to Google's OAuth and YouTube Data APIs only. The one place
+ * the engine sends a request to Google: each is sent only after `reserve`
+ * has committed its units of YouTube's daily read share (src/budget.ts).
+ */
 export class GoogleClient {
   private readonly fetcher: typeof fetch
+  private readonly reserve: ReserveUnits
 
-  constructor(options: { fetch?: typeof fetch } = {}) {
+  constructor(options: { fetch?: typeof fetch, reserve: ReserveUnits }) {
     this.fetcher = options.fetch ?? fetch
+    this.reserve = options.reserve
   }
 
   async request(method: 'GET' | 'POST' | 'PUT', target: string, call: GoogleRequest = {}): Promise<GoogleResponse> {
@@ -68,6 +77,7 @@ export class GoogleClient {
       body = new Uint8Array(call.bytes.data)
     }
 
+    await this.reserveFor(method, url)
     let response: Response
     try {
       response = await this.fetcher(url, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(call.timeoutMs ?? 20_000) })
@@ -88,6 +98,24 @@ export class GoogleClient {
       `Google ${method} ${url.pathname} returned ${response.status}${error.reason ? ` (${error.reason})` : ''}`)
     }
     return { status: response.status, headers: response.headers, payload }
+  }
+
+  /**
+   * Fails closed: a reservation that fails (the count is unknown) refuses the
+   * request as one that never left this host; a refused one is YouTube's
+   * project-wide limit until the share resets. Either way nothing is sent.
+   */
+  private async reserveFor(method: string, url: URL) {
+    let reservation
+    try {
+      reservation = await this.reserve(youtubeReadUnits(method, url))
+    } catch (error) {
+      log('warn', 'youtube quota reservation failed; request not sent', { method, path: url.pathname, ...errorFields(error) })
+      throw new GoogleError({ kind: 'unreachable' }, `Google ${method} ${url.pathname} not sent: the quota reservation failed`)
+    }
+    if (!reservation.reserved) {
+      throw new RateLimited(`YouTube's daily read share is used up; Google ${method} ${url.pathname} not sent`, 'app', reservation.resetsAt)
+    }
   }
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CallBudget } from '../src/budget.js'
+import { CallBudget, youtubeReadUnits } from '../src/budget.js'
 import { newestThreads } from '../src/platforms/meta/responses.js'
 import type { PlatformResponse } from '../src/platforms/types.js'
 import { nextPacificMidnight } from '../src/platforms/youtube/adapter.js'
@@ -73,11 +73,11 @@ describe('call budget', () => {
   it('spends the further requests of a read even past zero, so the next read waits', () => {
     let now = 0
     const budget = new CallBudget(60, 10, () => now)
-    expect(budget.take('meta')).toBe(true)
+    expect(budget.take()).toBe(true)
     // A five-request read: the first was taken, four more are spent.
-    for (let call = 0; call < 4; call++) budget.spend('meta')
+    for (let call = 0; call < 4; call++) budget.spend()
     expect(Array.from({ length: 10 }, () => budget.take()).filter(Boolean)).toHaveLength(5)
-    for (let call = 0; call < 3; call++) budget.spend('meta')
+    for (let call = 0; call < 3; call++) budget.spend()
     // Three calls of debt: about four seconds before the next call.
     now += 3_500
     expect(budget.take()).toBe(false)
@@ -87,29 +87,30 @@ describe('call budget', () => {
 })
 
 describe('YouTube daily share', () => {
-  it('stops YouTube reads at the daily cap and starts again the next Pacific day', () => {
-    let now = Date.parse('2030-01-01T12:00:00Z')
-    const budget = new CallBudget(1_000_000, 1_000_000, () => now, { youtube: 3 })
-    expect([1, 2, 3, 4].map(() => budget.take('youtube'))).toEqual([true, true, true, false])
-    expect(budget.allows('youtube')).toBe(false)
-    // Other platforms are not held back by YouTube's share.
-    expect(budget.allows('meta')).toBe(true)
-    expect(budget.take('meta')).toBe(true)
-    // 08:00 UTC on 2 January is midnight in Los Angeles (PST, UTC-8).
-    now = Date.parse('2030-01-02T07:59:00Z')
-    expect(budget.allows('youtube')).toBe(false)
-    now = Date.parse('2030-01-02T08:00:00Z')
-    expect(budget.take('youtube')).toBe(true)
+  const google = (path: string) => new URL(`https://www.googleapis.com${path}`)
+
+  it('costs one unit for each Data API read and none for writes or the token endpoint', () => {
+    for (const path of ['/youtube/v3/channels', '/youtube/v3/playlistItems', '/youtube/v3/videos', '/youtube/v3/commentThreads', '/youtube/v3/comments']) {
+      expect(youtubeReadUnits('GET', google(path)), path).toBe(1)
+    }
+    expect(youtubeReadUnits('GET', new URL('https://youtube.googleapis.com/youtube/v3/videos'))).toBe(1)
+    expect(youtubeReadUnits('POST', google('/upload/youtube/v3/videos'))).toBe(0)
+    expect(youtubeReadUnits('PUT', google('/upload/youtube/v3/videos'))).toBe(0)
+    expect(youtubeReadUnits('POST', google('/upload/youtube/v3/thumbnails/set'))).toBe(0)
+    expect(youtubeReadUnits('POST', google('/youtube/v3/comments'))).toBe(0)
+    expect(youtubeReadUnits('POST', new URL('https://oauth2.googleapis.com/token'))).toBe(0)
   })
 
-  it('counts spent requests toward the daily share as well', () => {
-    const budget = new CallBudget(1_000_000, 1_000_000, () => Date.parse('2030-01-01T12:00:00Z'), { youtube: 3 })
-    expect(budget.take('youtube')).toBe(true)
-    budget.spend('youtube')
-    expect(budget.allows('youtube')).toBe(true)
-    budget.spend('youtube')
-    expect(budget.allows('youtube')).toBe(false)
-    expect(budget.take('youtube')).toBe(false)
+  it('leaves out only a platform whose daily share has no unit left', async () => {
+    let left = true
+    const budget = new CallBudget(1_000_000, 1_000_000, () => 0, { youtube: { hasUnitLeft: async () => left } })
+    expect(await budget.allows('youtube')).toBe(true)
+    left = false
+    expect(await budget.allows('youtube')).toBe(false)
+    // Other platforms are not held back by YouTube's share, and the minute bucket is untouched by the check.
+    expect(await budget.allows('meta')).toBe(true)
+    expect(await budget.usedUp(['meta', 'youtube', 'instagram'])).toEqual(['youtube'])
+    expect(budget.take()).toBe(true)
   })
 
   it('resumes after a quota error at the next midnight Pacific time', () => {

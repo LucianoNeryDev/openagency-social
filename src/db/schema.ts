@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { bigserial, boolean, check, customType, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 
 const bytea = customType<{ data: Buffer, driverData: Buffer }>({ dataType: () => 'bytea' })
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
@@ -1080,3 +1080,14 @@ export const runnerProfileRemovals = pgTable('runner_profile_removals', {
   check('runner_profile_removals_attempts', sql`attempt_count >= 0`),
   index('runner_profile_removals_due').on(table.nextAttemptAt),
 ])
+
+/**
+ * YouTube's daily read share (src/budget.ts): the units reserved on each
+ * Pacific day, the day Google resets the project's quota on. Every request
+ * to Google adds its units here before it is sent. Not tenant data: the
+ * quota belongs to the engine's Google project.
+ */
+export const youtubeQuotaDays = pgTable('youtube_quota_days', {
+  day: date('day').primaryKey(),
+  units: integer('units').notNull().default(0),
+})

@@ -174,8 +174,10 @@ over it is refused with `413 storage_quota_exceeded`.
 
 ### One engine per database
 
-Budgets and quotas (the read budget, YouTube's daily units) are counted in
-memory, so only one engine may run per database. At start the engine takes a
+The per-minute read budget and other quotas are counted in memory, so only
+one engine may run per database. YouTube's daily read units are counted in
+the database (`youtube_quota_days`, [api.md](api.md#youtubes-daily-read-share))
+and survive a restart. At start the engine takes a
 PostgreSQL session advisory lock (`pg_try_advisory_lock`) on a connection of
 its own and holds it while it runs. When another engine holds it, the new one
 logs `another engine holds this database`, tries again every 2 s for

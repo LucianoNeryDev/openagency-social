@@ -74,12 +74,12 @@ export async function checkDueTokens(context: EngineContext, budget?: CallBudget
       await context.db.update(channels).set({ tokenCheckedAt: now }).where(eq(channels.id, channel.id))
       continue
     }
-    if (budget && !budget.allows(channel.platform)) continue
-    if (budget && !budget.take(channel.platform)) break
+    if (budget && !(await budget.allows(channel.platform))) continue
+    if (budget && !budget.take()) break
     try {
       const driver = await channelDriver(context, context.db, channel)
       const expiry = await adapter.checkCredential(driver.app, { channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token: driver.token,
-        ...(budget ? { spendCall: () => budget.spend(channel.platform) } : {}) })
+        ...(budget ? { spendCall: () => budget.spend() } : {}) })
       // The grant works: its ends as the platform gave them, or, where it gives none, the ones already known, proved now.
       await context.db.transaction(async transaction => {
         const checkedAt = clock(context)

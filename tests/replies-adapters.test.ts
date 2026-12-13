@@ -42,7 +42,7 @@ const instagramLogin = (replies: Reply[]) => {
 }
 const youtube = (replies: Reply[]) => {
   const { calls, fetcher } = recorder(replies)
-  return { calls, adapter: new YoutubeAdapter({ redirectUri: 'https://dash-api.example.com/yt', fetch: fetcher }) }
+  return { calls, adapter: new YoutubeAdapter({ redirectUri: 'https://dash-api.example.com/yt', fetch: fetcher, reserve: async () => ({ reserved: true }) }) }
 }
 
 const page = { id: 'c1', kind: 'facebook_page' as const, externalId: '1000000000000101' }
