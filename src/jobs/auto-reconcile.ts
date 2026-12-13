@@ -1,7 +1,7 @@
-import { and, asc, eq, lt, lte, or, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, lt, lte, notInArray, or, isNull, sql } from 'drizzle-orm'
 import type { CallBudget } from '../budget.js'
 import { clock, recordEvent, type EngineContext } from '../context.js'
-import { attempts, channels, jobs } from '../db/schema.js'
+import { attempts, channels, jobs, type Platform } from '../db/schema.js'
 import { EngineError } from '../errors.js'
 import { errorFields, log } from '../log.js'
 import { rateLimitPauseMs } from '../pause.js'
@@ -37,20 +37,25 @@ export type AutoReconcileResult = {
  * before the platform is read, so a crash cannot repeat it at once, and
  * costs one call of the shared read budget. A read the platform's limit
  * refuses (YouTube's daily read share included) is not a look: it is given
- * back and the job waits until the limit ends.
+ * back and the job waits until the limit ends. A platform whose daily share
+ * is used up is left out of the query, so its jobs do not fill the batch
+ * and hold up other platforms' due jobs.
  */
 export async function autoReconcileJobs(context: EngineContext, budget?: CallBudget): Promise<AutoReconcileResult> {
   const now = clock(context)
   const result: AutoReconcileResult = { checked: 0, published: 0, failed: 0, undecided: 0 }
   const lastAttempt = sql<Date>`(select max(${attempts.startedAt}) from ${attempts} where ${attempts.jobId} = ${jobs.id})`
+  const spent = (budget ? await budget.spentShares() : []) as Platform[]
   const due = await context.db.select({ id: jobs.id, organizationId: jobs.organizationId, channelId: jobs.channelId, count: jobs.autoReconcileCount,
     platform: channels.platform })
     .from(jobs).innerJoin(channels, eq(channels.id, jobs.channelId))
     .where(and(eq(jobs.state, 'uncertain'), lt(jobs.autoReconcileCount, maxAutoReconciles),
       or(isNull(jobs.autoReconcileAt), lte(jobs.autoReconcileAt, now)),
-      sql`${lastAttempt} <= ${new Date(now.getTime() - propagationWindowMs)}`))
+      sql`${lastAttempt} <= ${new Date(now.getTime() - propagationWindowMs)}`,
+      spent.length ? notInArray(channels.platform, spent) : undefined))
     .orderBy(asc(jobs.updatedAt)).limit(autoReconcileBatch)
   for (const job of due) {
+    // The share may run out during the pass.
     if (budget && !(await budget.allows(job.platform))) continue
     if (budget && !budget.take()) break
     const count = job.count + 1

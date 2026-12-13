@@ -5,16 +5,19 @@ The engine listens on loopback only. Every route except `/healthz` and
 JSON (at most 1 MB) except media uploads. Errors have the shape
 `{ "error": "<code>", "message": "…" }`; validation errors add `issues`. A
 route that needs a platform read the platform's limit refuses (YouTube's
-[daily read share](#youtubes-daily-read-share), for one: `connect/finish`
-and reconcile) answers `429 rate_limited` with `Retry-After` and, when the
-end is known, `detail.until`; nothing past the limit was sent.
+[daily read share](#youtubes-daily-read-share), for one) answers `429
+rate_limited` with, when the end is known, `detail.until`; nothing past the
+limit was sent. Reconcile adds `Retry-After`. `connect/finish` does not:
+its state and the provider's one-time code are spent by then, so the same
+request cannot succeed later, and it answers `detail.restart: true`: start
+the authorization again (`connect/start`) after `detail.until`.
 
 ## Channels
 
 | Route | Purpose |
 | --- | --- |
 | `POST /v1/connect/start` | `{organizationId, providerAppId}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. |
-| `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels}`. Called by the dashboard's OAuth callback. |
+| `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged; `429 rate_limited` with `detail.restart: true` when the platform's limit refused the channel lookup after that (see above). |
 | `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, replies, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit). `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
@@ -339,17 +342,41 @@ reporting those metrics as unavailable until it is connected again.
 
 ### YouTube's daily read share
 
-A Google project has 10,000 YouTube Data API units a day, and an upload
-takes 1,600 of them, so the engine's reads keep to 2,500 units per Pacific
-day, the day Google's quota resets on. Every request to Google reserves its
-units in the database (`youtube_quota_days`) first and is sent only once the
-reservation has committed: each read (`GET` under `/youtube/v3/`) takes one
-unit, uploads, thumbnails, replies and the token endpoint none. A restart
-does not refill the day. A read that would go past the share is not sent:
-YouTube's channels pause until midnight Pacific time, as for Google's own
-`quotaExceeded`. When the reservation itself fails (the database refuses
-it), the request is not sent either. A unit stays spent when its request
-then fails.
+A Google project has 10,000 YouTube Data API units a day; the engine keeps
+its requests to a share of 2,500 units per Pacific day, the day Google's
+quota resets on. Every request to Google reserves its units in the database
+(`youtube_quota_days`) first and is sent only once the reservation has
+committed. A restart does not refill the day. A unit stays spent when its
+request then fails.
+
+| Request | Units from the share |
+| --- | --- |
+| Each read (`GET` under `/youtube/v3/`: channels, playlist items, videos, comment threads, comments) | 1 |
+| A reply (`comments.insert`; `commentThreads.insert` alike) | 50 |
+| A custom thumbnail (`thumbnails.set`) | 50 |
+| An upload (`videos.insert`, its session and chunks) | 0: Google counts it in a bucket of its own (1 unit a call, 100 calls a day, since June 2026), not in the 10,000 |
+| The OAuth token endpoint (code exchange, refresh) | 0: outside the Data API quota |
+
+A request that would go past the share is not sent: YouTube's channels
+pause until midnight Pacific time, as for Google's own `quotaExceeded`; a
+reply is `failed`, retryable, `rate_limited`; a post with a thumbnail is
+checked for the thumbnail's 50 units before anything is uploaded and fails
+the same way when they do not fit (when the share runs out during the
+upload itself, the video is published without its thumbnail). When the
+reservation itself fails (the database refuses it), the request is not sent
+either.
+
+Near midnight: Google counts a request on the day it arrives, so one
+reserved just before midnight and answered after it would count on the next
+day, which this count would not know. So every reservation that takes units
+is refused in the last 120 seconds of the Pacific day (the time comes from
+the database, in the reserving statement), until midnight; and every
+request to Google gives up after 30 seconds (an upload's chunks, which take
+no units, may take longer). The overshoot is bounded to the requests
+already in flight at the cut-off, and those end before midnight. Requests
+that take no units (the token endpoint, uploads) are not refused at the
+cut-off: they add nothing to either day, and refusing a chunk would abort
+an upload in flight.
 
 ## Metric history and account metrics
 

@@ -11,7 +11,15 @@
   channel discovery at connect) now are. A read past the share, or one whose
   reservation fails, is not sent. A reconcile route or connect that needs a
   refused read answers `429 rate_limited`, and an automatic reconcile keeps
-  its look for after the reset.
+  its look for after the reset. Replies (`comments.insert`) and thumbnails
+  (`thumbnails.set`) take their 50 units each from the share; uploads stay in
+  Google's own upload bucket. No reservation that takes units is made in the
+  last 120 seconds of the Pacific day, and every request to Google gives up
+  after 30 seconds. A connect refused that way answers `detail.restart: true`
+  (start the authorization again). A token refresh no longer holds a database
+  connection while it asks the provider, and an automatic reconcile pass
+  leaves a platform whose daily share is spent out, so other platforms' due
+  jobs are reached.
 
 - Engine metrics for AI calls
   ([docs/api.md](docs/api.md#engine-metrics), migration `0036`): each

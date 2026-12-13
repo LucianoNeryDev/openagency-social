@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { CallBudget, youtubeReadUnits } from '../src/budget.js'
+import { CallBudget, youtubeCost, youtubeCutoffSeconds, youtubeShareUnits } from '../src/budget.js'
+import { googleTimeoutMs } from '../src/platforms/youtube/google.js'
 import { newestThreads } from '../src/platforms/meta/responses.js'
 import type { PlatformResponse } from '../src/platforms/types.js'
 import { nextPacificMidnight } from '../src/platforms/youtube/adapter.js'
@@ -89,16 +90,31 @@ describe('call budget', () => {
 describe('YouTube daily share', () => {
   const google = (path: string) => new URL(`https://www.googleapis.com${path}`)
 
-  it('costs one unit for each Data API read and none for writes or the token endpoint', () => {
+  it('charges Google\'s costs to the share: a unit for each read, 50 for a reply or a thumbnail, nothing for uploads or the token endpoint', () => {
     for (const path of ['/youtube/v3/channels', '/youtube/v3/playlistItems', '/youtube/v3/videos', '/youtube/v3/commentThreads', '/youtube/v3/comments']) {
-      expect(youtubeReadUnits('GET', google(path)), path).toBe(1)
+      expect(youtubeShareUnits('GET', google(path)), path).toBe(1)
     }
-    expect(youtubeReadUnits('GET', new URL('https://youtube.googleapis.com/youtube/v3/videos'))).toBe(1)
-    expect(youtubeReadUnits('POST', google('/upload/youtube/v3/videos'))).toBe(0)
-    expect(youtubeReadUnits('PUT', google('/upload/youtube/v3/videos'))).toBe(0)
-    expect(youtubeReadUnits('POST', google('/upload/youtube/v3/thumbnails/set'))).toBe(0)
-    expect(youtubeReadUnits('POST', google('/youtube/v3/comments'))).toBe(0)
-    expect(youtubeReadUnits('POST', new URL('https://oauth2.googleapis.com/token'))).toBe(0)
+    expect(youtubeShareUnits('GET', new URL('https://youtube.googleapis.com/youtube/v3/videos'))).toBe(1)
+    // comments.insert, commentThreads.insert and thumbnails.set: 50 units each, from the share.
+    expect(youtubeCost('POST', google('/youtube/v3/comments'))).toEqual({ method: 'comments.insert', bucket: 'share', units: 50 })
+    expect(youtubeCost('POST', google('/youtube/v3/commentThreads'))).toEqual({ method: 'commentThreads.insert', bucket: 'share', units: 50 })
+    expect(youtubeCost('POST', google('/upload/youtube/v3/thumbnails/set'))).toEqual({ method: 'thumbnails.set', bucket: 'share', units: 50 })
+    expect(youtubeShareUnits('POST', google('/youtube/v3/comments'))).toBe(50)
+    expect(youtubeShareUnits('POST', google('/upload/youtube/v3/thumbnails/set'))).toBe(50)
+    // Any other Data API write is charged as one, so nothing goes uncounted.
+    expect(youtubeShareUnits('PUT', google('/youtube/v3/videos'))).toBe(50)
+    // videos.insert has its own bucket at Google (1 a call, 100 calls a day): nothing from the share, for the insert or its session.
+    expect(youtubeCost('POST', google('/upload/youtube/v3/videos'))).toEqual({ method: 'videos.insert', bucket: 'upload', units: 1 })
+    expect(youtubeShareUnits('POST', google('/upload/youtube/v3/videos'))).toBe(0)
+    expect(youtubeShareUnits('PUT', google('/upload/youtube/v3/videos'))).toBe(0)
+    // The OAuth token endpoint is outside the Data API quota.
+    expect(youtubeCost('POST', new URL('https://oauth2.googleapis.com/token'))).toEqual({ method: 'oauth2.token', bucket: 'none', units: 0 })
+    expect(youtubeShareUnits('POST', new URL('https://oauth2.googleapis.com/token'))).toBe(0)
+  })
+
+  it('gives up on a request well before the day\'s cut-off ends', () => {
+    expect(googleTimeoutMs).toBe(30_000)
+    expect(googleTimeoutMs).toBeLessThan(youtubeCutoffSeconds * 1000)
   })
 
   it('leaves out only a platform whose daily share has no unit left', async () => {

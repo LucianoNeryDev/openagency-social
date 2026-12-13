@@ -10,7 +10,8 @@ import {
   type ResponsesInput, type ResponsesResult,
 } from '../types.js'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
-import type { ReserveUnits } from '../../budget.js'
+import { youtubeWriteUnits, type ReserveUnits } from '../../budget.js'
+import { log } from '../../log.js'
 import { GoogleClient, GoogleError } from './google.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import { activityPostsPerRead, clipText } from '../activity.js'
@@ -199,6 +200,14 @@ export class YoutubeAdapter implements PlatformAdapter {
     const settings = youtubeSettingsSchema.parse(input.settings)
     const [video, thumbnail] = input.media
     if (!video || video.mimeType !== 'video/mp4') return { kind: 'failed', retryable: false, code: 'media_required', detail: 'YouTube posts need one MP4 video' }
+    // The thumbnail is charged to the daily share (thumbnails.set, 50 units): a post whose thumbnail the share cannot take now waits, before anything is sent.
+    if (thumbnail) {
+      try {
+        await this.google.checkShare(youtubeWriteUnits, 'the thumbnail')
+      } catch (error) {
+        return classify(error, false)
+      }
+    }
 
     // Opening the session creates nothing.
     let session: string
@@ -262,12 +271,19 @@ export class YoutubeAdapter implements PlatformAdapter {
     }
   }
 
-  /** Best effort: custom thumbnails need a verified channel, and the video exists either way. */
+  /**
+   * Best effort: custom thumbnails need a verified channel, and the video
+   * exists either way. Its 50 units are reserved as it is sent; the share
+   * was checked before the upload, so it is refused here only when the
+   * share ran out (or the day closed) during the upload.
+   */
   private async setThumbnail(videoId: string, thumbnail: MediaFile | undefined, token: string) {
     if (!thumbnail) return
     await mediaFileBytes(thumbnail).then(data => this.google.request('POST', 'https://www.googleapis.com/upload/youtube/v3/thumbnails/set', {
       token, query: { videoId }, bytes: { data, type: thumbnail.mimeType },
-    })).catch(() => undefined)
+    })).catch((error: unknown) => {
+      if (error instanceof RateLimited) log('warn', 'youtube thumbnail not set: the daily share refused it after the upload', { videoId })
+    })
   }
 
   async checkCredential(_app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string }) {
@@ -395,7 +411,7 @@ export class YoutubeAdapter implements PlatformAdapter {
     return kind === 'youtube_channel' ? { permission: youtubeReplyScope, maxLength: 10_000 } : null
   }
 
-  /** `comments.insert` with the top-level comment as `parentId`: 50 quota units. */
+  /** `comments.insert` with the top-level comment as `parentId`: 50 units of the daily share, reserved before it is sent. */
   async reply(_app: ResolvedProviderApp | null, input: ReplyInput): Promise<ReplyOutcome> {
     let created: z.infer<typeof commentSchema>
     try {

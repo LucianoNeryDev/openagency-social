@@ -14,10 +14,11 @@ type Reply = (call: Call) => Response | Promise<Response>
 
 function fakeGoogle(replies: Reply[], options: { redirectUri?: string, reserve?: ReserveUnits } = { redirectUri }) {
   const calls: Call[] = []
-  // Units reserved before each request, in order; every reservation commits unless the test says otherwise.
+  // Units reserved before each request, and units only checked, in order; every reservation commits unless the test says otherwise.
   const reserved: number[] = []
-  const reserve: ReserveUnits = options.reserve ?? (async units => {
-    reserved.push(units)
+  const checked: number[] = []
+  const reserve: ReserveUnits = options.reserve ?? (async (units, check) => {
+    (check?.check ? checked : reserved).push(units)
     return { reserved: true }
   })
   const fetcher = (async (input: URL | string | Request, init?: RequestInit) => {
@@ -27,7 +28,7 @@ function fakeGoogle(replies: Reply[], options: { redirectUri?: string, reserve?:
     if (!reply) throw new Error(`Unexpected call ${call.method} ${call.url}`)
     return reply(call)
   }) as typeof fetch
-  return { calls, reserved, adapter: new YoutubeAdapter({ ...options, fetch: fetcher, reserve }) }
+  return { calls, reserved, checked, adapter: new YoutubeAdapter({ ...options, fetch: fetcher, reserve }) }
 }
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => () =>
@@ -345,6 +346,7 @@ describe('YouTube read share', () => {
     'connect (code exchange and channel discovery)': () => adapter.finishConnect(app, 'code-1'),
     'token refresh': () => adapter.refreshCredential(app, { accessToken: 'old', refreshToken: '1//refresh', expiresAt: new Date() }),
     'publish (upload session)': () => adapter.publish(app, input()),
+    'publish with a thumbnail': () => adapter.publish(app, input({ media: [video, thumbnail] })),
     'token check': () => adapter.checkCredential(app, { channel, token: 'ya29.access' }),
     'reconcile (manual and automatic)': () => adapter.reconcile(app, reconcileInput),
     'post metrics': () => adapter.metrics(app, { channel, token: 'ya29.access', externalId: 'vid00000001' }),
@@ -356,13 +358,23 @@ describe('YouTube read share', () => {
       since: new Date('2030-01-01T00:00:00Z'), excludeExternalIds: [] }),
   })
 
-  it('reserves before every request: a unit for each Data API read, none for the token endpoint or the upload', async () => {
+  it('reserves before every request: a unit for each Data API read, 50 for a reply or a thumbnail, none for the token endpoint or the upload', async () => {
     const connect = fakeGoogle([json({ access_token: 'ya29.access', expires_in: 3599, refresh_token: '1//refresh' }), json({ items: [] })])
     await connect.adapter.finishConnect(app, 'code-1')
     expect(connect.reserved).toEqual([0, 1])
     const publish = fakeGoogle([opened, json({ id: 'dQw4w9WgXcQ' })])
     await publish.adapter.publish(app, input())
     expect(publish.reserved).toEqual([0, 0])
+    expect(publish.checked).toEqual([])
+    // The thumbnail's 50 units are checked before the upload starts, and reserved when it is sent.
+    const withThumbnail = fakeGoogle([opened, json({ id: 'dQw4w9WgXcQ' }), json({})])
+    expect(await withThumbnail.adapter.publish(app, input({ media: [video, thumbnail] }))).toMatchObject({ kind: 'published' })
+    expect(withThumbnail.checked).toEqual([50])
+    expect(withThumbnail.reserved).toEqual([0, 0, 50])
+    const reply = fakeGoogle([json({ id: 'Ug1.reply', snippet: { textDisplay: 'Grazie!', publishedAt: '2030-01-01T10:00:00Z' } })])
+    expect(await reply.adapter.reply(app, { channel, token: 'ya29.access', postExternalId: 'vid00000001', targetExternalId: 'Ug1', text: 'Grazie!' }))
+      .toMatchObject({ kind: 'sent' })
+    expect(reply.reserved).toEqual([50])
     // Both of reconcile's reads are paid for, not only the first.
     const reconcile = fakeGoogle([json({ items: [{ id: channel.externalId, contentDetails: { relatedPlaylists: { uploads: 'UUexampleChannel0000001a' } } }] }), json({ items: [] })])
     await reconcile.adapter.reconcile(app, reconcileInput)
@@ -396,6 +408,34 @@ describe('YouTube read share', () => {
         expect(outcome.value, name).toMatchObject({ kind: 'failed', retryable: true, code: 'unreachable' })
       }
     }
+  })
+
+  it('fails a reply or a post with a thumbnail as rate_limited, sending nothing, when the share cannot take its 50 units', async () => {
+    // 49 units left: reads still fit, a 50-unit write does not.
+    let left = 49
+    const reserve: ReserveUnits = async (units, options) => {
+      if (units > left) return { reserved: false, resetsAt }
+      if (!options?.check) left -= units
+      return { reserved: true }
+    }
+    const reply = fakeGoogle([], { redirectUri, reserve })
+    expect(await reply.adapter.reply(app, { channel, token: 'ya29.access', postExternalId: 'vid00000001', targetExternalId: 'Ug1', text: 'Grazie!' }))
+      .toMatchObject({ kind: 'failed', retryable: true, code: 'rate_limited' })
+    expect(reply.calls).toHaveLength(0)
+    const post = fakeGoogle([], { redirectUri, reserve })
+    expect(await post.adapter.publish(app, input({ media: [video, thumbnail] }))).toMatchObject({ kind: 'failed', retryable: true, code: 'rate_limited' })
+    expect(post.calls).toHaveLength(0)
+    expect(left).toBe(49)
+    // The share ran out during the upload: the video stands, the thumbnail is not sent.
+    let checks = 0
+    const late: ReserveUnits = async (units, options) => {
+      if (options?.check) checks++
+      return options?.check || units < 50 ? { reserved: true } : { reserved: false, resetsAt }
+    }
+    const upload = fakeGoogle([opened, json({ id: 'dQw4w9WgXcQ' })], { redirectUri, reserve: late })
+    expect(await upload.adapter.publish(app, input({ media: [video, thumbnail] }))).toMatchObject({ kind: 'published', externalId: 'dQw4w9WgXcQ' })
+    expect(checks).toBe(1)
+    expect(upload.calls.map(call => call.url.pathname)).toEqual(['/upload/youtube/v3/videos', '/upload/youtube/v3/videos'])
   })
 
   it('keeps the comment pages read before the share refuses the next one, and asks the channel to wait', async () => {

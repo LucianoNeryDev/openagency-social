@@ -106,13 +106,14 @@ database) and the migrator overrides them for itself in this database.
 long as the engine runs, and the pool closes idle connections after 30 s.
 
 The runtime defaults sit well above what the engine needs: its transactions
-make no provider, AI or webhook call while open, and the largest production
+make no provider, AI or webhook call while open (a token renewal reads the
+grant, asks the provider with no connection held, then writes the new one
+in a short transaction of its own), and the largest production
 table had under 10,000 rows on 2026-12-10. The engine raises them with
 `SET LOCAL`, for the rest of one transaction, where its work needs more:
 
 | Work | Raised to | Why |
 | --- | --- | --- |
-| Renewing a channel's token | lock wait 30 s | A concurrent renewal holds the credential row across its provider call (20 s at most) |
 | Erasing a tenant, disabling a channel | statement 5 minutes, lock wait 30 s | Every row of the tenant or channel goes in one transaction, unbatched, possibly behind a renewal |
 | The hourly retention pass | statement 5 minutes | Its unbatched deletes run in one transaction; a backlog or a shortened period makes them large. Media, jobs and events go in their own batches after it |
 | Storing an upload | idle in transaction 16 minutes | The transaction waits for the client between 16 MB chunks, up to the upload's 15-minute request timeout |

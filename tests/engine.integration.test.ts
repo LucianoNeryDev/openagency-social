@@ -51,7 +51,12 @@ class FakeAdapter implements PlatformAdapter {
   reconcileOutcome: ReconcileOutcome = { kind: 'not_found' }
   validated: MediaInfo[][] = []
   authorizeUrl(_app: unknown, state: string) { return `https://example.test/oauth?state=${state}` }
-  async finishConnect() { return this.accounts }
+  /** Thrown by `finishConnect` instead of answering, e.g. a platform limit that refused the channel lookup. */
+  connectError: Error | undefined
+  async finishConnect() {
+    if (this.connectError) throw this.connectError
+    return this.accounts
+  }
   limits() { return { maxLength: 100, maxMedia: 2 } }
   validateSettings(_kind: unknown, settings: Record<string, unknown>, media: MediaInfo[]) {
     if ('bad' in settings) throw new Error('bad settings')
@@ -182,6 +187,40 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       const second = await startConnect(context, org, 'meta-agency')
       advance(11 * 60_000)
       await expect(finishConnect(context, org, second.state, 'code')).rejects.toMatchObject({ code: 'invalid_state' })
+    })
+
+    it('asks for a new authorization when the platform\'s limit refuses the lookup after the state and code were spent', async () => {
+      const until = new Date(now.getTime() + 2 * 60 * 60_000)
+      adapter.connectError = new RateLimited('YouTube\'s daily read share is used up; Google GET /youtube/v3/channels not sent', 'app', until)
+      const first = await startConnect(context, org, 'meta-agency')
+      const refused = await finishConnect(context, org, first.state, 'code').catch((error: unknown) => error)
+      expect(refused).toMatchObject({ status: 429, code: 'rate_limited', detail: { restart: true, until: until.toISOString() } })
+      expect((refused as Error).message).toContain(`start the connection again after ${until.toISOString()}`)
+      // The same callback again cannot work: the state is spent, as the answer said.
+      adapter.connectError = undefined
+      await expect(finishConnect(context, org, first.state, 'code')).rejects.toMatchObject({ code: 'invalid_state' })
+
+      // Over HTTP: 429 without Retry-After, since retrying this request cannot help.
+      adapter.connectError = new RateLimited('used up', 'app', until)
+      const token = 'engine-token'
+      const server = createServer(toNodeListener(createEngineApp(context, token)))
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+      try {
+        const second = await startConnect(context, org, 'meta-agency')
+        const result = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/connect/finish`, { method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ organizationId: org, state: second.state, code: 'code' }) })
+        expect(result.status).toBe(429)
+        expect(result.headers.get('retry-after')).toBeNull()
+        expect(await result.json()).toMatchObject({ error: 'rate_limited', message: expect.stringContaining('start the connection again'),
+          detail: { restart: true, until: until.toISOString() } })
+      } finally {
+        server.close()
+      }
+      // A new authorization connects once the limit allows it.
+      adapter.connectError = undefined
+      adapter.accounts = [{ kind: 'facebook_page', externalId: `Bottega-${randomUUID()}`, name: 'Bottega', token: 'token-Bottega-secret', tokenExpiresAt: null }]
+      const third = await startConnect(context, org, 'meta-agency')
+      expect((await finishConnect(context, org, third.state, 'code')).channels).toHaveLength(1)
     })
 
     it('hides tenant-owned apps from other tenants', async () => {
@@ -798,6 +837,44 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       adapter.reconcileError = undefined
       adapter.reconcileOutcome = { kind: 'published', externalId: 'found-later' }
       expect(await autoReconcileJobs(context)).toEqual({ checked: 1, published: 1, failed: 0, undecided: 0 })
+    })
+
+    it('leaves a platform whose daily share is spent out of the batch, so other platforms\' due jobs are reached', async () => {
+      await db.insert(providerApps).values({ id: 'youtube-agency', platform: 'youtube', externalAppId: '333.apps.googleusercontent.com', ownerKind: 'agency',
+        secretRef: 'youtube-agency' }).onConflictDoNothing()
+      context.providerSecrets.set('youtube-agency', 'youtube-secret')
+      context.adapters.set('youtube', adapter)
+      // Ten due YouTube jobs, a full batch, older than the one due Meta job.
+      const youtubeIds: string[] = []
+      for (let index = 0; index < 10; index++) {
+        youtubeIds.push((await importChannel(context, { organizationId: org, providerAppId: 'youtube-agency', kind: 'youtube_channel', externalId: `UC-${randomUUID()}`,
+          name: `Canale ${index}`, credential: { accessToken: `yt-${index}`, expiresAt: null } })).channelId)
+      }
+      const youtubePost = submission(youtubeIds)
+      await submitJobs(context, youtubePost)
+      advance(60 * 60_000)
+      adapter.outcomes = youtubeIds.map(() => ({ kind: 'uncertain' as const, code: 'response_lost', detail: 'timeout' }))
+      for (let run = 0; run < youtubeIds.length; run++) await runDue()
+      advance(60_000)
+      const [page] = await connect()
+      const metaPost = submission([page!.id])
+      await submitJobs(context, metaPost)
+      advance(60 * 60_000)
+      adapter.outcomes = [{ kind: 'uncertain', code: 'response_lost', detail: 'timeout' }]
+      await runDue()
+      advance(16 * 60_000)
+      const youtubeJobs = (await listJobs(context, org, youtubePost.postId)).jobs
+      expect(youtubeJobs.map(job => job.state)).toEqual(youtubeIds.map(() => 'uncertain'))
+      expect((await listJobs(context, org, metaPost.postId)).jobs[0]).toMatchObject({ state: 'uncertain' })
+
+      // YouTube's share is spent: one pass reaches the Meta job.
+      const spent = new CallBudget(60, 20, () => now.getTime(), { youtube: { hasUnitLeft: async () => false } })
+      adapter.reconcileOutcome = { kind: 'published', externalId: 'meta-found' }
+      expect(await autoReconcileJobs(context, spent)).toEqual({ checked: 1, published: 1, failed: 0, undecided: 0 })
+      expect((await listJobs(context, org, metaPost.postId)).jobs[0]).toMatchObject({ state: 'published', receipt: { externalId: 'meta-found' } })
+      // The YouTube jobs are untouched: no look taken, nothing moved.
+      const untouched = await db.select().from(jobs).where(inArray(jobs.id, youtubeJobs.map(job => job.id)))
+      expect(untouched.map(job => [job.state, job.autoReconcileCount, job.autoReconcileAt])).toEqual(youtubeJobs.map(() => ['uncertain', 0, null]))
     })
 
     it('reconciles uncertain jobs in the worker after the propagation window, and leaves ambiguous ones for a person', async () => {

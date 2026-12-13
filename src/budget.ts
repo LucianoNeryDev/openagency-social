@@ -3,30 +3,74 @@ import type { Database } from './db/client.js'
 import { errorFields, log } from './log.js'
 
 /**
- * YouTube's 10,000 daily units belong to the Google project and are shared
- * with uploads (1,600 units each), so the engine's reads keep to this share.
+ * The engine's share of the Google project's 10,000 daily YouTube Data API
+ * units: its reads, comment replies and thumbnails keep to it, and the rest
+ * of the project's units stay free.
  */
 export const youtubeDailyReadUnits = 2_500
 
 /**
- * Units a request to Google takes from the read share: 1 for each Data API
- * read (a GET under `/youtube/v3/`), as the collectors have always counted
- * it; 0 for the rest. Uploads, thumbnails and comment inserts draw on the
- * remainder of the project's quota, and the OAuth token endpoint has none.
- * They still pass through the reservation, so a reservation that fails
- * stops them too.
+ * No reservation that takes units is made in the last two minutes of a
+ * Pacific day: a request reserved on one day and sent after midnight is
+ * counted by Google on the next, which this count would not know. With the
+ * request timeout (src/platforms/youtube/google.ts, 30 s) below this, a
+ * request reserved before the cut-off is answered or abandoned by midnight.
  */
-export function youtubeReadUnits(method: string, url: URL) {
-  return method === 'GET' && url.pathname.startsWith('/youtube/v3/') ? 1 : 0
+export const youtubeCutoffSeconds = 120
+
+/**
+ * What a request to Google costs (https://developers.google.com/youtube/v3/determine_quota_cost,
+ * read 2026-12-13). `share` requests take `units` from the engine's daily
+ * share; `upload` is `videos.insert`, which since June 2026 has a bucket of
+ * its own at Google (100 calls a day, 1 unit a call; before, about 1,600 of
+ * the 10,000), so it takes nothing from the share; `none` is outside the
+ * Data API quota (the OAuth token endpoint).
+ */
+export type YoutubeCost = { method: string, bucket: 'share' | 'upload' | 'none', units: number }
+
+/** Units a Data API write costs: `comments.insert`, `commentThreads.insert`, `thumbnails.set`, and any other write. */
+export const youtubeWriteUnits = 50
+
+export function youtubeCost(method: string, url: URL): YoutubeCost {
+  const path = url.pathname
+  if (url.hostname === 'oauth2.googleapis.com') return { method: 'oauth2.token', bucket: 'none', units: 0 }
+  if (path === '/upload/youtube/v3/videos') {
+    // The POST opens the upload session, which is the insert; the PUTs that carry its bytes and ask its state belong to it.
+    return method === 'POST' ? { method: 'videos.insert', bucket: 'upload', units: 1 } : { method: 'videos.insert (session)', bucket: 'upload', units: 0 }
+  }
+  const resource = path.replace(/^\/(upload\/)?youtube\/v3\//, '')
+  if (resource === path) return { method: `unknown ${path}`, bucket: 'none', units: 0 }
+  if (method === 'GET') return { method: `${resource}.list`, bucket: 'share', units: 1 }
+  if (resource === 'thumbnails/set') return { method: 'thumbnails.set', bucket: 'share', units: youtubeWriteUnits }
+  if (method === 'POST' && (resource === 'comments' || resource === 'commentThreads')) return { method: `${resource}.insert`, bucket: 'share', units: youtubeWriteUnits }
+  // Any other Data API write (none is sent today): Google's usual write cost, so nothing goes uncounted.
+  return { method: `${method} ${resource}`, bucket: 'share', units: youtubeWriteUnits }
+}
+
+/** Units a request to Google takes from the engine's daily share: 1 for each read, 50 for a reply or a thumbnail, 0 for uploads and the token endpoint. */
+export function youtubeShareUnits(method: string, url: URL) {
+  const cost = youtubeCost(method, url)
+  return cost.bucket === 'share' ? cost.units : 0
 }
 
 /** `resetsAt`: the next Pacific midnight by the database's clock, when the share starts over. */
 export type Reservation = { reserved: true } | { reserved: false, resetsAt: Date }
-/** Reserves units before a request; the request is sent only on `reserved: true`, and not at all when this throws. */
-export type ReserveUnits = (units: number) => Promise<Reservation>
+/**
+ * Reserves units before a request; the request is sent only on `reserved:
+ * true`, and not at all when this throws. With `check`, nothing is spent:
+ * the answer is whether the units would be reserved now.
+ */
+export type ReserveUnits = (units: number, options?: { check?: boolean }) => Promise<Reservation>
 
-/** The Pacific day (when Google resets the quota) of `at`, by default the database's own `now()`. */
-const pacificDay = (at: Date | undefined) => sql`(coalesce(${at?.toISOString() ?? null}::timestamptz, now()) at time zone 'America/Los_Angeles')::date`
+/**
+ * The database's clock (`now()`, the transaction's start) or, in tests only,
+ * the given time; the Pacific day it falls on; when that day ends; and
+ * whether it is past the cut-off before the end.
+ */
+const pacificClock = (at: Date | undefined) => sql`clock as (select coalesce(${at?.toISOString() ?? null}::timestamptz, now()) as at),
+  today as (select (clock.at at time zone 'America/Los_Angeles')::date as day, clock.at from clock),
+  span as (select today.day, (today.day + 1)::timestamp at time zone 'America/Los_Angeles' as resets_at,
+    today.at > (today.day + 1)::timestamp at time zone 'America/Los_Angeles' - make_interval(secs => ${youtubeCutoffSeconds}) as closing from today)`
 
 /**
  * YouTube's daily read share, counted in the database (`youtube_quota_days`,
@@ -41,42 +85,65 @@ export class YoutubeReadShare {
   /**
    * Adds `units` to today's count when they fit in the share, in one
    * conditional UPDATE; a request that would go past it is refused whole.
-   * The day's row is inserted first if this is its first reservation. Both
-   * statements run in one transaction, so they read the same `now()`, and
-   * the day is the database's, never this process's clock. `at` stands in
+   * In the last `youtubeCutoffSeconds` of the Pacific day every request that
+   * takes units is refused until midnight, whatever is left. The day's row
+   * is inserted first if this is its first reservation. Both statements run
+   * in one transaction, so they read the same `now()`, and the day and the
+   * cut-off are the database's, never this process's clock. `at` stands in
    * for the database's clock in tests only.
    */
   async reserve(units: number, at?: Date): Promise<Reservation> {
-    if (!Number.isInteger(units) || units < 0) throw new Error('YouTube units must be a whole number, 0 or more')
-    const day = pacificDay(at)
+    wholeUnits(units)
     return this.db.transaction(async transaction => {
-      await transaction.execute(sql`insert into youtube_quota_days (day) values (${day}) on conflict (day) do nothing`)
-      // A request that takes no unit is never refused by the share, only by a failed statement.
-      const result = await transaction.execute<{ reserved: boolean, resets_at: Date | string }>(sql`with today as (select ${day} as day),
-        reserved as (update youtube_quota_days set units = youtube_quota_days.units + ${units} from today
-          where youtube_quota_days.day = today.day and (${units}::integer = 0 or youtube_quota_days.units + ${units}::integer <= ${this.share}::integer)
+      await transaction.execute(sql`with ${pacificClock(at)} insert into youtube_quota_days (day) select day from today on conflict (day) do nothing`)
+      // A request that takes no unit is never refused by the share or the cut-off, only by a failed statement.
+      const result = await transaction.execute<{ reserved: boolean, resets_at: Date | string }>(sql`with ${pacificClock(at)},
+        reserved as (update youtube_quota_days set units = youtube_quota_days.units + ${units} from span
+          where youtube_quota_days.day = span.day
+            and (${units}::integer = 0 or (not span.closing and youtube_quota_days.units + ${units}::integer <= ${this.share}::integer))
           returning youtube_quota_days.day)
-        select exists (select from reserved) as reserved, (today.day + 1)::timestamp at time zone 'America/Los_Angeles' as resets_at from today`)
-      const row = result.rows[0]
-      if (!row) throw new Error('The YouTube reservation returned no row')
-      return row.reserved ? { reserved: true } : { reserved: false, resetsAt: new Date(row.resets_at) }
+        select exists (select from reserved) as reserved, span.resets_at from span`)
+      return reservation(result.rows[0])
     })
   }
 
+  /** Whether `reserve(units)` would commit now, without spending anything. */
+  async check(units: number, at?: Date): Promise<Reservation> {
+    wholeUnits(units)
+    const result = await this.db.execute<{ reserved: boolean, resets_at: Date | string }>(sql`with ${pacificClock(at)}
+      select (${units}::integer = 0 or (not span.closing and coalesce((select units from youtube_quota_days where day = span.day), 0) + ${units}::integer <= ${this.share}::integer)) as reserved,
+        span.resets_at from span`)
+    return reservation(result.rows[0])
+  }
+
+  /** The share as the adapter takes it: `reserve`, or `check` when asked. */
+  reserver(): ReserveUnits {
+    return (units, options) => options?.check ? this.check(units) : this.reserve(units)
+  }
+
   /**
-   * Whether a one-unit read still fits today. Readers use it to leave
-   * YouTube out of a pass once the share is used up; only `reserve` lets a
-   * request go. Unknown (the statement failed) counts as no.
+   * Whether a one-unit read still fits now (not past the cut-off either).
+   * Readers use it to leave YouTube out of a pass once the share is used up;
+   * only `reserve` lets a request go. Unknown (the statement failed) counts
+   * as no.
    */
-  async hasUnitLeft(): Promise<boolean> {
+  async hasUnitLeft(at?: Date): Promise<boolean> {
     try {
-      const result = await this.db.execute<{ units: number }>(sql`select units from youtube_quota_days where day = ${pacificDay(undefined)}`)
-      return (result.rows[0]?.units ?? 0) + 1 <= this.share
+      return (await this.check(1, at)).reserved
     } catch (error) {
       log('warn', 'youtube read share could not be read; youtube reads wait', errorFields(error))
       return false
     }
   }
+}
+
+function wholeUnits(units: number) {
+  if (!Number.isInteger(units) || units < 0) throw new Error('YouTube units must be a whole number, 0 or more')
+}
+
+function reservation(row: { reserved: boolean, resets_at: Date | string } | undefined): Reservation {
+  if (!row) throw new Error('The YouTube reservation returned no row')
+  return row.reserved ? { reserved: true } : { reserved: false, resetsAt: new Date(row.resets_at) }
 }
 
 /** A daily share a reader checks before it starts a read. */
@@ -110,6 +177,11 @@ export class CallBudget {
   async usedUp<P extends string>(platforms: Iterable<P>) {
     const checked = await Promise.all([...platforms].map(async platform => ({ platform, allowed: await this.allows(platform) })))
     return checked.filter(entry => !entry.allowed).map(entry => entry.platform)
+  }
+
+  /** Every platform with a daily share that has no unit left: a pass leaves them out of its query, so others' due work is reached. */
+  async spentShares() {
+    return this.usedUp(Object.keys(this.dailyShares))
   }
 
   /** Spends one call if one is left in the minute bucket. */

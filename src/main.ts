@@ -39,7 +39,7 @@ if (!engineLock) {
   process.exit(1)
 }
 const { db, pool } = createDatabase(config.databaseUrl, config.database)
-// Every request to Google reserves its units here first.
+// Every request to Google reserves its units here first, on a pooled connection of its own: no caller holds one across a request to Google (src/credentials.ts).
 const youtubeShare = new YoutubeReadShare(db)
 const runner = config.runner ? new RunnerClient(config.runner) : undefined
 const context: EngineContext = {
@@ -55,7 +55,7 @@ const context: EngineContext = {
     // WhatsApp numbers connect through the same Login for Business callback as Pages.
     ['whatsapp', new WhatsAppAdapter({ version: config.meta.graphVersion, redirectUri: config.meta.redirectUri,
       sendLinked: input => whatsappLinks.send(input) })],
-    ['youtube', new YoutubeAdapter({ ...(config.google.redirectUri ? { redirectUri: config.google.redirectUri } : {}), reserve: units => youtubeShare.reserve(units) })],
+    ['youtube', new YoutubeAdapter({ ...(config.google.redirectUri ? { redirectUri: config.google.redirectUri } : {}), reserve: youtubeShare.reserver() })],
     ...(runner ? Object.values(browserRules).map(rules => [rules.platform, new BrowserAdapter(runner, rules)] as const) : []),
   ]),
   ...(config.liquidApiKey ? { decisionModel: new LiquidDecisionModel({ apiKey: config.liquidApiKey }) } : {}),

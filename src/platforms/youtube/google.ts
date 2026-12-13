@@ -1,4 +1,4 @@
-import { youtubeReadUnits, type ReserveUnits } from '../../budget.js'
+import { youtubeShareUnits, type ReserveUnits } from '../../budget.js'
 import { redactText } from '../../crypto/redact.js'
 import { errorFields, log } from '../../log.js'
 import { RateLimited } from '../types.js'
@@ -26,6 +26,7 @@ export interface GoogleRequest {
   form?: Record<string, string>
   bytes?: { data: Buffer, type: string }
   headers?: Record<string, string>
+  /** At most `googleTimeoutMs` for a request that takes units from the share; longer only for an upload's chunks. */
   timeoutMs?: number
   /** Statuses other than 2xx that are an answer, not an error (308 for an unfinished upload). */
   accept?: number[]
@@ -38,6 +39,12 @@ export interface GoogleResponse {
 }
 
 const maxResponseBytes = 2_000_000
+/**
+ * Every request to Google is abandoned after this, its answer included. A
+ * request that takes units from the share cannot ask for longer, so one
+ * reserved before the cut-off (src/budget.ts) is over by midnight Pacific.
+ */
+export const googleTimeoutMs = 30_000
 const unreachableCodes = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'])
 const allowedHosts = new Set(['oauth2.googleapis.com', 'www.googleapis.com', 'youtube.googleapis.com'])
 
@@ -77,10 +84,12 @@ export class GoogleClient {
       body = new Uint8Array(call.bytes.data)
     }
 
-    await this.reserveFor(method, url)
+    const units = youtubeShareUnits(method, url)
+    const timeoutMs = units > 0 ? Math.min(call.timeoutMs ?? googleTimeoutMs, googleTimeoutMs) : call.timeoutMs ?? googleTimeoutMs
+    await this.reserveFor(method, url, units)
     let response: Response
     try {
-      response = await this.fetcher(url, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(call.timeoutMs ?? 20_000) })
+      response = await this.fetcher(url, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) })
     } catch (error) {
       const code = errorCode(error)
       throw new GoogleError(code && unreachableCodes.has(code) ? { kind: 'unreachable' } : { kind: 'lost' }, `Google ${method} ${url.pathname} failed: ${code ?? 'network'}`)
@@ -105,17 +114,33 @@ export class GoogleClient {
    * request as one that never left this host; a refused one is YouTube's
    * project-wide limit until the share resets. Either way nothing is sent.
    */
-  private async reserveFor(method: string, url: URL) {
+  private async reserveFor(method: string, url: URL, units: number) {
     let reservation
     try {
-      reservation = await this.reserve(youtubeReadUnits(method, url))
+      reservation = await this.reserve(units)
     } catch (error) {
       log('warn', 'youtube quota reservation failed; request not sent', { method, path: url.pathname, ...errorFields(error) })
       throw new GoogleError({ kind: 'unreachable' }, `Google ${method} ${url.pathname} not sent: the quota reservation failed`)
     }
     if (!reservation.reserved) {
-      throw new RateLimited(`YouTube's daily read share is used up; Google ${method} ${url.pathname} not sent`, 'app', reservation.resetsAt)
+      throw new RateLimited(`YouTube's daily read share is used up or closing for the day; Google ${method} ${url.pathname} not sent`, 'app', reservation.resetsAt)
     }
+  }
+
+  /**
+   * Whether `units` would be reserved now, spending nothing: for a request
+   * that comes after others (a thumbnail after its upload), so the first is
+   * not sent when the last could not be. Fails closed, as `request` does.
+   */
+  async checkShare(units: number, what: string) {
+    let reservation
+    try {
+      reservation = await this.reserve(units, { check: true })
+    } catch (error) {
+      log('warn', 'youtube quota check failed; request not sent', { what, ...errorFields(error) })
+      throw new GoogleError({ kind: 'unreachable' }, `${what} not sent: the quota check failed`)
+    }
+    if (!reservation.reserved) throw new RateLimited(`YouTube's daily read share cannot take ${what} now; nothing sent`, 'app', reservation.resetsAt)
   }
 }
 

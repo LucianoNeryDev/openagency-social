@@ -8,7 +8,7 @@ import {
   channelCredentials, channels, conversationChecks, jobs, oauthStates, outgoingMessages, publishingControls, replies, type ChannelKind, type Platform,
 } from './db/schema.js'
 import { conflict, EngineError, invalid, notFound } from './errors.js'
-import type { ChannelTarget, ConnectedAccount } from './platforms/types.js'
+import { RateLimited, type ChannelTarget, type ConnectedAccount } from './platforms/types.js'
 import { messageAvailability, replyAvailability, type MessageAvailability, type ReplyAvailability } from './reply-availability.js'
 import type { LengthUnit } from './text-length.js'
 import { forgetChannelConversations, forgetChannelResponses } from './retention.js'
@@ -60,13 +60,31 @@ export async function finishConnect(context: EngineContext, organizationId: stri
     .returning({ providerAppId: oauthStates.providerAppId })
   if (!claimed) throw invalid('invalid_state', 'The authorization request expired or was already used')
   const app = await resolveProviderApp(context, context.db, claimed.providerAppId)
-  const accounts = await adapterFor(context, app.platform).finishConnect(app, code)
+  let accounts: ConnectedAccount[]
+  try {
+    accounts = await adapterFor(context, app.platform).finishConnect(app, code)
+  } catch (error) {
+    // Refused after the state and the one-time code were spent (YouTube's daily share refusing the channel lookup):
+    // the same callback cannot be tried again, so the answer says to start the authorization again, and when.
+    if (error instanceof RateLimited) throw restartAfterLimit(error, clock(context))
+    throw error
+  }
   const connected = await context.db.transaction(async transaction => {
     const ids: string[] = []
     for (const account of accounts) ids.push(await storeConnectedAccount(context, transaction, organizationId, app.id, app.platform, account, 'channel.connected'))
     return ids
   })
   return { channels: connected.length ? await listChannels(context, organizationId, connected) : [] }
+}
+
+/**
+ * `429 rate_limited` with `detail.restart: true` and, when known,
+ * `detail.until`: no `Retry-After`, because retrying this request cannot work.
+ */
+function restartAfterLimit(error: RateLimited, now: Date) {
+  const until = error.until && error.until.getTime() > now.getTime() ? error.until : undefined
+  return new EngineError(429, 'rate_limited', `The platform's limit refused the channel lookup after this authorization was used; start the connection again${until ? ` after ${until.toISOString()}` : ' later'}`,
+    { restart: true, ...(until ? { until: until.toISOString() } : {}) })
 }
 
 /** Stores one account a connect returned as the tenant's channel, with its sealed grant, as connected or reconnected. Returns the channel ID. */
