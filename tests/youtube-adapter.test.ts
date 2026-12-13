@@ -225,6 +225,36 @@ describe('YouTube publish', () => {
   })
 })
 
+describe('a YouTube 5xx that names a rate limit', () => {
+  const named = () => apiError(500, 'rateLimitExceeded')
+  const reply = (adapter: YoutubeAdapter) => adapter.reply(app, { channel: input().channel, token: 'ya29.access', postExternalId: 'vid00000001',
+    targetExternalId: 'Ug1', text: 'Grazie!' })
+
+  it('leaves a comment insert uncertain, not to be sent again', async () => {
+    const google = fakeGoogle([named()])
+    expect(await reply(google.adapter)).toEqual({ kind: 'uncertain', code: 'platform_error', detail: expect.stringContaining('HTTP 500 rateLimitExceeded') })
+    expect(google.calls).toHaveLength(1)
+  })
+
+  it('leaves the last upload chunk uncertain when the session cannot say', async () => {
+    const google = fakeGoogle([opened, named(), timeout])
+    expect(await google.adapter.publish(app, input())).toEqual({ kind: 'uncertain', code: 'platform_error', detail: expect.stringContaining('HTTP 500 rateLimitExceeded') })
+  })
+
+  it('still has a read tried again later', async () => {
+    const google = fakeGoogle([named()])
+    await expect(google.adapter.checkCredential(app, { channel: input().channel, token: 'ya29.access' })).rejects.toBeInstanceOf(RateLimited)
+  })
+
+  it('leaves a 429 on a write a refusal that counts, to be retried', async () => {
+    const google = fakeGoogle([apiError(429, 'rateLimitExceeded')])
+    const refused = await reply(google.adapter)
+    expect(refused).toMatchObject({ kind: 'failed', retryable: true, code: 'rate_limited' })
+    expect(refused).not.toHaveProperty('heldBack')
+    expect(google.refunded).toEqual([])
+  })
+})
+
 describe('YouTube upload-status probe', () => {
   it('runs without a reservation, so a database failure does not leave a finished upload uncertain', async () => {
     for (const [status, outcome] of [
