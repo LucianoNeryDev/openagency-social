@@ -122,9 +122,11 @@ export class GoogleClient {
     const reservation = await this.reserveFor(method, url, units)
     // The day the units were counted on must still have more than the cut-off left as the request starts (src/budget.ts),
     // however long this process waited since the reservation committed. Checked with nothing awaited between it and the send.
-    if (units > 0 && reservation.dayEndsInMs - sinceReserving() < youtubeCutoffSeconds * 1000) {
+    const dayLeftMs = reservation.dayEndsInMs - sinceReserving()
+    if (units > 0 && dayLeftMs < youtubeCutoffSeconds * 1000) {
       await this.giveBack(reservation, method, url)
-      throw new RateLimited(`YouTube's day is closing or has closed since the reservation; Google ${method} ${url.pathname} not sent`, 'app', reservation.resetsAt)
+      throw new RateLimited(`YouTube's day is closing or has closed since the reservation; Google ${method} ${url.pathname} not sent`, 'app', reservation.resetsAt,
+        dayLeftMs)
     }
     let response: Response
     try {
@@ -164,7 +166,8 @@ export class GoogleClient {
       throw new GoogleError({ kind: 'unreachable' }, `Google ${method} ${url.pathname} not sent: the quota reservation failed`)
     }
     if (!reservation.reserved) {
-      throw new RateLimited(`YouTube's daily read share is used up or closing for the day; Google ${method} ${url.pathname} not sent`, 'app', reservation.resetsAt)
+      throw new RateLimited(`YouTube's daily read share is used up or closing for the day; Google ${method} ${url.pathname} not sent`, 'app', reservation.resetsAt,
+        reservation.dayEndsInMs)
     }
     return reservation
   }
@@ -195,7 +198,7 @@ export class GoogleClient {
       log('warn', 'youtube quota check failed; request not sent', { what, ...errorFields(error) })
       throw new GoogleError({ kind: 'unreachable' }, `${what} not sent: the quota check failed`)
     }
-    if (!reservation.reserved) throw new RateLimited(`YouTube's daily read share cannot take ${what} now; nothing sent`, 'app', reservation.resetsAt)
+    if (!reservation.reserved) throw new RateLimited(`YouTube's daily read share cannot take ${what} now; nothing sent`, 'app', reservation.resetsAt, reservation.dayEndsInMs)
   }
 }
 

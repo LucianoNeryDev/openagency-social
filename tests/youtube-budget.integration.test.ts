@@ -69,12 +69,13 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     // Noon: twelve hours of the day left by the database's clock, which the request checks again as it starts.
     expect(await share.reserve(youtubeDailyReadUnits - 2, noon)).toMatchObject({ reserved: true, resetsAt: midnight, dayEndsInMs: 12 * 3_600_000 })
     // Three units would go past the share: refused whole, nothing added.
-    expect(await share.reserve(3, noon)).toEqual({ reserved: false, resetsAt: midnight })
+    // A refusal says how long the day has left by the database's clock too: a held-back try waits by it (src/budget.ts `heldBackRetry`).
+    expect(await share.reserve(3, noon)).toEqual({ reserved: false, resetsAt: midnight, dayEndsInMs: 12 * 3_600_000 })
     expect(await days()).toEqual([{ day: '2026-12-13', units: 2_498 }])
     expect(await share.reserve(1, noon)).toMatchObject({ reserved: true })
     expect(await share.reserve(1, noon)).toMatchObject({ reserved: true })
     expect(await days()).toEqual([{ day: '2026-12-13', units: 2_500 }])
-    expect(await share.reserve(1, noon)).toEqual({ reserved: false, resetsAt: midnight })
+    expect(await share.reserve(1, noon)).toEqual({ reserved: false, resetsAt: midnight, dayEndsInMs: 12 * 3_600_000 })
     // A request that takes no unit (an upload, the token endpoint) still goes.
     expect(await share.reserve(0, noon)).toMatchObject({ reserved: true })
     expect(await days()).toEqual([{ day: '2026-12-13', units: 2_500 }])
@@ -109,7 +110,7 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     const share = new YoutubeReadShare(fixture.db)
     expect(await share.reserve(youtubeDailyReadUnits, noon)).toMatchObject({ reserved: true })
     // One millisecond before midnight in Los Angeles: still the full day (and past its cut-off).
-    expect(await share.reserve(1, new Date('2026-12-14T07:59:59.999Z'))).toEqual({ reserved: false, resetsAt: midnight })
+    expect(await share.reserve(1, new Date('2026-12-14T07:59:59.999Z'))).toEqual({ reserved: false, resetsAt: midnight, dayEndsInMs: 1 })
     expect(await share.reserve(1, midnight)).toMatchObject({ reserved: true })
     expect(await days()).toEqual([{ day: '2026-12-13', units: 2_500 }, { day: '2026-12-14', units: 1 }])
     // Daylight saving time: midnight PDT is 07:00 UTC.
@@ -117,7 +118,7 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     expect(await share.reserve(1, new Date('2026-07-01T07:00:00Z'))).toMatchObject({ reserved: true })
     expect((await days()).slice(0, 2)).toEqual([{ day: '2026-06-30', units: 1 }, { day: '2026-07-01', units: 1 }])
     const summer = new YoutubeReadShare(fixture.db, 1)
-    expect(await summer.reserve(1, new Date('2026-07-01T12:00:00Z'))).toEqual({ reserved: false, resetsAt: new Date('2026-07-02T07:00:00Z') })
+    expect(await summer.reserve(1, new Date('2026-07-01T12:00:00Z'))).toEqual({ reserved: false, resetsAt: new Date('2026-07-02T07:00:00Z'), dayEndsInMs: 19 * 3_600_000 })
   })
 
   it('refuses every reservation that takes units in the last two minutes of the Pacific day, until midnight', async () => {
@@ -126,14 +127,14 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     const tenToMidnight = new Date('2026-12-14T07:50:00Z')
     const ninetySecondsToMidnight = new Date('2026-12-14T07:58:30Z')
     expect(await share.reserve(1, tenToMidnight)).toMatchObject({ reserved: true })
-    expect(await share.reserve(1, ninetySecondsToMidnight)).toEqual({ reserved: false, resetsAt: midnight })
+    expect(await share.reserve(1, ninetySecondsToMidnight)).toEqual({ reserved: false, resetsAt: midnight, dayEndsInMs: 90_000 })
     // The share has 2,499 units left; only the hour refuses them. A reply's 50 neither.
-    expect(await share.reserve(50, ninetySecondsToMidnight)).toEqual({ reserved: false, resetsAt: midnight })
+    expect(await share.reserve(50, ninetySecondsToMidnight)).toEqual({ reserved: false, resetsAt: midnight, dayEndsInMs: 90_000 })
     // The cut-off starts at 23:58:00 exactly.
     expect(await share.reserve(1, new Date('2026-12-14T07:58:00Z'))).toMatchObject({ reserved: true })
-    expect(await share.reserve(1, new Date('2026-12-14T07:58:00.001Z'))).toEqual({ reserved: false, resetsAt: midnight })
+    expect(await share.reserve(1, new Date('2026-12-14T07:58:00.001Z'))).toEqual({ reserved: false, resetsAt: midnight, dayEndsInMs: 119_999 })
     // Readers leave YouTube out meanwhile, and a check says the same.
-    expect(await share.check(1, ninetySecondsToMidnight)).toEqual({ reserved: false, resetsAt: midnight })
+    expect(await share.check(1, ninetySecondsToMidnight)).toEqual({ reserved: false, resetsAt: midnight, dayEndsInMs: 90_000 })
     expect(await share.hasUnitLeft(ninetySecondsToMidnight)).toBe(false)
     expect(await share.hasUnitLeft(tenToMidnight)).toBe(true)
     // A request that takes no unit (the token endpoint, an upload's chunks) adds nothing to either day, so it still goes.
@@ -142,7 +143,7 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     // Midnight opens the next day.
     expect(await share.reserve(1, midnight)).toMatchObject({ reserved: true })
     // Summer time (PDT): the cut-off is at 06:58 UTC, and the refusal lasts until 07:00.
-    expect(await share.reserve(1, new Date('2026-07-01T06:58:30Z'))).toEqual({ reserved: false, resetsAt: new Date('2026-07-01T07:00:00Z') })
+    expect(await share.reserve(1, new Date('2026-07-01T06:58:30Z'))).toEqual({ reserved: false, resetsAt: new Date('2026-07-01T07:00:00Z'), dayEndsInMs: 90_000 })
   })
 
   it('checks without spending', async () => {
@@ -150,7 +151,7 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     expect(await share.check(50, noon)).toMatchObject({ reserved: true })
     expect(await days()).toEqual([])
     expect(await share.reserve(20, noon)).toMatchObject({ reserved: true })
-    expect(await share.check(50, noon)).toEqual({ reserved: false, resetsAt: midnight })
+    expect(await share.check(50, noon)).toEqual({ reserved: false, resetsAt: midnight, dayEndsInMs: 12 * 3_600_000 })
     expect(await share.check(40, noon)).toMatchObject({ reserved: true })
     expect(await days()).toEqual([{ day: '2026-12-13', units: 20 }])
     // The adapter's form of the share: a check never spends.

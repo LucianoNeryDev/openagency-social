@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { heldBackRetryAt } from '../src/budget.js'
+import { heldBackRetry, shareRetryDelayMs } from '../src/budget.js'
 import { retryAt, lastStartMs, retryDelayMs } from '../src/jobs/worker.js'
 import { SlowDown } from '../src/pause.js'
 import { regainMinutes, usagePauseMs, usagePressure } from '../src/platforms/meta/classify.js'
@@ -71,16 +71,17 @@ describe('retries after a rate limit', () => {
 })
 
 describe('a request the engine\'s own share held back', () => {
-  const lastStart = now.getTime() + 30 * 60_000
-
-  it('waits for the reset inside the window, or goes at once when the reset has passed', () => {
-    expect(heldBackRetryAt(now.getTime() + 20 * 60_000, lastStart, now)).toEqual(new Date(now.getTime() + 20 * 60_000))
-    expect(heldBackRetryAt(lastStart, lastStart, now)).toEqual(new Date(lastStart))
-    expect(heldBackRetryAt(now.getTime() - 60_000, lastStart, now)).toEqual(now)
+  it('waits by the database\'s clock while it says the reset is ahead, and the try does not count', () => {
+    expect(heldBackRetry(20 * 60_000, now)).toEqual({ at: new Date(now.getTime() + 20 * 60_000), counts: false })
+    // The engine's clock is ahead of the database's, past the reset: the database's 90 s still decide, never "at once".
+    expect(heldBackRetry(90_000, new Date('2026-12-14T08:00:30Z'))).toEqual({ at: new Date('2026-12-14T08:02:00Z'), counts: false })
+    // At least the fixed delay, so no number of held-back tries can fill the time before a deadline.
+    expect(heldBackRetry(1, now)).toEqual({ at: new Date(now.getTime() + shareRetryDelayMs), counts: false })
   })
 
-  it('is never queued past its last start: a later reset, or a last start already come, ends it now', () => {
-    expect(heldBackRetryAt(lastStart + 1, lastStart, now)).toBeNull()
-    expect(heldBackRetryAt(now.getTime() - 60_000, now.getTime() - 30_000, now)).toBeNull()
+  it('counts a refusal the database gives after it says the reset has passed, or with no reset time, and asks again after the fixed delay', () => {
+    for (const resetsInMs of [0, -5_000, undefined]) {
+      expect(heldBackRetry(resetsInMs, now)).toEqual({ at: new Date(now.getTime() + shareRetryDelayMs), counts: true })
+    }
   })
 })

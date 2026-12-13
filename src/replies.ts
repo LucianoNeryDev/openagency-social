@@ -1,7 +1,7 @@
 import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql } from 'drizzle-orm'
 import { accessState } from './access.js'
 import { z } from 'zod'
-import { heldBackRetryAt, type CallBudget } from './budget.js'
+import { heldBackRetry, type CallBudget } from './budget.js'
 import { channelTarget, lockControls, readPublishing } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
 import { TransientCredentialError } from './credentials.js'
@@ -56,8 +56,14 @@ const repliesPerPass = 10
 const reconcilesPerPass = 5
 
 export const replyRetryDelayMs = sendRetryDelayMs
-/** The latest a reply is queued to start, after `sendAt`: a minute inside the lateness limit, so a claim a pass later still finds it in time. */
-export const replyLastStartMs = maxReplyLatenessMs - minuteMs
+/**
+ * The latest a reply is queued to start, after `sendAt`: 15 seconds (three
+ * passes) inside the lateness limit, its deadline, so a claim a pass or two
+ * later still finds it in time. One claimed later fails as `too_late`, and
+ * none is sent after the deadline (`sendClaimed` checks it again just before
+ * the request).
+ */
+export const replyLastStartMs = maxReplyLatenessMs - 15_000
 
 export { replyDigest }
 
@@ -487,6 +493,10 @@ async function sendClaimed(context: EngineContext, claimed: ClaimedReply): Promi
     .where(and(eq(replies.id, claimed.id), eq(replies.state, 'sending'), eq(replies.attemptedAt, claimed.attemptedAt), gt(replies.leaseUntil, now)))
     .returning({ id: replies.id })
   if (!held) return null
+  // The token renewal and the thread read above may have taken the claim past the deadline: nothing is sent after it.
+  if (now.getTime() - reply.sendAt.getTime() > maxReplyLatenessMs) {
+    return { kind: 'failed', retryable: false, code: 'too_late', detail: 'The deadline passed before the platform request' }
+  }
   return adapter.reply(driver.app, { channel: channelTarget(channel), token: driver.token, postExternalId: job.receipt.externalId,
     targetExternalId: target, text: reply.text })
 }
@@ -513,6 +523,9 @@ export async function settleReply(context: EngineContext, claimed: ClaimedReply,
       return
     }
     let values: Partial<typeof replies.$inferInsert>
+    const lastStart = reply.sendAt.getTime() + replyLastStartMs
+    const failedWith = (errorCode: string) => ({ state: 'failed' as const, errorCode, permission: outcome.kind === 'failed' ? outcome.permission ?? null : null,
+      settledAt: now })
     if (outcome.kind === 'sent') {
       values = { state: 'sent', platformReplyId: outcome.externalId, url: outcome.url ?? null, errorCode: null, reconciling: false, settledBy: 'worker', settledAt: now }
       if (!await settleSent(transaction, reply.id, { ...values, leaseUntil: null, updatedAt: now })) {
@@ -533,18 +546,20 @@ export async function settleReply(context: EngineContext, claimed: ClaimedReply,
       values = { state: 'uncertain', errorCode: outcome.code, reconciling: true, reconcileCount: 0, reconcileMisses: 0,
         notBefore: new Date(Math.max(now.getTime(), claimed.attemptedAt.getTime() + replyReconcileDelaysMs[0]!)) }
     } else if (outcome.retryable && outcome.heldBack) {
-      // Held back by this engine's own budget, nothing sent: queued for when it starts over, and the try is given back. When it starts over
-      // only after the reply's last start, or the last start has come, it is never queued past it: the refusal counts and the reply ends now.
-      const until = heldBackRetryAt(outcome.retryAt?.getTime() ?? now.getTime() + replyRetryDelayMs(reply.attemptCount), reply.sendAt.getTime() + replyLastStartMs, now)
-      values = until ? { state: 'queued', errorCode: outcome.code, attemptCount: Math.max(reply.attemptCount - 1, 0), notBefore: until }
-        : { state: 'failed', errorCode: outcome.code, permission: outcome.permission ?? null, settledAt: now }
-    } else if (outcome.retryable && reply.attemptCount < maxReplyAttempts && now.getTime() < reply.sendAt.getTime() + replyLastStartMs) {
-      // After the backoff, but never past the reply's last start: one last try there instead of failing too late. Once the last start
-      // has come it is not queued again (a try at once would go in the same pass): the refusal ends it.
-      values = { state: 'queued', errorCode: outcome.code,
-        notBefore: new Date(Math.min(now.getTime() + replyRetryDelayMs(reply.attemptCount), reply.sendAt.getTime() + replyLastStartMs)) }
+      // Held back by this engine's own budget, nothing sent. The database's clock says when the share starts over and whether the try
+      // counts (`heldBackRetry`): one that does not is given back. With no try left it ends; when the next try would come after the reply's
+      // last start, it is never queued past it and ends as too late.
+      const retry = heldBackRetry(outcome.retryInMs, now)
+      values = retry.counts && reply.attemptCount >= maxReplyAttempts ? failedWith(outcome.code)
+        : retry.at.getTime() > lastStart ? failedWith('too_late')
+          : { state: 'queued', errorCode: outcome.code, notBefore: retry.at, ...(retry.counts ? {} : { attemptCount: Math.max(reply.attemptCount - 1, 0) }) }
+    } else if (outcome.retryable && reply.attemptCount < maxReplyAttempts) {
+      // A refusal that counts: tried again after the backoff, or at the reply's last start when the backoff would pass it. Once the last
+      // start has come no try can be queued before the deadline (one at once would go in the same pass): it ends as too late.
+      values = now.getTime() < lastStart ? { state: 'queued', errorCode: outcome.code,
+        notBefore: new Date(Math.min(now.getTime() + replyRetryDelayMs(reply.attemptCount), lastStart)) } : failedWith('too_late')
     } else {
-      values = { state: 'failed', errorCode: outcome.code, permission: outcome.permission ?? null, settledAt: now }
+      values = failedWith(outcome.code)
     }
     if (outcome.kind !== 'sent') await transaction.update(replies).set({ ...values, leaseUntil: null, updatedAt: now }).where(eq(replies.id, reply.id))
     if (outcome.kind === 'failed' && outcome.permission) {

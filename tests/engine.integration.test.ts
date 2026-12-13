@@ -287,6 +287,44 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       }
     })
 
+    it('says the connection may be saved, and to reload the list before connecting again, when its commit gets no answer', async () => {
+      // The server commits, and the answer to COMMIT is lost: the transaction's promise rejects after every statement ran.
+      let commits = 0
+      const lost = new Proxy(db, { get(target, property) {
+        if (property === 'transaction') {
+          return async (...args: unknown[]) => {
+            await Reflect.apply(target.transaction, target, args)
+            commits++
+            throw new Error('Connection terminated unexpectedly')
+          }
+        }
+        const value: unknown = Reflect.get(target, property, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      } })
+      const token = 'engine-token'
+      const server = createServer(toNodeListener(createEngineApp({ ...context, db: lost }, token)))
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+      try {
+        adapter.accounts = [{ kind: 'facebook_page', externalId: `Bottega-${randomUUID()}`, name: 'Bottega', token: 'token-Bottega-secret', tokenExpiresAt: null }]
+        const { state } = await startConnect(context, org, 'meta-agency')
+        const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/connect/finish`, { method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ organizationId: org, state, code: 'code' }) })
+        expect(commits).toBe(1)
+        expect(response.status).toBe(503)
+        expect(response.headers.get('retry-after')).toBeNull()
+        // Never "nothing was saved, start again": the outcome is unknown.
+        expect(await response.json()).toEqual({ error: 'connect_saved_reload',
+          message: 'The connection may have been saved, but its commit got no answer; reload the channel list before connecting again',
+          detail: { saved: 'unknown', restart: false } })
+        // Here it was saved: the reloaded list shows the channel, with its grant.
+        const [channel] = await listChannels(context, org)
+        expect(channel).toMatchObject({ name: 'Bottega', status: 'active' })
+        expect(await readCredential(context, db, channel!.id)).toMatchObject({ accessToken: 'token-Bottega-secret' })
+      } finally {
+        server.close()
+      }
+    })
+
     it('hides tenant-owned apps from other tenants', async () => {
       await expect(startConnect(context, org, 'meta-tenant')).rejects.toMatchObject({ code: 'not_found' })
     })

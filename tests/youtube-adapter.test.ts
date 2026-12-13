@@ -503,7 +503,8 @@ describe('YouTube read share', () => {
     for (const pause of [2_000, 125_000]) {
       const late = await run(pause, 'read')
       expect(late.outcome, String(pause)).toBeInstanceOf(RateLimited)
-      expect(late.outcome, String(pause)).toMatchObject({ scope: 'app', until: resetsAt })
+      // What the day had left by the database's clock, carried on by the stopwatch: 119 s, then 4 s past its end (a held-back try then counts).
+      expect(late.outcome, String(pause)).toMatchObject({ scope: 'app', until: resetsAt, untilInMs: (youtubeCutoffSeconds + 1) * 1000 - pause })
       expect(late.calls, String(pause)).toHaveLength(0)
       expect(late.refunded, String(pause)).toEqual([1])
     }

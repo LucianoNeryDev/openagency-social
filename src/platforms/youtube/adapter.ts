@@ -455,10 +455,11 @@ const replyRefusals: Record<string, string> = {
 
 /**
  * Refused by the daily share before it was sent (src/platforms/youtube/google.ts): nothing reached YouTube, so it waits for the share to
- * start over without counting as a try.
+ * start over, by the database's clock (`retryInMs`), without counting as a try (src/budget.ts `heldBackRetry`).
  */
 function heldBack(error: RateLimited) {
-  return { kind: 'failed' as const, retryable: true, code: 'rate_limited', detail: error.message, heldBack: true, ...(error.until ? { retryAt: error.until } : {}) }
+  return { kind: 'failed' as const, retryable: true, code: 'rate_limited', detail: error.message, heldBack: true, ...(error.until ? { retryAt: error.until } : {}),
+    ...(error.untilInMs !== undefined ? { retryInMs: error.untilInMs } : {}) }
 }
 
 /** A refused reply is definite; only a request that may have arrived without a readable answer is uncertain. */

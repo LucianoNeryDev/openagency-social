@@ -60,14 +60,14 @@ export function youtubeShareUnits(method: string, url: URL) {
 
 /**
  * `resetsAt`: the next Pacific midnight by the database's clock, when the
- * share starts over. A granted reservation also says how long its day had
- * left by that clock when it was made (`dayEndsInMs`), and gives its units
- * back with `refund` (once; later calls do nothing) for a request that
- * provably never left this host.
+ * share starts over; `dayEndsInMs`: how long its day had left by that clock
+ * when the reservation was made (on a refusal, when known). A granted
+ * reservation gives its units back with `refund` (once; later calls do
+ * nothing) for a request that provably never left this host.
  */
 export type Reservation =
   | { reserved: true, resetsAt: Date, dayEndsInMs: number, refund: () => Promise<boolean> }
-  | { reserved: false, resetsAt: Date }
+  | { reserved: false, resetsAt: Date, dayEndsInMs?: number }
 /**
  * Reserves units before a request; the request is sent only on `reserved:
  * true`, and not at all when this throws. With `check`, nothing is spent:
@@ -182,21 +182,30 @@ function wholeUnits(units: number) {
 function reservation(row: ReservationRow | undefined, refund: () => () => Promise<boolean>): Reservation {
   if (!row) throw new Error('The YouTube reservation returned no row')
   const resetsAt = new Date(row.resets_at)
-  return row.reserved ? { reserved: true, resetsAt, dayEndsInMs: Number(row.ms_left), refund: refund() } : { reserved: false, resetsAt }
+  const dayEndsInMs = Number(row.ms_left)
+  return row.reserved ? { reserved: true, resetsAt, dayEndsInMs, refund: refund() } : { reserved: false, resetsAt, dayEndsInMs }
 }
+
+/** How long after a held-back try the share is asked again when the database says it has already started over, and the least a held-back try waits. */
+export const shareRetryDelayMs = 60_000
 
 /**
  * When a job or reply this engine's own budget held back (`heldBack`:
- * nothing was sent) is tried again: when the budget starts over (`next`, or
- * at once if that has passed), as long as that is no later than its last
- * start (`lastStart`, a minute inside its lateness limit). Null when it is
- * later: the share will not start over before the deadline, so the refusal
- * counts and ends it now, as it does once the last start has come. Never a
- * time past the last start.
+ * nothing was sent) is tried again, and whether the try counts. The
+ * database's clock decides, never this process's time of day: `resetsInMs`
+ * is how long the share had left until it starts over by that clock when it
+ * refused. While that is ahead, the try waits that long on this process's
+ * clock (at least `shareRetryDelayMs`), so the next one reaches the database
+ * after its reset whatever the two clocks say, and it does not count. When
+ * the database says the reset has passed and the share refused all the same,
+ * or did not say (`undefined`), the try comes `shareRetryDelayMs` later and
+ * counts, so such refusals end with the attempts. The caller still ends the
+ * job or reply when the time is past its last start, or the try counts and
+ * none is left.
  */
-export function heldBackRetryAt(next: number, lastStart: number, now: Date): Date | null {
-  const start = Math.max(now.getTime(), next)
-  return start <= lastStart ? new Date(start) : null
+export function heldBackRetry(resetsInMs: number | undefined, now: Date): { at: Date, counts: boolean } {
+  const ahead = resetsInMs !== undefined && resetsInMs > 0
+  return { at: new Date(now.getTime() + (ahead ? Math.max(resetsInMs, shareRetryDelayMs) : shareRetryDelayMs)), counts: !ahead }
 }
 
 /** A daily share a reader checks before it starts a read. */
