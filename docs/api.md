@@ -372,7 +372,7 @@ the two duration series.
 | `openagency_social_channel_access_expired` | `platform` | Enabled channels whose access has run out: the earlier of the token's end and Meta's data access end. |
 | `openagency_social_channel_access_expiring` | `platform` | Enabled channels whose access runs out within seven days and has not yet. |
 | `openagency_social_webhook_deliveries` | `state` | Webhook deliveries kept (30 days), by state. |
-| `openagency_social_ai_calls` | `kind` (`decision`, `draft`, `revision`), `outcome` (`ok`, `failed`) | Model calls in the last 24 hours: an item's decision and drafting calls, and the revisions a person asked for. |
+| `openagency_social_ai_calls` | `kind` (`decision`, `draft`, `revision`), `outcome` (`ok`, `failed`) | Model calls in the last 24 hours: an item's decision and drafting calls, and the revisions a person asked for that the model answered. |
 | `openagency_social_ai_input_tokens` | `kind` (`draft`, `revision`) | Input tokens of those drafting calls, cached input included. |
 | `openagency_social_ai_output_tokens` | `kind` (`draft`, `revision`) | Output tokens of those drafting calls. |
 | `openagency_social_ai_cost_usd` | | USD the decision model reported for its calls. |
@@ -404,7 +404,10 @@ checked. Tokens are those of every attempt, fallbacks included (the response's
 The drafting API reports no cost and the decision model no tokens, so
 `ai_cost_usd` is the decision calls' alone. A figure the row cannot hold is
 left out rather than failing the answer. Items decided before the figures
-were kept are not counted.
+were kept are not counted. A revision whose model call fails is the
+exception: it writes no event (the `502` and the logs show it), so revision
+failures are not in the figures, and the `revision` calls with `outcome`
+`failed` stay at 0.
 
 The window is the 24 hours before the scrape, and nothing stamped after it.
 Percentiles are computed from the window's durations, interpolating linearly
@@ -1142,11 +1145,11 @@ answer, `503 drafting_unavailable` without `ANTHROPIC_API_KEY`, `409
 answering_not_configured` for a tenant without answering settings (nothing
 is sent to a model), `404 not_found` for a conversation or comment that is
 not the tenant's. The
-engine stores only an audit event, `draft.revised`, without text: one for each
-call to the model, answered or failed, with what the call took for the
+engine stores only an audit event, `draft.revised`, without text, for a call
+the model answered, with what the call took for the
 [engine metrics](#engine-metrics) (`outcome`, `durationMs`, `errorCode`,
-`inputTokens`, `outputTokens`). A failure to write it for a failed call is
-logged and the answer stays `502 drafting_failed`.
+`inputTokens`, `outputTokens`). A failed revision writes no event: the `502`
+and the logs show it, and the metrics do not count it.
 
 ## Control plane events
 

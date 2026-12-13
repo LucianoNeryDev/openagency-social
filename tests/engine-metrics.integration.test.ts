@@ -261,7 +261,7 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
     await item(owner, minute, {})
     await db.update(inboundDrafts).set({ cost: 9 }).where(sql`decision_call_outcome is null`)
     await revision(owner, minute, { outcome: 'ok', durationMs: 500, inputTokens: 700, outputTokens: 60 })
-    await revision(owner, 2 * hour, { outcome: 'failed', durationMs: 1_500, errorCode: 'http_529', drafted: false, model: null })
+    await revision(owner, 2 * hour, { outcome: 'ok', durationMs: 1_500 })
     // A revision event from before the figures were kept.
     await db.insert(events).values({ organizationId: owner.organizationId, channelId: owner.channelId, kind: 'draft.revised',
       detail: { kind: 'message', drafted: true }, createdAt: new Date(now.getTime() - minute) })
@@ -276,8 +276,8 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
     expect(valueOf(text, 'openagency_social_ai_calls{kind="decision",outcome="failed"}')).toBe(1)
     expect(valueOf(text, 'openagency_social_ai_calls{kind="draft",outcome="ok"}')).toBe(1)
     expect(valueOf(text, 'openagency_social_ai_calls{kind="draft",outcome="failed"}')).toBe(2)
-    expect(valueOf(text, 'openagency_social_ai_calls{kind="revision",outcome="ok"}')).toBe(1)
-    expect(valueOf(text, 'openagency_social_ai_calls{kind="revision",outcome="failed"}')).toBe(1)
+    expect(valueOf(text, 'openagency_social_ai_calls{kind="revision",outcome="ok"}')).toBe(2)
+    expect(valueOf(text, 'openagency_social_ai_calls{kind="revision",outcome="failed"}')).toBe(0)
     expect(valueOf(text, 'openagency_social_ai_input_tokens{kind="draft"}')).toBe(1_100)
     expect(valueOf(text, 'openagency_social_ai_output_tokens{kind="draft"}')).toBe(42)
     expect(valueOf(text, 'openagency_social_ai_input_tokens{kind="revision"}')).toBe(700)
@@ -290,7 +290,7 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
     expect(valueOf(text, 'openagency_social_ai_call_duration_p95_seconds{kind="draft"}')).toBe(27.3)
     expect(valueOf(text, 'openagency_social_ai_call_duration_median_seconds{kind="revision"}')).toBe(1)
     expect(valueOf(text, 'openagency_social_ai_call_duration_p95_seconds{kind="revision"}')).toBe(1.45)
-    for (const secret of [owner.organizationId, owner.channelId, owner.conversationId, 'Bottega Rossi', 'refused', 'malformed', 'http_529']) {
+    for (const secret of [owner.organizationId, owner.channelId, owner.conversationId, 'Bottega Rossi', 'refused', 'malformed', 'unreachable']) {
       expect(text).not.toContain(secret)
     }
   })
@@ -301,13 +301,13 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
     await revision(owner, -second, { outcome: 'ok', durationMs: 300, inputTokens: 10, outputTokens: 1 })
     // Calls that kept no duration count, and have no percentile.
     await item(owner, minute, { decision: { outcome: 'ok', ms: null, cost: null } })
-    await revision(owner, minute, { outcome: 'failed', durationMs: null, errorCode: 'error' })
+    await revision(owner, minute, { outcome: 'ok', durationMs: null })
 
     const text = await metricsText()
     expect(valueOf(text, 'openagency_social_ai_calls{kind="decision",outcome="ok"}')).toBe(1)
     expect(valueOf(text, 'openagency_social_ai_calls{kind="draft",outcome="ok"}')).toBe(0)
-    expect(valueOf(text, 'openagency_social_ai_calls{kind="revision",outcome="ok"}')).toBe(0)
-    expect(valueOf(text, 'openagency_social_ai_calls{kind="revision",outcome="failed"}')).toBe(1)
+    expect(valueOf(text, 'openagency_social_ai_calls{kind="revision",outcome="ok"}')).toBe(1)
+    expect(valueOf(text, 'openagency_social_ai_calls{kind="revision",outcome="failed"}')).toBe(0)
     expect(valueOf(text, 'openagency_social_ai_input_tokens{kind="draft"}')).toBe(0)
     expect(valueOf(text, 'openagency_social_ai_cost_usd')).toBe(0)
     expect(text.split('\n').filter(line => line.startsWith('openagency_social_ai_call_duration'))).toEqual([])

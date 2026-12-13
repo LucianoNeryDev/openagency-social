@@ -56,8 +56,9 @@ interface AiCallFigures {
  * The model calls kept on the rows the answers wrote (src/answering/ai-calls.ts),
  * stamped in the 24 hours up to the scrape and not after it: the decision and
  * drafting calls on each item's row, the revisions on their `draft.revised`
- * events. Rows from before the figures were kept have no outcome and are left
- * out. Erasing a tenant deletes those rows, so its calls leave the figures.
+ * events. A failed revision writes no event, so it is not in the figures.
+ * Rows from before the figures were kept have no outcome and are left out.
+ * Erasing a tenant deletes those rows, so its calls leave the figures.
  */
 async function aiCallFigures(executor: Executor, now: Date): Promise<AiCallFigures> {
   const from = sql`${new Date(now.getTime() - engineAiCallWindowMs).toISOString()}::timestamptz`

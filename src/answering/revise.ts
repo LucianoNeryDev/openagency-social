@@ -4,7 +4,7 @@ import { recordEvent, type EngineContext } from '../context.js'
 import { channels, conversations, jobs, postResponses } from '../db/schema.js'
 import { conflict, EngineError, notFound } from '../errors.js'
 import { errorFields, log } from '../log.js'
-import { answeredDraftCall, failedDraftCall, revisionCallDetail, type AiCall } from './ai-calls.js'
+import { answeredDraftCall, draftErrorCode, revisionCallDetail } from './ai-calls.js'
 import { draftFits, tooLongFlag } from './drafting.js'
 import { draftInputFor } from './pipeline.js'
 import { readAnswering } from './settings.js'
@@ -25,10 +25,10 @@ export type ReviseInput = z.infer<typeof reviseSchema>
  * context as the engine's own drafts; the instruction is the only trusted
  * instruction, the current text is the person's, the inbound text stays
  * data. Synchronous; nothing is stored but an audit event without text,
- * `draft.revised`, which also keeps what the call took (ai-calls.ts): one
- * event for each call, answered or failed. Refused for a tenant without
- * answering settings, and a text longer than the channel takes is refused
- * rather than returned.
+ * `draft.revised`, which also keeps what the call took (ai-calls.ts). A call
+ * that fails writes no event: the 502 and the log show it, and the engine
+ * metrics do not count it. Refused for a tenant without answering settings,
+ * and a text longer than the channel takes is refused rather than returned.
  */
 export async function reviseDraft(context: EngineContext, organizationId: string, input: ReviseInput) {
   if (!context.draftModel) throw new EngineError(503, 'drafting_unavailable', 'No drafting model is configured')
@@ -54,10 +54,6 @@ export async function reviseDraft(context: EngineContext, organizationId: string
     draftInput = await draftInputFor(context, { kind: 'comment', channel: row.channel, response: row.response, job: row.job },
       answering.settings, answering.context, true)
   }
-  const revised = (call: AiCall, outcome: { model: string | null, flags: string[], drafted: boolean }) => recordEvent(context.db, { organizationId,
-    kind: 'draft.revised', channelId, detail: { kind: input.kind,
-      ...(input.kind === 'message' ? { conversationId: input.conversationId } : { responseId: input.responseId }),
-      fromScratch: input.current === null, ...outcome, ...revisionCallDetail(call) } })
   const started = performance.now()
   let result
   try {
@@ -65,13 +61,12 @@ export async function reviseDraft(context: EngineContext, organizationId: string
       answering.settings.replyModel)
   } catch (error) {
     log('warn', 'revision failed', { kind: input.kind, channelId, ...errorFields(error) })
-    const call = failedDraftCall(started, error)
-    // The failed call has its event too; a failure to write it is logged and the answer stays the model's failure.
-    await revised(call, { model: null, flags: [], drafted: false })
-      .catch((writeError: unknown) => log('warn', 'failed revision not recorded', { kind: input.kind, channelId, ...errorFields(writeError) }))
-    throw new EngineError(502, 'drafting_failed', 'The drafting model did not answer', { code: call.errorCode })
+    throw new EngineError(502, 'drafting_failed', 'The drafting model did not answer', { code: draftErrorCode(error) })
   }
-  await revised(answeredDraftCall(started, result.usage), { model: result.model, flags: result.output.flags, drafted: Boolean(result.output.reply) })
+  await recordEvent(context.db, { organizationId, kind: 'draft.revised', channelId, detail: { kind: input.kind,
+    ...(input.kind === 'message' ? { conversationId: input.conversationId } : { responseId: input.responseId }),
+    fromScratch: input.current === null, model: result.model, flags: result.output.flags, drafted: Boolean(result.output.reply),
+    ...revisionCallDetail(answeredDraftCall(started, result.usage)) } })
   if (!result.output.reply) {
     throw new EngineError(422, 'no_draft', 'The drafting model could not write this reply', { flags: result.output.flags, model: result.model })
   }

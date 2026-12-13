@@ -717,18 +717,11 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
     expect(event!.detail).toMatchObject({ outcome: 'ok', durationMs: expect.any(Number), errorCode: null, inputTokens: null, outputTokens: null })
     const revisions = () => db.select({ detail: events.detail }).from(events).where(eq(events.kind, 'draft.revised')).orderBy(events.id)
 
-    // A call that fails has its event too, with what it used, and the person still gets the model's failure.
+    // A call that fails writes no event, whatever it used, and the person gets the model's failure.
     drafter.failure = new DraftError('malformed', 'Unexpected Anthropic response', { inputTokens: 91, outputTokens: 3 })
     await expect(reviseDraft(context, org, { kind: 'message', conversationId: chat.id, current: null, instruction: 'Write one' }))
       .rejects.toMatchObject({ status: 502, code: 'drafting_failed', detail: { code: 'malformed' } })
-    expect((await revisions()).at(-1)!.detail).toMatchObject({ kind: 'message', conversationId: chat.id, fromScratch: true, model: null, drafted: false,
-      outcome: 'failed', durationMs: expect.any(Number), errorCode: 'malformed', inputTokens: 91, outputTokens: 3 })
-    // A failure to write that event changes nothing in the answer.
-    const unwritable = new Proxy(db, { get: (target, key) => key !== 'insert' ? Reflect.get(target, key) as unknown
-      : (table: typeof events) => table !== events ? target.insert(table) : { values: () => Promise.reject(new Error('insert failed')) } })
-    await expect(reviseDraft({ ...context, db: unwritable }, org, { kind: 'message', conversationId: chat.id, current: null, instruction: 'Write one' }))
-      .rejects.toMatchObject({ status: 502, code: 'drafting_failed', detail: { code: 'malformed' } })
-    expect(await revisions()).toHaveLength(2)
+    expect(await revisions()).toHaveLength(1)
     drafter.failure = undefined
     drafter.usage = { inputTokens: 1_200, outputTokens: 80 }
     await reviseDraft(context, org, { kind: 'message', conversationId: chat.id, current: 'Yes', instruction: 'Warmer' })

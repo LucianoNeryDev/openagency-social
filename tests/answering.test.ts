@@ -465,7 +465,7 @@ describe('AI-call figures on the rows', () => {
       draftInputTokens: null, draftOutputTokens: null })
     expect(callFigures({ draftCall: { ...failed, durationMs: Number.NaN, inputTokens: 2 ** 40, outputTokens: -3 } }))
       .toMatchObject({ draftCallMs: null, draftCallOutcome: 'failed', draftInputTokens: null, draftOutputTokens: null })
-    expect(revisionCallDetail(failed)).toEqual({ outcome: 'failed', durationMs: 2_500, errorCode: 'refused', inputTokens: 91, outputTokens: 3 })
+    expect(revisionCallDetail(ok)).toEqual({ outcome: 'ok', durationMs: 120, errorCode: null, inputTokens: null, outputTokens: null })
   })
 })
 

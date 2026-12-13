@@ -16,12 +16,9 @@ Updated 2026-12-13.
   columns) and the revision's `draft.revised` event. No write of their own,
   and erasure removes them with those rows. `GET /v1/engine/metrics` adds
   the last 24 hours' calls, failures, tokens, cost and median and 95th
-  percentile duration ([docs/api.md](docs/api.md#engine-metrics)). What is
-  left of the YouTube daily read units is issue #81.
-- Engine metrics for the queue, channels and webhooks (2026-12-12):
-  `GET /v1/engine/metrics`, behind the service token, answers Prometheus
-  text for stuck work, expiring access and webhook deliveries
-  ([docs/api.md](docs/api.md#engine-metrics)).
+  percentile duration ([docs/api.md](docs/api.md#engine-metrics)). A failed
+  revision writes no event, so revision failures are not in these figures.
+  What is left of the YouTube daily read units is issue #81.
 - A daily limit counted in each organization's own time zone (2026-12-13):
   the publishing settings take an optional IANA `timeZone`, `Europe/Rome`
   until one is set, and submission and restore count that day (migration
@@ -161,6 +158,17 @@ Updated 2026-12-13.
   - The o1 watchdog's Social alerts (why publishing stopped) on the
     second route too, through the status Worker's `POST /alert`: an
     infrastructure apply. That publishing stopped already goes by email.
+- Engine metrics for the queue, channels and webhooks:
+  - Goal: an operator sees stuck work and expiring access before a post fails.
+  - Done when: `GET /v1/engine/metrics`, behind the service token, answers
+    Prometheus text with jobs by kind and state, the age of the oldest due
+    queued job, uncertain jobs, replies and messages, channels by platform and
+    status, access that has expired or expires within 7 days, and webhook
+    deliveries by state. No name, ID or content is in a label. `docs/api.md`
+    describes it and tests cover an empty and a filled database.
+  - Touches: a new `src/http/` route and its query module, `src/jobs/health.ts`
+    for the oldest due job, `docs/api.md`, tests.
+  - Depends on: nothing. `/v1/tenants/:org/metrics` stays the posts' numbers.
 - Read budgets per provider app:
   - Goal: one busy app cannot use up the reads of the others.
   - Done when: the per-minute, burst and YouTube daily budgets are counted per
