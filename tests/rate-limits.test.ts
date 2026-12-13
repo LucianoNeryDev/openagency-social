@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { shareRetryAt, shareRetryDelayMs } from '../src/budget.js'
 import { retryAt, lastStartMs, retryDelayMs } from '../src/jobs/worker.js'
 import { SlowDown } from '../src/pause.js'
 import { regainMinutes, usagePauseMs, usagePressure } from '../src/platforms/meta/classify.js'
@@ -66,5 +67,18 @@ describe('retries after a rate limit', () => {
     expect(retryAt(job, { retryAt: new Date(now.getTime() + 3 * 3_600_000) }, now)).toEqual(new Date(job.publishAt.getTime() + lastStartMs))
     const late = { publishAt: new Date(now.getTime() - 2 * 3_600_000), attemptCount: 1 }
     expect(retryAt(late, {}, now)).toEqual(now)
+  })
+})
+
+describe('a post the engine\'s own share held back', () => {
+  it('waits by the database\'s clock while it says the reset is ahead, at least the fixed delay', () => {
+    expect(shareRetryAt(20 * 60_000, now)).toEqual(new Date(now.getTime() + 20 * 60_000))
+    // The engine's clock is ahead of the database's, past the reset: the database's 90 s still decide, never "at once".
+    expect(shareRetryAt(90_000, new Date('2026-12-14T08:00:30Z'))).toEqual(new Date('2026-12-14T08:02:00Z'))
+    expect(shareRetryAt(1, now)).toEqual(new Date(now.getTime() + shareRetryDelayMs))
+  })
+
+  it('asks again after the fixed delay when the database says the reset has passed, or does not say', () => {
+    for (const resetsInMs of [0, -5_000, undefined]) expect(shareRetryAt(resetsInMs, now)).toEqual(new Date(now.getTime() + shareRetryDelayMs))
   })
 })

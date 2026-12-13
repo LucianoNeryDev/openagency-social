@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { recordAccess } from './access.js'
 import { adapterFor, clock, recordEvent, resolveProviderApp, type EngineContext } from './context.js'
 import { channelTokenContext, openToken, sealToken } from './crypto/envelope.js'
-import { bulkLimits, raiseLimits, type Executor } from './db/client.js'
+import type { Executor } from './db/client.js'
 import { channelCredentials, channels } from './db/schema.js'
 import { EngineError } from './errors.js'
 import { errorFields, log } from './log.js'
@@ -40,10 +40,30 @@ export async function storeCredential(context: EngineContext, executor: Executor
 }
 
 export async function readCredential(context: EngineContext, executor: Executor, channelId: string, lock = false): Promise<ChannelCredential> {
+  return (await readSealedCredential(context, executor, channelId, lock)).credential
+}
+
+/** The credential and its seal's nonce, which changes with every write: a later write can tell whether the row is still the one it read. */
+async function readSealedCredential(context: EngineContext, executor: Executor, channelId: string, lock = false) {
   const query = executor.select().from(channelCredentials).where(eq(channelCredentials.channelId, channelId)).limit(1)
   const [row] = lock ? await query.for('update') : await query
   if (!row) throw new EngineError(409, 'channel_inactive', 'Channel has no credential')
-  return decodeCredential(openToken(context.keyring, row, channelTokenContext(channelId)), row.expiresAt)
+  return { credential: decodeCredential(openToken(context.keyring, row, channelTokenContext(channelId)), row.expiresAt), nonce: row.nonce }
+}
+
+/**
+ * Lock order for a grant, the same everywhere: the channel row first, then
+ * its credential row. A connect or reconnect (src/channels.ts
+ * `storeConnectedAccount`, `importChannel`) locks the channel and then
+ * writes the credential; a renewal and a refused renewal lock the channel
+ * here before the credential they compare, and only then mark the channel
+ * (src/webhooks.ts `changeChannelStatus`). Taken the other way round, a
+ * reconnect and a refused renewal could each hold the row the other waits
+ * for, and PostgreSQL would abort one of them, the reconnect perhaps.
+ */
+async function lockChannelCredential(context: EngineContext, transaction: Executor, channelId: string) {
+  await transaction.select({ id: channels.id }).from(channels).where(eq(channels.id, channelId)).for('update')
+  return readSealedCredential(context, transaction, channelId, true)
 }
 
 /** A refresh failed for a reason that may pass; the job can be tried again. */
@@ -55,9 +75,8 @@ export class TransientCredentialError extends Error {
 }
 
 /**
- * The channel's access token, renewed first when it is about to expire. The
- * credential row stays locked during the renewal, so two workers never
- * refresh the same grant at once.
+ * The channel's access token, renewed first when it is about to expire. One
+ * renewal of a grant runs at a time (see `refreshChannel`).
  */
 export async function channelAccessToken(context: EngineContext, channel: typeof channels.$inferSelect, app: ResolvedProviderApp) {
   const adapter = adapterFor(context, channel.platform)
@@ -70,17 +89,45 @@ function needsRefresh(credential: ChannelCredential, beforeMs: number, now: Date
   return credential.expiresAt !== null && credential.expiresAt.getTime() - now.getTime() < beforeMs
 }
 
-async function refreshChannel(context: EngineContext, channel: typeof channels.$inferSelect, app: ResolvedProviderApp, beforeMs: number) {
+/**
+ * Renewals in flight, by database (one engine per database, src/db/engine-lock.ts)
+ * and channel: a second caller for the same grant waits for the first
+ * one's answer instead of sending its own.
+ */
+const renewals = new WeakMap<object, Map<string, Promise<ChannelCredential>>>()
+
+/**
+ * Renews a grant, one renewal per grant at a time. No database connection
+ * is held while the platform is asked: the stored grant is read and that
+ * statement is over before the request, and the new one is written in a
+ * short transaction afterwards. The request itself may need a connection
+ * (YouTube's reservation, src/budget.ts), so holding one across it could
+ * take the whole pool.
+ */
+function refreshChannel(context: EngineContext, channel: typeof channels.$inferSelect, app: ResolvedProviderApp, beforeMs: number) {
+  const running = renewals.get(context.db) ?? new Map<string, Promise<ChannelCredential>>()
+  renewals.set(context.db, running)
+  const inFlight = running.get(channel.id)
+  if (inFlight) return inFlight
+  const renewal = renewChannel(context, channel, app, beforeMs).finally(() => running.delete(channel.id))
+  running.set(channel.id, renewal)
+  return renewal
+}
+
+async function renewChannel(context: EngineContext, channel: typeof channels.$inferSelect, app: ResolvedProviderApp, beforeMs: number): Promise<ChannelCredential> {
   const adapter = adapterFor(context, channel.platform)
+  let read: Awaited<ReturnType<typeof readSealedCredential>> | undefined
   try {
+    read = await readSealedCredential(context, context.db, channel.id)
+    // Renewed meanwhile (the caller read it before an earlier renewal finished).
+    if (!needsRefresh(read.credential, beforeMs, clock(context))) return read.credential
+    const renewed = await adapter.refreshCredential!(app, read.credential)
+    const next = { ...renewed, refreshToken: renewed.refreshToken ?? read.credential.refreshToken }
+    const seen = read
     return await context.db.transaction(async transaction => {
-      // A concurrent renewal of the same grant holds the row across its provider call (20 s at most): wait that long, not the default 5 s.
-      await raiseLimits(transaction, { lockMs: bulkLimits.lockMs })
-      const current = await readCredential(context, transaction, channel.id, true)
-      // Another worker may have renewed it while this one waited for the lock.
-      if (!needsRefresh(current, beforeMs, clock(context))) return current
-      const renewed = await adapter.refreshCredential!(app, current)
-      const next = { ...renewed, refreshToken: renewed.refreshToken ?? current.refreshToken }
+      const stored = await lockChannelCredential(context, transaction, channel.id)
+      // Written meanwhile (a reconnect): that grant is newer than the one renewed here, so it stays.
+      if (!stored.nonce.equals(seen.nonce)) return stored.credential
       await storeCredential(context, transaction, channel.id, next)
       // A renewal that names the granted scopes (Google's) keeps the channel's list current.
       if (renewed.grantedScopes) {
@@ -93,13 +140,21 @@ async function refreshChannel(context: EngineContext, channel: typeof channels.$
       return next
     })
   } catch (error) {
-    if (!(error instanceof ReauthRequired)) {
+    // Only the platform's refusal of the grant read here can mark the channel.
+    if (!(error instanceof ReauthRequired) || !read) {
       throw new TransientCredentialError(error instanceof Error ? error.message : 'Token refresh failed')
     }
-    await context.db.transaction(async transaction => {
+    const refused = read
+    const newer = await context.db.transaction(async transaction => {
+      // The channel row before the credential row (`lockChannelCredential`), as a reconnect takes them: changeChannelStatus below locks the channel again.
+      const stored = await lockChannelCredential(context, transaction, channel.id)
+      // Written meanwhile (a reconnect), as on success: the platform refused the old grant, not the channel's current one, which stays, and so does the channel's status.
+      if (!stored.nonce.equals(refused.nonce)) return stored.credential
       await changeChannelStatus(transaction, channel.id, 'needs_reauth', 'refresh_refused', clock(context))
       await recordEvent(transaction, { organizationId: channel.organizationId, kind: 'channel.needs_reauth', channelId: channel.id, detail: { reason: 'refresh_refused' } })
+      return null
     })
+    if (newer) return newer
     throw new EngineError(409, 'channel_inactive', 'The channel needs to be reconnected')
   }
 }

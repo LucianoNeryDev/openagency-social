@@ -60,15 +60,15 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
   let collected = 0
   let failed = 0
   for (const { job, channel, failureCount, previous, previousAt } of due) {
-    if (budget && !budget.allows(channel.platform)) continue
-    if (budget && !budget.take(channel.platform)) break
+    if (budget && !(await budget.allows(channel.platform))) continue
+    if (budget && !budget.take()) break
     const base = { jobId: job.id, organizationId: job.organizationId, channelId: channel.id }
     try {
       const { app, token } = await channelDriver(context, context.db, channel)
       const slowDown = new SlowDown()
       const result = await context.adapters.get(channel.platform)!.metrics!(app, {
         channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token, externalId: job.receipt!.externalId,
-        spendCall: () => budget?.spend(channel.platform), slowDown: slowDown.note,
+        spendCall: () => budget?.spend(), slowDown: slowDown.note,
       })
       const finished = clock(context)
       await context.db.transaction(async transaction => {

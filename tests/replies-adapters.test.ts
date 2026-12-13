@@ -4,6 +4,7 @@ import { accountScopes, defaultMetaScopes, MetaAdapter } from '../src/platforms/
 import { normalizeReplyText, pickOwnReply } from '../src/platforms/reply-match.js'
 import { RateLimited, type FindReplyInput, type ReplyInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { defaultYoutubeScopes, YoutubeAdapter, youtubeReplyScope } from '../src/platforms/youtube/adapter.js'
+import { granted } from './fixtures/reservation.js'
 
 // Every platform call goes to a recorded fake; nothing here reaches a real platform.
 interface Call { method: string, url: URL, headers: Record<string, string>, body: unknown }
@@ -42,7 +43,7 @@ const instagramLogin = (replies: Reply[]) => {
 }
 const youtube = (replies: Reply[]) => {
   const { calls, fetcher } = recorder(replies)
-  return { calls, adapter: new YoutubeAdapter({ redirectUri: 'https://dash-api.example.com/yt', fetch: fetcher }) }
+  return { calls, adapter: new YoutubeAdapter({ redirectUri: 'https://dash-api.example.com/yt', fetch: fetcher, reserve: async () => granted() }) }
 }
 
 const page = { id: 'c1', kind: 'facebook_page' as const, externalId: '1000000000000101' }
@@ -259,7 +260,7 @@ describe('YouTube replies', () => {
     const cases: Array<[Reply, Record<string, unknown>]> = [
       [timeout, { kind: 'uncertain', code: 'response_lost' }],
       [googleError(500, 'backendError'), { kind: 'uncertain', code: 'platform_error' }],
-      [refused, { kind: 'failed', retryable: true, code: 'unreachable' }],
+      [refused, { kind: 'uncertain', code: 'response_lost' }],
       [googleError(403, 'quotaExceeded'), { kind: 'failed', retryable: false, code: 'quota_exceeded' }],
       [googleError(403, 'rateLimitExceeded'), { kind: 'failed', retryable: true, code: 'rate_limited' }],
       [googleError(403, 'insufficientPermissions'), { kind: 'failed', retryable: false, code: 'missing_permission', permission: youtubeReplyScope }],

@@ -4,6 +4,7 @@ import { toNodeListener } from 'h3'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { EngineContext } from '../src/context.js'
 import { createEngineApp } from '../src/http/app.js'
+import { RateLimited } from '../src/platforms/types.js'
 
 const token = 't'.repeat(48)
 let server: Server
@@ -155,5 +156,32 @@ describe('engine API on a database limit', () => {
     expect(response.status).toBe(503)
     expect(response.headers.get('retry-after')).toBe('5')
     expect(await response.json()).toEqual({ error: 'database_busy', message: 'The database is busy; try again shortly' })
+  })
+})
+
+describe('engine API on a platform limit', () => {
+  /** A route whose read the platform's limit refuses, with the given end, through a database stand-in that throws it. */
+  async function limitedBy(until: Date | undefined) {
+    const refusing = { db: new Proxy({}, { get() { throw new RateLimited('share used up', 'app', until) } }) } as unknown as EngineContext
+    const server = createServer(toNodeListener(createEngineApp(refusing, token)))
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/tenants/org/channels`, { headers: { authorization: `Bearer ${token}` } })
+      return { status: response.status, retryAfter: response.headers.get('retry-after'), body: await response.json() as Record<string, unknown> }
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  }
+
+  it('answers Retry-After 1 once the reset has passed: reserved before it, refused after it, the share has started over', async () => {
+    const passed = await limitedBy(new Date(Date.now() - 20_000))
+    expect(passed).toMatchObject({ status: 429, retryAfter: '1', body: { error: 'rate_limited' } })
+    expect(passed.body).not.toHaveProperty('detail')
+  })
+
+  it('answers the seconds until a reset still ahead, and the usual hour only when no end is known', async () => {
+    const until = new Date(Date.now() + 7_200_000)
+    expect(await limitedBy(until)).toMatchObject({ status: 429, retryAfter: '7200', body: { error: 'rate_limited', detail: { until: until.toISOString() } } })
+    expect(await limitedBy(undefined)).toMatchObject({ status: 429, retryAfter: '3600' })
   })
 })

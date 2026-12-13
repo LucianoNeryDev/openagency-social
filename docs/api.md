@@ -3,14 +3,25 @@
 The engine listens on loopback only. Every route except `/healthz` and
 `/readyz` needs `Authorization: Bearer <service token>`. Request bodies are
 JSON (at most 1 MB) except media uploads. Errors have the shape
-`{ "error": "<code>", "message": "…" }`; validation errors add `issues`.
+`{ "error": "<code>", "message": "…" }`; validation errors add `issues`. A
+route that needs a platform read the platform's limit refuses (YouTube's
+[daily read share](#youtubes-daily-read-share), for one) answers `429
+rate_limited` with `Retry-After` and, when the end is known, `detail.until`;
+nothing past the limit was sent. `Retry-After` counts the seconds to that
+end; `1` when the end has already passed (a request reserved before the
+share's reset and refused after it: the share has started over, and
+`detail.until` is left out); an hour only when the platform named no end.
+The end is the reset time the database gave. For `connect/finish` the
+state and the provider's one-time code are spent by then, so the same
+request cannot succeed later: it also answers `detail.restart: true`, and
+`Retry-After` says when to start the authorization again (`connect/start`).
 
 ## Channels
 
 | Route | Purpose |
 | --- | --- |
 | `POST /v1/connect/start` | `{organizationId, providerAppId}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. |
-| `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels}`. Called by the dashboard's OAuth callback. |
+| `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
 | `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, replies, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit). `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
@@ -264,7 +275,8 @@ receipt, or `failed` with `not_found_on_platform`, the same events with
 read that fails, leaves the job `uncertain` and records
 `job.reconcile_undecided`; the worker looks again 15 minutes, 1, 6 and 24
 hours later (five looks in all, from the shared read budget), then leaves
-it to a person. The route and resolve keep working at any time. A receipt's `settledBy` is `worker`, `reconcile` or
+it to a person. A read the platform's limit refuses is not a look: the job
+waits until the limit ends. The route and resolve keep working at any time. A receipt's `settledBy` is `worker`, `reconcile` or
 `operator`.
 
 Each attempt records `sentAt`, when the request that can make the post
@@ -331,6 +343,84 @@ post:
 
 A channel connected before its app asked for an insights permission keeps
 reporting those metrics as unavailable until it is connected again.
+
+### YouTube's daily read share
+
+A Google project has 10,000 YouTube Data API units a day; the engine keeps
+its requests to a share of 2,500 units per Pacific day, the day Google's
+quota resets on. Every request to Google reserves its units in the database
+(`youtube_quota_days`) first and is sent only once the reservation has
+committed. The one exception is the read of an upload session's status after
+a lost response: it takes no units and makes no reservation, so a database
+failure does not stop it. A restart does not refill the day. A unit is given back only when
+no request was made: it was refused before it was sent (see near midnight,
+below, and a reply's deadline). Those units are given back to the day they
+were counted on, once per reservation, never taking the day below zero. Once
+a request is made, any network failure or any answer from Google keeps its
+units, since Google may have counted it. That includes a refused connection
+or a failed DNS lookup, on a read too: after HTTP 421 the request can be sent
+again on a new connection, and that connection's error says nothing about the
+first. A read that is tried again reserves its own units. A reply that failed
+so is uncertain, never sent again: reconciliation decides (see
+[Replies](#replies)). So does an upload request whose session cannot say
+whether it finished.
+
+A `421` response can make the client send the same request again, and that
+repeat is not charged to the share. The share is a budget, not a hard ceiling
+against transport replays.
+
+| Request | Units from the share |
+| --- | --- |
+| Each read (`GET` under `/youtube/v3/`: channels, playlist items, videos, comment threads, comments) | 1 |
+| A reply (`comments.insert`; `commentThreads.insert` alike) | 50 |
+| A custom thumbnail (`thumbnails.set`) | 50 |
+| An upload (`videos.insert`, its session and chunks) | 0: Google counts it in a bucket of its own (1 unit a call, 100 calls a day, since June 2026), not in the 10,000 |
+| The OAuth token endpoint (code exchange, refresh) | 0: outside the Data API quota |
+
+A request that would go past the share is not sent: YouTube's channels
+pause until midnight Pacific time, as for Google's own `quotaExceeded`. A
+reply the share refuses fails that try as `rate_limited`, which counts as
+one of its three tries and is retried with the usual backoff (see
+[Replies](#replies)); it does not wait for midnight. A post
+with a thumbnail is checked for the thumbnail's 50 units before anything is
+uploaded and is held back when they do not fit (when the share runs out
+during the upload itself, the video is published without its thumbnail).
+The database's clock decides when a held-back post is tried again, never
+the engine's time of day: the refusal says how long the share had left
+until it starts over by that clock, and the post waits that long (at least
+a minute) on the engine's clock; when the database says the reset has
+already passed and the share refuses all the same, it waits a minute. Such
+a wait does not count against the post's attempts, but every one counts
+toward a cap of 10 per post; with the cap reached, or when the next try
+would come after its last start (a minute inside its lateness limit), the
+refusal counts and the post fails at once (`rate_limited`, or
+`retries_exhausted:rate_limited` at the cap). A refusal by Google of a
+request that was sent counts as usual.
+Midnight is the database's, with the time zone's rules, so the days the
+clocks change are 23 or 25 hours long, and so is the wait. When the
+reservation itself fails (the database refuses it), the request is not sent
+either.
+
+Near midnight: Google counts a request on the day it arrives, so one
+counted just before midnight and arriving after it would count on the next
+day, which this count would not know. So the share holds two guards, both
+120 seconds before the end of the Pacific day. No reservation that takes
+units is made after it (the time comes from the database, in the reserving
+statement). And no request whose units are reserved starts after it: the
+reservation says how long its day had left by the database's clock, and
+just before the request is sent the engine takes off the time since (its
+own monotonic and wall clocks, the larger of the two; never its time of
+day), so a process that stopped between the reservation and the send (a
+long pause, a frozen container) does not send a request into the cut-off or
+into the next day. Such a request is refused as a used-up share is
+(`rate_limited`, until midnight) and its units are given back. Every request
+to Google gives up after 30 seconds (an upload's chunks, which take no
+units, may take longer), so one started before the cut-off is over at least
+90 seconds before midnight by the database's clock; those 90 seconds are the
+room for the database's clock and Google's to differ. Requests that take no
+units (the token endpoint, uploads) are not refused at the cut-off: they add
+nothing to either day, and refusing a chunk would abort an upload in
+flight.
 
 ## Metric history and account metrics
 
@@ -518,9 +608,20 @@ States: `queued`, `sending`, `sent`, `failed`, `uncertain`, `cancelled`.
   channel cancels it (`paused`); so does an automatic send whose guards no
   longer pass (the `guard_*` code, see [Automatic sends](#automatic-sends));
   an inactive channel or more than an hour past `sendAt` fails it.
-- A request that never left, or a platform rate limit, is tried again after
-  1, 2 and 4 minutes, three tries at most and never past the hour.
-- A lost or unreadable answer, a timeout or a 5xx is `uncertain`, and so is a
+- A request that never left (the DNS lookup failed, or the connection was
+  refused; not on YouTube), a platform rate limit, or YouTube's daily share
+  refusing it, is
+  tried again after 1, 2 and 4 minutes, three tries at most, and no later
+  than its last start (15 seconds before the hour): a retry whose backoff
+  passes it goes there, and one refused at or after it is queued again at
+  once. It fails as `too_late` only once the hour has passed: at its claim,
+  just before its request (a token renewal, a thread read or YouTube's quota
+  reservation that took that long), or when its refusal came back after it.
+  Nothing is sent after the hour, and a YouTube request still in flight is
+  abandoned at the hour (it is then uncertain).
+- A lost or unreadable answer, a timeout, any other network failure (a reset,
+  an unreachable host or network; on YouTube every network failure, a refused
+  connection or a failed DNS lookup included) or a 5xx is `uncertain`, and so is a
   reply whose worker died after the claim (five minutes later). An uncertain
   reply is never sent again: the worker looks under the comment for a reply
   by the channel's own account with the same text 1, 5 and 15 minutes and 1,

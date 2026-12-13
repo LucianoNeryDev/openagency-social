@@ -34,7 +34,8 @@ describe.skipIf(!required)('migrations on PostgreSQL 17', () => {
     const runtimeTables = await privileges(runtimeRole, 'table')
     expect(runtimeTables.length).toBeGreaterThan(20)
     for (const table of runtimeTables) {
-      expect(table, table.name).toMatchObject({ select: true, insert: true, delete: table.name !== 'events' })
+      // Events are append-only; a YouTube day's count is only ever inserted and updated (0037).
+      expect(table, table.name).toMatchObject({ select: true, insert: true, delete: !['events', 'youtube_quota_days'].includes(table.name) })
     }
     for (const table of await privileges(backupRole, 'table')) expect(table, table.name).toMatchObject({ select: true, insert: false, delete: false })
     for (const sequence of await privileges(runtimeRole, 'sequence')) expect(sequence, sequence.name).toMatchObject({ usage: true })

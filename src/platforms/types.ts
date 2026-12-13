@@ -56,9 +56,12 @@ export interface ChannelCredential {
  * channel for an hour, or until `until`; it is never counted as a failure.
  * `app` means the limit belongs to the provider app or project (Meta's app
  * limit, YouTube's daily quota), so every channel on that app is paused.
+ * `untilInMs`: for YouTube's daily share, how long until `until` by the
+ * database's clock when it refused (0 or less: that clock says it has
+ * passed), so a held-back try waits by that clock, not this process's.
  */
 export class RateLimited extends Error {
-  constructor(message: string, readonly scope: 'channel' | 'app' = 'channel', readonly until?: Date) {
+  constructor(message: string, readonly scope: 'channel' | 'app' = 'channel', readonly until?: Date, readonly untilInMs?: number) {
     super(message)
     this.name = 'RateLimited'
   }
@@ -154,8 +157,12 @@ export type PublishOutcome =
   /**
    * The platform did not create the post. `retryable` means trying again is
    * safe; `retryAt`, when the platform says when a rate limit lifts.
+   * `heldBack`: this engine's own budget (YouTube's daily share) refused it
+   * before anything was sent; `retryAt` is when the budget starts over and
+   * `retryInMs` how long that was by the database's clock, which decides
+   * when it is tried again (`shareRetryAt`).
    */
-  | { kind: 'failed', retryable: boolean, code: string, detail: string, reauth?: boolean, retryAt?: Date }
+  | { kind: 'failed', retryable: boolean, code: string, detail: string, reauth?: boolean, retryAt?: Date, heldBack?: boolean, retryInMs?: number }
   /** The request may have reached the platform and no result was confirmed. */
   | { kind: 'uncertain', code: string, detail: string }
 
@@ -323,14 +330,23 @@ export interface ReplyInput {
   /** The comment the reply is posted under: its thread's top-level comment. */
   targetExternalId: string
   text: string
+  /**
+   * How long is left until the reply's deadline, read just before the
+   * request: at 0 or less nothing is sent (`too_late`), and a request is
+   * abandoned by the deadline. Only YouTube's adapter reads it.
+   */
+  deadlineInMs?: () => number
 }
 
 /**
  * The platform did not create the reply. `retryable`: nothing was sent and
  * trying again may work. `permission`: the grant lacks it. `reauth`: the
- * grant is gone.
+ * grant is gone. `heldBack`, `retryAt` and `retryInMs`: this engine's own
+ * budget refused it before it was sent, as for posts; a reply counts it as a
+ * try all the same (src/replies.ts).
  */
-export type ReplyFailure = { kind: 'failed', retryable: boolean, code: string, detail: string, permission?: string, reauth?: boolean }
+export type ReplyFailure = { kind: 'failed', retryable: boolean, code: string, detail: string, permission?: string, reauth?: boolean, retryAt?: Date,
+  heldBack?: boolean, retryInMs?: number }
 
 export type ReplyOutcome =
   | { kind: 'sent', externalId: string, url?: string }

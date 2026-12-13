@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { bigserial, boolean, check, customType, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 
 const bytea = customType<{ data: Buffer, driverData: Buffer }>({ dataType: () => 'bytea' })
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
@@ -216,6 +216,8 @@ export const jobs = pgTable('jobs', {
   // Earliest next execution after a retryable failure.
   notBefore: timestamp('not_before', { withTimezone: true }).notNull(),
   attemptCount: integer('attempt_count').notNull().default(0),
+  // Times YouTube's daily share held the job back until it starts over, counted apart from its attempts (src/jobs/worker.ts).
+  shareDeferrals: integer('share_deferrals').notNull().default(0),
   receipt: jsonb('receipt').$type<JobReceipt>(),
   lastError: text('last_error'),
   // The worker's looks at an uncertain job (src/jobs/auto-reconcile.ts): how many so far, and when the next is due (null: after the propagation window).
@@ -1080,3 +1082,14 @@ export const runnerProfileRemovals = pgTable('runner_profile_removals', {
   check('runner_profile_removals_attempts', sql`attempt_count >= 0`),
   index('runner_profile_removals_due').on(table.nextAttemptAt),
 ])
+
+/**
+ * YouTube's daily read share (src/budget.ts): the units reserved on each
+ * Pacific day, the day Google resets the project's quota on. Every request
+ * to Google adds its units here before it is sent. Not tenant data: the
+ * quota belongs to the engine's Google project.
+ */
+export const youtubeQuotaDays = pgTable('youtube_quota_days', {
+  day: date('day').primaryKey(),
+  units: integer('units').notNull().default(0),
+})

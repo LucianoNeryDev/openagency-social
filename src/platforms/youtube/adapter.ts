@@ -10,7 +10,9 @@ import {
   type ResponsesInput, type ResponsesResult,
 } from '../types.js'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
-import { GoogleClient, GoogleError } from './google.js'
+import { youtubeWriteUnits, type ReserveUnits } from '../../budget.js'
+import { log } from '../../log.js'
+import { GoogleClient, GoogleError, type Stopwatch } from './google.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import { activityPostsPerRead, clipText } from '../activity.js'
 
@@ -126,7 +128,8 @@ export class YoutubeAdapter implements PlatformAdapter {
   readonly refreshBeforeMs = 10 * 60_000
   private readonly google: GoogleClient
 
-  constructor(private readonly options: { redirectUri?: string, fetch?: typeof fetch, uploadTimeoutMs?: number } = {}) {
+  /** `reserve`: YouTube's daily read share (src/budget.ts); only the upload-status probe is sent without it. `stopwatch`: in tests only. */
+  constructor(private readonly options: { redirectUri?: string, fetch?: typeof fetch, uploadTimeoutMs?: number, reserve: ReserveUnits, stopwatch?: Stopwatch }) {
     this.google = new GoogleClient(options)
   }
 
@@ -151,8 +154,9 @@ export class YoutubeAdapter implements PlatformAdapter {
       code, client_id: app.externalAppId, client_secret: app.secret, redirect_uri: this.options.redirectUri, grant_type: 'authorization_code',
     } })).payload)
     if (!token.refresh_token) throw invalid('invalid_state', 'Google did not grant offline access; connect again')
-    const { items } = channelListSchema.parse((await this.google.request('GET', `${api}/channels`, { token: token.access_token,
-      query: { part: 'snippet', mine: 'true', maxResults: '50' } })).payload)
+    // Google's own quota refusal is a limit like the share's (src/channels.ts answers both with a restart).
+    const { items } = channelListSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/channels`, { token: token.access_token,
+      query: { part: 'snippet', mine: 'true', maxResults: '50' } }))).payload)
     const expiresAt = new Date(Date.now() + token.expires_in * 1000)
     return items.map(item => ({ kind: 'youtube_channel' as const, externalId: item.id, name: item.snippet?.title ?? item.id,
       token: token.access_token, refreshToken: token.refresh_token, tokenExpiresAt: expiresAt, ...scopesOf(token.scope),
@@ -197,6 +201,14 @@ export class YoutubeAdapter implements PlatformAdapter {
     const settings = youtubeSettingsSchema.parse(input.settings)
     const [video, thumbnail] = input.media
     if (!video || video.mimeType !== 'video/mp4') return { kind: 'failed', retryable: false, code: 'media_required', detail: 'YouTube posts need one MP4 video' }
+    // The thumbnail is charged to the daily share (thumbnails.set, 50 units): a post whose thumbnail the share cannot take now waits, before anything is sent.
+    if (thumbnail) {
+      try {
+        await this.google.checkShare(youtubeWriteUnits, 'the thumbnail')
+      } catch (error) {
+        return classify(error, false)
+      }
+    }
 
     // Opening the session creates nothing.
     let session: string
@@ -251,7 +263,7 @@ export class YoutubeAdapter implements PlatformAdapter {
   /** Reads an upload session after a lost response: a finished video, a definite non-upload, or null when unknown. */
   private async sessionState(session: string, token: string, video: MediaFile): Promise<PublishOutcome | null> {
     try {
-      const status = await this.google.request('PUT', session, { token, headers: { 'Content-Range': `bytes */${video.sizeBytes}` }, accept: [308] })
+      const status = await this.google.probeUpload(session, token, video.sizeBytes)
       if (status.status === 308) return { kind: 'failed', retryable: true, code: 'upload_incomplete', detail: 'The upload did not finish; nothing was published' }
       const parsed = videoSchema.safeParse(status.payload)
       return parsed.success ? { kind: 'published', externalId: parsed.data.id, url: `https://youtu.be/${parsed.data.id}` } : null
@@ -260,12 +272,19 @@ export class YoutubeAdapter implements PlatformAdapter {
     }
   }
 
-  /** Best effort: custom thumbnails need a verified channel, and the video exists either way. */
+  /**
+   * Best effort: custom thumbnails need a verified channel, and the video
+   * exists either way. Its 50 units are reserved as it is sent; the share
+   * was checked before the upload, so it is refused here only when the
+   * share ran out (or the day closed) during the upload.
+   */
   private async setThumbnail(videoId: string, thumbnail: MediaFile | undefined, token: string) {
     if (!thumbnail) return
     await mediaFileBytes(thumbnail).then(data => this.google.request('POST', 'https://www.googleapis.com/upload/youtube/v3/thumbnails/set', {
       token, query: { videoId }, bytes: { data, type: thumbnail.mimeType },
-    })).catch(() => undefined)
+    })).catch((error: unknown) => {
+      if (error instanceof RateLimited) log('warn', 'youtube thumbnail not set: the daily share refused it after the upload', { videoId })
+    })
   }
 
   async checkCredential(_app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string }) {
@@ -361,6 +380,11 @@ export class YoutubeAdapter implements PlatformAdapter {
           part: 'snippet,replies', videoId: input.externalId, order: 'time', maxResults: '100', textFormat: 'plainText', ...(pageToken ? { pageToken } : {}),
         } }))).payload)
       } catch (error) {
+        // A later page refused for the quota (the read share used up, or Google's own limit): keep what was read, and the channel pauses after it is stored.
+        if (page > 0 && error instanceof RateLimited) {
+          input.slowDown?.(error)
+          break
+        }
         const reason = page === 0 ? commentsRefusal(error) : null
         if (reason) return { kind: 'unavailable', reason }
         throw error
@@ -388,12 +412,15 @@ export class YoutubeAdapter implements PlatformAdapter {
     return kind === 'youtube_channel' ? { permission: youtubeReplyScope, maxLength: 10_000 } : null
   }
 
-  /** `comments.insert` with the top-level comment as `parentId`: 50 quota units. */
+  /**
+   * `comments.insert` with the top-level comment as `parentId`: 50 units of the daily share, reserved before it is sent, and sent only
+   * while the reply's deadline has not passed (`deadlineInMs`).
+   */
   async reply(_app: ResolvedProviderApp | null, input: ReplyInput): Promise<ReplyOutcome> {
     let created: z.infer<typeof commentSchema>
     try {
       created = commentSchema.parse((await this.google.request('POST', `${api}/comments`, { token: input.token, query: { part: 'snippet' },
-        json: { snippet: { parentId: input.targetExternalId, textOriginal: input.text } } })).payload)
+        json: { snippet: { parentId: input.targetExternalId, textOriginal: input.text } }, ...(input.deadlineInMs ? { deadlineInMs: input.deadlineInMs } : {}) })).payload)
     } catch (error) {
       return classifyReply(error)
     }
@@ -429,11 +456,22 @@ const replyRefusals: Record<string, string> = {
   operationNotSupported: 'reply_not_allowed', parentCommentIsPrivate: 'reply_not_allowed', commentsDisabled: 'reply_not_allowed',
 }
 
+/**
+ * Refused by the daily share before it was sent (src/platforms/youtube/google.ts): nothing reached YouTube. A post waits for the share to
+ * start over, by the database's clock (`retryInMs`; src/jobs/worker.ts); a reply counts it as a try like any other (src/replies.ts).
+ */
+function heldBack(error: RateLimited) {
+  return { kind: 'failed' as const, retryable: true, code: 'rate_limited', detail: error.message, heldBack: true, ...(error.until ? { retryAt: error.until } : {}),
+    ...(error.untilInMs !== undefined ? { retryInMs: error.untilInMs } : {}) }
+}
+
 /** A refused reply is definite; only a request that may have arrived without a readable answer is uncertain. */
 function classifyReply(error: unknown): ReplyOutcome {
+  if (error instanceof RateLimited) return heldBack(error)
   if (!(error instanceof GoogleError)) return { kind: 'uncertain', code: 'unexpected_response', detail: 'Unreadable success response' }
   const failure = error.failure
   if (failure.kind === 'unreachable') return { kind: 'failed', retryable: true, code: 'unreachable', detail: error.message }
+  if (failure.kind === 'late') return { kind: 'failed', retryable: false, code: 'too_late', detail: error.message }
   if (failure.kind === 'lost') return { kind: 'uncertain', code: 'response_lost', detail: error.message }
   const detail = `HTTP ${failure.status}${failure.reason ? ` ${failure.reason}` : ''}: ${failure.message}`
   // The project's daily quota is gone until midnight Pacific: retrying within the hour cannot help.
@@ -459,22 +497,15 @@ async function guardQuota<T>(read: () => Promise<T>): Promise<T> {
   } catch (error) {
     if (error instanceof GoogleError && error.failure.kind === 'http' && error.failure.status === 401) throw new ReauthRequired(error.message)
     if (error instanceof GoogleError && error.failure.kind === 'http' && (error.failure.status === 429 || (error.failure.reason && rateReasons.has(error.failure.reason)))) {
-      // The daily quota belongs to the Google project and resets at midnight Pacific time.
+      // The daily quota belongs to the Google project and resets at midnight Pacific time: the end of the request's reservation's day, by the
+      // database's clock and time zone rules (src/budget.ts), so a 23- or 25-hour day ends when it does.
       if (error.failure.reason === 'quotaExceeded' || error.failure.reason === 'dailyLimitExceeded') {
-        throw new RateLimited(error.message, 'app', nextPacificMidnight(new Date()))
+        throw new RateLimited(error.message, 'app', error.resetsAt)
       }
       throw new RateLimited(error.message)
     }
     throw error
   }
-}
-
-/** The next midnight in America/Los_Angeles, when the Data API quota resets. */
-export function nextPacificMidnight(now: Date) {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hourCycle: 'h23',
-    hour: 'numeric', minute: 'numeric', second: 'numeric' }).formatToParts(now).map(part => [part.type, part.value]))
-  const elapsed = ((Number(parts.hour) * 60 + Number(parts.minute)) * 60 + Number(parts.second)) * 1000 + now.getMilliseconds()
-  return new Date(now.getTime() - elapsed + 86_400_000)
 }
 
 function commentsRefusal(error: unknown): string | null {
@@ -488,12 +519,14 @@ function commentsRefusal(error: unknown): string | null {
 
 /** `sent` is true for the request that creates the video. */
 function classify(error: unknown, sent: boolean): PublishOutcome {
+  if (error instanceof RateLimited) return heldBack(error)
   if (!(error instanceof GoogleError)) {
     return sent ? { kind: 'uncertain', code: 'unexpected_response', detail: 'Unreadable success response' }
       : { kind: 'failed', retryable: true, code: 'unexpected_response', detail: 'Unreadable response before upload' }
   }
   const failure = error.failure
   if (failure.kind === 'unreachable') return { kind: 'failed', retryable: true, code: 'unreachable', detail: error.message }
+  if (failure.kind === 'late') return { kind: 'failed', retryable: false, code: 'too_late', detail: error.message }
   if (failure.kind === 'lost') {
     return sent ? { kind: 'uncertain', code: 'response_lost', detail: error.message } : { kind: 'failed', retryable: true, code: 'response_lost', detail: error.message }
   }

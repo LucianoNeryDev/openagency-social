@@ -28,6 +28,13 @@ const hourMs = 60 * minuteMs
 /** A queued reply more than this past its `sendAt` is not sent any more. */
 export const maxReplyLatenessMs = hourMs
 /**
+ * How long is left at `now` until a reply's deadline, `sendAt` plus
+ * `maxReplyLatenessMs`. At 0 or less it is too late: the one comparison the
+ * claim, the request (src/platforms/youtube/google.ts) and the settling of a
+ * refused try all make.
+ */
+export const replyDeadlineInMs = (sendAt: Date, now: Date) => sendAt.getTime() + maxReplyLatenessMs - now.getTime()
+/**
  * A submission that arrives more than this after its `sendAt` is refused
  * (`too_late`): it would leave at once, with no time left to cancel it. The
  * dashboard asks for a new approval instead.
@@ -56,6 +63,15 @@ const repliesPerPass = 10
 const reconcilesPerPass = 5
 
 export const replyRetryDelayMs = sendRetryDelayMs
+/**
+ * The latest a retry's backoff queues it for, after `sendAt`: 15 seconds
+ * (three passes) inside its deadline, so a claim a pass or two later still
+ * finds it in time. A try refused at or after it is queued again at once
+ * while the deadline has not passed. One claimed after the deadline fails as
+ * `too_late`, and none is sent after it (checked again just before the
+ * request).
+ */
+export const replyLastStartMs = maxReplyLatenessMs - 15_000
 
 export { replyDigest }
 
@@ -406,7 +422,7 @@ export async function claimNextReply(context: EngineContext): Promise<ClaimedRep
         : guard ? guard
         : channel?.status !== 'active' ? 'channel_inactive'
         : accessState(channel, now) === 'expired' ? 'channel_access_expired'
-          : now.getTime() - reply.sendAt.getTime() > maxReplyLatenessMs ? 'too_late' : null
+          : replyDeadlineInMs(reply.sendAt, now) <= 0 ? 'too_late' : null
       // Submission counted one insert; each try after it may reach Google too, so it needs room in the day's inserts.
       if (!refusal && reply.attemptCount > 0 && channel?.platform === 'youtube' && channel.providerAppId) {
         await advisoryLock(transaction, `reply-app:${channel.providerAppId}`)
@@ -485,8 +501,12 @@ async function sendClaimed(context: EngineContext, claimed: ClaimedReply): Promi
     .where(and(eq(replies.id, claimed.id), eq(replies.state, 'sending'), eq(replies.attemptedAt, claimed.attemptedAt), gt(replies.leaseUntil, now)))
     .returning({ id: replies.id })
   if (!held) return null
+  // The token renewal, the thread read and the lease above may have taken the claim past the deadline: nothing is sent after it. YouTube's
+  // adapter reads the time left again after its quota reservation, just before the request, and abandons the request by the deadline.
+  const deadlineInMs = () => replyDeadlineInMs(reply.sendAt, clock(context))
+  if (deadlineInMs() <= 0) return { kind: 'failed', retryable: false, code: 'too_late', detail: 'The deadline passed before the platform request' }
   return adapter.reply(driver.app, { channel: channelTarget(channel), token: driver.token, postExternalId: job.receipt.externalId,
-    targetExternalId: target, text: reply.text })
+    targetExternalId: target, text: reply.text, deadlineInMs })
 }
 
 /** A confirmed reply settles the record even when it arrives late: after the sweeper made it uncertain, after a person said it did not go out (the conflict is kept), or after a person said it did (its platform ID is recorded). */
@@ -511,6 +531,9 @@ export async function settleReply(context: EngineContext, claimed: ClaimedReply,
       return
     }
     let values: Partial<typeof replies.$inferInsert>
+    const lastStart = reply.sendAt.getTime() + replyLastStartMs
+    const failedWith = (errorCode: string) => ({ state: 'failed' as const, errorCode, permission: outcome.kind === 'failed' ? outcome.permission ?? null : null,
+      settledAt: now })
     if (outcome.kind === 'sent') {
       values = { state: 'sent', platformReplyId: outcome.externalId, url: outcome.url ?? null, errorCode: null, reconciling: false, settledBy: 'worker', settledAt: now }
       if (!await settleSent(transaction, reply.id, { ...values, leaseUntil: null, updatedAt: now })) {
@@ -530,10 +553,13 @@ export async function settleReply(context: EngineContext, claimed: ClaimedReply,
     } else if (outcome.kind === 'uncertain') {
       values = { state: 'uncertain', errorCode: outcome.code, reconciling: true, reconcileCount: 0, reconcileMisses: 0,
         notBefore: new Date(Math.max(now.getTime(), claimed.attemptedAt.getTime() + replyReconcileDelaysMs[0]!)) }
-    } else if (outcome.retryable && reply.attemptCount < maxReplyAttempts && now.getTime() - reply.sendAt.getTime() < maxReplyLatenessMs) {
-      values = { state: 'queued', errorCode: outcome.code, notBefore: new Date(now.getTime() + replyRetryDelayMs(reply.attemptCount)) }
+    } else if (outcome.retryable && reply.attemptCount < maxReplyAttempts) {
+      // Every retryable refusal counts, the YouTube share's own (`heldBack`) included: tried again after the backoff, at the reply's last
+      // start when the backoff would pass it, and at once from then on. It ends as too late only once its deadline has passed.
+      values = replyDeadlineInMs(reply.sendAt, now) <= 0 ? failedWith('too_late') : { state: 'queued', errorCode: outcome.code,
+        notBefore: new Date(Math.max(now.getTime(), Math.min(now.getTime() + replyRetryDelayMs(reply.attemptCount), lastStart))) }
     } else {
-      values = { state: 'failed', errorCode: outcome.code, permission: outcome.permission ?? null, settledAt: now }
+      values = failedWith(outcome.code)
     }
     if (outcome.kind !== 'sent') await transaction.update(replies).set({ ...values, leaseUntil: null, updatedAt: now }).where(eq(replies.id, reply.id))
     if (outcome.kind === 'failed' && outcome.permission) {
@@ -609,7 +635,7 @@ async function rivalFor(executor: Executor, reply: Reply) {
  */
 export async function reconcileDueReplies(context: EngineContext, budget?: CallBudget, limit = reconcilesPerPass) {
   const now = clock(context)
-  const blocked = budget ? [...context.adapters.keys()].filter(platform => !budget.allows(platform)) : []
+  const blocked = budget ? await budget.usedUp(context.adapters.keys()) : []
   const due = await context.db.select({ reply: replies, channel: channels, receipt: jobs.receipt }).from(replies)
     .innerJoin(channels, eq(channels.id, replies.channelId)).innerJoin(jobs, eq(jobs.id, replies.jobId))
     .where(and(lookingFor, lte(replies.notBefore, now), blocked.length ? notInArray(channels.platform, blocked) : undefined))
@@ -617,7 +643,7 @@ export async function reconcileDueReplies(context: EngineContext, budget?: CallB
   let found = 0
   for (const { reply, channel, receipt } of due) {
     // The minute bucket is shared by every platform: when it is empty, the rest wait for the next pass.
-    if (budget && !budget.take(channel.platform)) break
+    if (budget && !budget.take()) break
     const check = reply.reconcileCount + 1
     const attempted = (reply.attemptedAt ?? reply.updatedAt).getTime()
     const nextDelay = replyReconcileDelaysMs[check]
@@ -636,7 +662,7 @@ export async function reconcileDueReplies(context: EngineContext, budget?: CallB
         .where(and(eq(replies.channelId, channel.id), ne(replies.id, reply.id), isNotNull(replies.platformReplyId)))
       const result = await adapter.findReply(driver.app, { channel: channelTarget(channel), token: driver.token, postExternalId: receipt.externalId,
         targetExternalId: reply.targetExternalId, text: reply.text, since: new Date(attempted - replyReconcileSkewMs),
-        excludeExternalIds: others.flatMap(row => row.id ? [row.id] : []), ...(budget ? { spendCall: () => budget.spend(channel.platform) } : {}) })
+        excludeExternalIds: others.flatMap(row => row.id ? [row.id] : []), ...(budget ? { spendCall: () => budget.spend() } : {}) })
       if (await recordLook(context, reply, result, nextDelay === undefined)) found++
     } catch (error) {
       if (error instanceof RateLimited) {
