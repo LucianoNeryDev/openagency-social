@@ -474,6 +474,8 @@ function classifyReply(error: unknown): ReplyOutcome {
   if (failure.kind === 'late') return { kind: 'failed', retryable: false, code: 'too_late', detail: error.message }
   if (failure.kind === 'lost') return { kind: 'uncertain', code: 'response_lost', detail: error.message }
   const detail = `HTTP ${failure.status}${failure.reason ? ` ${failure.reason}` : ''}: ${failure.message}`
+  // YouTube may have taken the reply before it failed, whatever reason the answer names: decided before any reason is read.
+  if (failure.status >= 500) return { kind: 'uncertain', code: 'platform_error', detail }
   // The project's daily quota is gone until midnight Pacific: retrying within the hour cannot help.
   if (failure.reason === 'quotaExceeded' || failure.reason === 'dailyLimitExceeded') return { kind: 'failed', retryable: false, code: 'quota_exceeded', detail }
   if (failure.status === 429 || (failure.reason && rateReasons.has(failure.reason))) return { kind: 'failed', retryable: true, code: 'rate_limited', detail }
@@ -486,7 +488,6 @@ function classifyReply(error: unknown): ReplyOutcome {
   const refusal = failure.reason ? replyRefusals[failure.reason] : undefined
   if (refusal) return { kind: 'failed', retryable: false, code: refusal, detail }
   if (failure.status === 404) return { kind: 'failed', retryable: false, code: 'comment_gone', detail }
-  if (failure.status >= 500) return { kind: 'uncertain', code: 'platform_error', detail }
   return { kind: 'failed', retryable: false, code: 'rejected', detail }
 }
 
@@ -535,7 +536,9 @@ function classify(error: unknown, sent: boolean): PublishOutcome {
     return { kind: 'failed', retryable: false, code: 'auth', detail, reauth: true }
   }
   if (failure.status === 403 && failure.reason && permissionReasons.has(failure.reason)) return { kind: 'failed', retryable: false, code: 'permission_missing', detail }
+  // Before the rate reasons: a 5xx that names one is still no proof that the video was not created.
+  if (sent && failure.status >= 500) return { kind: 'uncertain', code: 'platform_error', detail }
   if (failure.status === 429 || (failure.reason && rateReasons.has(failure.reason))) return { kind: 'failed', retryable: true, code: 'rate_limited', detail }
-  if (failure.status >= 500) return sent ? { kind: 'uncertain', code: 'platform_error', detail } : { kind: 'failed', retryable: true, code: 'platform_error', detail }
+  if (failure.status >= 500) return { kind: 'failed', retryable: true, code: 'platform_error', detail }
   return { kind: 'failed', retryable: false, code: 'rejected', detail }
 }

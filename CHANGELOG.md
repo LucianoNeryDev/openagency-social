@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A 5xx answer to a YouTube reply or a video's upload is uncertain even when it names a rate limit, instead of being sent again.
 - YouTube's daily read share is kept in the database
   ([docs/api.md](docs/api.md#youtubes-daily-read-share), migration `0037`):
   every request to Google reserves its units per Pacific day first and is
