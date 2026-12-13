@@ -225,6 +225,26 @@ describe('YouTube publish', () => {
   })
 })
 
+describe('YouTube upload-status probe', () => {
+  it('runs without a reservation, so a database failure does not leave a finished upload uncertain', async () => {
+    for (const [status, outcome] of [
+      [json({ id: 'dQw4w9WgXcQ' }), { kind: 'published', externalId: 'dQw4w9WgXcQ' }],
+      [empty(308, { range: 'bytes=0-9' }), { kind: 'failed', retryable: true, code: 'upload_incomplete' }],
+    ] as const) {
+      // The session and the chunk are reserved; the database fails from then on.
+      let reservations = 0
+      const reserve: ReserveUnits = async () => {
+        if (++reservations > 2) throw new Error('Connection terminated unexpectedly')
+        return granted()
+      }
+      const { adapter, calls } = fakeGoogle([opened, timeout, status], { reserve })
+      expect(await adapter.publish(app, input())).toMatchObject(outcome)
+      expect(calls[2]!.headers['Content-Range']).toBe(`bytes */${video.sizeBytes}`)
+      expect(reservations).toBe(2)
+    }
+  })
+})
+
 describe('YouTube reconcile', () => {
   const reconcile = { attemptId: 'attempt-1', channel: input().channel, token: 'ya29.access', content: 'desc', settings,
     since: new Date('2026-10-25T10:00:00Z'), excludeExternalIds: ['old1'] }

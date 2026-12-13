@@ -93,7 +93,8 @@ const pacificClock = (at: Date | undefined) => sql`clock as (select coalesce(${a
  * YouTube's daily read share, counted in the database (`youtube_quota_days`,
  * one row per Pacific day) so that a restart cannot refill it. Every request
  * to Google reserves its units first (src/platforms/youtube/google.ts) and is
- * sent only once the reservation has committed. A reservation is given back
+ * sent only once the reservation has committed (the upload-status probe, which
+ * takes none, makes no reservation). A reservation is given back
  * only when no request was made (refused before the send); once it is made,
  * every failure keeps it, a read's too, since Google may have counted it: a
  * replay can hide a sent request.

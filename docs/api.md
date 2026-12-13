@@ -350,7 +350,9 @@ A Google project has 10,000 YouTube Data API units a day; the engine keeps
 its requests to a share of 2,500 units per Pacific day, the day Google's
 quota resets on. Every request to Google reserves its units in the database
 (`youtube_quota_days`) first and is sent only once the reservation has
-committed. A restart does not refill the day. A unit is given back only when
+committed. The one exception is the read of an upload session's status after
+a lost response: it takes no units and makes no reservation, so a database
+failure does not stop it. A restart does not refill the day. A unit is given back only when
 no request was made: it was refused before it was sent (see near midnight,
 below, and a reply's deadline). Those units are given back to the day they
 were counted on, once per reservation, never taking the day below zero. Once
@@ -362,6 +364,10 @@ first. A read that is tried again reserves its own units. A reply that failed
 so is uncertain, never sent again: reconciliation decides (see
 [Replies](#replies)). So does an upload request whose session cannot say
 whether it finished.
+
+A `421` response can make the client send the same request again, and that
+repeat is not charged to the share. The share is a budget, not a hard ceiling
+against transport replays.
 
 | Request | Units from the share |
 | --- | --- |

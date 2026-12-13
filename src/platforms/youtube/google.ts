@@ -46,6 +46,11 @@ export interface GoogleRequest {
    * (`late`), and one that is sent is abandoned by the deadline.
    */
   deadlineInMs?: () => number
+  /**
+   * Sent without a reservation, so it does not depend on the database: only
+   * for the upload-status probe. Ignored for a request that takes units.
+   */
+  unreserved?: boolean
 }
 
 export interface GoogleResponse {
@@ -92,7 +97,8 @@ const allowedHosts = new Set(['oauth2.googleapis.com', 'www.googleapis.com', 'yo
 /**
  * JSON over HTTPS to Google's OAuth and YouTube Data APIs only. The one place
  * the engine sends a request to Google: each is sent only after `reserve`
- * has committed its units of YouTube's daily read share (src/budget.ts).
+ * has committed its units of YouTube's daily read share (src/budget.ts),
+ * except the upload-status probe (`unreserved`, no units).
  */
 export class GoogleClient {
   private readonly fetcher: typeof fetch
@@ -132,20 +138,20 @@ export class GoogleClient {
     const timeoutMs = units > 0 ? Math.min(call.timeoutMs ?? googleTimeoutMs, googleTimeoutMs) : call.timeoutMs ?? googleTimeoutMs
     // Started before the reservation's statement: the database's clock read its time after this, so the time since is never less than the day has moved on.
     const sinceReserving = this.stopwatch()
-    const reservation = await this.reserveFor(method, url, units)
+    const reservation = call.unreserved && units === 0 ? undefined : await this.reserveFor(method, url, units)
     // The day the units were counted on must still have more than the cut-off left as the request starts (src/budget.ts),
     // however long this process waited since the reservation committed, and the caller's deadline must not have passed.
     // Both are checked with nothing awaited between them and the send.
-    const dayLeftMs = reservation.dayEndsInMs - sinceReserving()
+    const dayLeftMs = reservation ? reservation.dayEndsInMs - sinceReserving() : 0
     const deadlineInMs = call.deadlineInMs?.()
-    if (units > 0 && dayLeftMs < youtubeCutoffSeconds * 1000) {
+    if (reservation && units > 0 && dayLeftMs < youtubeCutoffSeconds * 1000) {
       await this.giveBack(reservation, method, url)
       throw new RateLimited(`YouTube's day is closing or has closed since the reservation; Google ${method} ${url.pathname} not sent`, 'app', reservation.resetsAt,
         dayLeftMs)
     }
     if (deadlineInMs !== undefined && deadlineInMs <= 0) {
-      await this.giveBack(reservation, method, url)
-      throw new GoogleError({ kind: 'late' }, `The deadline passed before Google ${method} ${url.pathname}; not sent`, reservation.resetsAt)
+      if (reservation) await this.giveBack(reservation, method, url)
+      throw new GoogleError({ kind: 'late' }, `The deadline passed before Google ${method} ${url.pathname}; not sent`, reservation?.resetsAt)
     }
     let response: Response
     try {
@@ -154,19 +160,19 @@ export class GoogleClient {
       const code = errorCode(error)
       // No refund, whatever failed: a retry reserves its own units, so the count can only run high.
       const unreachable = method === 'GET' && code !== undefined && noConnectionCodes.has(code)
-      throw new GoogleError({ kind: unreachable ? 'unreachable' : 'lost' }, `Google ${method} ${url.pathname} failed: ${code ?? 'network'}`, reservation.resetsAt)
+      throw new GoogleError({ kind: unreachable ? 'unreachable' : 'lost' }, `Google ${method} ${url.pathname} failed: ${code ?? 'network'}`, reservation?.resetsAt)
     }
     let payload: unknown
     try {
       payload = await readJson(response)
     } catch {
-      throw new GoogleError({ kind: 'lost' }, `Google ${method} ${url.pathname} returned an unreadable response`, reservation.resetsAt)
+      throw new GoogleError({ kind: 'lost' }, `Google ${method} ${url.pathname} returned an unreadable response`, reservation?.resetsAt)
     }
     if (!response.ok && !call.accept?.includes(response.status)) {
       const error = errorBody(payload)
       throw new GoogleError({ kind: 'http', status: response.status, reason: error.reason,
         message: redactText(error.message ?? `HTTP ${response.status}`, secrets).slice(0, 500) },
-      `Google ${method} ${url.pathname} returned ${response.status}${error.reason ? ` (${error.reason})` : ''}`, reservation.resetsAt)
+      `Google ${method} ${url.pathname} returned ${response.status}${error.reason ? ` (${error.reason})` : ''}`, reservation?.resetsAt)
     }
     return { status: response.status, headers: response.headers, payload }
   }

@@ -19,8 +19,9 @@
   stopped after its reservation cannot send into the next day), and every
   request to Google gives up after 30 seconds. A request that was never made
   (refused before the send) gives its units back, once; a failed read keeps its
-  share units, because a replay can hide a sent request. A YouTube reply, or a
-  video upload whose
+  share units, because a replay can hide a sent request. The read of an upload
+  session's status takes no units and makes no reservation. A `421` response can make the client send the same request again, not charged to the share: it is a budget, not a hard ceiling against transport replays.
+  A YouTube reply, or a video upload whose
   session cannot say whether it finished, that failed anywhere in the network
   (a refused connection or a failed DNS lookup included) is now uncertain, as
   after a timeout, instead of being sent again.

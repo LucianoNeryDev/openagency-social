@@ -128,7 +128,7 @@ export class YoutubeAdapter implements PlatformAdapter {
   readonly refreshBeforeMs = 10 * 60_000
   private readonly google: GoogleClient
 
-  /** `reserve`: YouTube's daily read share (src/budget.ts); no request to Google is sent without it. `stopwatch`: in tests only. */
+  /** `reserve`: YouTube's daily read share (src/budget.ts); only the upload-status probe is sent without it. `stopwatch`: in tests only. */
   constructor(private readonly options: { redirectUri?: string, fetch?: typeof fetch, uploadTimeoutMs?: number, reserve: ReserveUnits, stopwatch?: Stopwatch }) {
     this.google = new GoogleClient(options)
   }
@@ -263,7 +263,7 @@ export class YoutubeAdapter implements PlatformAdapter {
   /** Reads an upload session after a lost response: a finished video, a definite non-upload, or null when unknown. */
   private async sessionState(session: string, token: string, video: MediaFile): Promise<PublishOutcome | null> {
     try {
-      const status = await this.google.request('PUT', session, { token, headers: { 'Content-Range': `bytes */${video.sizeBytes}` }, accept: [308] })
+      const status = await this.google.request('PUT', session, { token, headers: { 'Content-Range': `bytes */${video.sizeBytes}` }, accept: [308], unreserved: true })
       if (status.status === 308) return { kind: 'failed', retryable: true, code: 'upload_incomplete', detail: 'The upload did not finish; nothing was published' }
       const parsed = videoSchema.safeParse(status.payload)
       return parsed.success ? { kind: 'published', externalId: parsed.data.id, url: `https://youtu.be/${parsed.data.id}` } : null
