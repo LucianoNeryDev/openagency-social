@@ -695,6 +695,39 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     expect(await row()).toMatchObject({ state: 'queued', attemptCount: 1 })
   })
 
+  it('never queues a reply past its deadline: a refusal at its last minute ends it at once, counted, and an earlier one goes again by the last start', async () => {
+    const own = await publishedPost(youtube)
+    const row = async (requestKey: string) => (await db.select().from(replies).where(eq(replies.requestKey, requestKey)))[0]!
+    /** A reply on the post to send now, approved a minute ago. */
+    const submitted = async (text: string) => (await submitReply(context, org, { ...replyFor(own.job.id, 'c1', { text }),
+      approvedAt: new Date(now.getTime() - minute).toISOString(), sendAt: now.toISOString() })).reply
+
+    // 59m30s after sendAt, on its first try: the share starts over only after the deadline (sendAt + 1h), so it fails now, not at 60m30s.
+    const held = await submitted('Grazie')
+    const sendAt = (await row(held.requestKey)).sendAt
+    now = new Date(sendAt.getTime() + 59 * minute + 30_000)
+    youtube.replyWith = async () => ({ kind: 'failed', retryable: true, code: 'rate_limited', detail: 'share used up', heldBack: true,
+      retryAt: new Date(sendAt.getTime() + 3 * hour) })
+    await runReplies(context)
+    expect(youtube.replyCalls).toHaveLength(1)
+    expect(await row(held.requestKey)).toMatchObject({ state: 'failed', errorCode: 'rate_limited', attemptCount: 1 })
+
+    // Google's own refusal counts. At 58m30s the backoff would pass the last start: queued for the last start (59m) instead.
+    youtube.replyWith = async () => ({ kind: 'failed', retryable: true, code: 'rate_limited', detail: 'HTTP 429' })
+    const refused = await submitted('Grazie ancora')
+    const refusedSendAt = (await row(refused.requestKey)).sendAt
+    now = new Date(refusedSendAt.getTime() + 58 * minute + 30_000)
+    await runReplies(context)
+    expect(youtube.replyCalls).toHaveLength(2)
+    expect(await row(refused.requestKey)).toMatchObject({ state: 'queued', errorCode: 'rate_limited', attemptCount: 1,
+      notBefore: new Date(refusedSendAt.getTime() + 59 * minute) })
+    // Refused again at its last start: never queued past it, so it ends now, counted, with one try left unused.
+    now = new Date(refusedSendAt.getTime() + 59 * minute)
+    await runReplies(context)
+    expect(youtube.replyCalls).toHaveLength(3)
+    expect(await row(refused.requestKey)).toMatchObject({ state: 'failed', errorCode: 'rate_limited', attemptCount: 2 })
+  })
+
   // Review N4.
   it('charges every page a look reads, and leaves a platform out of its daily share without holding up the others', async () => {
     const tube = await publishedPost(youtube)

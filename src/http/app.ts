@@ -18,7 +18,7 @@ import type { WorkerHealth } from '../jobs/worker.js'
 import { errorFields, log } from '../log.js'
 import { maxMediaBytes, readMedia, storeMedia } from '../media.js'
 import { RateLimited } from '../platforms/types.js'
-import { rateLimitPauseMs } from '../pause.js'
+import { retryAfterSeconds } from '../pause.js'
 import { maxHistoryDays, readChannelMetrics } from '../channel-metrics.js'
 import { readMetricHistory, readMetrics } from '../metrics.js'
 import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
@@ -364,8 +364,10 @@ function route(handler: Handler) {
       if (error instanceof ZodError) return respond(event, 400, { error: 'invalid_request', message: 'Invalid request', issues: error.issues.map(issue => ({ path: issue.path.join('.'), message: issue.message })) })
       if (error instanceof RateLimited) {
         // A platform's limit refused a read the route needed (YouTube's daily read share, for one): nothing past it was sent.
-        const until = error.until && error.until.getTime() > Date.now() ? error.until : undefined
-        setResponseHeader(event, 'Retry-After', until ? Math.ceil((until.getTime() - Date.now()) / 1000) : rateLimitPauseMs / 1000)
+        // An end that passed while the request waited (reserved before the share's reset, refused after it): the limit has started over.
+        const now = new Date()
+        const until = error.until && error.until.getTime() > now.getTime() ? error.until : undefined
+        setResponseHeader(event, 'Retry-After', retryAfterSeconds(error.until, now))
         return respond(event, 429, { error: 'rate_limited', message: 'The platform\'s limit refused the read; try again later', ...(until ? { detail: { until: until.toISOString() } } : {}) })
       }
       const timeout = databaseTimeoutOf(error)

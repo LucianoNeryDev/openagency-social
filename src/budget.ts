@@ -185,6 +185,20 @@ function reservation(row: ReservationRow | undefined, refund: () => () => Promis
   return row.reserved ? { reserved: true, resetsAt, dayEndsInMs: Number(row.ms_left), refund: refund() } : { reserved: false, resetsAt }
 }
 
+/**
+ * When a job or reply this engine's own budget held back (`heldBack`:
+ * nothing was sent) is tried again: when the budget starts over (`next`, or
+ * at once if that has passed), as long as that is no later than its last
+ * start (`lastStart`, a minute inside its lateness limit). Null when it is
+ * later: the share will not start over before the deadline, so the refusal
+ * counts and ends it now, as it does once the last start has come. Never a
+ * time past the last start.
+ */
+export function heldBackRetryAt(next: number, lastStart: number, now: Date): Date | null {
+  const start = Math.max(now.getTime(), next)
+  return start <= lastStart ? new Date(start) : null
+}
+
 /** A daily share a reader checks before it starts a read. */
 export interface DailyShare {
   hasUnitLeft(): Promise<boolean>

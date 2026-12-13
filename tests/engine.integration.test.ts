@@ -213,6 +213,12 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
         adapter.connectError = undefined
         expect(await finish(first.state)).toMatchObject({ status: 400, body: { error: 'invalid_state' } })
 
+        // A limit whose end passed while the request waited has started over: start again at once.
+        adapter.connectError = new RateLimited('used up', 'app', new Date(now.getTime() - 20_000))
+        const passed = await finish((await startConnect(context, org, 'meta-agency')).state)
+        expect(passed).toMatchObject({ status: 429, retryAfter: '1', body: { error: 'rate_limited', detail: { restart: true } } })
+        expect(passed.body.detail).not.toHaveProperty('until')
+
         // A limit with no end: the usual hour.
         adapter.connectError = new RateLimited('slow down')
         expect(await finish((await startConnect(context, org, 'meta-agency')).state)).toMatchObject({ status: 429, retryAfter: '3600',
@@ -226,17 +232,56 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
         adapter.connectError = new EngineError(400, 'no_whatsapp_account', 'No WhatsApp Business account was granted', { hint: 'login' })
         expect(await finish((await startConnect(context, org, 'meta-agency')).state)).toMatchObject({ status: 400, body: { error: 'no_whatsapp_account',
           message: 'No WhatsApp Business account was granted. Nothing was saved; start the connection again', detail: { hint: 'login', restart: true } } })
-        // A grant that names no channel is a failure too, never a 200 with an empty list.
+        // A grant that names no channel stores nothing: a 200 with an empty list and saved: false. Its state is spent all the same.
         adapter.connectError = undefined
         adapter.accounts = []
-        expect(await finish((await startConnect(context, org, 'meta-agency')).state)).toMatchObject({ status: 400,
-          body: { error: 'no_channel', message: expect.stringContaining('Nothing was saved; start the connection again'), detail: { restart: true } } })
+        const empty = (await startConnect(context, org, 'meta-agency')).state
+        expect(await finish(empty)).toEqual({ status: 200, retryAfter: null, body: { channels: [], saved: false } })
         expect(await listChannels(context, org)).toEqual([])
+        expect(await finish(empty)).toMatchObject({ status: 400, body: { error: 'invalid_state' } })
 
         // A new authorization connects once the platform allows it.
         adapter.connectError = undefined
         adapter.accounts = [{ kind: 'facebook_page', externalId: `Bottega-${randomUUID()}`, name: 'Bottega', token: 'token-Bottega-secret', tokenExpiresAt: null }]
-        expect(await finish((await startConnect(context, org, 'meta-agency')).state)).toMatchObject({ status: 200, body: { channels: [{ name: 'Bottega' }] } })
+        expect(await finish((await startConnect(context, org, 'meta-agency')).state)).toMatchObject({ status: 200, body: { channels: [{ name: 'Bottega' }], saved: true } })
+      } finally {
+        server.close()
+      }
+    })
+
+    it('says the connection was saved, and to reload the list rather than start again, when its channels cannot be read back after the commit', async () => {
+      // The database connection drops once the channels have committed: the read that lists them fails.
+      let committed = false
+      const dropping = new Proxy(db, { get(target, property) {
+        if (property === 'transaction') {
+          return async (...args: unknown[]) => {
+            const result: unknown = await Reflect.apply(target.transaction, target, args)
+            committed = true
+            return result
+          }
+        }
+        if (property === 'select' && committed) return () => { throw new Error('Connection terminated unexpectedly') }
+        const value: unknown = Reflect.get(target, property, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      } })
+      const token = 'engine-token'
+      const server = createServer(toNodeListener(createEngineApp({ ...context, db: dropping }, token)))
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+      try {
+        adapter.accounts = [{ kind: 'facebook_page', externalId: `Bottega-${randomUUID()}`, name: 'Bottega', token: 'token-Bottega-secret', tokenExpiresAt: null }]
+        const { state } = await startConnect(context, org, 'meta-agency')
+        const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/connect/finish`, { method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ organizationId: org, state, code: 'code' }) })
+        expect(committed).toBe(true)
+        expect(response.status).toBe(503)
+        expect(response.headers.get('retry-after')).toBeNull()
+        expect(await response.json()).toEqual({ error: 'connect_saved_reload',
+          message: 'The connection was saved, but its channels could not be read back; reload the channel list', detail: { saved: true, restart: false } })
+        // The connection stands: reloading the list shows the channel, active, with its grant, and no new authorization is needed.
+        const [channel] = await listChannels(context, org)
+        expect(channel).toMatchObject({ name: 'Bottega', status: 'active' })
+        expect(await readCredential(context, db, channel!.id)).toMatchObject({ accessToken: 'token-Bottega-secret' })
+        expect(await db.select().from(schema.oauthStates).where(eq(schema.oauthStates.organizationId, org))).toHaveLength(1)
       } finally {
         server.close()
       }

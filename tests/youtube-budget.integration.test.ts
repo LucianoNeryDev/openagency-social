@@ -265,10 +265,12 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     }
   }, 30_000)
 
-  it('queues a post the spent share holds back for when the share starts over, without counting the try; Google\'s refusal counts', async () => {
-    // 23:25 in Los Angeles on 13 December 2026, by the engine's clock and the database's; the post goes at 23:30, half an hour before the share starts over.
-    let at = new Date('2026-12-14T07:25:00Z')
+  it('queues a post the spent share holds back for a reset inside its window, without counting the try; fails one whose window ends first; Google\'s refusal counts', async () => {
+    // 22:25 in Los Angeles on 13 December 2026, by the engine's clock and the database's.
+    let at = new Date('2026-12-14T06:25:00Z')
+    // The held post goes at 23:30, half an hour before the share starts over; the early one at 22:30, so its last start (23:29) comes before midnight.
     const publishAt = new Date('2026-12-14T07:30:00Z')
+    const earlyAt = new Date('2026-12-14T06:30:00Z')
     const share = new YoutubeReadShare(fixture.db)
     expect(await share.reserve(youtubeDailyReadUnits, at)).toMatchObject({ reserved: true })
     const sent: string[] = []
@@ -296,7 +298,15 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     }
     const job = async (id: string) => (await fixture.db.select().from(jobs).where(eq(jobs.id, id)))[0]!
 
-    // The thumbnail's 50 units do not fit: nothing is sent, the job waits for midnight, and its try is given back.
+    // The share starts over only after the early post's last start: never queued past its deadline, it fails now, and the try counts.
+    const early = await submit([video.id, cover.id], earlyAt)
+    at = earlyAt
+    expect(await run()).toMatchObject({ kind: 'failed', code: 'rate_limited', heldBack: true, retryAt: midnight })
+    expect(sent).toEqual([])
+    expect(await job(early)).toMatchObject({ state: 'failed', attemptCount: 1, lastError: 'rate_limited' })
+
+    // The thumbnail's 50 units do not fit: nothing is sent, the job waits for midnight, inside its window, and its try is given back.
+    at = new Date('2026-12-14T07:25:00Z')
     const held = await submit([video.id, cover.id], publishAt)
     at = publishAt
     expect(await run()).toMatchObject({ kind: 'failed', code: 'rate_limited', heldBack: true, retryAt: midnight })
@@ -314,12 +324,13 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     expect(await claimNext(context)).toBeNull()
     await fixture.db.update(jobs).set({ state: 'cancelled' }).where(eq(jobs.id, refusedByGoogle))
 
-    // At the held job's last start the next day's share is spent too: the refusal now counts like any other, so the job ends in time.
+    // At the held job's last start the next day's share is spent too, until the next midnight: the refusal counts and the job ends now.
     at = new Date(publishAt.getTime() + lastStartMs)
     expect(await share.reserve(youtubeDailyReadUnits, at)).toMatchObject({ reserved: true })
     answer = () => { throw new Error('Nothing should be sent') }
     expect(await run()).toMatchObject({ kind: 'failed', code: 'rate_limited', heldBack: true })
-    expect(await job(held)).toMatchObject({ state: 'queued', attemptCount: 1, notBefore: at })
+    expect(await job(held)).toMatchObject({ state: 'failed', attemptCount: 1, lastError: 'rate_limited' })
+    expect(await claimNext(context)).toBeNull()
   })
 
   it('never lets concurrent reservations pass the share', async () => {
@@ -451,7 +462,7 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
      * once the code exchange is in flight. Returns what was sent, and a
      * `finish` that goes through the HTTP route.
      */
-    async function engine(options: { lookupReply?: () => Response, onToken?: () => Promise<void>, at?: Date } = {}) {
+    async function engine(options: { lookupReply?: () => Response, onToken?: () => Promise<void>, at?: Date, now?: Date, stopwatch?: Stopwatch } = {}) {
       const sent: string[] = []
       const fetcher = (async (input: URL | string | Request, init?: RequestInit) => {
         const url = new URL(String(input))
@@ -462,13 +473,14 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
         }
         return options.lookupReply?.() ?? Response.json({ items: [{ id: `UC${randomUUID().replaceAll('-', '').slice(0, 22)}`, snippet: { title: 'Canale' } }] })
       }) as typeof fetch
-      // `at`: the engine's clock and the share's (the database's) both stand at it.
+      // `at`: the engine's clock and the share's (the database's) both stand at it, unless `now` sets the engine's apart.
       const share = new YoutubeReadShare(fixture.db)
       const at = options.at
+      const now = options.now ?? at
       const reserve: ReserveUnits = at ? (units, check) => check?.check ? share.check(units, at) : share.reserve(units, at) : share.reserver()
       const context: EngineContext = { db: fixture.db, keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) },
-        adapters: new Map([['youtube', new YoutubeAdapter({ redirectUri, fetch: fetcher, reserve })]]),
-        providerSecrets: new Map([[providerAppId, 'google-secret']]), ...(at ? { now: () => at } : {}) }
+        adapters: new Map([['youtube', new YoutubeAdapter({ redirectUri, fetch: fetcher, reserve, ...(options.stopwatch ? { stopwatch: options.stopwatch } : {}) })]]),
+        providerSecrets: new Map([[providerAppId, 'google-secret']]), ...(now ? { now: () => now } : {}) }
       await fixture.db.insert(providerApps).values({ id: providerAppId, platform: 'youtube', externalAppId: '123-connect.apps.googleusercontent.com', ownerKind: 'agency',
         secretRef: providerAppId }).onConflictDoNothing()
       const organizationId = `org-${randomUUID()}`
@@ -542,6 +554,25 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
       }
     })
 
+    it('answers Retry-After 1 when the lookup was reserved before the Pacific midnight and refused after it, and the exact seconds while it is ahead', async () => {
+      // Reserved at 23:57:00 in Los Angeles by the database's clock (180 s left, past the cut-off's 120), then the process stalls before the send.
+      const reservedAt = new Date('2026-12-14T07:57:00Z')
+      for (const [stalledMs, engineNow, retryAfter] of [[200_000, '2026-12-14T08:00:20Z', '1'], [90_000, '2026-12-14T07:58:30Z', '90']] as const) {
+        const { sent, finish, start, stored, close } = await engine({ at: reservedAt, now: new Date(engineNow), stopwatch: () => () => stalledMs })
+        try {
+          const refused = await finish(await start())
+          expect(refused, engineNow).toMatchObject({ status: 429, retryAfter, body: { error: 'rate_limited', detail: { restart: true } } })
+          // Resumed after midnight, the share has started over: no end ahead to name. Before it, the end is the database's midnight.
+          if (retryAfter === '1') expect(refused.body.detail, engineNow).not.toHaveProperty('until')
+          else expect(refused.body.detail, engineNow).toMatchObject({ until: midnight.toISOString() })
+          expect(sent, engineNow).toEqual(['POST /token'])
+          expect(await stored(), engineNow).toEqual([])
+        } finally {
+          await close()
+        }
+      }
+    })
+
     it('says to start again, and that nothing was saved, when the provider app\'s configuration went away after the start', async () => {
       const { sent, finish, start, stored, context, close } = await engine()
       try {
@@ -561,14 +592,12 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
       }
     })
 
-    it('says to start again, and that nothing was saved, when the Google account has no YouTube channel', async () => {
+    it('answers an empty list that says nothing was saved when the Google account has no YouTube channel', async () => {
       const { sent, finish, start, stored, close } = await engine({ lookupReply: () => Response.json({ kind: 'youtube#channelListResponse', pageInfo: { totalResults: 0 } }) })
       try {
         const state = await start()
-        const failed = await finish(state)
-        // Never a 200 with no channel: the state and the code are spent, so the dashboard must start again.
-        expect(failed).toMatchObject({ status: 400, body: { error: 'no_channel', message: expect.stringContaining('Nothing was saved; start the connection again'),
-          detail: { restart: true } } })
+        // The same answer as every platform's: 200, no channel, saved: false. The state and the code are spent all the same.
+        expect(await finish(state)).toEqual({ status: 200, retryAfter: null, body: { channels: [], saved: false } })
         expect(sent).toEqual(['POST /token', `GET ${lookup}`])
         expect(await stored()).toEqual([])
         expect(await finish(state)).toMatchObject({ status: 400, body: { error: 'invalid_state' } })

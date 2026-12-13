@@ -8,7 +8,7 @@ import { refreshIdleCredentials, TransientCredentialError } from '../credentials
 import { EngineError } from '../errors.js'
 import { errorFields, log } from '../log.js'
 import { loadMedia, publicMediaUrl } from '../media.js'
-import { CallBudget, YoutubeReadShare } from '../budget.js'
+import { CallBudget, heldBackRetryAt, YoutubeReadShare } from '../budget.js'
 import { collectDueChannelMetrics } from '../channel-metrics.js'
 import { collectDueMetrics, metricsIntervalMs } from '../metrics.js'
 import { collectDueResponses, responsesIntervalMs } from '../responses.js'
@@ -250,10 +250,12 @@ export async function settleAttempt(context: EngineContext, claimed: ClaimedJob,
       values = { state: 'published', receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'worker' }, lastError: null }
     } else if (outcome.kind === 'uncertain') {
       values = { state: 'uncertain', lastError: outcome.code }
-    } else if (outcome.retryable && outcome.heldBack && now.getTime() < job.publishAt.getTime() + lastStartMs) {
-      // Held back by this engine's own budget, nothing sent: queued for when it starts over (or the job's last start, if sooner), and the try is
-      // given back, as an interrupted one is. Once the last start has come the refusal counts like any other, so the job ends.
-      values = { state: 'queued', notBefore: retryAt(job, outcome, now), lastError: outcome.code, attemptCount: Math.max(job.attemptCount - 1, 0) }
+    } else if (outcome.retryable && outcome.heldBack) {
+      // Held back by this engine's own budget, nothing sent: queued for when it starts over, and the try is given back, as an interrupted one is.
+      // When it starts over only after the job's last start, or the last start has come, it is never queued past it: the refusal counts and the job ends now.
+      const until = heldBackRetryAt(outcome.retryAt?.getTime() ?? now.getTime() + retryDelayMs(job.attemptCount), job.publishAt.getTime() + lastStartMs, now)
+      values = until ? { state: 'queued', notBefore: until, lastError: outcome.code, attemptCount: Math.max(job.attemptCount - 1, 0) }
+        : { state: 'failed', lastError: outcome.code }
     } else if (outcome.retryable && job.attemptCount < maxAttempts) {
       values = { state: 'queued', notBefore: retryAt(job, outcome, now), lastError: outcome.code }
     } else {

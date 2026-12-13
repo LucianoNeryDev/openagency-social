@@ -8,7 +8,10 @@ route that needs a platform read the platform's limit refuses (YouTube's
 [daily read share](#youtubes-daily-read-share), for one) answers `429
 rate_limited` with `Retry-After` and, when the end is known, `detail.until`;
 nothing past the limit was sent. `Retry-After` counts the seconds to that
-end, or an hour when the platform named none. For `connect/finish` the
+end; `1` when the end has already passed (a request reserved before the
+share's reset and refused after it: the share has started over, and
+`detail.until` is left out); an hour only when the platform named no end.
+The end is the reset time the database gave. For `connect/finish` the
 state and the provider's one-time code are spent by then, so the same
 request cannot succeed later: it also answers `detail.restart: true`, and
 `Retry-After` says when to start the authorization again (`connect/start`).
@@ -18,7 +21,7 @@ request cannot succeed later: it also answers `detail.restart: true`, and
 | Route | Purpose |
 | --- | --- |
 | `POST /v1/connect/start` | `{organizationId, providerAppId}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. |
-| `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so every failure after that says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`400 no_channel` when the grant names no channel, such as a Google account without a YouTube channel; `no_whatsapp_account`; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A connect that returns no channel is such a failure, never a `200` with an empty list. |
+| `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. |
 | `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, replies, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit). `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
@@ -371,9 +374,13 @@ for that midnight; a post with a thumbnail is checked for the thumbnail's 50
 units before anything is uploaded and is held back the same way when they do
 not fit (when the share runs out during the upload itself, the video is
 published without its thumbnail). A held-back try does not count against the
-post's or reply's attempts, and it is queued no later than its last start
-inside the lateness limit; a refusal there counts like any other, so it ends
-in time. A refusal by Google of a request that was sent counts as usual.
+post's or reply's attempts. It is queued for the reset only when that is no
+later than its last start (a minute inside the lateness limit); when the
+share starts over only after it, or the last start has come, the refusal
+counts and the post or reply fails at once (`rate_limited`), never queued
+past its deadline. A refusal by Google of a request that was sent counts as
+usual; a reply's retry is queued no later than its last start, and a reply
+refused at or after it fails there.
 Midnight is the database's, with the time zone's rules, so the days the
 clocks change are 23 or 25 hours long, and so is the wait. When the
 reservation itself fails (the database refuses it), the request is not sent

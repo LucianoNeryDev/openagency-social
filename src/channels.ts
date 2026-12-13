@@ -9,7 +9,7 @@ import {
 } from './db/schema.js'
 import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
-import { rateLimitPauseMs } from './pause.js'
+import { retryAfterSeconds } from './pause.js'
 import { RateLimited, type ChannelTarget, type ConnectedAccount } from './platforms/types.js'
 import { messageAvailability, replyAvailability, type MessageAvailability, type ReplyAvailability } from './reply-availability.js'
 import type { LengthUnit } from './text-length.js'
@@ -62,35 +62,51 @@ export async function finishConnect(context: EngineContext, organizationId: stri
     .returning({ providerAppId: oauthStates.providerAppId })
   if (!claimed) throw invalid('invalid_state', 'The authorization request expired or was already used')
   // From here the state is spent, and soon the provider's one-time code: this callback cannot be tried again, so a failure
-  // answers with a restart (`restartConnect`), never with a bare error that invites a retry.
-  let connected: string[]
+  // before the channels are saved answers with a restart (`restartConnect`), never with a bare error that invites a retry,
+  // and one after they are saved says so (`savedConnect`), never to start again.
+  let saved = false
   try {
     // The provider app is read again here: its configuration may have gone since the authorization started.
     const app = await resolveProviderApp(context, context.db, claimed.providerAppId)
     const accounts = await adapterFor(context, app.platform).finishConnect(app, code)
-    // A grant that names no channel (a Google account without a YouTube channel) connects nothing: a failure like any other here.
-    if (!accounts.length) throw invalid('no_channel', 'The authorization names no channel to connect')
-    connected = await context.db.transaction(async transaction => {
+    // A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing:
+    // `200` with an empty list and `saved: false`, on every platform. Its state is spent all the same, so connecting means a new start.
+    if (!accounts.length) return { channels: [], saved: false }
+    const connected = await context.db.transaction(async transaction => {
       const ids: string[] = []
       for (const account of accounts) ids.push(await storeConnectedAccount(context, transaction, organizationId, app.id, app.platform, account, 'channel.connected'))
       return ids
     })
+    saved = true
+    return { channels: await listChannels(context, organizationId, connected), saved: true }
   } catch (error) {
-    throw restartConnect(error, clock(context))
+    throw saved ? savedConnect(error) : restartConnect(error, clock(context))
   }
-  return { channels: await listChannels(context, organizationId, connected) }
 }
 
 /**
- * The answer to a connect that failed after its state was spent, always
- * with `detail.restart: true` and a message that says nothing was saved and
- * to start the authorization again: an engine refusal keeps its status, code
- * and detail (`400 no_channel`, `404 not_found` for a provider app gone
- * since the start, …); a platform limit (YouTube's daily share, Google's own
- * quota) is `429 rate_limited` with `detail.until` when known and
- * `Retry-After` (until then, or the usual hour's pause); anything else (the
- * platform unreachable, the reservation's database down) is `409
- * connect_not_saved`.
+ * The answer to a connect whose channels were saved but could not be read
+ * back (the database connection dropped after the commit): `503
+ * connect_saved_reload` with `detail: {saved: true, restart: false}`, and a
+ * message that says the connection was saved and to reload the channel list,
+ * never to start again.
+ */
+function savedConnect(error: unknown) {
+  log('warn', 'connect saved, but its channels could not be read back', errorFields(error))
+  return new EngineError(503, 'connect_saved_reload', 'The connection was saved, but its channels could not be read back; reload the channel list',
+    { saved: true, restart: false })
+}
+
+/**
+ * The answer to a connect that failed after its state was spent, before its
+ * channels were saved, always with `detail.restart: true` and a message that
+ * says nothing was saved and to start the authorization again: an engine
+ * refusal keeps its status, code and detail (`400 no_whatsapp_account`,
+ * `404 not_found` for a provider app gone since the start, …); a platform
+ * limit (YouTube's daily share, Google's own quota) is `429 rate_limited`
+ * with `detail.until` when it is still ahead and `Retry-After`
+ * (`retryAfterSeconds`); anything else (the platform unreachable, the
+ * reservation's database down) is `409 connect_not_saved`.
  */
 function restartConnect(error: unknown, now: Date) {
   if (error instanceof EngineError) {
@@ -98,10 +114,10 @@ function restartConnect(error: unknown, now: Date) {
       { ...error.detail, restart: true }, error.retryAfterSeconds)
   }
   if (error instanceof RateLimited) {
+    // A limit that ended while the request waited (reserved before the Pacific midnight, refused after it) has started over: again at once.
     const until = error.until && error.until.getTime() > now.getTime() ? error.until : undefined
-    return new EngineError(429, 'rate_limited', `The platform's limit refused the channel lookup after this authorization was used; nothing was saved. Start the connection again${until ? ` after ${until.toISOString()}` : ' later'}`,
-      { restart: true, ...(until ? { until: until.toISOString() } : {}) },
-      until ? Math.ceil((until.getTime() - now.getTime()) / 1000) : rateLimitPauseMs / 1000)
+    return new EngineError(429, 'rate_limited', `The platform's limit refused the channel lookup after this authorization was used; nothing was saved. Start the connection again${until ? ` after ${until.toISOString()}` : error.until ? '' : ' later'}`,
+      { restart: true, ...(until ? { until: until.toISOString() } : {}) }, retryAfterSeconds(error.until, now))
   }
   log('warn', 'connect failed after its state was used; nothing saved', errorFields(error))
   return new EngineError(409, 'connect_not_saved', 'The connection did not complete after this authorization was used, and nothing was saved; start the connection again',

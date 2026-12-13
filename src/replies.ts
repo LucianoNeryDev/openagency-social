@@ -1,7 +1,7 @@
 import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql } from 'drizzle-orm'
 import { accessState } from './access.js'
 import { z } from 'zod'
-import type { CallBudget } from './budget.js'
+import { heldBackRetryAt, type CallBudget } from './budget.js'
 import { channelTarget, lockControls, readPublishing } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
 import { TransientCredentialError } from './credentials.js'
@@ -532,14 +532,17 @@ export async function settleReply(context: EngineContext, claimed: ClaimedReply,
     } else if (outcome.kind === 'uncertain') {
       values = { state: 'uncertain', errorCode: outcome.code, reconciling: true, reconcileCount: 0, reconcileMisses: 0,
         notBefore: new Date(Math.max(now.getTime(), claimed.attemptedAt.getTime() + replyReconcileDelaysMs[0]!)) }
-    } else if (outcome.retryable && outcome.heldBack && now.getTime() < reply.sendAt.getTime() + replyLastStartMs) {
-      // Held back by this engine's own budget, nothing sent: queued for when it starts over (or the reply's last start, if sooner), and the try
-      // is given back. Once the last start has come the refusal counts like any other, so the reply ends.
-      const lastStart = reply.sendAt.getTime() + replyLastStartMs
-      values = { state: 'queued', errorCode: outcome.code, attemptCount: Math.max(reply.attemptCount - 1, 0),
-        notBefore: new Date(Math.max(now.getTime(), Math.min(outcome.retryAt?.getTime() ?? now.getTime() + replyRetryDelayMs(reply.attemptCount), lastStart))) }
-    } else if (outcome.retryable && reply.attemptCount < maxReplyAttempts && now.getTime() - reply.sendAt.getTime() < maxReplyLatenessMs) {
-      values = { state: 'queued', errorCode: outcome.code, notBefore: new Date(now.getTime() + replyRetryDelayMs(reply.attemptCount)) }
+    } else if (outcome.retryable && outcome.heldBack) {
+      // Held back by this engine's own budget, nothing sent: queued for when it starts over, and the try is given back. When it starts over
+      // only after the reply's last start, or the last start has come, it is never queued past it: the refusal counts and the reply ends now.
+      const until = heldBackRetryAt(outcome.retryAt?.getTime() ?? now.getTime() + replyRetryDelayMs(reply.attemptCount), reply.sendAt.getTime() + replyLastStartMs, now)
+      values = until ? { state: 'queued', errorCode: outcome.code, attemptCount: Math.max(reply.attemptCount - 1, 0), notBefore: until }
+        : { state: 'failed', errorCode: outcome.code, permission: outcome.permission ?? null, settledAt: now }
+    } else if (outcome.retryable && reply.attemptCount < maxReplyAttempts && now.getTime() < reply.sendAt.getTime() + replyLastStartMs) {
+      // After the backoff, but never past the reply's last start: one last try there instead of failing too late. Once the last start
+      // has come it is not queued again (a try at once would go in the same pass): the refusal ends it.
+      values = { state: 'queued', errorCode: outcome.code,
+        notBefore: new Date(Math.min(now.getTime() + replyRetryDelayMs(reply.attemptCount), reply.sendAt.getTime() + replyLastStartMs)) }
     } else {
       values = { state: 'failed', errorCode: outcome.code, permission: outcome.permission ?? null, settledAt: now }
     }

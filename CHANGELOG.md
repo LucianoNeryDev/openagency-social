@@ -25,14 +25,20 @@
   `429 rate_limited` with `Retry-After` for the daily share or Google's own
   `quotaExceeded`, `409 connect_not_saved` otherwise, and an engine refusal
   with its own status and code (a provider app or secret gone since the
-  start included). A connect whose grant names no channel (a Google account
-  without a YouTube channel) fails with `400 no_channel` instead of answering
-  `200` with an empty list. `Retry-After` after Google's `quotaExceeded`
-  counts to the Pacific midnight the database gives, so the 23- and 25-hour
-  days are right. A post or reply the share holds back (a thumbnail or a
-  reply that does not fit) waits until the share starts over, or its last
-  start if sooner, and the try does not count against its attempts; a
-  refusal by Google still does. A renewal the provider refuses no longer
+  start included). A connect whose channels were saved but could not be read
+  back answers `503 connect_saved_reload` with `detail: {saved: true,
+  restart: false}`, so the dashboard reloads its list instead of starting
+  again. `connect/finish` answers `saved`; a grant that names no channel (a
+  Google account without a YouTube channel) still answers `200` with an
+  empty list, now with `saved: false`. `Retry-After` after Google's
+  `quotaExceeded` counts to the Pacific midnight the database gives, so the
+  23- and 25-hour days are right, and is `1` once that midnight has passed.
+  A post or reply the share holds back (a thumbnail or a reply that does not
+  fit) waits until the share starts over, and the try does not count
+  against its attempts; when the share starts over only after its last
+  start, the refusal counts and it fails at once instead of being queued
+  past its deadline. A refusal by Google still counts, and a reply's retry
+  is never queued past its last start. A renewal the provider refuses no longer
   marks a channel `needs_reauth` when it was connected again meanwhile, and
   a renewal and a reconnect lock the channel row before the credential's, so
   neither can deadlock the other. A token refresh no longer holds a database connection

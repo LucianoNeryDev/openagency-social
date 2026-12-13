@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { heldBackRetryAt } from '../src/budget.js'
 import { retryAt, lastStartMs, retryDelayMs } from '../src/jobs/worker.js'
 import { SlowDown } from '../src/pause.js'
 import { regainMinutes, usagePauseMs, usagePressure } from '../src/platforms/meta/classify.js'
@@ -66,5 +67,20 @@ describe('retries after a rate limit', () => {
     expect(retryAt(job, { retryAt: new Date(now.getTime() + 3 * 3_600_000) }, now)).toEqual(new Date(job.publishAt.getTime() + lastStartMs))
     const late = { publishAt: new Date(now.getTime() - 2 * 3_600_000), attemptCount: 1 }
     expect(retryAt(late, {}, now)).toEqual(now)
+  })
+})
+
+describe('a request the engine\'s own share held back', () => {
+  const lastStart = now.getTime() + 30 * 60_000
+
+  it('waits for the reset inside the window, or goes at once when the reset has passed', () => {
+    expect(heldBackRetryAt(now.getTime() + 20 * 60_000, lastStart, now)).toEqual(new Date(now.getTime() + 20 * 60_000))
+    expect(heldBackRetryAt(lastStart, lastStart, now)).toEqual(new Date(lastStart))
+    expect(heldBackRetryAt(now.getTime() - 60_000, lastStart, now)).toEqual(now)
+  })
+
+  it('is never queued past its last start: a later reset, or a last start already come, ends it now', () => {
+    expect(heldBackRetryAt(lastStart + 1, lastStart, now)).toBeNull()
+    expect(heldBackRetryAt(now.getTime() - 60_000, now.getTime() - 30_000, now)).toBeNull()
   })
 })
