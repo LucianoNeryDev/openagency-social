@@ -51,6 +51,21 @@ async function readSealedCredential(context: EngineContext, executor: Executor, 
   return { credential: decodeCredential(openToken(context.keyring, row, channelTokenContext(channelId)), row.expiresAt), nonce: row.nonce }
 }
 
+/**
+ * Lock order for a grant, the same everywhere: the channel row first, then
+ * its credential row. A connect or reconnect (src/channels.ts
+ * `storeConnectedAccount`, `importChannel`) locks the channel and then
+ * writes the credential; a renewal and a refused renewal lock the channel
+ * here before the credential they compare, and only then mark the channel
+ * (src/webhooks.ts `changeChannelStatus`). Taken the other way round, a
+ * reconnect and a refused renewal could each hold the row the other waits
+ * for, and PostgreSQL would abort one of them, the reconnect perhaps.
+ */
+async function lockChannelCredential(context: EngineContext, transaction: Executor, channelId: string) {
+  await transaction.select({ id: channels.id }).from(channels).where(eq(channels.id, channelId)).for('update')
+  return readSealedCredential(context, transaction, channelId, true)
+}
+
 /** A refresh failed for a reason that may pass; the job can be tried again. */
 export class TransientCredentialError extends Error {
   constructor(message: string) {
@@ -110,7 +125,7 @@ async function renewChannel(context: EngineContext, channel: typeof channels.$in
     const next = { ...renewed, refreshToken: renewed.refreshToken ?? read.credential.refreshToken }
     const seen = read
     return await context.db.transaction(async transaction => {
-      const stored = await readSealedCredential(context, transaction, channel.id, true)
+      const stored = await lockChannelCredential(context, transaction, channel.id)
       // Written meanwhile (a reconnect): that grant is newer than the one renewed here, so it stays.
       if (!stored.nonce.equals(seen.nonce)) return stored.credential
       await storeCredential(context, transaction, channel.id, next)
@@ -131,7 +146,8 @@ async function renewChannel(context: EngineContext, channel: typeof channels.$in
     }
     const refused = read
     const newer = await context.db.transaction(async transaction => {
-      const stored = await readSealedCredential(context, transaction, channel.id, true)
+      // The channel row before the credential row (`lockChannelCredential`), as a reconnect takes them: changeChannelStatus below locks the channel again.
+      const stored = await lockChannelCredential(context, transaction, channel.id)
       // Written meanwhile (a reconnect), as on success: the platform refused the old grant, not the channel's current one, which stays, and so does the channel's status.
       if (!stored.nonce.equals(refused.nonce)) return stored.credential
       await changeChannelStatus(transaction, channel.id, 'needs_reauth', 'refresh_refused', clock(context))

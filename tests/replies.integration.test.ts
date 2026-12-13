@@ -673,6 +673,28 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     }
   })
 
+  it('queues a reply the YouTube share holds back for when the share starts over, without counting the try; Google\'s refusal counts', async () => {
+    const own = await publishedPost(youtube)
+    const startsOver = new Date(now.getTime() + 20 * minute)
+    youtube.replyWith = async () => ({ kind: 'failed', retryable: true, code: 'rate_limited', detail: 'share used up', heldBack: true, retryAt: startsOver })
+    const { reply } = await submitReply(context, org, replyFor(own.job.id, 'c1', { text: 'Grazie' }))
+    const row = async () => (await db.select().from(replies).where(eq(replies.requestKey, reply.requestKey)))[0]!
+    advance(minute)
+    await runReplies(context)
+    expect(youtube.replyCalls).toHaveLength(1)
+    expect(await row()).toMatchObject({ state: 'queued', errorCode: 'rate_limited', attemptCount: 0, notBefore: startsOver })
+    // Not due before then: refusals in a row cannot use up its three tries before the share starts over.
+    advance(10 * minute)
+    await runReplies(context)
+    expect(youtube.replyCalls).toHaveLength(1)
+    // Google's own refusal of a sent reply counts.
+    youtube.replyWith = async () => ({ kind: 'failed', retryable: true, code: 'rate_limited', detail: 'HTTP 429' })
+    now = startsOver
+    await runReplies(context)
+    expect(youtube.replyCalls).toHaveLength(2)
+    expect(await row()).toMatchObject({ state: 'queued', attemptCount: 1 })
+  })
+
   // Review N4.
   it('charges every page a look reads, and leaves a platform out of its daily share without holding up the others', async () => {
     const tube = await publishedPost(youtube)

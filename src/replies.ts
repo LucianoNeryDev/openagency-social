@@ -56,6 +56,8 @@ const repliesPerPass = 10
 const reconcilesPerPass = 5
 
 export const replyRetryDelayMs = sendRetryDelayMs
+/** The latest a reply is queued to start, after `sendAt`: a minute inside the lateness limit, so a claim a pass later still finds it in time. */
+export const replyLastStartMs = maxReplyLatenessMs - minuteMs
 
 export { replyDigest }
 
@@ -530,6 +532,12 @@ export async function settleReply(context: EngineContext, claimed: ClaimedReply,
     } else if (outcome.kind === 'uncertain') {
       values = { state: 'uncertain', errorCode: outcome.code, reconciling: true, reconcileCount: 0, reconcileMisses: 0,
         notBefore: new Date(Math.max(now.getTime(), claimed.attemptedAt.getTime() + replyReconcileDelaysMs[0]!)) }
+    } else if (outcome.retryable && outcome.heldBack && now.getTime() < reply.sendAt.getTime() + replyLastStartMs) {
+      // Held back by this engine's own budget, nothing sent: queued for when it starts over (or the reply's last start, if sooner), and the try
+      // is given back. Once the last start has come the refusal counts like any other, so the reply ends.
+      const lastStart = reply.sendAt.getTime() + replyLastStartMs
+      values = { state: 'queued', errorCode: outcome.code, attemptCount: Math.max(reply.attemptCount - 1, 0),
+        notBefore: new Date(Math.max(now.getTime(), Math.min(outcome.retryAt?.getTime() ?? now.getTime() + replyRetryDelayMs(reply.attemptCount), lastStart))) }
     } else if (outcome.retryable && reply.attemptCount < maxReplyAttempts && now.getTime() - reply.sendAt.getTime() < maxReplyLatenessMs) {
       values = { state: 'queued', errorCode: outcome.code, notBefore: new Date(now.getTime() + replyRetryDelayMs(reply.attemptCount)) }
     } else {

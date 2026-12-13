@@ -337,6 +337,18 @@ describe('YouTube account activity', () => {
     const { adapter } = fakeGoogle([apiError(403, 'quotaExceeded')])
     await expect(adapter.accountActivity(null, { channel, token: 'ya29.access' })).rejects.toBeInstanceOf(RateLimited)
   })
+
+  it('waits after Google\'s own daily quota until the end of the reservation\'s day, as the database gives it', async () => {
+    // The database's end of the day the clocks go back (1 November 2026, 25 hours): 00:00 PST on the 2nd, not 24 hours after midnight.
+    const resetsAt = new Date('2026-11-02T08:00:00Z')
+    const { adapter } = fakeGoogle([apiError(403, 'quotaExceeded')], { redirectUri, reserve: async () => granted({ resetsAt }) })
+    await expect(adapter.accountActivity(null, { channel, token: 'ya29.access' })).rejects.toMatchObject({ scope: 'app', until: resetsAt })
+    // A rate limit that is not the daily quota names no end.
+    const rate = fakeGoogle([apiError(403, 'rateLimitExceeded')], { redirectUri, reserve: async () => granted({ resetsAt }) })
+    const limited = await rate.adapter.accountActivity(null, { channel, token: 'ya29.access' }).catch((error: unknown) => error)
+    expect(limited).toBeInstanceOf(RateLimited)
+    expect((limited as RateLimited).until).toBeUndefined()
+  })
 })
 
 describe('YouTube read share', () => {
@@ -422,14 +434,25 @@ describe('YouTube read share', () => {
       if (!options?.check) left -= units
       return granted()
     }
+    // Held back by the share, not refused by Google: they wait for the share to start over, and the try does not count (src/jobs/worker.ts, src/replies.ts).
     const reply = fakeGoogle([], { redirectUri, reserve })
     expect(await reply.adapter.reply(app, { channel, token: 'ya29.access', postExternalId: 'vid00000001', targetExternalId: 'Ug1', text: 'Grazie!' }))
-      .toMatchObject({ kind: 'failed', retryable: true, code: 'rate_limited' })
+      .toEqual({ kind: 'failed', retryable: true, code: 'rate_limited', detail: expect.any(String), heldBack: true, retryAt: resetsAt })
     expect(reply.calls).toHaveLength(0)
     const post = fakeGoogle([], { redirectUri, reserve })
-    expect(await post.adapter.publish(app, input({ media: [video, thumbnail] }))).toMatchObject({ kind: 'failed', retryable: true, code: 'rate_limited' })
+    expect(await post.adapter.publish(app, input({ media: [video, thumbnail] })))
+      .toEqual({ kind: 'failed', retryable: true, code: 'rate_limited', detail: expect.any(String), heldBack: true, retryAt: resetsAt })
     expect(post.calls).toHaveLength(0)
     expect(left).toBe(49)
+    // Google's own refusal of a sent request is a failure like any other: it counts.
+    const google = fakeGoogle([apiError(429, 'rateLimitExceeded')], { redirectUri })
+    const refused = await google.adapter.reply(app, { channel, token: 'ya29.access', postExternalId: 'vid00000001', targetExternalId: 'Ug1', text: 'Grazie!' })
+    expect(refused).toMatchObject({ kind: 'failed', retryable: true, code: 'rate_limited' })
+    expect(refused).not.toHaveProperty('heldBack')
+    const googlePost = fakeGoogle([apiError(403, 'quotaExceeded')], { redirectUri })
+    const refusedPost = await googlePost.adapter.publish(app, input())
+    expect(refusedPost).toMatchObject({ kind: 'failed', retryable: true, code: 'rate_limited' })
+    expect(refusedPost).not.toHaveProperty('heldBack')
     // The share ran out during the upload: the video stands, the thumbnail is not sent.
     let checks = 0
     const late: ReserveUnits = async (units, options) => {

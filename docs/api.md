@@ -18,7 +18,7 @@ request cannot succeed later: it also answers `detail.restart: true`, and
 | Route | Purpose |
 | --- | --- |
 | `POST /v1/connect/start` | `{organizationId, providerAppId}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. |
-| `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so every failure after that says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal (`400 invalid_state`, `no_whatsapp_account`, …) as it is. |
+| `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so every failure after that says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`400 no_channel` when the grant names no channel, such as a Google account without a YouTube channel; `no_whatsapp_account`; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A connect that returns no channel is such a failure, never a `200` with an empty list. |
 | `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, replies, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit). `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
@@ -366,10 +366,16 @@ network, or any answer from Google keeps them.
 
 A request that would go past the share is not sent: YouTube's channels
 pause until midnight Pacific time, as for Google's own `quotaExceeded`; a
-reply is `failed`, retryable, `rate_limited`; a post with a thumbnail is
-checked for the thumbnail's 50 units before anything is uploaded and fails
-the same way when they do not fit (when the share runs out during the
-upload itself, the video is published without its thumbnail). When the
+reply is held back (its attempt's error is `rate_limited`) and queued again
+for that midnight; a post with a thumbnail is checked for the thumbnail's 50
+units before anything is uploaded and is held back the same way when they do
+not fit (when the share runs out during the upload itself, the video is
+published without its thumbnail). A held-back try does not count against the
+post's or reply's attempts, and it is queued no later than its last start
+inside the lateness limit; a refusal there counts like any other, so it ends
+in time. A refusal by Google of a request that was sent counts as usual.
+Midnight is the database's, with the time zone's rules, so the days the
+clocks change are 23 or 25 hours long, and so is the wait. When the
 reservation itself fails (the database refuses it), the request is not sent
 either.
 

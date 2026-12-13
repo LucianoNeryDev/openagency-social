@@ -1,22 +1,26 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { eq, inArray } from 'drizzle-orm'
+import { eq, inArray, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { toNodeListener } from 'h3'
 import pg from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { CallBudget, YoutubeReadShare, youtubeDailyReadUnits, type ReserveUnits } from '../src/budget.js'
-import { importChannel, startConnect } from '../src/channels.js'
+import { importChannel, startConnect, storeConnectedAccount } from '../src/channels.js'
 import { resolveProviderApp, type EngineContext } from '../src/context.js'
 import { channelAccessToken, readCredential } from '../src/credentials.js'
 import * as schema from '../src/db/schema.js'
-import { channels, providerApps } from '../src/db/schema.js'
+import { channels, jobs, providerApps } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
+import { submitJobs } from '../src/jobs/service.js'
+import { claimNext, executeClaimed, lastStartMs } from '../src/jobs/worker.js'
+import { storeMedia } from '../src/media.js'
 import { RateLimited } from '../src/platforms/types.js'
-import { nextPacificMidnight, YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
+import { YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
 import { GoogleError, type Stopwatch } from '../src/platforms/youtube/google.js'
 import { mediaFile } from './fixtures/media.js'
+import { mp4 } from './fixtures/mp4.js'
 import { postgresFixture, runtimeRole } from './fixtures/postgres.js'
 
 const required = process.env.REQUIRE_DATABASE_TESTS === 'true'
@@ -198,6 +202,126 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     }
   })
 
+  it('runs a reconnect and a refused renewal of the same grant at once on a pool of two, in one lock order, and the reconnect stands', async () => {
+    // Before, a refused renewal locked the credential row and then the channel's, a reconnect the channel's and then the credential: each could
+    // hold the row the other waited for, and PostgreSQL aborted one of them. Both now take the channel row first (src/credentials.ts).
+    const pool = new pg.Pool({ connectionString: fixture.runtimeUrl, max: 2, connectionTimeoutMillis: 3_000 })
+    try {
+      const db = drizzle(pool, { schema })
+      let tokenAsked!: () => void
+      const asked = new Promise<void>(resolve => { tokenAsked = resolve })
+      let refuse!: () => void
+      const refused = new Promise<void>(resolve => { refuse = resolve })
+      const fetcher = (async (input: URL | string | Request) => {
+        const url = new URL(String(input))
+        if (url.hostname !== 'oauth2.googleapis.com') throw new Error(`Unexpected request ${url.href}`)
+        tokenAsked()
+        await refused
+        // Google refuses the old refresh token, which would mark the channel for a new login.
+        return Response.json({ error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }, { status: 400 })
+      }) as typeof fetch
+      const context: EngineContext = { db, keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) },
+        adapters: new Map([['youtube', new YoutubeAdapter({ fetch: fetcher, reserve: new YoutubeReadShare(db).reserver() })]]),
+        providerSecrets: new Map([['google-locks', 'google-secret']]) }
+      await fixture.db.insert(providerApps).values({ id: 'google-locks', platform: 'youtube', externalAppId: '123-locks.apps.googleusercontent.com', ownerKind: 'agency',
+        secretRef: 'google-locks' }).onConflictDoNothing()
+      const organizationId = `org-${randomUUID()}`
+      const externalId = `UC${randomUUID().replaceAll('-', '').slice(0, 22)}`
+      const { channelId } = await importChannel(context, { organizationId, providerAppId: 'google-locks', kind: 'youtube_channel', externalId, name: 'Canale',
+        credential: { accessToken: 'ya29.old', refreshToken: '1//old', expiresAt: new Date(Date.now() + 60_000) } })
+      const [row] = await db.select().from(channels).where(eq(channels.id, channelId))
+      const app = await resolveProviderApp(context, db, 'google-locks')
+      const settle = <T>(promise: Promise<T>) => promise.then(value => ({ value }), (error: unknown) => ({ error }))
+      const renewal = settle(channelAccessToken(context, row!, app))
+      await asked
+      const reconnect = settle(db.transaction(async transaction => {
+        // The reconnect has the channel row (storeConnectedAccount takes it first)...
+        await transaction.select({ id: channels.id }).from(channels).where(eq(channels.id, channelId)).for('update')
+        // ...when Google refuses the old grant: the refusal's transaction starts on the pool's other connection and waits for a row lock.
+        refuse()
+        const deadline = Date.now() + 10_000
+        const waiting = async () => {
+          // A transaction reads the sessions' activity once and keeps it: read it afresh each time.
+          await transaction.execute(sql`select pg_stat_clear_snapshot()`)
+          return (await transaction.execute<{ waiting: number }>(sql`select count(*)::int as waiting from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock' and pid <> pg_backend_pid()`)).rows[0]!.waiting
+        }
+        while (await waiting() === 0) {
+          if (Date.now() > deadline) throw new Error('The refusal never waited for a lock')
+          await new Promise(resolve => setTimeout(resolve, 20))
+        }
+        // Only now does the reconnect write the credential: in the old order the refusal held that row already.
+        return storeConnectedAccount(context, transaction, organizationId, 'google-locks', 'youtube', { kind: 'youtube_channel', externalId, name: 'Canale',
+          token: 'ya29.reconnected', refreshToken: '1//reconnected', tokenExpiresAt: new Date(Date.now() + 3_600_000) }, 'channel.connected')
+      }))
+      const [renewed, reconnected] = await Promise.all([renewal, reconnect])
+      expect(reconnected).toEqual({ value: channelId })
+      // The refusal was of the old grant: the renewal answers with the reconnect's, which stays, and so does the channel's status.
+      expect(renewed).toEqual({ value: 'ya29.reconnected' })
+      expect(await readCredential(context, db, channelId)).toMatchObject({ accessToken: 'ya29.reconnected', refreshToken: '1//reconnected' })
+      expect((await db.select().from(channels).where(eq(channels.id, channelId)))[0]).toMatchObject({ status: 'active' })
+    } finally {
+      await pool.end()
+    }
+  }, 30_000)
+
+  it('queues a post the spent share holds back for when the share starts over, without counting the try; Google\'s refusal counts', async () => {
+    // 23:25 in Los Angeles on 13 December 2026, by the engine's clock and the database's; the post goes at 23:30, half an hour before the share starts over.
+    let at = new Date('2026-12-14T07:25:00Z')
+    const publishAt = new Date('2026-12-14T07:30:00Z')
+    const share = new YoutubeReadShare(fixture.db)
+    expect(await share.reserve(youtubeDailyReadUnits, at)).toMatchObject({ reserved: true })
+    const sent: string[] = []
+    let answer = () => Response.json({ error: { code: 403, message: 'quota', errors: [{ reason: 'quotaExceeded' }] } }, { status: 403 })
+    const fetcher = (async (input: URL | string | Request, init?: RequestInit) => {
+      sent.push(`${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`)
+      return answer()
+    }) as typeof fetch
+    const reserve: ReserveUnits = (units, check) => check?.check ? share.check(units, at) : share.reserve(units, at)
+    const context: EngineContext = { db: fixture.db, keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) },
+      adapters: new Map([['youtube', new YoutubeAdapter({ fetch: fetcher, reserve })]]), providerSecrets: new Map([['google-jobs', 'google-secret']]), now: () => at }
+    await fixture.db.insert(providerApps).values({ id: 'google-jobs', platform: 'youtube', externalAppId: '123-jobs.apps.googleusercontent.com', ownerKind: 'agency',
+      secretRef: 'google-jobs' }).onConflictDoNothing()
+    const organizationId = `org-${randomUUID()}`
+    const { channelId } = await importChannel(context, { organizationId, providerAppId: 'google-jobs', kind: 'youtube_channel',
+      externalId: `UC${randomUUID().replaceAll('-', '').slice(0, 22)}`, name: 'Canale', credential: { accessToken: 'ya29.access', refreshToken: '1//refresh', expiresAt: null } })
+    const video = await storeMedia(context, organizationId, 'ep19.mp4', 'video/mp4', mp4())
+    const cover = await storeMedia(context, organizationId, 'cover.png', 'image/png', Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), randomBytes(32)]))
+    const submit = async (mediaIds: string[], when: Date) => (await submitJobs(context, { organizationId, postId: randomUUID(), revision: 1, approvedByUserId: 'user-1',
+      approvedAt: at.toISOString(), publishAt: when.toISOString(), content: 'Episodio 19', mediaIds,
+      channels: [{ channelId, settings: { title: 'Episodio 19' } }] })).jobs[0]!.id
+    const run = async () => {
+      const claimed = await claimNext(context)
+      return claimed ? executeClaimed(context, claimed) : null
+    }
+    const job = async (id: string) => (await fixture.db.select().from(jobs).where(eq(jobs.id, id)))[0]!
+
+    // The thumbnail's 50 units do not fit: nothing is sent, the job waits for midnight, and its try is given back.
+    const held = await submit([video.id, cover.id], publishAt)
+    at = publishAt
+    expect(await run()).toMatchObject({ kind: 'failed', code: 'rate_limited', heldBack: true, retryAt: midnight })
+    expect(sent).toEqual([])
+    expect(await job(held)).toMatchObject({ state: 'queued', attemptCount: 0, notBefore: midnight, lastError: 'rate_limited' })
+    // Google's own quota refusal of a sent request counts as a try, and the usual backoff follows.
+    const refusedByGoogle = await submit([video.id], new Date(at.getTime() + 5 * 60_000))
+    at = new Date(at.getTime() + 5 * 60_000)
+    const outcome = await run()
+    expect(outcome).toMatchObject({ kind: 'failed', code: 'rate_limited' })
+    expect(outcome).not.toHaveProperty('heldBack')
+    expect(sent).toEqual(['POST /upload/youtube/v3/videos'])
+    expect(await job(refusedByGoogle)).toMatchObject({ state: 'queued', attemptCount: 1, notBefore: new Date(at.getTime() + 60_000) })
+    // The held job is not due before midnight: five refusals in a row cannot use up its tries before the share starts over.
+    expect(await claimNext(context)).toBeNull()
+    await fixture.db.update(jobs).set({ state: 'cancelled' }).where(eq(jobs.id, refusedByGoogle))
+
+    // At the held job's last start the next day's share is spent too: the refusal now counts like any other, so the job ends in time.
+    at = new Date(publishAt.getTime() + lastStartMs)
+    expect(await share.reserve(youtubeDailyReadUnits, at)).toMatchObject({ reserved: true })
+    answer = () => { throw new Error('Nothing should be sent') }
+    expect(await run()).toMatchObject({ kind: 'failed', code: 'rate_limited', heldBack: true })
+    expect(await job(held)).toMatchObject({ state: 'queued', attemptCount: 1, notBefore: at })
+  })
+
   it('never lets concurrent reservations pass the share', async () => {
     const share = new YoutubeReadShare(fixture.db, 10)
     const results = await Promise.all(Array.from({ length: 25 }, () => share.reserve(1, noon)))
@@ -327,7 +451,7 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
      * once the code exchange is in flight. Returns what was sent, and a
      * `finish` that goes through the HTTP route.
      */
-    async function engine(options: { lookupReply?: () => Response, onToken?: () => Promise<void> } = {}) {
+    async function engine(options: { lookupReply?: () => Response, onToken?: () => Promise<void>, at?: Date } = {}) {
       const sent: string[] = []
       const fetcher = (async (input: URL | string | Request, init?: RequestInit) => {
         const url = new URL(String(input))
@@ -338,9 +462,13 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
         }
         return options.lookupReply?.() ?? Response.json({ items: [{ id: `UC${randomUUID().replaceAll('-', '').slice(0, 22)}`, snippet: { title: 'Canale' } }] })
       }) as typeof fetch
+      // `at`: the engine's clock and the share's (the database's) both stand at it.
+      const share = new YoutubeReadShare(fixture.db)
+      const at = options.at
+      const reserve: ReserveUnits = at ? (units, check) => check?.check ? share.check(units, at) : share.reserve(units, at) : share.reserver()
       const context: EngineContext = { db: fixture.db, keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) },
-        adapters: new Map([['youtube', new YoutubeAdapter({ redirectUri, fetch: fetcher, reserve: new YoutubeReadShare(fixture.db).reserver() })]]),
-        providerSecrets: new Map([[providerAppId, 'google-secret']]) }
+        adapters: new Map([['youtube', new YoutubeAdapter({ redirectUri, fetch: fetcher, reserve })]]),
+        providerSecrets: new Map([[providerAppId, 'google-secret']]), ...(at ? { now: () => at } : {}) }
       await fixture.db.insert(providerApps).values({ id: providerAppId, platform: 'youtube', externalAppId: '123-connect.apps.googleusercontent.com', ownerKind: 'agency',
         secretRef: providerAppId }).onConflictDoNothing()
       const organizationId = `org-${randomUUID()}`
@@ -353,8 +481,10 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
       }
       const start = async () => (await startConnect(context, organizationId, providerAppId)).state
       const stored = async () => fixture.db.select().from(channels).where(eq(channels.organizationId, organizationId))
-      return { sent, finish, start, stored, close: () => new Promise<void>(resolve => server.close(() => resolve())) }
+      return { sent, finish, start, stored, context, close: () => new Promise<void>(resolve => server.close(() => resolve())) }
     }
+    /** When today's share starts over, by the database's clock. */
+    const resetsAt = async () => (await new YoutubeReadShare(fixture.db).check(0)).resetsAt.getTime()
 
     it('asks for a new authorization, with Retry-After until the Pacific midnight, when the share refuses the channel lookup', async () => {
       // The day's share is used up by real reservations, in the database the engine reads.
@@ -369,7 +499,7 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
         // The code was exchanged (the token endpoint takes no unit); the lookup that needed one was never sent.
         expect(sent).toEqual(['POST /token'])
         const until = Date.parse((refused.body.detail as { until: string }).until)
-        expect(until).toBe(nextPacificMidnight(new Date()).getTime())
+        expect(until).toBe(await resetsAt())
         expect(Math.abs(Number(refused.retryAfter) - (until - Date.now()) / 1000)).toBeLessThan(30)
         expect(await stored()).toEqual([])
         // The same callback cannot succeed again: its state is spent, as the answer says.
@@ -387,9 +517,61 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
         const refused = await finish(await start())
         expect(refused).toMatchObject({ status: 429, body: { error: 'rate_limited', detail: { restart: true } } })
         expect(Number(refused.retryAfter)).toBeGreaterThan(0)
-        expect(Date.parse((refused.body.detail as { until: string }).until)).toBe(nextPacificMidnight(new Date()).getTime())
+        expect(Date.parse((refused.body.detail as { until: string }).until)).toBe(await resetsAt())
         expect(sent).toEqual(['POST /token', `GET ${lookup}`])
         expect(await stored()).toEqual([])
+      } finally {
+        await close()
+      }
+    })
+
+    it('waits for the Pacific midnight the database names on the days the clocks change, not 24 hours after the last one', async () => {
+      const quota = () => Response.json({ error: { code: 403, message: 'The request cannot be completed because you have exceeded your quota.',
+        errors: [{ reason: 'quotaExceeded' }] } }, { status: 403 })
+      // 00:30 PDT on 1 November 2026, the day the clocks go back (25 hours): midnight is 00:00 PST on the 2nd, 24.5 hours on.
+      // 00:30 PST on 8 March 2026, the day they go forward (23 hours): midnight is 00:00 PDT on the 9th, 22.5 hours on.
+      for (const [at, midnight, seconds] of [['2026-11-01T07:30:00.000Z', '2026-11-02T08:00:00.000Z', 88_200], ['2026-03-08T08:30:00.000Z', '2026-03-09T07:00:00.000Z', 81_000]] as const) {
+        const { finish, start, stored, close } = await engine({ lookupReply: quota, at: new Date(at) })
+        try {
+          const refused = await finish(await start())
+          expect(refused, at).toMatchObject({ status: 429, retryAfter: String(seconds), body: { error: 'rate_limited', detail: { restart: true, until: midnight } } })
+          expect(await stored(), at).toEqual([])
+        } finally {
+          await close()
+        }
+      }
+    })
+
+    it('says to start again, and that nothing was saved, when the provider app\'s configuration went away after the start', async () => {
+      const { sent, finish, start, stored, context, close } = await engine()
+      try {
+        const state = await start()
+        // The secret was removed from the engine's configuration between the authorization and its callback.
+        context.providerSecrets.delete(providerAppId)
+        const failed = await finish(state)
+        expect(failed).toMatchObject({ status: 503, body: { error: 'provider_secret_missing', message: expect.stringContaining('Nothing was saved; start the connection again'),
+          detail: { restart: true } } })
+        expect(sent).toEqual([])
+        expect(await stored()).toEqual([])
+        // Its state is spent, as the answer says.
+        context.providerSecrets.set(providerAppId, 'google-secret')
+        expect(await finish(state)).toMatchObject({ status: 400, body: { error: 'invalid_state' } })
+      } finally {
+        await close()
+      }
+    })
+
+    it('says to start again, and that nothing was saved, when the Google account has no YouTube channel', async () => {
+      const { sent, finish, start, stored, close } = await engine({ lookupReply: () => Response.json({ kind: 'youtube#channelListResponse', pageInfo: { totalResults: 0 } }) })
+      try {
+        const state = await start()
+        const failed = await finish(state)
+        // Never a 200 with no channel: the state and the code are spent, so the dashboard must start again.
+        expect(failed).toMatchObject({ status: 400, body: { error: 'no_channel', message: expect.stringContaining('Nothing was saved; start the connection again'),
+          detail: { restart: true } } })
+        expect(sent).toEqual(['POST /token', `GET ${lookup}`])
+        expect(await stored()).toEqual([])
+        expect(await finish(state)).toMatchObject({ status: 400, body: { error: 'invalid_state' } })
       } finally {
         await close()
       }

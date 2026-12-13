@@ -180,7 +180,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
     })
 
     it('uses each state once, only for its tenant and before expiry', async () => {
-      adapter.accounts = []
+      adapter.accounts = [{ kind: 'facebook_page', externalId: `Bottega-${randomUUID()}`, name: 'Bottega', token: 'token-Bottega-secret', tokenExpiresAt: null }]
       const first = await startConnect(context, org, 'meta-agency')
       await expect(finishConnect(context, 'other-org', first.state, 'code')).rejects.toMatchObject({ code: 'invalid_state' })
       await finishConnect(context, org, first.state, 'code')
@@ -222,9 +222,15 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
         adapter.connectError = new Error('connect ECONNRESET')
         expect(await finish((await startConnect(context, org, 'meta-agency')).state)).toMatchObject({ status: 409, retryAfter: null,
           body: { error: 'connect_not_saved', message: expect.stringContaining('nothing was saved; start the connection again'), detail: { restart: true } } })
-        // An engine refusal keeps its own answer.
-        adapter.connectError = new EngineError(400, 'no_whatsapp_account', 'No WhatsApp Business account was granted')
-        expect(await finish((await startConnect(context, org, 'meta-agency')).state)).toMatchObject({ status: 400, body: { error: 'no_whatsapp_account' } })
+        // An engine refusal keeps its status, code and detail, and says to start again too.
+        adapter.connectError = new EngineError(400, 'no_whatsapp_account', 'No WhatsApp Business account was granted', { hint: 'login' })
+        expect(await finish((await startConnect(context, org, 'meta-agency')).state)).toMatchObject({ status: 400, body: { error: 'no_whatsapp_account',
+          message: 'No WhatsApp Business account was granted. Nothing was saved; start the connection again', detail: { hint: 'login', restart: true } } })
+        // A grant that names no channel is a failure too, never a 200 with an empty list.
+        adapter.connectError = undefined
+        adapter.accounts = []
+        expect(await finish((await startConnect(context, org, 'meta-agency')).state)).toMatchObject({ status: 400,
+          body: { error: 'no_channel', message: expect.stringContaining('Nothing was saved; start the connection again'), detail: { restart: true } } })
         expect(await listChannels(context, org)).toEqual([])
 
         // A new authorization connects once the platform allows it.

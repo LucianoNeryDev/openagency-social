@@ -23,9 +23,19 @@
   A connect that fails after its state was spent says to start the
   authorization again and that nothing was saved (`detail.restart: true`):
   `429 rate_limited` with `Retry-After` for the daily share or Google's own
-  `quotaExceeded`, `409 connect_not_saved` otherwise. A renewal the provider
-  refuses no longer marks a channel `needs_reauth` when it was connected
-  again meanwhile. A token refresh no longer holds a database connection
+  `quotaExceeded`, `409 connect_not_saved` otherwise, and an engine refusal
+  with its own status and code (a provider app or secret gone since the
+  start included). A connect whose grant names no channel (a Google account
+  without a YouTube channel) fails with `400 no_channel` instead of answering
+  `200` with an empty list. `Retry-After` after Google's `quotaExceeded`
+  counts to the Pacific midnight the database gives, so the 23- and 25-hour
+  days are right. A post or reply the share holds back (a thumbnail or a
+  reply that does not fit) waits until the share starts over, or its last
+  start if sooner, and the try does not count against its attempts; a
+  refusal by Google still does. A renewal the provider refuses no longer
+  marks a channel `needs_reauth` when it was connected again meanwhile, and
+  a renewal and a reconnect lock the channel row before the credential's, so
+  neither can deadlock the other. A token refresh no longer holds a database connection
   while it asks the provider, and an automatic reconcile pass leaves a
   platform whose daily share is spent out, so other platforms' due jobs are
   reached. The runtime role gets no `DELETE` on `youtube_quota_days`.

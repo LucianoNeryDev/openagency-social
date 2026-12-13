@@ -250,6 +250,10 @@ export async function settleAttempt(context: EngineContext, claimed: ClaimedJob,
       values = { state: 'published', receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'worker' }, lastError: null }
     } else if (outcome.kind === 'uncertain') {
       values = { state: 'uncertain', lastError: outcome.code }
+    } else if (outcome.retryable && outcome.heldBack && now.getTime() < job.publishAt.getTime() + lastStartMs) {
+      // Held back by this engine's own budget, nothing sent: queued for when it starts over (or the job's last start, if sooner), and the try is
+      // given back, as an interrupted one is. Once the last start has come the refusal counts like any other, so the job ends.
+      values = { state: 'queued', notBefore: retryAt(job, outcome, now), lastError: outcome.code, attemptCount: Math.max(job.attemptCount - 1, 0) }
     } else if (outcome.retryable && job.attemptCount < maxAttempts) {
       values = { state: 'queued', notBefore: retryAt(job, outcome, now), lastError: outcome.code }
     } else {

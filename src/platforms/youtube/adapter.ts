@@ -453,10 +453,17 @@ const replyRefusals: Record<string, string> = {
   operationNotSupported: 'reply_not_allowed', parentCommentIsPrivate: 'reply_not_allowed', commentsDisabled: 'reply_not_allowed',
 }
 
+/**
+ * Refused by the daily share before it was sent (src/platforms/youtube/google.ts): nothing reached YouTube, so it waits for the share to
+ * start over without counting as a try.
+ */
+function heldBack(error: RateLimited) {
+  return { kind: 'failed' as const, retryable: true, code: 'rate_limited', detail: error.message, heldBack: true, ...(error.until ? { retryAt: error.until } : {}) }
+}
+
 /** A refused reply is definite; only a request that may have arrived without a readable answer is uncertain. */
 function classifyReply(error: unknown): ReplyOutcome {
-  // Refused before it was sent (src/platforms/youtube/google.ts): nothing reached YouTube.
-  if (error instanceof RateLimited) return { kind: 'failed', retryable: true, code: 'rate_limited', detail: error.message }
+  if (error instanceof RateLimited) return heldBack(error)
   if (!(error instanceof GoogleError)) return { kind: 'uncertain', code: 'unexpected_response', detail: 'Unreadable success response' }
   const failure = error.failure
   if (failure.kind === 'unreachable') return { kind: 'failed', retryable: true, code: 'unreachable', detail: error.message }
@@ -485,22 +492,15 @@ async function guardQuota<T>(read: () => Promise<T>): Promise<T> {
   } catch (error) {
     if (error instanceof GoogleError && error.failure.kind === 'http' && error.failure.status === 401) throw new ReauthRequired(error.message)
     if (error instanceof GoogleError && error.failure.kind === 'http' && (error.failure.status === 429 || (error.failure.reason && rateReasons.has(error.failure.reason)))) {
-      // The daily quota belongs to the Google project and resets at midnight Pacific time.
+      // The daily quota belongs to the Google project and resets at midnight Pacific time: the end of the request's reservation's day, by the
+      // database's clock and time zone rules (src/budget.ts), so a 23- or 25-hour day ends when it does.
       if (error.failure.reason === 'quotaExceeded' || error.failure.reason === 'dailyLimitExceeded') {
-        throw new RateLimited(error.message, 'app', nextPacificMidnight(new Date()))
+        throw new RateLimited(error.message, 'app', error.resetsAt)
       }
       throw new RateLimited(error.message)
     }
     throw error
   }
-}
-
-/** The next midnight in America/Los_Angeles, when the Data API quota resets. */
-export function nextPacificMidnight(now: Date) {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hourCycle: 'h23',
-    hour: 'numeric', minute: 'numeric', second: 'numeric' }).formatToParts(now).map(part => [part.type, part.value]))
-  const elapsed = ((Number(parts.hour) * 60 + Number(parts.minute)) * 60 + Number(parts.second)) * 1000 + now.getMilliseconds()
-  return new Date(now.getTime() - elapsed + 86_400_000)
 }
 
 function commentsRefusal(error: unknown): string | null {
@@ -514,8 +514,7 @@ function commentsRefusal(error: unknown): string | null {
 
 /** `sent` is true for the request that creates the video. */
 function classify(error: unknown, sent: boolean): PublishOutcome {
-  // Refused before it was sent (src/platforms/youtube/google.ts): nothing reached YouTube.
-  if (error instanceof RateLimited) return { kind: 'failed', retryable: true, code: 'rate_limited', detail: error.message }
+  if (error instanceof RateLimited) return heldBack(error)
   if (!(error instanceof GoogleError)) {
     return sent ? { kind: 'uncertain', code: 'unexpected_response', detail: 'Unreadable success response' }
       : { kind: 'failed', retryable: true, code: 'unexpected_response', detail: 'Unreadable response before upload' }

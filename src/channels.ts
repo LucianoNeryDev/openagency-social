@@ -65,8 +65,11 @@ export async function finishConnect(context: EngineContext, organizationId: stri
   // answers with a restart (`restartConnect`), never with a bare error that invites a retry.
   let connected: string[]
   try {
+    // The provider app is read again here: its configuration may have gone since the authorization started.
     const app = await resolveProviderApp(context, context.db, claimed.providerAppId)
     const accounts = await adapterFor(context, app.platform).finishConnect(app, code)
+    // A grant that names no channel (a Google account without a YouTube channel) connects nothing: a failure like any other here.
+    if (!accounts.length) throw invalid('no_channel', 'The authorization names no channel to connect')
     connected = await context.db.transaction(async transaction => {
       const ids: string[] = []
       for (const account of accounts) ids.push(await storeConnectedAccount(context, transaction, organizationId, app.id, app.platform, account, 'channel.connected'))
@@ -75,21 +78,25 @@ export async function finishConnect(context: EngineContext, organizationId: stri
   } catch (error) {
     throw restartConnect(error, clock(context))
   }
-  return { channels: connected.length ? await listChannels(context, organizationId, connected) : [] }
+  return { channels: await listChannels(context, organizationId, connected) }
 }
 
 /**
- * The answer to a connect that failed after its state was spent: an engine
- * refusal as it is (it says what to do); a platform limit (YouTube's daily
- * share, Google's own quota) as `429 rate_limited` with `detail.restart:
- * true`, `detail.until` when known and `Retry-After` (until then, or the
- * usual hour's pause); anything else (the platform unreachable, the
- * reservation's database down) as `409 connect_not_saved` with
- * `detail.restart: true`. Either way nothing was saved: start the
- * authorization again.
+ * The answer to a connect that failed after its state was spent, always
+ * with `detail.restart: true` and a message that says nothing was saved and
+ * to start the authorization again: an engine refusal keeps its status, code
+ * and detail (`400 no_channel`, `404 not_found` for a provider app gone
+ * since the start, …); a platform limit (YouTube's daily share, Google's own
+ * quota) is `429 rate_limited` with `detail.until` when known and
+ * `Retry-After` (until then, or the usual hour's pause); anything else (the
+ * platform unreachable, the reservation's database down) is `409
+ * connect_not_saved`.
  */
 function restartConnect(error: unknown, now: Date) {
-  if (error instanceof EngineError) return error
+  if (error instanceof EngineError) {
+    return new EngineError(error.status, error.code, `${error.message.replace(/[.\s]+$/, '')}. Nothing was saved; start the connection again`,
+      { ...error.detail, restart: true }, error.retryAfterSeconds)
+  }
   if (error instanceof RateLimited) {
     const until = error.until && error.until.getTime() > now.getTime() ? error.until : undefined
     return new EngineError(429, 'rate_limited', `The platform's limit refused the channel lookup after this authorization was used; nothing was saved. Start the connection again${until ? ` after ${until.toISOString()}` : ' later'}`,
@@ -107,6 +114,7 @@ export async function storeConnectedAccount(context: EngineContext, transaction:
   // A new grant: its scopes as the platform reported them, and no permission refused yet.
   const grant = { grantedScopes: account.grantedScopes ?? null, refusedScopes: [] }
   const parent = { parentExternalId: account.parentExternalId ?? null }
+  // Lock order (src/credentials.ts `lockChannelCredential`): the channel row here, then its credential row in `storeCredential`.
   const previous = await previousStatus(transaction, providerAppId, account.externalId, organizationId)
   const [channel] = await transaction.insert(channels).values({ organizationId, providerAppId, platform,
     kind: account.kind, externalId: account.externalId, name: account.name, ...parent, ...grant })

@@ -154,8 +154,11 @@ export type PublishOutcome =
   /**
    * The platform did not create the post. `retryable` means trying again is
    * safe; `retryAt`, when the platform says when a rate limit lifts.
+   * `heldBack`: this engine's own budget (YouTube's daily share) refused it
+   * before anything was sent; it waits until `retryAt`, when the budget
+   * starts over, and the try does not count against the job's.
    */
-  | { kind: 'failed', retryable: boolean, code: string, detail: string, reauth?: boolean, retryAt?: Date }
+  | { kind: 'failed', retryable: boolean, code: string, detail: string, reauth?: boolean, retryAt?: Date, heldBack?: boolean }
   /** The request may have reached the platform and no result was confirmed. */
   | { kind: 'uncertain', code: string, detail: string }
 
@@ -328,9 +331,11 @@ export interface ReplyInput {
 /**
  * The platform did not create the reply. `retryable`: nothing was sent and
  * trying again may work. `permission`: the grant lacks it. `reauth`: the
- * grant is gone.
+ * grant is gone. `heldBack` and `retryAt`: this engine's own budget refused
+ * it before it was sent, until then; the try does not count (as for posts).
  */
-export type ReplyFailure = { kind: 'failed', retryable: boolean, code: string, detail: string, permission?: string, reauth?: boolean }
+export type ReplyFailure = { kind: 'failed', retryable: boolean, code: string, detail: string, permission?: string, reauth?: boolean, retryAt?: Date,
+  heldBack?: boolean }
 
 export type ReplyOutcome =
   | { kind: 'sent', externalId: string, url?: string }

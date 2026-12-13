@@ -12,8 +12,13 @@ export type GoogleFailure =
   | { kind: 'lost' }
   | { kind: 'http', status: number, reason?: string, message: string }
 
+/**
+ * `resetsAt`: when the day of the request's reservation ends (the next
+ * Pacific midnight by the database's clock, src/budget.ts), for a request
+ * that was reserved; Google's own daily quota starts over then too.
+ */
 export class GoogleError extends Error {
-  constructor(readonly failure: GoogleFailure, message: string) {
+  constructor(readonly failure: GoogleFailure, message: string, readonly resetsAt?: Date) {
     super(message)
     this.name = 'GoogleError'
   }
@@ -127,19 +132,20 @@ export class GoogleClient {
     } catch (error) {
       const code = errorCode(error)
       if (code && neverSentCodes.has(code)) await this.giveBack(reservation, method, url)
-      throw new GoogleError(code && unreachableCodes.has(code) ? { kind: 'unreachable' } : { kind: 'lost' }, `Google ${method} ${url.pathname} failed: ${code ?? 'network'}`)
+      throw new GoogleError(code && unreachableCodes.has(code) ? { kind: 'unreachable' } : { kind: 'lost' }, `Google ${method} ${url.pathname} failed: ${code ?? 'network'}`,
+        reservation.resetsAt)
     }
     let payload: unknown
     try {
       payload = await readJson(response)
     } catch {
-      throw new GoogleError({ kind: 'lost' }, `Google ${method} ${url.pathname} returned an unreadable response`)
+      throw new GoogleError({ kind: 'lost' }, `Google ${method} ${url.pathname} returned an unreadable response`, reservation.resetsAt)
     }
     if (!response.ok && !call.accept?.includes(response.status)) {
       const error = errorBody(payload)
       throw new GoogleError({ kind: 'http', status: response.status, reason: error.reason,
         message: redactText(error.message ?? `HTTP ${response.status}`, secrets).slice(0, 500) },
-      `Google ${method} ${url.pathname} returned ${response.status}${error.reason ? ` (${error.reason})` : ''}`)
+      `Google ${method} ${url.pathname} returned ${response.status}${error.reason ? ` (${error.reason})` : ''}`, reservation.resetsAt)
     }
     return { status: response.status, headers: response.headers, payload }
   }

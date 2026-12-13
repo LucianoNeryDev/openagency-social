@@ -3,7 +3,6 @@ import { CallBudget, youtubeCost, youtubeCutoffSeconds, youtubeShareUnits } from
 import { googleTimeoutMs } from '../src/platforms/youtube/google.js'
 import { newestThreads } from '../src/platforms/meta/responses.js'
 import type { PlatformResponse } from '../src/platforms/types.js'
-import { nextPacificMidnight } from '../src/platforms/youtube/adapter.js'
 import { decodeCursor, encodeCursor, nextResponseCheck, pickDueChecks, responseCheckInterval, responseRetryDelayMs } from '../src/responses.js'
 
 const minute = 60_000
@@ -127,12 +126,6 @@ describe('YouTube daily share', () => {
     expect(await budget.allows('meta')).toBe(true)
     expect(await budget.usedUp(['meta', 'youtube', 'instagram'])).toEqual(['youtube'])
     expect(budget.take()).toBe(true)
-  })
-
-  it('resumes after a quota error at the next midnight Pacific time', () => {
-    expect(nextPacificMidnight(new Date('2030-01-01T12:00:00Z'))).toEqual(new Date('2030-01-02T08:00:00Z'))
-    // Daylight saving time: midnight PDT is 07:00 UTC.
-    expect(nextPacificMidnight(new Date('2030-07-01T12:00:00.500Z'))).toEqual(new Date('2030-07-02T07:00:00Z'))
   })
 })
 
