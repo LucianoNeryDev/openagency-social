@@ -142,8 +142,10 @@ export const publishingControls = pgTable('publishing_controls', {
   organizationId: text('organization_id').primaryKey(),
   paused: boolean('paused').notNull().default(false),
   pausedChannelIds: text('paused_channel_ids').array().notNull().default(sql`'{}'::text[]`),
-  // Safety limit for automations: posts per channel per calendar day (Europe/Rome).
+  // Safety limit for automations: posts per channel per calendar day of the tenant's time zone.
   maxPostsPerChannelPerDay: integer('max_posts_per_channel_per_day').notNull().default(10),
+  // IANA name; null means Europe/Rome.
+  timeZone: text('time_zone'),
   updatedAt: updatedAt(),
 }, () => [
   check('publishing_controls_daily_limit', sql`max_posts_per_channel_per_day between 1 and 100`),

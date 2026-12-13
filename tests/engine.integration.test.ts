@@ -268,6 +268,63 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       await submitJobs(context, submission([channel!.id], { publishAt: new Date(now.getTime() + 26 * 60 * 60_000).toISOString() }))
     })
 
+    // 04:30Z is 05:30 on 2 January in Rome and 23:30 on 1 January in New York.
+    it.each([
+      // zone set, then whether the second post falls on the first one's day
+      { timeZone: undefined, at2330Z: false, at0530Z: true },
+      { timeZone: 'Europe/Rome', at2330Z: false, at0530Z: true },
+      { timeZone: 'America/New_York', at2330Z: true, at0530Z: false },
+    ])('counts the daily limit on the day of $timeZone', async ({ timeZone, at2330Z, at0530Z }) => {
+      const [channel] = await connect()
+      expect(await setPublishing(context, org, false, [], 1, timeZone)).toMatchObject({ timeZone: timeZone ?? 'Europe/Rome' })
+      const at = (publishAt: string) => submitJobs(context, submission([channel!.id], { publishAt }))
+      for (const [first, second, sameDay] of [['2030-01-01T22:30:00Z', '2030-01-01T23:30:00Z', at2330Z], ['2030-01-05T04:30:00Z', '2030-01-05T05:30:00Z', at0530Z]] as const) {
+        await at(first)
+        if (sameDay) await expect(at(second)).rejects.toMatchObject({ code: 'daily_limit' })
+        else await expect(at(second)).resolves.toMatchObject({ created: true })
+      }
+    })
+
+    // The clocks change inside these days, so they last 23 or 25 hours.
+    it.each([
+      { timeZone: 'Europe/Rome', start: '2030-03-30T23:00:00Z', end: '2030-03-31T22:00:00Z', hours: 23 },
+      { timeZone: 'Europe/Rome', start: '2030-10-26T22:00:00Z', end: '2030-10-27T23:00:00Z', hours: 25 },
+      { timeZone: 'America/New_York', start: '2030-03-10T05:00:00Z', end: '2030-03-11T04:00:00Z', hours: 23 },
+    ])('counts a $hours-hour day in $timeZone from midnight to midnight', async ({ timeZone, start, end, hours }) => {
+      expect((Date.parse(end) - Date.parse(start)) / 3_600_000).toBe(hours)
+      const [channel] = await connect()
+      await setPublishing(context, org, false, [], 1, timeZone)
+      const at = (ms: number) => submitJobs(context, submission([channel!.id], { publishAt: new Date(ms).toISOString() }))
+      await at(Date.parse(start))
+      await expect(at(Date.parse(end) - 60_000)).rejects.toMatchObject({ code: 'daily_limit' })
+      await expect(at(Date.parse(start) - 60_000)).resolves.toMatchObject({ created: true })
+      await expect(at(Date.parse(end))).resolves.toMatchObject({ created: true })
+    })
+
+    it('keeps the stored time zone when none is sent and refuses names that are not IANA zones', async () => {
+      await setPublishing(context, org, false, [], 3, 'America/New_York')
+      expect(await setPublishing(context, org, true, [])).toMatchObject({ maxPostsPerChannelPerDay: 3, timeZone: 'America/New_York' })
+      for (const timeZone of ['Europe/Brescia', '+01:00', 'europe/rome', 'localtime']) {
+        await expect(setPublishing(context, org, false, [], 3, timeZone)).rejects.toMatchObject({ status: 400, code: 'invalid_time_zone' })
+      }
+      expect(await setPublishing(context, org, false, [])).toMatchObject({ timeZone: 'America/New_York' })
+
+      const token = 'engine-token'
+      const server = createServer(toNodeListener(createEngineApp(context, token)))
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+      const put = async (body: Record<string, unknown>) => {
+        const result = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/tenants/${org}/publishing`,
+          { method: 'PUT', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })
+        return { status: result.status, body: await result.json() as Record<string, unknown> }
+      }
+      try {
+        expect(await put({ paused: false, pausedChannelIds: [], timeZone: 'Asia/Tokyo' })).toMatchObject({ status: 200, body: { timeZone: 'Asia/Tokyo' } })
+        expect(await put({ paused: false, pausedChannelIds: [], timeZone: 'Mars/Olympus' })).toMatchObject({ status: 400, body: { error: 'invalid_time_zone' } })
+      } finally {
+        server.close()
+      }
+    })
+
     it('refuses media owned by another tenant', async () => {
       const [channel] = await connect()
       const foreign = await storeMedia(context, 'another-org', 'a.png', 'image/png', png)
@@ -507,6 +564,24 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       // Another post took the day's only slot meanwhile.
       await submitJobs(context, submission([channel!.id], { publishAt: new Date(now.getTime() + 60 * 60_000).toISOString() }))
       expect((await restoreJobs(context, org, input.postId, 1)).jobs).toEqual([expect.objectContaining({ result: 'daily_limit', state: 'cancelled' })])
+    })
+
+    it.each([
+      { timeZone: undefined, result: 'daily_limit' },
+      { timeZone: 'America/New_York', result: 'restored' },
+    ])('restores a job against its day in $timeZone', async ({ timeZone, result }) => {
+      now = new Date('2030-01-02T04:00:00Z')
+      const [channel] = await connect()
+      await setPublishing(context, org, false, [], 1, timeZone)
+      const input = submission([channel!.id], { publishAt: '2030-01-02T04:30:00Z' })
+      await submitJobs(context, input)
+      await setPublishing(context, org, true, [])
+      advance(31 * 60_000)
+      expect(await claimNext(context)).toBeNull()
+      await setPublishing(context, org, false, [])
+      // The same day in Rome, the next one in New York.
+      await submitJobs(context, submission([channel!.id], { publishAt: '2030-01-02T05:10:00Z' }))
+      expect((await restoreJobs(context, org, input.postId, 1)).jobs).toEqual([expect.objectContaining({ result })])
     })
 
     it('retries definite failures with backoff and stops after the limit', async () => {
