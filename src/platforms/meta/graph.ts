@@ -34,6 +34,12 @@ export interface GraphCall {
   onUsage?: (usage: GraphUsage) => void
   /** Overrides the client's timeout: uploads and `media_publish` take longer than a read. */
   timeoutMs?: number
+  /**
+   * How long is left until the caller's deadline (a reply's, src/replies.ts),
+   * read just before the request is sent: at 0 or less it is not sent
+   * (`late`), and one that is sent is abandoned by the deadline.
+   */
+  deadlineInMs?: () => number
 }
 
 /**
@@ -65,12 +71,16 @@ export function spendAfterFirst(spend: (() => void) | undefined): Pick<GraphCall
 }
 
 /**
- * `unreachable`: the request never left this host (DNS, refused connection),
- * so nothing was created. `lost`: the request may have been delivered.
+ * `unreachable`: a read whose DNS lookup or connection failed. `lost`: the
+ * request may have been delivered; every network failure of a write is one,
+ * since no code proves it was not already sent (as for Google,
+ * src/platforms/youtube/google.ts). `late`: the caller's deadline had passed
+ * when it would have been sent, so it was not.
  */
 export type GraphFailure =
   | { kind: 'unreachable' }
   | { kind: 'lost' }
+  | { kind: 'late' }
   | { kind: 'http', status: number, code?: number, subcode?: number, transient: boolean, message: string }
 
 export class GraphError extends Error {
@@ -137,12 +147,17 @@ export class GraphClient {
     }
 
     let response: Response
+    const timeoutMs = call.timeoutMs ?? this.options.timeoutMs ?? defaultTimeoutMs
+    // The deadline is checked with nothing awaited between it and the send.
+    const deadlineInMs = call.deadlineInMs?.()
+    if (deadlineInMs !== undefined && deadlineInMs <= 0) throw new GraphError({ kind: 'late' }, `The deadline passed before Graph ${method} ${path}; not sent`)
     call.onRequest?.()
     try {
-      response = await this.fetcher(url, { method, headers, body, redirect: 'error', signal: AbortSignal.timeout(call.timeoutMs ?? this.options.timeoutMs ?? defaultTimeoutMs) })
+      response = await this.fetcher(url, { method, headers, body, redirect: 'error', signal: AbortSignal.timeout(Math.min(timeoutMs, deadlineInMs ?? timeoutMs)) })
     } catch (error) {
       const code = errorCode(error)
-      throw new GraphError(code && unreachableCodes.has(code) ? { kind: 'unreachable' } : { kind: 'lost' }, `Graph ${method} ${path} failed: ${code ?? 'network'}`)
+      const unreachable = method === 'GET' && code !== undefined && unreachableCodes.has(code)
+      throw new GraphError({ kind: unreachable ? 'unreachable' : 'lost' }, `Graph ${method} ${path} failed: ${code ?? 'network'}`)
     }
     const usage = readUsage(response.headers)
     if (usage) call.onUsage?.(usage)

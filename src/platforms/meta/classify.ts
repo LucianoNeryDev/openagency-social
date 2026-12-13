@@ -20,6 +20,7 @@ export function classify(error: unknown, sent: boolean): PublishOutcome {
   }
   const failure = error.failure
   if (failure.kind === 'unreachable') return { kind: 'failed', retryable: true, code: 'unreachable', detail: error.message }
+  if (failure.kind === 'late') return { kind: 'failed', retryable: false, code: 'too_late', detail: error.message }
   if (failure.kind === 'lost') {
     return sent ? { kind: 'uncertain', code: 'response_lost', detail: error.message }
       : { kind: 'failed', retryable: true, code: 'response_lost', detail: error.message }

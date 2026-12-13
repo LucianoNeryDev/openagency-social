@@ -333,7 +333,7 @@ export interface ReplyInput {
   /**
    * How long is left until the reply's deadline, read just before the
    * request: at 0 or less nothing is sent (`too_late`), and a request is
-   * abandoned by the deadline. Only YouTube's adapter reads it.
+   * abandoned by the deadline.
    */
   deadlineInMs?: () => number
 }
