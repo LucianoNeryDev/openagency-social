@@ -68,7 +68,7 @@ async function aiCallFigures(executor: Executor, now: Date): Promise<AiCallFigur
   const detail = (key: string) => sql`case when jsonb_typeof(${events.detail} -> ${key}::text) = 'number' then (${events.detail} ->> ${key}::text)::numeric end`
   const calls = sql`with calls as (
     select 'decision' as kind, ${inboundDrafts.decisionCallOutcome} as outcome, ${inboundDrafts.decisionCallMs}::numeric as ms,
-      ${inboundDrafts.cost}::numeric as cost, null::numeric as input_tokens, null::numeric as output_tokens
+      nullif(${inboundDrafts.cost}::numeric, 'NaN'::numeric) as cost, null::numeric as input_tokens, null::numeric as output_tokens
       from ${drafts} and ${inboundDrafts.decisionCallOutcome} is not null
     union all
     select 'draft', ${inboundDrafts.draftCallOutcome}, ${inboundDrafts.draftCallMs}::numeric, null, ${inboundDrafts.draftInputTokens}::numeric,
@@ -103,8 +103,10 @@ function aiCallFamilies(figures: AiCallFigures): MetricFamily[] {
   const seconds = (field: 'median' | 'p95') => aiCallKinds.flatMap(kind => figures.durations.filter(row => row.kind === kind)
     .flatMap(row => row[field] === null ? [] : [{ labels: { kind }, value: Math.round(row[field]) / 1000 }]))
   return [
-    { name: 'openagency_social_ai_calls', help: 'Decision, drafting and revision model calls in the last 24 hours, by outcome.',
-      samples: aiCallKinds.flatMap(kind => aiCallOutcomes.map(outcome => ({ labels: { kind, outcome }, value: figures.calls.get(pairKey(kind, outcome)) ?? 0 }))) },
+    // A failed revision writes no event, so no series says it failed: a 0 there would be a measured zero that is not one.
+    { name: 'openagency_social_ai_calls', help: 'Decision, drafting and revision model calls in the last 24 hours, by outcome. Revisions count only when answered; a failed revision is not counted.',
+      samples: aiCallKinds.flatMap(kind => aiCallOutcomes.filter(outcome => kind !== 'revision' || outcome === 'ok')
+        .map(outcome => ({ labels: { kind, outcome }, value: figures.calls.get(pairKey(kind, outcome)) ?? 0 }))) },
     { name: 'openagency_social_ai_input_tokens', help: 'Input tokens, cached input included, of the drafting and revision calls in the last 24 hours, as the API reported them.',
       samples: tokenKinds.map(kind => ({ labels: { kind }, value: figures.inputTokens.get(kind) ?? 0 })) },
     { name: 'openagency_social_ai_output_tokens', help: 'Output tokens of the drafting and revision calls in the last 24 hours, as the API reported them.',

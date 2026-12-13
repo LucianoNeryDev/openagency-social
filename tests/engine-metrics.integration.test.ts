@@ -92,10 +92,10 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
 
     const expected = channelKinds.length * jobStates.length + 1 + 1 + replyStates.length + outgoingMessageStates.length
       + platforms.length * channelStatuses.length + platforms.length * 2 + webhookDeliveryStates.length
-      // Model calls by kind and outcome, input and output tokens of the drafting and revision calls, and the decisions' cost.
-      + 3 * 2 + 2 + 2 + 1
+      // Model calls by kind and outcome (no revision failed series), input and output tokens of the drafting and revision calls, and the decisions' cost.
+      + 3 * 2 - 1 + 2 + 2 + 1
     expect(samples).toHaveLength(expected)
-    expect(valueOf(response.text, 'openagency_social_ai_calls{kind="revision",outcome="failed"}')).toBe(0)
+    expect(response.text).not.toContain('openagency_social_ai_calls{kind="revision",outcome="failed"}')
     expect(valueOf(response.text, 'openagency_social_ai_input_tokens{kind="draft"}')).toBe(0)
     expect(valueOf(response.text, 'openagency_social_ai_cost_usd')).toBe(0)
     // No call, no duration: the families are described and have no series, not one at 0.
@@ -277,7 +277,7 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
     expect(valueOf(text, 'openagency_social_ai_calls{kind="draft",outcome="ok"}')).toBe(1)
     expect(valueOf(text, 'openagency_social_ai_calls{kind="draft",outcome="failed"}')).toBe(2)
     expect(valueOf(text, 'openagency_social_ai_calls{kind="revision",outcome="ok"}')).toBe(2)
-    expect(valueOf(text, 'openagency_social_ai_calls{kind="revision",outcome="failed"}')).toBe(0)
+    expect(text).not.toContain('openagency_social_ai_calls{kind="revision",outcome="failed"}')
     expect(valueOf(text, 'openagency_social_ai_input_tokens{kind="draft"}')).toBe(1_100)
     expect(valueOf(text, 'openagency_social_ai_output_tokens{kind="draft"}')).toBe(42)
     expect(valueOf(text, 'openagency_social_ai_input_tokens{kind="revision"}')).toBe(700)
@@ -307,7 +307,7 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
     expect(valueOf(text, 'openagency_social_ai_calls{kind="decision",outcome="ok"}')).toBe(1)
     expect(valueOf(text, 'openagency_social_ai_calls{kind="draft",outcome="ok"}')).toBe(0)
     expect(valueOf(text, 'openagency_social_ai_calls{kind="revision",outcome="ok"}')).toBe(1)
-    expect(valueOf(text, 'openagency_social_ai_calls{kind="revision",outcome="failed"}')).toBe(0)
+    expect(text).not.toContain('openagency_social_ai_calls{kind="revision",outcome="failed"}')
     expect(valueOf(text, 'openagency_social_ai_input_tokens{kind="draft"}')).toBe(0)
     expect(valueOf(text, 'openagency_social_ai_cost_usd')).toBe(0)
     expect(text.split('\n').filter(line => line.startsWith('openagency_social_ai_call_duration'))).toEqual([])
