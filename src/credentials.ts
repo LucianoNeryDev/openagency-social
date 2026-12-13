@@ -101,16 +101,18 @@ function refreshChannel(context: EngineContext, channel: typeof channels.$inferS
 
 async function renewChannel(context: EngineContext, channel: typeof channels.$inferSelect, app: ResolvedProviderApp, beforeMs: number): Promise<ChannelCredential> {
   const adapter = adapterFor(context, channel.platform)
+  let read: Awaited<ReturnType<typeof readSealedCredential>> | undefined
   try {
-    const read = await readSealedCredential(context, context.db, channel.id)
+    read = await readSealedCredential(context, context.db, channel.id)
     // Renewed meanwhile (the caller read it before an earlier renewal finished).
     if (!needsRefresh(read.credential, beforeMs, clock(context))) return read.credential
     const renewed = await adapter.refreshCredential!(app, read.credential)
     const next = { ...renewed, refreshToken: renewed.refreshToken ?? read.credential.refreshToken }
+    const seen = read
     return await context.db.transaction(async transaction => {
       const stored = await readSealedCredential(context, transaction, channel.id, true)
       // Written meanwhile (a reconnect): that grant is newer than the one renewed here, so it stays.
-      if (!stored.nonce.equals(read.nonce)) return stored.credential
+      if (!stored.nonce.equals(seen.nonce)) return stored.credential
       await storeCredential(context, transaction, channel.id, next)
       // A renewal that names the granted scopes (Google's) keeps the channel's list current.
       if (renewed.grantedScopes) {
@@ -123,13 +125,20 @@ async function renewChannel(context: EngineContext, channel: typeof channels.$in
       return next
     })
   } catch (error) {
-    if (!(error instanceof ReauthRequired)) {
+    // Only the platform's refusal of the grant read here can mark the channel.
+    if (!(error instanceof ReauthRequired) || !read) {
       throw new TransientCredentialError(error instanceof Error ? error.message : 'Token refresh failed')
     }
-    await context.db.transaction(async transaction => {
+    const refused = read
+    const newer = await context.db.transaction(async transaction => {
+      const stored = await readSealedCredential(context, transaction, channel.id, true)
+      // Written meanwhile (a reconnect), as on success: the platform refused the old grant, not the channel's current one, which stays, and so does the channel's status.
+      if (!stored.nonce.equals(refused.nonce)) return stored.credential
       await changeChannelStatus(transaction, channel.id, 'needs_reauth', 'refresh_refused', clock(context))
       await recordEvent(transaction, { organizationId: channel.organizationId, kind: 'channel.needs_reauth', channelId: channel.id, detail: { reason: 'refresh_refused' } })
+      return null
     })
+    if (newer) return newer
     throw new EngineError(409, 'channel_inactive', 'The channel needs to be reconnected')
   }
 }

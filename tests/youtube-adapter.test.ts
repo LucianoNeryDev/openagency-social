@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import type { ReserveUnits } from '../src/budget.js'
+import { youtubeCutoffSeconds, type ReserveUnits } from '../src/budget.js'
 import { YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
-import { GoogleError } from '../src/platforms/youtube/google.js'
+import { GoogleError, type Stopwatch } from '../src/platforms/youtube/google.js'
 import { RateLimited, ReauthRequired, type MediaInfo, type PublishInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { mediaFile } from './fixtures/media.js'
+import { granted } from './fixtures/reservation.js'
 
 const app: ResolvedProviderApp = { id: 'google-test', platform: 'youtube', externalAppId: '123-abc.apps.googleusercontent.com', secret: 'google-secret-123', settings: {} }
 const redirectUri = 'https://dash-api.example.com/api/social/connect/youtube/callback'
@@ -12,14 +13,15 @@ const session = 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=
 interface Call { method: string, url: URL, headers: Record<string, string>, body: unknown }
 type Reply = (call: Call) => Response | Promise<Response>
 
-function fakeGoogle(replies: Reply[], options: { redirectUri?: string, reserve?: ReserveUnits } = { redirectUri }) {
+function fakeGoogle(replies: Reply[], options: { redirectUri?: string, reserve?: ReserveUnits, stopwatch?: Stopwatch } = { redirectUri }) {
   const calls: Call[] = []
-  // Units reserved before each request, and units only checked, in order; every reservation commits unless the test says otherwise.
+  // Units reserved before each request, units only checked, and units given back, in order; every reservation commits unless the test says otherwise.
   const reserved: number[] = []
   const checked: number[] = []
+  const refunded: number[] = []
   const reserve: ReserveUnits = options.reserve ?? (async (units, check) => {
     (check?.check ? checked : reserved).push(units)
-    return { reserved: true }
+    return granted({ onRefund: () => refunded.push(units) })
   })
   const fetcher = (async (input: URL | string | Request, init?: RequestInit) => {
     const call: Call = { method: init?.method ?? 'GET', url: new URL(String(input)), headers: init?.headers as Record<string, string>, body: init?.body }
@@ -28,7 +30,7 @@ function fakeGoogle(replies: Reply[], options: { redirectUri?: string, reserve?:
     if (!reply) throw new Error(`Unexpected call ${call.method} ${call.url}`)
     return reply(call)
   }) as typeof fetch
-  return { calls, reserved, checked, adapter: new YoutubeAdapter({ ...options, fetch: fetcher, reserve }) }
+  return { calls, reserved, checked, refunded, adapter: new YoutubeAdapter({ ...options, fetch: fetcher, reserve }) }
 }
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => () =>
@@ -152,8 +154,10 @@ describe('YouTube validation', () => {
 
 describe('YouTube publish', () => {
   it('uploads through a resumable session', async () => {
-    const { adapter, calls } = fakeGoogle([opened, json({ id: 'dQw4w9WgXcQ' })])
+    const { adapter, calls, reserved } = fakeGoogle([opened, json({ id: 'dQw4w9WgXcQ' })])
     expect(await adapter.publish(app, input())).toEqual({ kind: 'published', externalId: 'dQw4w9WgXcQ', url: 'https://youtu.be/dQw4w9WgXcQ' })
+    // Each request went through the daily share first, though an upload takes none of its units.
+    expect(reserved).toEqual([0, 0])
     expect(calls[0]!.url.searchParams.get('uploadType')).toBe('resumable')
     expect(calls[0]!.headers['X-Upload-Content-Length']).toBe(String(video.sizeBytes))
     expect(JSON.parse(calls[0]!.body as string)).toEqual({
@@ -416,7 +420,7 @@ describe('YouTube read share', () => {
     const reserve: ReserveUnits = async (units, options) => {
       if (units > left) return { reserved: false, resetsAt }
       if (!options?.check) left -= units
-      return { reserved: true }
+      return granted()
     }
     const reply = fakeGoogle([], { redirectUri, reserve })
     expect(await reply.adapter.reply(app, { channel, token: 'ya29.access', postExternalId: 'vid00000001', targetExternalId: 'Ug1', text: 'Grazie!' }))
@@ -430,7 +434,7 @@ describe('YouTube read share', () => {
     let checks = 0
     const late: ReserveUnits = async (units, options) => {
       if (options?.check) checks++
-      return options?.check || units < 50 ? { reserved: true } : { reserved: false, resetsAt }
+      return options?.check || units < 50 ? granted() : { reserved: false, resetsAt }
     }
     const upload = fakeGoogle([opened, json({ id: 'dQw4w9WgXcQ' })], { redirectUri, reserve: late })
     expect(await upload.adapter.publish(app, input({ media: [video, thumbnail] }))).toMatchObject({ kind: 'published', externalId: 'dQw4w9WgXcQ' })
@@ -440,7 +444,7 @@ describe('YouTube read share', () => {
 
   it('keeps the comment pages read before the share refuses the next one, and asks the channel to wait', async () => {
     let left = 1
-    const reserve: ReserveUnits = async units => units <= left ? (left -= units, { reserved: true }) : { reserved: false, resetsAt }
+    const reserve: ReserveUnits = async units => units <= left ? (left -= units, granted()) : { reserved: false, resetsAt }
     const thread = { snippet: { topLevelComment: { id: 'Ug1', snippet: { textDisplay: 'Bello', publishedAt: '2030-01-01T10:00:00Z' } }, totalReplyCount: 0 } }
     const { adapter, calls } = fakeGoogle([json({ nextPageToken: 'page-2', items: [thread] })], { redirectUri, reserve })
     const limits: RateLimited[] = []
@@ -448,5 +452,64 @@ describe('YouTube read share', () => {
     expect(calls).toHaveLength(1)
     expect(result).toMatchObject({ kind: 'ok', responses: [{ externalId: 'Ug1' }] })
     expect(limits).toEqual([expect.objectContaining({ scope: 'app', until: resetsAt })])
+  })
+
+  it('starts no request whose day has less than the cut-off left by the time it would be sent, and gives its units back', async () => {
+    // The reservation commits with 121 s of the day left; the process then stops for `pause` ms before it sends.
+    const run = async (pause: number, units: 'read' | 'token') => {
+      let elapsed = 0
+      const stopwatch: Stopwatch = () => {
+        const start = elapsed
+        return () => elapsed - start
+      }
+      const refunded: number[] = []
+      const reserve: ReserveUnits = async reservedUnits => {
+        elapsed += pause
+        return granted({ dayEndsInMs: (youtubeCutoffSeconds + 1) * 1000, resetsAt, onRefund: () => refunded.push(reservedUnits) })
+      }
+      const google = fakeGoogle([units === 'read' ? json({ items: [{ id: 'vid00000001', statistics: { viewCount: '1' } }] }) : json({ access_token: 'ya29.new', expires_in: 3599 })],
+        { redirectUri, reserve, stopwatch })
+      const outcome = await (units === 'read'
+        ? google.adapter.metrics(app, { channel, token: 'ya29.access', externalId: 'vid00000001' })
+        : google.adapter.refreshCredential(app, { accessToken: 'old', refreshToken: '1//refresh', expiresAt: new Date() })).catch((error: unknown) => error)
+      return { outcome, calls: google.calls, refunded }
+    }
+    // Sent at once: 121 s left at the send.
+    expect(await run(0, 'read')).toMatchObject({ outcome: { values: { views: 1 } }, refunded: [] })
+    // Two seconds later 119 s are left, under the cut-off; past midnight none are. Refused as a used-up share is, nothing sent, the unit back.
+    for (const pause of [2_000, 125_000]) {
+      const late = await run(pause, 'read')
+      expect(late.outcome, String(pause)).toBeInstanceOf(RateLimited)
+      expect(late.outcome, String(pause)).toMatchObject({ scope: 'app', until: resetsAt })
+      expect(late.calls, String(pause)).toHaveLength(0)
+      expect(late.refunded, String(pause)).toEqual([1])
+    }
+    // A request that takes no unit (the token endpoint) adds nothing to either day, so the cut-off does not hold it back.
+    const token = await run(125_000, 'token')
+    expect(token.outcome).toMatchObject({ accessToken: 'ya29.new' })
+    expect(token.calls).toHaveLength(1)
+  })
+
+  it('gives the units back only when the request provably never left this host', async () => {
+    const failed = (code: string) => () => { throw new TypeError('fetch failed', { cause: Object.assign(new Error(code), { code }) }) }
+    const read = async (reply: Reply) => {
+      const google = fakeGoogle([reply])
+      const outcome = await google.adapter.metrics(app, { channel, token: 'ya29.access', externalId: 'vid00000001' }).catch((error: unknown) => error)
+      return { outcome, refunded: google.refunded }
+    }
+    // The DNS lookup, a refused connection, the connect timeout: no connection, so not a byte of the request was written.
+    for (const code of ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT']) {
+      expect(await read(failed(code)), code).toMatchObject({ outcome: { failure: { kind: 'unreachable' } }, refunded: [1] })
+    }
+    // A host or network that cannot be reached is still `unreachable`, but may in principle end a connection that already carried the request: kept.
+    for (const code of ['EHOSTUNREACH', 'ENETUNREACH']) {
+      expect(await read(failed(code)), code).toMatchObject({ outcome: { failure: { kind: 'unreachable' } }, refunded: [] })
+    }
+    // Ambiguous: a timeout or a reset after the request may have been written, or any answer from Google. Kept.
+    expect(await read(timeout)).toMatchObject({ outcome: { failure: { kind: 'lost' } }, refunded: [] })
+    expect(await read(failed('ECONNRESET'))).toMatchObject({ outcome: { failure: { kind: 'lost' } }, refunded: [] })
+    expect(await read(failed('UND_ERR_SOCKET'))).toMatchObject({ outcome: { failure: { kind: 'lost' } }, refunded: [] })
+    expect(await read(apiError(500, 'backendError'))).toMatchObject({ outcome: { failure: { kind: 'http', status: 500 } }, refunded: [] })
+    expect(await read(apiError(403, 'quotaExceeded'))).toMatchObject({ outcome: expect.any(RateLimited), refunded: [] })
   })
 })

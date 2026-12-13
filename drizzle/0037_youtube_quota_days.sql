@@ -8,7 +8,8 @@ CREATE TABLE "youtube_quota_days" (
 );
 --> statement-breakpoint
 -- Same role checks as 0001_runtime_grants.sql: the roles come from the
--- openagency.*_role database settings.
+-- openagency.*_role database settings. The engine only inserts a day's row
+-- and changes its count, so the runtime role gets no DELETE.
 DO $$
 DECLARE
   migrator_role text := nullif(current_setting('openagency.migrator_role', true), '');
@@ -32,7 +33,7 @@ BEGIN
   IF backup_role IS NOT NULL AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = backup_role) THEN
     RAISE EXCEPTION 'backup role % (openagency.backup_role) does not exist', backup_role;
   END IF;
-  EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.youtube_quota_days TO %I', runtime_role);
+  EXECUTE format('GRANT SELECT, INSERT, UPDATE ON public.youtube_quota_days TO %I', runtime_role);
   IF backup_role IS NOT NULL THEN
     EXECUTE format('GRANT SELECT ON public.youtube_quota_days TO %I', backup_role);
   END IF;

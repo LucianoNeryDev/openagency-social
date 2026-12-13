@@ -8,6 +8,8 @@ import {
   channelCredentials, channels, conversationChecks, jobs, oauthStates, outgoingMessages, publishingControls, replies, type ChannelKind, type Platform,
 } from './db/schema.js'
 import { conflict, EngineError, invalid, notFound } from './errors.js'
+import { errorFields, log } from './log.js'
+import { rateLimitPauseMs } from './pause.js'
 import { RateLimited, type ChannelTarget, type ConnectedAccount } from './platforms/types.js'
 import { messageAvailability, replyAvailability, type MessageAvailability, type ReplyAvailability } from './reply-availability.js'
 import type { LengthUnit } from './text-length.js'
@@ -59,32 +61,44 @@ export async function finishConnect(context: EngineContext, organizationId: stri
       isNull(oauthStates.usedAt), gt(oauthStates.expiresAt, clock(context))))
     .returning({ providerAppId: oauthStates.providerAppId })
   if (!claimed) throw invalid('invalid_state', 'The authorization request expired or was already used')
-  const app = await resolveProviderApp(context, context.db, claimed.providerAppId)
-  let accounts: ConnectedAccount[]
+  // From here the state is spent, and soon the provider's one-time code: this callback cannot be tried again, so a failure
+  // answers with a restart (`restartConnect`), never with a bare error that invites a retry.
+  let connected: string[]
   try {
-    accounts = await adapterFor(context, app.platform).finishConnect(app, code)
+    const app = await resolveProviderApp(context, context.db, claimed.providerAppId)
+    const accounts = await adapterFor(context, app.platform).finishConnect(app, code)
+    connected = await context.db.transaction(async transaction => {
+      const ids: string[] = []
+      for (const account of accounts) ids.push(await storeConnectedAccount(context, transaction, organizationId, app.id, app.platform, account, 'channel.connected'))
+      return ids
+    })
   } catch (error) {
-    // Refused after the state and the one-time code were spent (YouTube's daily share refusing the channel lookup):
-    // the same callback cannot be tried again, so the answer says to start the authorization again, and when.
-    if (error instanceof RateLimited) throw restartAfterLimit(error, clock(context))
-    throw error
+    throw restartConnect(error, clock(context))
   }
-  const connected = await context.db.transaction(async transaction => {
-    const ids: string[] = []
-    for (const account of accounts) ids.push(await storeConnectedAccount(context, transaction, organizationId, app.id, app.platform, account, 'channel.connected'))
-    return ids
-  })
   return { channels: connected.length ? await listChannels(context, organizationId, connected) : [] }
 }
 
 /**
- * `429 rate_limited` with `detail.restart: true` and, when known,
- * `detail.until`: no `Retry-After`, because retrying this request cannot work.
+ * The answer to a connect that failed after its state was spent: an engine
+ * refusal as it is (it says what to do); a platform limit (YouTube's daily
+ * share, Google's own quota) as `429 rate_limited` with `detail.restart:
+ * true`, `detail.until` when known and `Retry-After` (until then, or the
+ * usual hour's pause); anything else (the platform unreachable, the
+ * reservation's database down) as `409 connect_not_saved` with
+ * `detail.restart: true`. Either way nothing was saved: start the
+ * authorization again.
  */
-function restartAfterLimit(error: RateLimited, now: Date) {
-  const until = error.until && error.until.getTime() > now.getTime() ? error.until : undefined
-  return new EngineError(429, 'rate_limited', `The platform's limit refused the channel lookup after this authorization was used; start the connection again${until ? ` after ${until.toISOString()}` : ' later'}`,
-    { restart: true, ...(until ? { until: until.toISOString() } : {}) })
+function restartConnect(error: unknown, now: Date) {
+  if (error instanceof EngineError) return error
+  if (error instanceof RateLimited) {
+    const until = error.until && error.until.getTime() > now.getTime() ? error.until : undefined
+    return new EngineError(429, 'rate_limited', `The platform's limit refused the channel lookup after this authorization was used; nothing was saved. Start the connection again${until ? ` after ${until.toISOString()}` : ' later'}`,
+      { restart: true, ...(until ? { until: until.toISOString() } : {}) },
+      until ? Math.ceil((until.getTime() - now.getTime()) / 1000) : rateLimitPauseMs / 1000)
+  }
+  log('warn', 'connect failed after its state was used; nothing saved', errorFields(error))
+  return new EngineError(409, 'connect_not_saved', 'The connection did not complete after this authorization was used, and nothing was saved; start the connection again',
+    { restart: true })
 }
 
 /** Stores one account a connect returned as the tenant's channel, with its sealed grant, as connected or reconnected. Returns the channel ID. */

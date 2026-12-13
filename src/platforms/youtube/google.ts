@@ -1,4 +1,4 @@
-import { youtubeShareUnits, type ReserveUnits } from '../../budget.js'
+import { youtubeCutoffSeconds, youtubeShareUnits, type Reservation, type ReserveUnits } from '../../budget.js'
 import { redactText } from '../../crypto/redact.js'
 import { errorFields, log } from '../../log.js'
 import { RateLimited } from '../types.js'
@@ -42,10 +42,33 @@ const maxResponseBytes = 2_000_000
 /**
  * Every request to Google is abandoned after this, its answer included. A
  * request that takes units from the share cannot ask for longer, so one
- * reserved before the cut-off (src/budget.ts) is over by midnight Pacific.
+ * started before the cut-off (src/budget.ts) is over before midnight Pacific.
  */
 export const googleTimeoutMs = 30_000
 const unreachableCodes = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'])
+/**
+ * Failures that can only happen before a connection exists, so before a byte
+ * of the request is written: the DNS lookup, a refused connection, undici's
+ * connect timeout (TCP and TLS). Their units are given back. An unreachable
+ * host or network (EHOSTUNREACH, ENETUNREACH) can in principle also end a
+ * connection that already carried the request, so those keep their units.
+ */
+const neverSentCodes = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT'])
+
+/**
+ * Starts a stopwatch; the function it returns reads the milliseconds since.
+ * The engine's reads the larger of the monotonic clock's count and the wall
+ * clock's, so neither a wall clock stepped back nor a monotonic clock that
+ * did not count a pause (a suspended machine) can make it shorter than the
+ * time that passed. Only differences are read: this host's idea of the time
+ * of day never decides anything.
+ */
+export type Stopwatch = () => () => number
+export const stopwatch: Stopwatch = () => {
+  const wall = Date.now()
+  const monotonic = performance.now()
+  return () => Math.max(Date.now() - wall, performance.now() - monotonic)
+}
 const allowedHosts = new Set(['oauth2.googleapis.com', 'www.googleapis.com', 'youtube.googleapis.com'])
 
 /**
@@ -56,10 +79,13 @@ const allowedHosts = new Set(['oauth2.googleapis.com', 'www.googleapis.com', 'yo
 export class GoogleClient {
   private readonly fetcher: typeof fetch
   private readonly reserve: ReserveUnits
+  private readonly stopwatch: Stopwatch
 
-  constructor(options: { fetch?: typeof fetch, reserve: ReserveUnits }) {
+  /** `stopwatch` stands in for the engine's (`stopwatch`) in tests only. */
+  constructor(options: { fetch?: typeof fetch, reserve: ReserveUnits, stopwatch?: Stopwatch }) {
     this.fetcher = options.fetch ?? fetch
     this.reserve = options.reserve
+    this.stopwatch = options.stopwatch ?? stopwatch
   }
 
   async request(method: 'GET' | 'POST' | 'PUT', target: string, call: GoogleRequest = {}): Promise<GoogleResponse> {
@@ -86,12 +112,21 @@ export class GoogleClient {
 
     const units = youtubeShareUnits(method, url)
     const timeoutMs = units > 0 ? Math.min(call.timeoutMs ?? googleTimeoutMs, googleTimeoutMs) : call.timeoutMs ?? googleTimeoutMs
-    await this.reserveFor(method, url, units)
+    // Started before the reservation's statement: the database's clock read its time after this, so the time since is never less than the day has moved on.
+    const sinceReserving = this.stopwatch()
+    const reservation = await this.reserveFor(method, url, units)
+    // The day the units were counted on must still have more than the cut-off left as the request starts (src/budget.ts),
+    // however long this process waited since the reservation committed. Checked with nothing awaited between it and the send.
+    if (units > 0 && reservation.dayEndsInMs - sinceReserving() < youtubeCutoffSeconds * 1000) {
+      await this.giveBack(reservation, method, url)
+      throw new RateLimited(`YouTube's day is closing or has closed since the reservation; Google ${method} ${url.pathname} not sent`, 'app', reservation.resetsAt)
+    }
     let response: Response
     try {
       response = await this.fetcher(url, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) })
     } catch (error) {
       const code = errorCode(error)
+      if (code && neverSentCodes.has(code)) await this.giveBack(reservation, method, url)
       throw new GoogleError(code && unreachableCodes.has(code) ? { kind: 'unreachable' } : { kind: 'lost' }, `Google ${method} ${url.pathname} failed: ${code ?? 'network'}`)
     }
     let payload: unknown
@@ -124,6 +159,20 @@ export class GoogleClient {
     }
     if (!reservation.reserved) {
       throw new RateLimited(`YouTube's daily read share is used up or closing for the day; Google ${method} ${url.pathname} not sent`, 'app', reservation.resetsAt)
+    }
+    return reservation
+  }
+
+  /**
+   * Gives a reservation's units back for a request that never reached
+   * Google. A refund that fails leaves them counted, which only errs on the
+   * safe side; the caller's error stands either way.
+   */
+  private async giveBack(reservation: Extract<Reservation, { reserved: true }>, method: string, url: URL) {
+    try {
+      await reservation.refund()
+    } catch (error) {
+      log('warn', 'youtube quota refund failed; the units stay counted', { method, path: url.pathname, ...errorFields(error) })
     }
   }
 

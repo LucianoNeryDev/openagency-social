@@ -12,7 +12,7 @@ import {
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
 import { youtubeWriteUnits, type ReserveUnits } from '../../budget.js'
 import { log } from '../../log.js'
-import { GoogleClient, GoogleError } from './google.js'
+import { GoogleClient, GoogleError, type Stopwatch } from './google.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import { activityPostsPerRead, clipText } from '../activity.js'
 
@@ -128,8 +128,8 @@ export class YoutubeAdapter implements PlatformAdapter {
   readonly refreshBeforeMs = 10 * 60_000
   private readonly google: GoogleClient
 
-  /** `reserve`: YouTube's daily read share (src/budget.ts); no request to Google is sent without it. */
-  constructor(private readonly options: { redirectUri?: string, fetch?: typeof fetch, uploadTimeoutMs?: number, reserve: ReserveUnits }) {
+  /** `reserve`: YouTube's daily read share (src/budget.ts); no request to Google is sent without it. `stopwatch`: in tests only. */
+  constructor(private readonly options: { redirectUri?: string, fetch?: typeof fetch, uploadTimeoutMs?: number, reserve: ReserveUnits, stopwatch?: Stopwatch }) {
     this.google = new GoogleClient(options)
   }
 
@@ -154,8 +154,9 @@ export class YoutubeAdapter implements PlatformAdapter {
       code, client_id: app.externalAppId, client_secret: app.secret, redirect_uri: this.options.redirectUri, grant_type: 'authorization_code',
     } })).payload)
     if (!token.refresh_token) throw invalid('invalid_state', 'Google did not grant offline access; connect again')
-    const { items } = channelListSchema.parse((await this.google.request('GET', `${api}/channels`, { token: token.access_token,
-      query: { part: 'snippet', mine: 'true', maxResults: '50' } })).payload)
+    // Google's own quota refusal is a limit like the share's (src/channels.ts answers both with a restart).
+    const { items } = channelListSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/channels`, { token: token.access_token,
+      query: { part: 'snippet', mine: 'true', maxResults: '50' } }))).payload)
     const expiresAt = new Date(Date.now() + token.expires_in * 1000)
     return items.map(item => ({ kind: 'youtube_channel' as const, externalId: item.id, name: item.snippet?.title ?? item.id,
       token: token.access_token, refreshToken: token.refresh_token, tokenExpiresAt: expiresAt, ...scopesOf(token.scope),

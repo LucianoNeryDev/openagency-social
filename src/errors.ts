@@ -1,6 +1,7 @@
-/** An error whose code and message are safe to return to the dashboard. */
+/** An error whose code and message are safe to return to the dashboard; `retryAfterSeconds` becomes its `Retry-After`. */
 export class EngineError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string, readonly detail?: Record<string, unknown>) {
+  constructor(readonly status: number, readonly code: string, message: string, readonly detail?: Record<string, unknown>,
+    readonly retryAfterSeconds?: number) {
     super(message)
     this.name = 'EngineError'
   }

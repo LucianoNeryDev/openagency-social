@@ -10,11 +10,16 @@ import { errorFields, log } from './log.js'
 export const youtubeDailyReadUnits = 2_500
 
 /**
- * No reservation that takes units is made in the last two minutes of a
- * Pacific day: a request reserved on one day and sent after midnight is
- * counted by Google on the next, which this count would not know. With the
- * request timeout (src/platforms/youtube/google.ts, 30 s) below this, a
- * request reserved before the cut-off is answered or abandoned by midnight.
+ * Google counts a request on the Pacific day it arrives, so one counted on
+ * one day and sent after midnight lands on the next, which this count would
+ * not know. Two guards, both this many seconds before the day ends: no
+ * reservation that takes units is made after it (by the database's clock),
+ * and a request whose units are reserved is not started after it either
+ * (src/platforms/youtube/google.ts checks, just before it sends, how much of
+ * the day the reservation said was left, less the time since). A request
+ * started before it gives up 30 s later at most (`googleTimeoutMs`), so it is
+ * over at least 90 s before midnight by the database's clock: those 90 s are
+ * the room for the database's clock and Google's to differ.
  */
 export const youtubeCutoffSeconds = 120
 
@@ -53,8 +58,16 @@ export function youtubeShareUnits(method: string, url: URL) {
   return cost.bucket === 'share' ? cost.units : 0
 }
 
-/** `resetsAt`: the next Pacific midnight by the database's clock, when the share starts over. */
-export type Reservation = { reserved: true } | { reserved: false, resetsAt: Date }
+/**
+ * `resetsAt`: the next Pacific midnight by the database's clock, when the
+ * share starts over. A granted reservation also says how long its day had
+ * left by that clock when it was made (`dayEndsInMs`), and gives its units
+ * back with `refund` (once; later calls do nothing) for a request that
+ * provably never left this host.
+ */
+export type Reservation =
+  | { reserved: true, resetsAt: Date, dayEndsInMs: number, refund: () => Promise<boolean> }
+  | { reserved: false, resetsAt: Date }
 /**
  * Reserves units before a request; the request is sent only on `reserved:
  * true`, and not at all when this throws. With `check`, nothing is spent:
@@ -62,22 +75,28 @@ export type Reservation = { reserved: true } | { reserved: false, resetsAt: Date
  */
 export type ReserveUnits = (units: number, options?: { check?: boolean }) => Promise<Reservation>
 
+type ReservationRow = { reserved: boolean, day: string, resets_at: Date | string, ms_left: number | string }
+
 /**
  * The database's clock (`now()`, the transaction's start) or, in tests only,
- * the given time; the Pacific day it falls on; when that day ends; and
- * whether it is past the cut-off before the end.
+ * the given time; the Pacific day it falls on; when that day ends, and how
+ * many milliseconds that is from the clock; and whether that is less than the
+ * cut-off.
  */
 const pacificClock = (at: Date | undefined) => sql`clock as (select coalesce(${at?.toISOString() ?? null}::timestamptz, now()) as at),
   today as (select (clock.at at time zone 'America/Los_Angeles')::date as day, clock.at from clock),
-  span as (select today.day, (today.day + 1)::timestamp at time zone 'America/Los_Angeles' as resets_at,
-    today.at > (today.day + 1)::timestamp at time zone 'America/Los_Angeles' - make_interval(secs => ${youtubeCutoffSeconds}) as closing from today)`
+  ends as (select today.day, today.at, (today.day + 1)::timestamp at time zone 'America/Los_Angeles' as resets_at from today),
+  span as (select ends.day, ends.resets_at, (extract(epoch from ends.resets_at - ends.at) * 1000)::float8 as ms_left,
+    ends.resets_at - ends.at < make_interval(secs => ${youtubeCutoffSeconds}) as closing from ends)`
 
 /**
  * YouTube's daily read share, counted in the database (`youtube_quota_days`,
  * one row per Pacific day) so that a restart cannot refill it. Every request
  * to Google reserves its units first (src/platforms/youtube/google.ts) and is
- * sent only once the reservation has committed. A reservation is not given
- * back when the request then fails: Google may have counted it.
+ * sent only once the reservation has committed. A reservation is given back
+ * only when its request provably never reached Google (refused before it was
+ * sent, or failed in the DNS lookup or the connection); any other failure
+ * keeps it, since Google may have counted the request.
  */
 export class YoutubeReadShare {
   constructor(private readonly db: Database, readonly share = youtubeDailyReadUnits) {}
@@ -94,26 +113,45 @@ export class YoutubeReadShare {
    */
   async reserve(units: number, at?: Date): Promise<Reservation> {
     wholeUnits(units)
-    return this.db.transaction(async transaction => {
+    const row = await this.db.transaction(async transaction => {
       await transaction.execute(sql`with ${pacificClock(at)} insert into youtube_quota_days (day) select day from today on conflict (day) do nothing`)
       // A request that takes no unit is never refused by the share or the cut-off, only by a failed statement.
-      const result = await transaction.execute<{ reserved: boolean, resets_at: Date | string }>(sql`with ${pacificClock(at)},
+      const result = await transaction.execute<ReservationRow>(sql`with ${pacificClock(at)},
         reserved as (update youtube_quota_days set units = youtube_quota_days.units + ${units} from span
           where youtube_quota_days.day = span.day
             and (${units}::integer = 0 or (not span.closing and youtube_quota_days.units + ${units}::integer <= ${this.share}::integer))
           returning youtube_quota_days.day)
-        select exists (select from reserved) as reserved, span.resets_at from span`)
-      return reservation(result.rows[0])
+        select exists (select from reserved) as reserved, span.day::text as day, span.resets_at, span.ms_left from span`)
+      return result.rows[0]
     })
+    return reservation(row, () => this.refunder(row!.day, units))
+  }
+
+  /**
+   * Gives `units` back to `day`, once: the first call takes them off the
+   * day's count, later ones do nothing. The update only applies while the
+   * day still counts at least `units`, so the count never goes below zero.
+   * Returns whether it gave them back.
+   */
+  private refunder(day: string, units: number) {
+    let used = false
+    return async () => {
+      if (used || units === 0) return false
+      used = true
+      const result = await this.db.execute(sql`update youtube_quota_days set units = units - ${units}::integer
+        where day = ${day}::date and units >= ${units}::integer`)
+      return result.rowCount === 1
+    }
   }
 
   /** Whether `reserve(units)` would commit now, without spending anything. */
   async check(units: number, at?: Date): Promise<Reservation> {
     wholeUnits(units)
-    const result = await this.db.execute<{ reserved: boolean, resets_at: Date | string }>(sql`with ${pacificClock(at)}
+    const result = await this.db.execute<ReservationRow>(sql`with ${pacificClock(at)}
       select (${units}::integer = 0 or (not span.closing and coalesce((select units from youtube_quota_days where day = span.day), 0) + ${units}::integer <= ${this.share}::integer)) as reserved,
-        span.resets_at from span`)
-    return reservation(result.rows[0])
+        span.day::text as day, span.resets_at, span.ms_left from span`)
+    // Nothing was spent, so there is nothing to give back.
+    return reservation(result.rows[0], () => async () => false)
   }
 
   /** The share as the adapter takes it: `reserve`, or `check` when asked. */
@@ -141,9 +179,10 @@ function wholeUnits(units: number) {
   if (!Number.isInteger(units) || units < 0) throw new Error('YouTube units must be a whole number, 0 or more')
 }
 
-function reservation(row: { reserved: boolean, resets_at: Date | string } | undefined): Reservation {
+function reservation(row: ReservationRow | undefined, refund: () => () => Promise<boolean>): Reservation {
   if (!row) throw new Error('The YouTube reservation returned no row')
-  return row.reserved ? { reserved: true } : { reserved: false, resetsAt: new Date(row.resets_at) }
+  const resetsAt = new Date(row.resets_at)
+  return row.reserved ? { reserved: true, resetsAt, dayEndsInMs: Number(row.ms_left), refund: refund() } : { reserved: false, resetsAt }
 }
 
 /** A daily share a reader checks before it starts a read. */

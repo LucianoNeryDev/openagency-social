@@ -14,12 +14,21 @@
   its look for after the reset. Replies (`comments.insert`) and thumbnails
   (`thumbnails.set`) take their 50 units each from the share; uploads stay in
   Google's own upload bucket. No reservation that takes units is made in the
-  last 120 seconds of the Pacific day, and every request to Google gives up
-  after 30 seconds. A connect refused that way answers `detail.restart: true`
-  (start the authorization again). A token refresh no longer holds a database
-  connection while it asks the provider, and an automatic reconcile pass
-  leaves a platform whose daily share is spent out, so other platforms' due
-  jobs are reached.
+  last 120 seconds of the Pacific day, no request whose units are reserved
+  starts in them either (checked just before the send, so a process that
+  stopped after its reservation cannot send into the next day), and every
+  request to Google gives up after 30 seconds. A request that provably never
+  reached Google (refused before the send, or failed in the DNS lookup or
+  the connection) gives its units back, once; any other failure keeps them.
+  A connect that fails after its state was spent says to start the
+  authorization again and that nothing was saved (`detail.restart: true`):
+  `429 rate_limited` with `Retry-After` for the daily share or Google's own
+  `quotaExceeded`, `409 connect_not_saved` otherwise. A renewal the provider
+  refuses no longer marks a channel `needs_reauth` when it was connected
+  again meanwhile. A token refresh no longer holds a database connection
+  while it asks the provider, and an automatic reconcile pass leaves a
+  platform whose daily share is spent out, so other platforms' due jobs are
+  reached. The runtime role gets no `DELETE` on `youtube_quota_days`.
 
 - Engine metrics for AI calls
   ([docs/api.md](docs/api.md#engine-metrics), migration `0036`): each
