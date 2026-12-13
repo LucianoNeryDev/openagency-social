@@ -63,7 +63,7 @@ export function youtubeShareUnits(method: string, url: URL) {
  * share starts over; `dayEndsInMs`: how long its day had left by that clock
  * when the reservation was made (on a refusal, when known). A granted
  * reservation gives its units back with `refund` (once; later calls do
- * nothing) for a request that provably never left this host.
+ * nothing) for a request that was never made (refused before the send).
  */
 export type Reservation =
   | { reserved: true, resetsAt: Date, dayEndsInMs: number, refund: () => Promise<boolean> }
@@ -94,9 +94,9 @@ const pacificClock = (at: Date | undefined) => sql`clock as (select coalesce(${a
  * one row per Pacific day) so that a restart cannot refill it. Every request
  * to Google reserves its units first (src/platforms/youtube/google.ts) and is
  * sent only once the reservation has committed. A reservation is given back
- * only when its request provably never reached Google (refused before it was
- * sent, or a read that failed in the DNS lookup or the connection); any other
- * failure keeps it, since Google may have counted the request.
+ * only when no request was made (refused before the send); once it is made,
+ * every failure keeps it, a read's too, since Google may have counted it: a
+ * replay can hide a sent request.
  */
 export class YoutubeReadShare {
   constructor(private readonly db: Database, readonly share = youtubeDailyReadUnits) {}

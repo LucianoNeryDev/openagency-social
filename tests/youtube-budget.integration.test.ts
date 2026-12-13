@@ -413,27 +413,27 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     expect(await days()).toEqual([{ day: '2026-12-13', units: 1 }])
   })
 
-  it('gives a unit back when its request never reached Google, and keeps it when the request may have', async () => {
+  it('keeps a read\'s unit after any network failure, since Google may have counted it', async () => {
     const share = new YoutubeReadShare(fixture.db)
     const reserve: ReserveUnits = units => share.reserve(units, noon)
-    // The DNS lookup failed, or the connection was refused: not a byte of the request was written.
-    for (const code of ['ENOTFOUND', 'ECONNREFUSED']) {
+    // A failed DNS lookup or a refused connection can be the replay's, after the first send reached Google.
+    for (const [index, code] of ['ENOTFOUND', 'ECONNREFUSED'].entries()) {
       const { adapter, sent } = adapterOn(reserve, { fail: () => fetchFailed(code) })
       expect(await metricsRead(adapter), code).toMatchObject({ failure: { kind: 'unreachable' } })
       expect(sent, code).toEqual(['GET /youtube/v3/videos'])
-      expect(await days(), code).toEqual([{ day: '2026-12-13', units: 0 }])
+      expect(await days(), code).toEqual([{ day: '2026-12-13', units: index + 1 }])
     }
     // A timeout after the request was handed to the connection: Google may have counted it, so the unit stays spent.
     const timedOut = adapterOn(reserve, { fail: () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }) })
     expect(await metricsRead(timedOut.adapter)).toMatchObject({ failure: { kind: 'lost' } })
-    expect(await days()).toEqual([{ day: '2026-12-13', units: 1 }])
+    expect(await days()).toEqual([{ day: '2026-12-13', units: 3 }])
     // So does a reset once the request was written.
     const reset = adapterOn(reserve, { fail: () => fetchFailed('ECONNRESET') })
     expect(await metricsRead(reset.adapter)).toMatchObject({ failure: { kind: 'lost' } })
-    expect(await days()).toEqual([{ day: '2026-12-13', units: 2 }])
+    expect(await days()).toEqual([{ day: '2026-12-13', units: 4 }])
   })
 
-  it('keeps a write\'s units after a refused connection and leaves it uncertain; a read gets its unit back and is tried again', async () => {
+  it('keeps the units of a write and a read after a refused connection: the write is uncertain, the read is tried again', async () => {
     const share = new YoutubeReadShare(fixture.db)
     const reserve: ReserveUnits = units => share.reserve(units, noon)
     const { adapter, sent } = adapterOn(reserve, { fail: () => fetchFailed('ECONNREFUSED') })
@@ -441,8 +441,11 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
       .toMatchObject({ kind: 'uncertain', code: 'response_lost' })
     expect(await days()).toEqual([{ day: '2026-12-13', units: 50 }])
     expect(await metricsRead(adapter)).toMatchObject({ failure: { kind: 'unreachable' } })
-    expect(sent).toEqual(['POST /youtube/v3/comments', 'GET /youtube/v3/videos'])
-    expect(await days()).toEqual([{ day: '2026-12-13', units: 50 }])
+    expect(await days()).toEqual([{ day: '2026-12-13', units: 51 }])
+    // The next try is sent and reserves its own unit.
+    expect(await metricsRead(adapter)).toMatchObject({ failure: { kind: 'unreachable' } })
+    expect(sent).toEqual(['POST /youtube/v3/comments', 'GET /youtube/v3/videos', 'GET /youtube/v3/videos'])
+    expect(await days()).toEqual([{ day: '2026-12-13', units: 52 }])
   })
 
   it('gives each reservation back once at most, and never takes a day below zero', async () => {

@@ -350,19 +350,17 @@ A Google project has 10,000 YouTube Data API units a day; the engine keeps
 its requests to a share of 2,500 units per Pacific day, the day Google's
 quota resets on. Every request to Google reserves its units in the database
 (`youtube_quota_days`) first and is sent only once the reservation has
-committed. A restart does not refill the day. A unit stays spent when its
-request then fails, since Google may have counted it, unless the request
-provably never reached Google: it was refused before it was sent (see near
-midnight, below, and a reply's deadline), or it is a read that failed in the
-DNS lookup or because the connection was refused (`ENOTFOUND`, `EAI_AGAIN`,
-`ECONNREFUSED`). Those units are given back to the day they were counted on,
-once per reservation, never taking the day below zero. Any other network
-failure, or any answer from Google, keeps them. A write (a reply, an upload,
-a thumbnail) keeps them after every network failure, a refused connection or
-a failed lookup included: after HTTP 421 the request can be sent again on a
-new connection, and that connection's error says nothing about the first. A
-reply that failed so is uncertain, never sent again: reconciliation decides
-(see [Replies](#replies)). So does an upload request whose session cannot say
+committed. A restart does not refill the day. A unit is given back only when
+no request was made: it was refused before it was sent (see near midnight,
+below, and a reply's deadline). Those units are given back to the day they
+were counted on, once per reservation, never taking the day below zero. Once
+a request is made, any network failure or any answer from Google keeps its
+units, since Google may have counted it. That includes a refused connection
+or a failed DNS lookup, on a read too: after HTTP 421 the request can be sent
+again on a new connection, and that connection's error says nothing about the
+first. A read that is tried again reserves its own units. A reply that failed
+so is uncertain, never sent again: reconciliation decides (see
+[Replies](#replies)). So does an upload request whose session cannot say
 whether it finished.
 
 | Request | Units from the share |

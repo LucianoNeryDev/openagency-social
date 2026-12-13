@@ -4,8 +4,9 @@ import { errorFields, log } from '../../log.js'
 import { RateLimited } from '../types.js'
 
 /**
- * `unreachable`: the request never left this host (the quota reservation
- * failed), or it was a read that found no connection, so nothing was created.
+ * `unreachable`: the request was not made (the quota reservation failed), or
+ * it was a read whose DNS lookup or connection failed, so nothing was created;
+ * such a read's units stay counted, since an earlier send may have arrived.
  * `lost`: the request may have been delivered; every network failure of a
  * write is one. `late`: the caller's deadline had passed when it would have
  * been sent, so it was not.
@@ -61,15 +62,16 @@ const maxResponseBytes = 2_000_000
  */
 export const googleTimeoutMs = 30_000
 /**
- * The failures after which a read (`GET`) is `unreachable` and gets its units
- * back: the DNS lookup (`getaddrinfo`) and a refused connection. Node 24's
- * fetch gives them as the cause's code. They prove nothing about a write:
- * undici can send a POST again after HTTP 421, on a new connection, and the
- * error is then that connection's, although the first one delivered the
- * request. So no code makes a write `unreachable`: any failure without an
- * answer is `lost`, as a timeout is.
+ * The failures after which a read (`GET`) is `unreachable`: the DNS lookup
+ * (`getaddrinfo`) and a refused connection. Node 24's fetch gives them as the
+ * cause's code. They do not prove that nothing was sent: undici can send a
+ * request again after HTTP 421, on a new connection, and the error is then
+ * that connection's, although the first one delivered the request. So a
+ * request that failed keeps its units, a read too, and no code makes a write
+ * `unreachable`: any failure of one without an answer is `lost`, as a timeout
+ * is.
  */
-const neverSentCodes = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED'])
+const noConnectionCodes = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED'])
 
 /**
  * Starts a stopwatch; the function it returns reads the milliseconds since.
@@ -150,9 +152,9 @@ export class GoogleClient {
       response = await this.fetcher(url, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(Math.min(timeoutMs, deadlineInMs ?? timeoutMs)) })
     } catch (error) {
       const code = errorCode(error)
-      const unsent = method === 'GET' && code !== undefined && neverSentCodes.has(code)
-      if (unsent) await this.giveBack(reservation, method, url)
-      throw new GoogleError({ kind: unsent ? 'unreachable' : 'lost' }, `Google ${method} ${url.pathname} failed: ${code ?? 'network'}`, reservation.resetsAt)
+      // No refund, whatever failed: a retry reserves its own units, so the count can only run high.
+      const unreachable = method === 'GET' && code !== undefined && noConnectionCodes.has(code)
+      throw new GoogleError({ kind: unreachable ? 'unreachable' : 'lost' }, `Google ${method} ${url.pathname} failed: ${code ?? 'network'}`, reservation.resetsAt)
     }
     let payload: unknown
     try {
@@ -190,9 +192,9 @@ export class GoogleClient {
   }
 
   /**
-   * Gives a reservation's units back for a request that never reached
-   * Google. A refund that fails leaves them counted, which only errs on the
-   * safe side; the caller's error stands either way.
+   * Gives a reservation's units back for a request that was never made
+   * (refused before the send). A refund that fails leaves them counted, which
+   * only errs on the safe side; the caller's error stands either way.
    */
   private async giveBack(reservation: Extract<Reservation, { reserved: true }>, method: string, url: URL) {
     try {

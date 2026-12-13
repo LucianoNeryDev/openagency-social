@@ -1,3 +1,5 @@
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { youtubeCutoffSeconds, type ReserveUnits } from '../src/budget.js'
 import { YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
@@ -515,16 +517,16 @@ describe('YouTube read share', () => {
     expect(token.calls).toHaveLength(1)
   })
 
-  it('gives the units back only when the request provably never left this host', async () => {
+  it('keeps a read\'s units after any failure of a request that was made', async () => {
     const failed = (code: string) => () => { throw new TypeError('fetch failed', { cause: Object.assign(new Error(code), { code }) }) }
     const read = async (reply: Reply) => {
       const google = fakeGoogle([reply])
       const outcome = await google.adapter.metrics(app, { channel, token: 'ya29.access', externalId: 'vid00000001' }).catch((error: unknown) => error)
       return { outcome, refunded: google.refunded }
     }
-    // The DNS lookup or a refused connection: no connection, so not a byte of the request was written.
+    // The DNS lookup or a refused connection: nothing was created, but it can be a replay's error, so the unit stays counted.
     for (const code of ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED']) {
-      expect(await read(failed(code)), code).toMatchObject({ outcome: { failure: { kind: 'unreachable' } }, refunded: [1] })
+      expect(await read(failed(code)), code).toMatchObject({ outcome: { failure: { kind: 'unreachable' } }, refunded: [] })
     }
     // An unreachable host or network can also end a connection that already carried the request, and the connect timeout is a timeout: lost, kept.
     for (const code of ['EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT']) {
@@ -536,6 +538,28 @@ describe('YouTube read share', () => {
     expect(await read(failed('UND_ERR_SOCKET'))).toMatchObject({ outcome: { failure: { kind: 'lost' } }, refunded: [] })
     expect(await read(apiError(500, 'backendError'))).toMatchObject({ outcome: { failure: { kind: 'http', status: 500 } }, refunded: [] })
     expect(await read(apiError(403, 'quotaExceeded'))).toMatchObject({ outcome: expect.any(RateLimited), refunded: [] })
+  })
+
+  // Node 24's fetch sends a GET again after HTTP 421: the error is then the new connection's, although the first one delivered the request.
+  it('keeps the unit of a read that reached the server and was replayed into a refused connection', async () => {
+    const received: string[] = []
+    const server = createServer((request, response) => {
+      received.push(request.method!)
+      // Stops listening before the answer goes out, so the replay's connection is refused.
+      server.close()
+      response.writeHead(421, { connection: 'close' }).end()
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const local = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`
+    const refunded: number[] = []
+    const adapter = new YoutubeAdapter({
+      reserve: async units => granted({ onRefund: () => refunded.push(units) }),
+      fetch: ((_: unknown, init?: RequestInit) => fetch(local, init)) as typeof fetch,
+    })
+    const outcome = await adapter.metrics(app, { channel, token: 'ya29.access', externalId: 'vid00000001' }).catch((error: unknown) => error)
+    expect(received).toEqual(['GET'])
+    expect(outcome).toMatchObject({ failure: { kind: 'unreachable' }, message: expect.stringContaining('ECONNREFUSED') })
+    expect(refunded).toEqual([])
   })
   // Reviews at d5fad86 and 02f051f: no network error proves a write was not delivered (undici can send a POST again after HTTP 421).
   it('leaves a comment insert that failed with any network error uncertain, a refused connection or a failed lookup included', async () => {
