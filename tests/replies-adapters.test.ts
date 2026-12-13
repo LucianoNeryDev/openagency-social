@@ -260,7 +260,7 @@ describe('YouTube replies', () => {
     const cases: Array<[Reply, Record<string, unknown>]> = [
       [timeout, { kind: 'uncertain', code: 'response_lost' }],
       [googleError(500, 'backendError'), { kind: 'uncertain', code: 'platform_error' }],
-      [refused, { kind: 'failed', retryable: true, code: 'unreachable' }],
+      [refused, { kind: 'uncertain', code: 'response_lost' }],
       [googleError(403, 'quotaExceeded'), { kind: 'failed', retryable: false, code: 'quota_exceeded' }],
       [googleError(403, 'rateLimitExceeded'), { kind: 'failed', retryable: true, code: 'rate_limited' }],
       [googleError(403, 'insufficientPermissions'), { kind: 'failed', retryable: false, code: 'missing_permission', permission: youtubeReplyScope }],

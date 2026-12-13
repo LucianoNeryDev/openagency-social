@@ -825,20 +825,18 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
       }
     })
 
-    // Item 2 of the review at d5fad86: the POST may have reached Google, so it is never sent again, only looked for.
-    it('leaves a YouTube reply whose insert failed with EHOSTUNREACH uncertain for the looks, and retries one whose connection was refused', async () => {
+    // Reviews at d5fad86 and 02f051f: the POST may have reached Google, so it is never sent again, only looked for.
+    it('leaves a YouTube reply whose insert failed in the network uncertain for the looks, a refused connection or failed lookup included', async () => {
       const own = await publishedPost(youtube)
       const fetchFailed = (code: string) => async (): Promise<Response> => {
         throw new TypeError('fetch failed', { cause: Object.assign(new Error(`connect ${code}`), { code, syscall: 'connect' }) })
       }
-      const unreachable = await submitted(own.job.id, 'Grazie')
-      google(fetchFailed('EHOSTUNREACH'))
-      await runReplies(context)
-      expect(await row(unreachable.requestKey)).toMatchObject({ state: 'uncertain', errorCode: 'response_lost', reconciling: true, attemptCount: 1 })
-      const refusedConnection = await submitted(own.job.id, 'Grazie ancora')
-      google(fetchFailed('ECONNREFUSED'))
-      await runReplies(context)
-      expect(await row(refusedConnection.requestKey)).toMatchObject({ state: 'queued', errorCode: 'unreachable', attemptCount: 1 })
+      for (const code of ['EHOSTUNREACH', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']) {
+        const reply = await submitted(own.job.id, `Grazie ${code}`)
+        google(fetchFailed(code))
+        await runReplies(context)
+        expect(await row(reply.requestKey), code).toMatchObject({ state: 'uncertain', errorCode: 'response_lost', reconciling: true, attemptCount: 1 })
+      }
     })
 
     // I1.

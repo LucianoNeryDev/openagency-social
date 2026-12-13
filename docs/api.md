@@ -353,14 +353,17 @@ quota resets on. Every request to Google reserves its units in the database
 committed. A restart does not refill the day. A unit stays spent when its
 request then fails, since Google may have counted it, unless the request
 provably never reached Google: it was refused before it was sent (see near
-midnight, below, and a reply's deadline), or it failed in the DNS lookup or
-because the connection was refused (`ENOTFOUND`, `EAI_AGAIN`,
+midnight, below, and a reply's deadline), or it is a read that failed in the
+DNS lookup or because the connection was refused (`ENOTFOUND`, `EAI_AGAIN`,
 `ECONNREFUSED`). Those units are given back to the day they were counted on,
-once per reservation, never taking the day below zero. A timeout (undici's
-connect timeout included), a reset or closed connection, an unreachable host
-or network (`EHOSTUNREACH`, `ENETUNREACH`, which can also end a connection
-that already carried the request), or any answer from Google keeps them, and
-a reply or post request that failed so is uncertain, never sent again.
+once per reservation, never taking the day below zero. Any other network
+failure, or any answer from Google, keeps them. A write (a reply, an upload,
+a thumbnail) keeps them after every network failure, a refused connection or
+a failed lookup included: after HTTP 421 the request can be sent again on a
+new connection, and that connection's error says nothing about the first. A
+reply that failed so is uncertain, never sent again: reconciliation decides
+(see [Replies](#replies)). So does an upload request whose session cannot say
+whether it finished.
 
 | Request | Units from the share |
 | --- | --- |
@@ -602,7 +605,8 @@ States: `queued`, `sending`, `sent`, `failed`, `uncertain`, `cancelled`.
   longer pass (the `guard_*` code, see [Automatic sends](#automatic-sends));
   an inactive channel or more than an hour past `sendAt` fails it.
 - A request that never left (the DNS lookup failed, or the connection was
-  refused), a platform rate limit, or YouTube's daily share refusing it, is
+  refused; not on YouTube), a platform rate limit, or YouTube's daily share
+  refusing it, is
   tried again after 1, 2 and 4 minutes, three tries at most, and no later
   than its last start (15 seconds before the hour): a retry whose backoff
   passes it goes there, and one refused at or after it is queued again at
@@ -612,7 +616,8 @@ States: `queued`, `sending`, `sent`, `failed`, `uncertain`, `cancelled`.
   Nothing is sent after the hour, and a YouTube request still in flight is
   abandoned at the hour (it is then uncertain).
 - A lost or unreadable answer, a timeout, any other network failure (a reset,
-  an unreachable host or network) or a 5xx is `uncertain`, and so is a
+  an unreachable host or network; on YouTube every network failure, a refused
+  connection or a failed DNS lookup included) or a 5xx is `uncertain`, and so is a
   reply whose worker died after the claim (five minutes later). An uncertain
   reply is never sent again: the worker looks under the comment for a reply
   by the channel's own account with the same text 1, 5 and 15 minutes and 1,

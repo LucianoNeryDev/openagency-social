@@ -95,8 +95,8 @@ const pacificClock = (at: Date | undefined) => sql`clock as (select coalesce(${a
  * to Google reserves its units first (src/platforms/youtube/google.ts) and is
  * sent only once the reservation has committed. A reservation is given back
  * only when its request provably never reached Google (refused before it was
- * sent, or failed in the DNS lookup or the connection); any other failure
- * keeps it, since Google may have counted the request.
+ * sent, or a read that failed in the DNS lookup or the connection); any other
+ * failure keeps it, since Google may have counted the request.
  */
 export class YoutubeReadShare {
   constructor(private readonly db: Database, readonly share = youtubeDailyReadUnits) {}

@@ -4,9 +4,11 @@ import { errorFields, log } from '../../log.js'
 import { RateLimited } from '../types.js'
 
 /**
- * `unreachable`: the request never left this host, so nothing was created.
- * `lost`: the request may have been delivered. `late`: the caller's deadline
- * had passed when it would have been sent, so it was not.
+ * `unreachable`: the request never left this host (the quota reservation
+ * failed), or it was a read that found no connection, so nothing was created.
+ * `lost`: the request may have been delivered; every network failure of a
+ * write is one. `late`: the caller's deadline had passed when it would have
+ * been sent, so it was not.
  */
 export type GoogleFailure =
   | { kind: 'unreachable' }
@@ -59,14 +61,13 @@ const maxResponseBytes = 2_000_000
  */
 export const googleTimeoutMs = 30_000
 /**
- * The only failures that prove not a byte of the request was written: the
- * DNS lookup (`getaddrinfo`) and a refused connection (a reset answering the
- * SYN; a reset on an open connection is ECONNRESET). Node 24's fetch gives
- * them as the cause's code. They are `unreachable`, and their units are
- * given back. Every other failure is `lost`, as a timeout is: an unreachable
- * host or network (EHOSTUNREACH, ENETUNREACH) can also end a connection that
- * already carried the request, and so can a reset or a closed socket
- * (ECONNRESET, UND_ERR_SOCKET); undici's connect timeout is a timeout.
+ * The failures after which a read (`GET`) is `unreachable` and gets its units
+ * back: the DNS lookup (`getaddrinfo`) and a refused connection. Node 24's
+ * fetch gives them as the cause's code. They prove nothing about a write:
+ * undici can send a POST again after HTTP 421, on a new connection, and the
+ * error is then that connection's, although the first one delivered the
+ * request. So no code makes a write `unreachable`: any failure without an
+ * answer is `lost`, as a timeout is.
  */
 const neverSentCodes = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED'])
 
@@ -149,7 +150,7 @@ export class GoogleClient {
       response = await this.fetcher(url, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(Math.min(timeoutMs, deadlineInMs ?? timeoutMs)) })
     } catch (error) {
       const code = errorCode(error)
-      const unsent = code !== undefined && neverSentCodes.has(code)
+      const unsent = method === 'GET' && code !== undefined && neverSentCodes.has(code)
       if (unsent) await this.giveBack(reservation, method, url)
       throw new GoogleError({ kind: unsent ? 'unreachable' : 'lost' }, `Google ${method} ${url.pathname} failed: ${code ?? 'network'}`, reservation.resetsAt)
     }

@@ -537,8 +537,8 @@ describe('YouTube read share', () => {
     expect(await read(apiError(500, 'backendError'))).toMatchObject({ outcome: { failure: { kind: 'http', status: 500 } }, refunded: [] })
     expect(await read(apiError(403, 'quotaExceeded'))).toMatchObject({ outcome: expect.any(RateLimited), refunded: [] })
   })
-  // Item 2 of the review at d5fad86: only a failure that proves nothing was written is tried again.
-  it('leaves a comment insert that failed with EHOSTUNREACH or any other ambiguous network error uncertain; one refused or not resolved is tried again', async () => {
+  // Reviews at d5fad86 and 02f051f: no network error proves a write was not delivered (undici can send a POST again after HTTP 421).
+  it('leaves a comment insert that failed with any network error uncertain, a refused connection or a failed lookup included', async () => {
     // As Node 24's fetch gives them: a TypeError whose cause carries the system or undici code.
     const failed = (code: string, syscall?: string) => () => { throw new TypeError('fetch failed', { cause: Object.assign(new Error(code), { code, syscall }) }) }
     const send = async (reply: Reply) => {
@@ -547,11 +547,8 @@ describe('YouTube read share', () => {
       return { outcome, refunded: google.refunded }
     }
     for (const reply of [failed('EHOSTUNREACH', 'connect'), failed('ENETUNREACH', 'connect'), failed('ECONNRESET', 'read'), failed('UND_ERR_SOCKET'),
-      failed('UND_ERR_CONNECT_TIMEOUT'), timeout]) {
+      failed('UND_ERR_CONNECT_TIMEOUT'), failed('ECONNREFUSED', 'connect'), failed('ENOTFOUND', 'getaddrinfo'), failed('EAI_AGAIN', 'getaddrinfo'), timeout]) {
       expect(await send(reply)).toEqual({ outcome: { kind: 'uncertain', code: 'response_lost', detail: expect.any(String) }, refunded: [] })
-    }
-    for (const reply of [failed('ECONNREFUSED', 'connect'), failed('ENOTFOUND', 'getaddrinfo'), failed('EAI_AGAIN', 'getaddrinfo')]) {
-      expect(await send(reply)).toEqual({ outcome: { kind: 'failed', retryable: true, code: 'unreachable', detail: expect.any(String) }, refunded: [50] })
     }
   })
 

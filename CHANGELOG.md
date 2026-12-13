@@ -18,12 +18,12 @@
   starts in them either (checked just before the send, so a process that
   stopped after its reservation cannot send into the next day), and every
   request to Google gives up after 30 seconds. A request that provably never
-  reached Google (refused before the send, or failed in the DNS lookup or
-  because the connection was refused) gives its units back, once; any other
-  failure keeps them. A YouTube reply or post whose request failed with an
-  unreachable host or network (`EHOSTUNREACH`, `ENETUNREACH`) or undici's
-  connect timeout is now uncertain, as after a timeout, instead of being
-  sent again.
+  reached Google (refused before the send, or a read that failed in the DNS
+  lookup or because the connection was refused) gives its units back, once; any
+  other failure keeps them. A YouTube reply, or a video upload whose
+  session cannot say whether it finished, that failed anywhere in the network
+  (a refused connection or a failed DNS lookup included) is now uncertain, as
+  after a timeout, instead of being sent again.
   A connect that fails after its state was spent says to start the
   authorization again and that nothing was saved (`detail.restart: true`):
   `429 rate_limited` with `Retry-After` for the daily share or Google's own
