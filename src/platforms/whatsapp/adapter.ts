@@ -70,6 +70,7 @@ export function classifyWhatsAppSend(error: unknown): SendMessageOutcome {
   if (!(error instanceof GraphError)) return { kind: 'uncertain', code: 'unexpected_response', detail: 'Unreadable success response' }
   const failure = error.failure
   if (failure.kind === 'unreachable') return { kind: 'failed', retryable: true, code: 'unreachable', detail: error.message }
+  if (failure.kind === 'late') return { kind: 'failed', retryable: false, code: 'too_late', detail: error.message }
   if (failure.kind === 'lost') return { kind: 'uncertain', code: 'response_lost', detail: error.message }
   const code = failure.code ?? 0
   // Meta's codes first: they are what its documentation and support go by.

@@ -30,8 +30,8 @@ export const maxReplyLatenessMs = hourMs
 /**
  * How long is left at `now` until a reply's deadline, `sendAt` plus
  * `maxReplyLatenessMs`. At 0 or less it is too late: the one comparison the
- * claim, the request (src/platforms/youtube/google.ts) and the settling of a
- * refused try all make.
+ * claim, the request (src/platforms/youtube/google.ts, meta/graph.ts) and
+ * the settling of a refused try all make.
  */
 export const replyDeadlineInMs = (sendAt: Date, now: Date) => sendAt.getTime() + maxReplyLatenessMs - now.getTime()
 /**
@@ -501,8 +501,8 @@ async function sendClaimed(context: EngineContext, claimed: ClaimedReply): Promi
     .where(and(eq(replies.id, claimed.id), eq(replies.state, 'sending'), eq(replies.attemptedAt, claimed.attemptedAt), gt(replies.leaseUntil, now)))
     .returning({ id: replies.id })
   if (!held) return null
-  // The token renewal, the thread read and the lease above may have taken the claim past the deadline: nothing is sent after it. YouTube's
-  // adapter reads the time left again after its quota reservation, just before the request, and abandons the request by the deadline.
+  // The token renewal, the thread read and the lease above may have taken the claim past the deadline: nothing is sent after it. The
+  // adapter reads the time left again just before the request (YouTube's after its quota reservation) and abandons it by the deadline.
   const deadlineInMs = () => replyDeadlineInMs(reply.sendAt, clock(context))
   if (deadlineInMs() <= 0) return { kind: 'failed', retryable: false, code: 'too_late', detail: 'The deadline passed before the platform request' }
   return adapter.reply(driver.app, { channel: channelTarget(channel), token: driver.token, postExternalId: job.receipt.externalId,

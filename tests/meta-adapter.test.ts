@@ -119,9 +119,9 @@ describe('Meta publish', () => {
     expect(calls).toHaveLength(1)
   })
 
-  it('retries a refused connection even on the feed call', async () => {
+  it('is uncertain after any network failure of the feed call, a refused connection included', async () => {
     const { adapter } = fakeGraph([refused])
-    expect(await adapter.publish(app, input())).toMatchObject({ kind: 'failed', retryable: true, code: 'unreachable' })
+    expect(await adapter.publish(app, input())).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
   })
 
   it('classifies Graph errors', async () => {

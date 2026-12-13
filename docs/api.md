@@ -608,20 +608,19 @@ States: `queued`, `sending`, `sent`, `failed`, `uncertain`, `cancelled`.
   channel cancels it (`paused`); so does an automatic send whose guards no
   longer pass (the `guard_*` code, see [Automatic sends](#automatic-sends));
   an inactive channel or more than an hour past `sendAt` fails it.
-- A request that never left (the DNS lookup failed, or the connection was
-  refused; not on YouTube), a platform rate limit, or YouTube's daily share
-  refusing it, is
+- A failure before the reply is sent (a token renewal or thread read that got
+  no answer), a platform rate limit, or YouTube's daily share refusing it, is
   tried again after 1, 2 and 4 minutes, three tries at most, and no later
   than its last start (15 seconds before the hour): a retry whose backoff
   passes it goes there, and one refused at or after it is queued again at
   once. It fails as `too_late` only once the hour has passed: at its claim,
   just before its request (a token renewal, a thread read or YouTube's quota
   reservation that took that long), or when its refusal came back after it.
-  Nothing is sent after the hour, and a YouTube request still in flight is
+  Nothing is sent after the hour, and a request still in flight is
   abandoned at the hour (it is then uncertain).
-- A lost or unreadable answer, a timeout, any other network failure (a reset,
-  an unreachable host or network; on YouTube every network failure, a refused
-  connection or a failed DNS lookup included) or a 5xx is `uncertain`, and so is a
+- A lost or unreadable answer, a timeout, any network failure of the send (a
+  reset, a refused connection or a failed DNS lookup included) or a 5xx is
+  `uncertain`, and so is a
   reply whose worker died after the claim (five minutes later). An uncertain
   reply is never sent again: the worker looks under the comment for a reply
   by the channel's own account with the same text 1, 5 and 15 minutes and 1,
@@ -767,9 +766,10 @@ States, retries, the sweep and resolution work as for replies: the worker
 claims a due message and checks the claim just before the one request; a
 paused tenant or channel, or an automatic send whose guards no longer pass
 (the `guard_*` code), cancels it, an inactive channel, more than an hour
-past `sendAt` or a window closed by then fails it. A request that never left,
-or a platform rate limit, is tried again after 1, 2 and 4 minutes. A lost
-answer, a timeout or a 5xx is `uncertain`: the worker reads the
+past `sendAt` or a window closed by then fails it. A request that never left
+(never a failed request to Meta), or a platform rate limit, is tried again
+after 1, 2 and 4 minutes. A lost answer, a network failure, a timeout or a
+5xx is `uncertain`: the worker reads the
 conversation's newest 20 messages 1, 5 and 15 minutes and 1, 3, 6 and 24
 hours after the attempt, for one by the channel's own account with the same
 text. Failure codes include `outside_window`, `missing_permission`,

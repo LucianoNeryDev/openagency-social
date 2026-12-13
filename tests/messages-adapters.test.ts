@@ -167,7 +167,7 @@ describe('Meta direct messages', () => {
       [unreadable, { kind: 'uncertain', code: 'response_lost' }],
       [json({ unexpected: true }), { kind: 'uncertain', code: 'unexpected_response' }],
       [graphError(500, 2, { is_transient: true }), { kind: 'uncertain', code: 'platform_error' }],
-      [refused, { kind: 'failed', retryable: true, code: 'unreachable' }],
+      [refused, { kind: 'uncertain', code: 'response_lost' }],
       [graphError(400, 10, { error_subcode: 2018278 }), { kind: 'failed', retryable: false, code: 'outside_window' }],
       [graphError(400, 10, { error_subcode: 2534022 }), { kind: 'failed', retryable: false, code: 'outside_window' }],
       [graphError(403, 200, requires('pages_messaging')), { kind: 'failed', retryable: false, code: 'missing_permission', permission: 'pages_messaging' }],
