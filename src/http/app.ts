@@ -98,8 +98,8 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.get('/v1/tenants/:org/publishing', authed(async event => readPublishing(context.db, organizationId.parse(getRouterParam(event, 'org')))))
   router.put('/v1/tenants/:org/publishing', authed(async event => {
     const body = z.strictObject({ paused: z.boolean(), pausedChannelIds: z.array(z.uuid()).max(1_000),
-      maxPostsPerChannelPerDay: z.number().int().min(1).max(100).optional() }).parse(await readJson(event))
-    return setPublishing(context, organizationId.parse(getRouterParam(event, 'org')), body.paused, body.pausedChannelIds, body.maxPostsPerChannelPerDay)
+      maxPostsPerChannelPerDay: z.number().int().min(1).max(100).optional(), timeZone: z.string().min(1).max(64).optional() }).parse(await readJson(event))
+    return setPublishing(context, organizationId.parse(getRouterParam(event, 'org')), body.paused, body.pausedChannelIds, body.maxPostsPerChannelPerDay, body.timeZone)
   }))
   router.post('/v1/tenants/:org/media', authed(async event => {
     const org = organizationId.parse(getRouterParam(event, 'org'))

@@ -94,10 +94,9 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
       if (input.mediaIds.length > limits.maxMedia) throw invalid('too_many_media', `Too many images for ${channel.name}`)
     }
     // Counted under the tenant lock, so concurrent submissions cannot both pass.
-    const day = sql`(${publishAt.toISOString()}::timestamptz at time zone 'Europe/Rome')::date`
     const counts = await transaction.select({ channelId: jobs.channelId, count: sql<number>`count(*)::int` }).from(jobs)
       .where(and(eq(jobs.organizationId, input.organizationId), inArray(jobs.channelId, channelIds),
-        notInArray(jobs.state, ['cancelled', 'failed']), sql`(${jobs.publishAt} at time zone 'Europe/Rome')::date = ${day}`))
+        notInArray(jobs.state, ['cancelled', 'failed']), sameDay(publishAt, controls.timeZone)))
       .groupBy(jobs.channelId)
     const full = counts.find(row => row.count >= controls.maxPostsPerChannelPerDay)
     if (full) throw conflict('daily_limit', `Daily limit of ${controls.maxPostsPerChannelPerDay} posts reached for a channel`, { channelId: full.channelId })
@@ -118,6 +117,11 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
     }
     return { jobs: created.map(jobView), created: true }
   })
+}
+
+/** Jobs due on the same calendar day as `instant` in the tenant's time zone, for the daily limit. */
+function sameDay(instant: Date, timeZone: string) {
+  return sql`(${jobs.publishAt} at time zone ${timeZone}::text)::date = (${instant.toISOString()}::timestamptz at time zone ${timeZone}::text)::date`
 }
 
 export async function cancelJobs(context: EngineContext, organizationId: string, postId: string, revision: number) {
@@ -187,7 +191,7 @@ async function restorable(transaction: Executor, job: JobRow, controls: Awaited<
   // Cancelled jobs do not count toward the daily limit, so one brought back must fit again.
   const [count] = await transaction.select({ count: sql<number>`count(*)::int` }).from(jobs)
     .where(and(eq(jobs.organizationId, job.organizationId), eq(jobs.channelId, job.channelId), notInArray(jobs.state, ['cancelled', 'failed']),
-      sql`(${jobs.publishAt} at time zone 'Europe/Rome')::date = (${job.publishAt.toISOString()}::timestamptz at time zone 'Europe/Rome')::date`))
+      sameDay(job.publishAt, controls.timeZone)))
   if ((count?.count ?? 0) >= controls.maxPostsPerChannelPerDay) return 'daily_limit'
   return 'restored'
 }

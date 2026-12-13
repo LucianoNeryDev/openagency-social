@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The per-channel daily limit counts each organization's own day:
+  `PUT /v1/tenants/:org/publishing` takes an optional IANA `timeZone`, and the
+  publishing settings answer it ([docs/api.md](docs/api.md), migration
+  `0035`). Europe/Rome until one is set, so nothing changes by itself. The zone
+  cannot change while jobs are queued, running or uncertain
+  (`409 time_zone_has_queued_jobs`).
+
 - Engine metrics ([docs/api.md](docs/api.md#engine-metrics)):
   `GET /v1/engine/metrics`, behind the service token, answers Prometheus
   text with publishing jobs by channel kind and state, the age of the oldest

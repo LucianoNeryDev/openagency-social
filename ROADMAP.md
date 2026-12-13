@@ -8,6 +8,10 @@ Updated 2026-12-12.
 
 ## Done
 
+- A daily limit counted in each organization's own time zone (2026-12-13):
+  the publishing settings take an optional IANA `timeZone`, `Europe/Rome`
+  until one is set, and submission and restore count that day (migration
+  `0035`). Portal does not send it yet.
 - Database and role names chosen by the operator: the migrations read them
   from database settings instead of fixed pairs
   (#11, [docs/deploy.md](docs/deploy.md#database)).
@@ -187,16 +191,6 @@ Updated 2026-12-12.
     them.
   - Touches: `src/platforms/meta/metrics.ts`, `src/db/schema.ts` (the metric
     names; no migration), `docs/api.md`, tests.
-  - Depends on: nothing.
-- A daily limit counted in each organization's own time zone:
-  - Goal: "a day" for the per-channel limit is the organization's day.
-  - Done when: the publishing settings take an optional IANA time zone,
-    validated, defaulting to Europe/Rome so current behaviour is unchanged;
-    both places that count the day use it; tests cover a day boundary in two
-    zones and a daylight saving change. Portal sending it is a follow-up
-    there.
-  - Touches: `src/db/schema.ts` and one migration, `src/channels.ts`,
-    `src/jobs/service.ts`, `docs/api.md`, tests.
   - Depends on: nothing.
 
 ## Next

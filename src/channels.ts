@@ -204,22 +204,54 @@ export async function disableChannel(context: EngineContext, organizationId: str
 }
 
 export const defaultDailyLimit = 10
+export const defaultTimeZone = 'Europe/Rome'
 
-export async function setPublishing(context: EngineContext, organizationId: string, paused: boolean, pausedChannelIds: string[], maxPostsPerChannelPerDay?: number) {
+export async function setPublishing(context: EngineContext, organizationId: string, paused: boolean, pausedChannelIds: string[], maxPostsPerChannelPerDay?: number, timeZone?: string) {
   return context.db.transaction(async transaction => {
+    if (timeZone !== undefined) await assertTimeZone(transaction, timeZone)
     await lockControls(transaction, organizationId)
+    if (timeZone !== undefined) await assertZoneMayChange(transaction, organizationId, timeZone)
     const values = { paused, pausedChannelIds: [...new Set(pausedChannelIds)].sort(), updatedAt: clock(context),
-      ...(maxPostsPerChannelPerDay === undefined ? {} : { maxPostsPerChannelPerDay }) }
+      ...(maxPostsPerChannelPerDay === undefined ? {} : { maxPostsPerChannelPerDay }),
+      ...(timeZone === undefined ? {} : { timeZone }) }
     await transaction.insert(publishingControls).values({ organizationId, ...values })
       .onConflictDoUpdate({ target: publishingControls.organizationId, set: values })
-    await recordEvent(transaction, { organizationId, kind: 'publishing.updated', detail: { paused, pausedChannelIds: values.pausedChannelIds, maxPostsPerChannelPerDay } })
+    await recordEvent(transaction, { organizationId, kind: 'publishing.updated', detail: { paused, pausedChannelIds: values.pausedChannelIds, maxPostsPerChannelPerDay, timeZone } })
     return readPublishing(transaction, organizationId)
   })
 }
 
 export async function readPublishing(executor: Executor, organizationId: string) {
   const [row] = await executor.select().from(publishingControls).where(eq(publishingControls.organizationId, organizationId)).limit(1)
-  return { paused: row?.paused ?? false, pausedChannelIds: row?.pausedChannelIds ?? [], maxPostsPerChannelPerDay: row?.maxPostsPerChannelPerDay ?? defaultDailyLimit }
+  return { paused: row?.paused ?? false, pausedChannelIds: row?.pausedChannelIds ?? [], maxPostsPerChannelPerDay: row?.maxPostsPerChannelPerDay ?? defaultDailyLimit,
+    timeZone: row?.timeZone ?? defaultTimeZone }
+}
+
+/**
+ * PostgreSQL counts the day, so the name must be one that both Node and the
+ * database know. Neither list holds UTC offsets, whose sign PostgreSQL would
+ * read the other way round.
+ */
+async function assertTimeZone(executor: Executor, timeZone: string) {
+  const refused = () => invalid('invalid_time_zone', 'timeZone must be an IANA time zone name, such as Europe/Rome')
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone })
+  } catch {
+    throw refused()
+  }
+  const found = await executor.execute(sql`select 1 from pg_timezone_names where name = ${timeZone}`)
+  if (!found.rows.length) throw refused()
+}
+
+/**
+ * A new zone moves jobs between days, and a claim does not count the daily limit
+ * again: the zone stays while a job is unsettled. Needs the tenant lock.
+ */
+async function assertZoneMayChange(executor: Executor, organizationId: string, timeZone: string) {
+  if ((await readPublishing(executor, organizationId)).timeZone === timeZone) return
+  const [unsettled] = await executor.select({ id: jobs.id }).from(jobs)
+    .where(and(eq(jobs.organizationId, organizationId), inArray(jobs.state, ['queued', 'running', 'uncertain']))).limit(1)
+  if (unsettled) throw conflict('time_zone_has_queued_jobs', 'Cancel or settle the queued posts before changing the time zone')
 }
 
 /** Serializes pause updates with job claims for one tenant. */
