@@ -406,8 +406,8 @@ The drafting API reports no cost and the decision model no tokens, so
 left out rather than failing the answer. Items decided before the figures
 were kept are not counted. A revision whose model call fails is the
 exception: it writes no event (the `502` and the logs show it), so revision
-failures are not in the figures, and the `revision` calls with `outcome`
-`failed` stay at 0.
+failures are not in the figures, and the scrape has no `revision` series
+with `outcome` `failed`.
 
 The window is the 24 hours before the scrape, and nothing stamped after it.
 Percentiles are computed from the window's durations, interpolating linearly
