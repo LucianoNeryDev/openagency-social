@@ -15,6 +15,11 @@ Updated 2026-12-14.
   ([docs/api.md](docs/api.md#post-formats)). Needs Portal to offer them.
   The runner's thread and photo steps wait for a live test on each site,
   and Facebook's 30 Reels a day are not counted ahead.
+- YouTube's daily read share kept in the database (2026-12-13): every
+  request to Google reserves its units per Pacific day in
+  `youtube_quota_days` (migration `0037`) before it is sent, on every path
+  (collectors, account activity, reconcile, connect), and a restart no
+  longer refills the day ([docs/api.md](docs/api.md#youtubes-daily-read-share)).
 - Engine metrics for AI calls (2026-12-13): each decision, drafting and
   revision call's duration, outcome and error, the decision's reported cost
   (kept for a reply it could not use) and the drafting API's tokens (also
@@ -206,7 +211,6 @@ Updated 2026-12-14.
   clearer errors from Meta on failed sends, documentation of the token
   types, quieter logs for a tenant without an organization, and templates
   and media so a conversation can be reopened after 24 hours.
-- YouTube's quota counted at its current costs and kept across restarts.
 - Comments through Meta's webhooks instead of reading every watched post on
   a schedule.
 - Media kept outside PostgreSQL, in object storage, so backups and restores

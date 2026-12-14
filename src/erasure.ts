@@ -30,6 +30,7 @@ export type ErasedTable = typeof erasedTables[number]
 /** Tables of src/db/schema.ts that hold no tenant data, and why. */
 export const notTenantTables: Record<string, string> = {
   runner_profile_removals: 'browser account IDs of erased tenants, without the organization, kept only until the runner confirms the removal',
+  youtube_quota_days: 'YouTube read units reserved per day for the engine\'s Google project, not counted per tenant',
 }
 
 /** Unsettled work of a tenant, by kind; an empty object when nothing is about to go out. */

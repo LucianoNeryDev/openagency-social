@@ -29,6 +29,68 @@
   the post. A video's comment waits two minutes while Meta processes it, and
   a "not ready" refusal in its first quarter hour is tried again; a refused
   token marks the channel `needs_reauth`.
+- A 5xx answer to a YouTube reply or a video's upload is uncertain even when it names a rate limit, instead of being sent again.
+- Any network failure of a write to Meta is now `uncertain`, not retried, and a Facebook or Instagram reply is never sent after its deadline (`too_late`).
+- YouTube's daily read share is kept in the database
+  ([docs/api.md](docs/api.md#youtubes-daily-read-share), migration `0037`):
+  every request to Google reserves its units per Pacific day first and is
+  sent only once the reservation has committed, so a restart no longer
+  refills the 2,500 units. Reads that were not counted before (the second
+  read of a reconcile and of an account's activity, a manual reconcile,
+  channel discovery at connect) now are. A read past the share, or one whose
+  reservation fails, is not sent. A reconcile route or connect that needs a
+  refused read answers `429 rate_limited`, and an automatic reconcile keeps
+  its look for after the reset. Replies (`comments.insert`) and thumbnails
+  (`thumbnails.set`) take their 50 units each from the share; uploads stay in
+  Google's own upload bucket. No reservation that takes units is made in the
+  last 120 seconds of the Pacific day, no request whose units are reserved
+  starts in them either (checked just before the send, so a process that
+  stopped after its reservation cannot send into the next day), and every
+  request to Google gives up after 30 seconds. A request that was never made
+  (refused before the send) gives its units back, once; a failed read keeps its
+  share units, because a replay can hide a sent request. The read of an upload
+  session's status takes no units and makes no reservation. A `421` response can make the client send the same request again, not charged to the share: it is a budget, not a hard ceiling against transport replays.
+  A YouTube reply, or a video upload whose
+  session cannot say whether it finished, that failed anywhere in the network
+  (a refused connection or a failed DNS lookup included) is now uncertain, as
+  after a timeout, instead of being sent again.
+  A connect that fails after its state was spent says to start the
+  authorization again and that nothing was saved (`detail.restart: true`):
+  `429 rate_limited` with `Retry-After` for the daily share or Google's own
+  `quotaExceeded`, `409 connect_not_saved` otherwise, and an engine refusal
+  with its own status and code (a provider app or secret gone since the
+  start included). A connect whose channels were saved but could not be read
+  back answers `503 connect_saved_reload` with `detail: {saved: true,
+  restart: false}`, so the dashboard reloads its list instead of starting
+  again; one whose commit got no answer (it failed, or the connection dropped
+  during it) answers the same with `detail.saved: "unknown"`, and says to
+  reload the list before connecting again, never that nothing was saved.
+  `connect/finish` answers `saved`; a grant that names no channel (a
+  Google account without a YouTube channel) still answers `200` with an
+  empty list, now with `saved: false`. `Retry-After` after Google's
+  `quotaExceeded` counts to the Pacific midnight the database gives, so the
+  23- and 25-hour days are right, and is `1` once that midnight has passed.
+  A post the share holds back (its thumbnail does not fit) waits as long as
+  the database says is left until the share starts over (at least a
+  minute), whatever the engine's clock says, or a minute when the database
+  says the reset has passed; the wait does not count against its attempts
+  but counts toward a cap of 10 waits per post (migration `0038`,
+  `jobs.share_deferrals`), and when the next try would come after its last
+  start the refusal counts and it fails at once. A reply the share refuses
+  counts it as one of its three tries, with the usual backoff. A refusal by
+  Google still counts. A reply's last start is now 15 seconds before its
+  hour, not a minute: a retry whose backoff passes it goes there, one
+  refused at or after it with a try left is queued again at once, and it
+  fails as `too_late` only once the hour has passed. None is sent after the
+  hour: YouTube's adapter checks the deadline again after its quota
+  reservation, just before the request, and gives the request no longer
+  than the time left (at most 30 seconds). A renewal the provider refuses no longer
+  marks a channel `needs_reauth` when it was connected again meanwhile, and
+  a renewal and a reconnect lock the channel row before the credential's, so
+  neither can deadlock the other. A token refresh no longer holds a database connection
+  while it asks the provider, and an automatic reconcile pass leaves a
+  platform whose daily share is spent out, so other platforms' due jobs are
+  reached. The runtime role gets no `DELETE` on `youtube_quota_days`.
 
 - Engine metrics for AI calls
   ([docs/api.md](docs/api.md#engine-metrics), migration `0036`): each

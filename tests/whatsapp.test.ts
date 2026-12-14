@@ -200,7 +200,7 @@ describe('WhatsApp sends', () => {
     expect(await outcome(graphError(400, 100, 'Invalid parameter'))).toMatchObject({ kind: 'failed', retryable: false, code: 'rejected' })
     expect(await outcome(graphError(500, 131000, 'Something went wrong'))).toMatchObject({ kind: 'uncertain', code: 'platform_error' })
     expect(await outcome(timeout)).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
-    expect(await outcome(refused)).toMatchObject({ kind: 'failed', retryable: true, code: 'unreachable' })
+    expect(await outcome(refused)).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
     expect(await outcome(() => new Response('not json', { status: 200 }))).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
     expect(await outcome(json({ messages: [] }))).toMatchObject({ kind: 'uncertain', code: 'unexpected_response' })
     expect(classifyWhatsAppSend(new Error('x'))).toMatchObject({ kind: 'uncertain' })

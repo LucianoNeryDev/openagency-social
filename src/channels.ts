@@ -8,7 +8,9 @@ import {
   channelCredentials, channels, conversationChecks, jobs, oauthStates, outgoingMessages, publishingControls, replies, type ChannelKind, type Platform,
 } from './db/schema.js'
 import { conflict, EngineError, invalid, notFound } from './errors.js'
-import type { ChannelTarget, ConnectedAccount } from './platforms/types.js'
+import { errorFields, log } from './log.js'
+import { retryAfterSeconds } from './pause.js'
+import { RateLimited, type ChannelTarget, type ConnectedAccount } from './platforms/types.js'
 import { messageAvailability, replyAvailability, type MessageAvailability, type ReplyAvailability } from './reply-availability.js'
 import type { LengthUnit } from './text-length.js'
 import { forgetChannelConversations, forgetChannelResponses } from './retention.js'
@@ -59,14 +61,86 @@ export async function finishConnect(context: EngineContext, organizationId: stri
       isNull(oauthStates.usedAt), gt(oauthStates.expiresAt, clock(context))))
     .returning({ providerAppId: oauthStates.providerAppId })
   if (!claimed) throw invalid('invalid_state', 'The authorization request expired or was already used')
-  const app = await resolveProviderApp(context, context.db, claimed.providerAppId)
-  const accounts = await adapterFor(context, app.platform).finishConnect(app, code)
-  const connected = await context.db.transaction(async transaction => {
-    const ids: string[] = []
-    for (const account of accounts) ids.push(await storeConnectedAccount(context, transaction, organizationId, app.id, app.platform, account, 'channel.connected'))
-    return ids
-  })
-  return { channels: connected.length ? await listChannels(context, organizationId, connected) : [] }
+  // From here the state is spent, and soon the provider's one-time code: this callback cannot be tried again, so a failure
+  // that provably saved nothing answers with a restart (`restartConnect`), never with a bare error that invites a retry; one
+  // after the channels are saved says so (`savedConnect`), and one whose commit got no answer says it may be saved
+  // (`unknownConnect`), never to start again.
+  // `lookup` until the transaction's statements have all run, `commit` from then until its commit is answered, `saved` after.
+  let stage = 'lookup' as 'lookup' | 'commit' | 'saved'
+  try {
+    // The provider app is read again here: its configuration may have gone since the authorization started.
+    const app = await resolveProviderApp(context, context.db, claimed.providerAppId)
+    const accounts = await adapterFor(context, app.platform).finishConnect(app, code)
+    // A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing:
+    // `200` with an empty list and `saved: false`, on every platform. Its state is spent all the same, so connecting means a new start.
+    if (!accounts.length) return { channels: [], saved: false }
+    const connected = await context.db.transaction(async transaction => {
+      const ids: string[] = []
+      for (const account of accounts) ids.push(await storeConnectedAccount(context, transaction, organizationId, app.id, app.platform, account, 'channel.connected'))
+      // Every statement went through: the transaction runner's next step is COMMIT, and a failure from here on may come after the
+      // server committed. Before this, COMMIT was never sent, so PostgreSQL saved nothing, whether the rollback that follows a
+      // failed statement went through or the connection went with it.
+      stage = 'commit'
+      return ids
+    })
+    stage = 'saved'
+    return { channels: await listChannels(context, organizationId, connected), saved: true }
+  } catch (error) {
+    throw stage === 'saved' ? savedConnect(error) : stage === 'commit' ? unknownConnect(error) : restartConnect(error, clock(context))
+  }
+}
+
+/**
+ * The answer to a connect whose channels were saved but could not be read
+ * back (the database connection dropped after the commit): `503
+ * connect_saved_reload` with `detail: {saved: true, restart: false}`, and a
+ * message that says the connection was saved and to reload the channel list,
+ * never to start again.
+ */
+function savedConnect(error: unknown) {
+  log('warn', 'connect saved, but its channels could not be read back', errorFields(error))
+  return new EngineError(503, 'connect_saved_reload', 'The connection was saved, but its channels could not be read back; reload the channel list',
+    { saved: true, restart: false })
+}
+
+/**
+ * The answer to a connect whose commit was sent but not answered (the commit
+ * failed, or the connection dropped during it): the server may have saved
+ * the channels or not. `503 connect_saved_reload` with `detail: {saved:
+ * "unknown", restart: false}`, and a message that says to reload the channel
+ * list before connecting again, never that nothing was saved.
+ */
+function unknownConnect(error: unknown) {
+  log('warn', 'connect commit got no answer; its channels may be saved', errorFields(error))
+  return new EngineError(503, 'connect_saved_reload', 'The connection may have been saved, but its commit got no answer; reload the channel list before connecting again',
+    { saved: 'unknown', restart: false })
+}
+
+/**
+ * The answer to a connect that failed after its state was spent, before its
+ * channels were saved, always with `detail.restart: true` and a message that
+ * says nothing was saved and to start the authorization again: an engine
+ * refusal keeps its status, code and detail (`400 no_whatsapp_account`,
+ * `404 not_found` for a provider app gone since the start, …); a platform
+ * limit (YouTube's daily share, Google's own quota) is `429 rate_limited`
+ * with `detail.until` when it is still ahead and `Retry-After`
+ * (`retryAfterSeconds`); anything else (the platform unreachable, the
+ * reservation's database down) is `409 connect_not_saved`.
+ */
+function restartConnect(error: unknown, now: Date) {
+  if (error instanceof EngineError) {
+    return new EngineError(error.status, error.code, `${error.message.replace(/[.\s]+$/, '')}. Nothing was saved; start the connection again`,
+      { ...error.detail, restart: true }, error.retryAfterSeconds)
+  }
+  if (error instanceof RateLimited) {
+    // A limit that ended while the request waited (reserved before the Pacific midnight, refused after it) has started over: again at once.
+    const until = error.until && error.until.getTime() > now.getTime() ? error.until : undefined
+    return new EngineError(429, 'rate_limited', `The platform's limit refused the channel lookup after this authorization was used; nothing was saved. Start the connection again${until ? ` after ${until.toISOString()}` : error.until ? '' : ' later'}`,
+      { restart: true, ...(until ? { until: until.toISOString() } : {}) }, retryAfterSeconds(error.until, now))
+  }
+  log('warn', 'connect failed after its state was used; nothing saved', errorFields(error))
+  return new EngineError(409, 'connect_not_saved', 'The connection did not complete after this authorization was used, and nothing was saved; start the connection again',
+    { restart: true })
 }
 
 /** Stores one account a connect returned as the tenant's channel, with its sealed grant, as connected or reconnected. Returns the channel ID. */
@@ -75,6 +149,7 @@ export async function storeConnectedAccount(context: EngineContext, transaction:
   // A new grant: its scopes as the platform reported them, and no permission refused yet.
   const grant = { grantedScopes: account.grantedScopes ?? null, refusedScopes: [] }
   const parent = { parentExternalId: account.parentExternalId ?? null }
+  // Lock order (src/credentials.ts `lockChannelCredential`): the channel row here, then its credential row in `storeCredential`.
   const previous = await previousStatus(transaction, providerAppId, account.externalId, organizationId)
   const [channel] = await transaction.insert(channels).values({ organizationId, providerAppId, platform,
     kind: account.kind, externalId: account.externalId, name: account.name, ...parent, ...grant })

@@ -177,7 +177,7 @@ async function syncChannel(context: EngineContext, channel: Channel, announceSin
   for (const conversation of listed.conversations) {
     const before = known.get(conversation.externalId)
     if (before !== undefined && before >= conversation.updatedAt.getTime()) continue
-    if (budget && !budget.take(channel.platform)) {
+    if (budget && !budget.take()) {
       pending = true
       break
     }
@@ -227,7 +227,7 @@ export async function collectDueConversations(context: EngineContext, budget?: C
       .set({ ...values, updatedAt: clock(context), nextCheckAt: sql`least(${values.nextCheckAt}::timestamptz,
         case when ${conversationChecks.nextCheckAt} < ${leaseEnd}::timestamptz then ${conversationChecks.nextCheckAt} end)` })
       .where(eq(conversationChecks.channelId, channel.id))
-    if (budget && (!budget.allows(channel.platform) || !budget.take(channel.platform))) {
+    if (budget && (!(await budget.allows(channel.platform)) || !budget.take())) {
       // Not paid for: released as it was, for the next pass.
       await context.db.update(conversationChecks).set({ checkedAt: check.checkedAt, nextCheckAt: check.nextCheckAt, updatedAt: clock(context) })
         .where(eq(conversationChecks.channelId, channel.id))

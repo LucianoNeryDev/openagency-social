@@ -10,6 +10,10 @@ import type { MediaFile, MediaInfo, PlatformAdapter, PublishInput, ResolvedProvi
 import { YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
 import { postParts } from '../src/runner/scripts/common.js'
 import { mediaFile } from './fixtures/media.js'
+import { granted } from './fixtures/reservation.js'
+
+/** YouTube's daily share, always granted: these tests are about formats. */
+const reserve = async () => granted()
 
 const app: ResolvedProviderApp = { id: 'meta-test', platform: 'meta', externalAppId: '111', secret: 'app-secret-123', settings: {} }
 
@@ -86,7 +90,7 @@ describe('formats', () => {
     expect(meta([]).adapter.limits('facebook_page').formats).toEqual(['post', 'video', 'reel', 'story'])
     expect(meta([]).adapter.limits('instagram_account').formats).toEqual(['feed', 'carousel', 'reel', 'story'])
     expect(new InstagramLoginAdapter({ version: 'v26.0' }).limits().formats).toEqual(['feed', 'carousel', 'reel', 'story'])
-    expect(new YoutubeAdapter().limits().formats).toEqual(['video', 'short'])
+    expect(new YoutubeAdapter({ reserve }).limits().formats).toEqual(['video', 'short'])
     const runner = {} as RunnerClient
     expect(new BrowserAdapter(runner, browserRules.x).limits('x_account').formats).toEqual(['post', 'thread'])
     expect(new BrowserAdapter(runner, browserRules.linkedin).limits('linkedin_page').formats).toEqual(['post'])
@@ -364,7 +368,7 @@ describe('Facebook formats', () => {
 })
 
 describe('YouTube formats', () => {
-  const adapter = new YoutubeAdapter()
+  const adapter = new YoutubeAdapter({ reserve })
   const yt = (settings: Record<string, unknown>, media: MediaInfo[]) => code(adapter, 'youtube_channel', { title: 'Ep. 19', ...settings }, media, 'Descrizione')
 
   it('takes a vertical or square video of up to three minutes as a Short', () => {
@@ -383,7 +387,7 @@ describe('YouTube formats', () => {
       if (calls.length === 1) return new Response(null, { status: 200, headers: { location: 'https://www.googleapis.com/upload/youtube/v3/videos?upload_id=s1' } })
       return new Response(JSON.stringify({ id: 'dQw4w9WgXcQ' }), { status: 200, headers: { 'content-type': 'application/json' } })
     }) as typeof fetch
-    const youtube = new YoutubeAdapter({ fetch: fetcher })
+    const youtube = new YoutubeAdapter({ fetch: fetcher, reserve })
     const video = mediaFile('v1', 'short.mp4', 'video/mp4', Buffer.from('mp4-bytes'))
     const outcome = await youtube.publish(null, input({ channel: { id: 'c3', kind: 'youtube_channel', externalId: 'UCxxxxxxxxxxxxxxxxxxxxxx' }, token: 'ya29',
       media: [video], settings: { format: 'short', title: 'Ep. 19' } }))

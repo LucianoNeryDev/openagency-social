@@ -147,8 +147,8 @@ export async function collectDueResponses(context: EngineContext, budget?: CallB
   let checked = 0
   let failed = 0
   for (const { job, channel, check } of due) {
-    if (budget && !budget.allows(channel.platform)) continue
-    if (budget && !budget.take(channel.platform)) break
+    if (budget && !(await budget.allows(channel.platform))) continue
+    if (budget && !budget.take()) break
     const base = { jobId: job.id, organizationId: job.organizationId, channelId: channel.id }
     const save = async (values: Partial<typeof responseChecks.$inferInsert> & { nextCheckAt: Date }, nextOnConflict?: SQL) => {
       const set = { ...values, updatedAt: clock(context) }
@@ -160,7 +160,7 @@ export async function collectDueResponses(context: EngineContext, budget?: CallB
       const slowDown = new SlowDown()
       const result = await context.adapters.get(channel.platform)!.responses!(app, {
         channel: channelTarget(channel), token, externalId: job.receipt!.externalId,
-        morePages: () => budget?.take(channel.platform) ?? true, slowDown: slowDown.note,
+        morePages: () => budget?.take() ?? true, slowDown: slowDown.note,
       })
       const finished = clock(context)
       if (result.kind === 'unavailable') {

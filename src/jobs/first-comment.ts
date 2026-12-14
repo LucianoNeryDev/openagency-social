@@ -21,9 +21,10 @@ import { channelDriver } from './driver.js'
 // committed update before its one request, so neither a second pass, a
 // second engine nor a retry of the job can send it again. A request that got
 // no answer, or a claim whose engine died, settles as `failed` with
-// `uncertain` and is never sent again. Only a refusal the platform answered
-// before anything was created (a rate limit, an unreachable host) is tried
-// again, up to three tries within the day.
+// `uncertain` and is never sent again (so is any network failure of the
+// request: a write to Meta). Only a refusal the platform answered before
+// anything was created (a rate limit) is tried again, up to three tries
+// within the day.
 //
 // A video (a reel, a Facebook video, a carousel holding one) is still being
 // processed by Meta right after publishing and refuses comments until then:

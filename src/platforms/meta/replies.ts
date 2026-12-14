@@ -60,6 +60,7 @@ export function classifyReply(error: unknown, permission: string): ReplyOutcome 
   if (!(error instanceof GraphError)) return { kind: 'uncertain', code: 'unexpected_response', detail: 'Unreadable success response' }
   const failure = error.failure
   if (failure.kind === 'unreachable') return { kind: 'failed', retryable: true, code: 'unreachable', detail: error.message }
+  if (failure.kind === 'late') return { kind: 'failed', retryable: false, code: 'too_late', detail: error.message }
   if (failure.kind === 'lost') return { kind: 'uncertain', code: 'response_lost', detail: error.message }
   const code = failure.code ?? 0
   const detail = `HTTP ${failure.status} code ${code}${failure.subcode ? `/${failure.subcode}` : ''}: ${failure.message}`
@@ -83,7 +84,7 @@ export function classifyReply(error: unknown, permission: string): ReplyOutcome 
 export async function facebookReply(graph: GraphClient, call: GraphCall, input: ReplyInput): Promise<ReplyOutcome> {
   let created: z.infer<typeof createdSchema>
   try {
-    created = createdSchema.parse(await graph.request('POST', `/${input.targetExternalId}/comments`, { ...call, form: { message: input.text } }))
+    created = createdSchema.parse(await graph.request('POST', `/${input.targetExternalId}/comments`, { ...call, deadlineInMs: input.deadlineInMs, form: { message: input.text } }))
   } catch (error) {
     return classifyReply(error, 'pages_manage_engagement')
   }
@@ -94,7 +95,7 @@ export async function facebookReply(graph: GraphClient, call: GraphCall, input: 
 export async function instagramReply(graph: GraphClient, call: GraphCall, input: ReplyInput, permission: string): Promise<ReplyOutcome> {
   let created: z.infer<typeof createdSchema>
   try {
-    created = createdSchema.parse(await graph.request('POST', `/${input.targetExternalId}/replies`, { ...call, form: { message: input.text } }))
+    created = createdSchema.parse(await graph.request('POST', `/${input.targetExternalId}/replies`, { ...call, deadlineInMs: input.deadlineInMs, form: { message: input.text } }))
   } catch (error) {
     return classifyReply(error, permission)
   }

@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { InstagramLoginAdapter } from '../src/platforms/instagram/adapter.js'
 import { accountScopes, defaultMetaScopes, MetaAdapter } from '../src/platforms/meta/adapter.js'
+import { defaultTimeoutMs } from '../src/platforms/meta/graph.js'
 import { normalizeReplyText, pickOwnReply } from '../src/platforms/reply-match.js'
 import { RateLimited, type FindReplyInput, type ReplyInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { defaultYoutubeScopes, YoutubeAdapter, youtubeReplyScope } from '../src/platforms/youtube/adapter.js'
+import { granted } from './fixtures/reservation.js'
 
 // Every platform call goes to a recorded fake; nothing here reaches a real platform.
 interface Call { method: string, url: URL, headers: Record<string, string>, body: unknown }
@@ -27,6 +29,7 @@ const googleError = (status: number, reason: string) => json({ error: { code: st
 const timeout = () => { throw Object.assign(new Error('timed out'), { name: 'TimeoutError' }) }
 const refused = () => { throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }) }
 const unreadable = () => new Response('not json', { status: 200 })
+const networkFailure = (code: string) => () => { throw new TypeError('fetch failed', { cause: { code } }) }
 
 const metaApp: ResolvedProviderApp = { id: 'meta-test', platform: 'meta', externalAppId: '111', secret: 'app-secret-123', settings: { configId: '222' } }
 const googleApp: ResolvedProviderApp = { id: 'google-test', platform: 'youtube', externalAppId: '123-abc.apps.googleusercontent.com', secret: 'google-secret-123', settings: {} }
@@ -42,7 +45,7 @@ const instagramLogin = (replies: Reply[]) => {
 }
 const youtube = (replies: Reply[]) => {
   const { calls, fetcher } = recorder(replies)
-  return { calls, adapter: new YoutubeAdapter({ redirectUri: 'https://dash-api.example.com/yt', fetch: fetcher }) }
+  return { calls, adapter: new YoutubeAdapter({ redirectUri: 'https://dash-api.example.com/yt', fetch: fetcher, reserve: async () => granted() }) }
 }
 
 const page = { id: 'c1', kind: 'facebook_page' as const, externalId: '1000000000000101' }
@@ -99,7 +102,7 @@ describe('Meta replies', () => {
       [unreadable, { kind: 'uncertain', code: 'response_lost' }],
       [graphError(500, 2, { is_transient: true }), { kind: 'uncertain', code: 'platform_error' }],
       [json({ unexpected: true }), { kind: 'uncertain', code: 'unexpected_response' }],
-      [refused, { kind: 'failed', retryable: true, code: 'unreachable' }],
+      [refused, { kind: 'uncertain', code: 'response_lost' }],
       [graphError(400, 4), { kind: 'failed', retryable: true, code: 'rate_limited' }],
       // A permission error that names no permission concerns this comment only: the channel keeps its replies.
       [graphError(403, 10), { kind: 'failed', retryable: false, code: 'reply_not_allowed' }],
@@ -164,6 +167,45 @@ describe('Meta replies', () => {
       expect(await failing.adapter.replyTarget(metaApp, { channel: page, token: 'token-abc', commentExternalId: '1_2_7' })).toMatchObject(expected)
     }
     expect(await meta([]).adapter.replyTarget(metaApp, { channel: igAccount, token: 'token-abc', commentExternalId: '17900' })).toMatchObject({ kind: 'failed', code: 'not_supported' })
+  })
+
+  const replies = [
+    ['Facebook', () => meta, page, metaApp],
+    ['Page-linked Instagram', () => meta, igAccount, metaApp],
+    ['Instagram login', () => instagramLogin, igAccount, instagramApp],
+  ] as const
+
+  it.each(replies)('never retries a %s reply after a network failure, though a read still is', async (_name, make, channel, app) => {
+    for (const code of ['EHOSTUNREACH', 'ECONNRESET', 'ENETUNREACH', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']) {
+      const { adapter, calls } = make()([networkFailure(code)])
+      expect(await adapter.reply(app, replyInput(channel)), code).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
+      expect(calls).toHaveLength(1)
+    }
+    const read = meta([networkFailure('EHOSTUNREACH')])
+    expect(await read.adapter.replyTarget(metaApp, { channel: page, token: 'token-abc', commentExternalId: '1_2_7' }))
+      .toMatchObject({ kind: 'failed', retryable: true, code: 'unreachable' })
+  })
+
+  it.each(replies)('sends no %s reply once its deadline has passed', async (_name, make, channel, app) => {
+    for (const left of [0, -1]) {
+      const { adapter, calls } = make()([])
+      expect(await adapter.reply(app, replyInput(channel, { deadlineInMs: () => left })))
+        .toEqual({ kind: 'failed', retryable: false, code: 'too_late', detail: expect.stringContaining('not sent') })
+      expect(calls).toHaveLength(0)
+    }
+  })
+
+  it.each(replies)('gives a %s reply no longer than its deadline, and no longer than a request\'s own timeout', async (_name, make, channel, app) => {
+    const timeouts = vi.spyOn(AbortSignal, 'timeout')
+    try {
+      for (const [left, expected] of [[10_000, 10_000], [3_600_000, defaultTimeoutMs]] as const) {
+        const { adapter } = make()([json({ id: '1_2_9' })])
+        expect(await adapter.reply(app, replyInput(channel, { deadlineInMs: () => left }))).toMatchObject({ kind: 'sent' })
+        expect(timeouts).toHaveBeenLastCalledWith(expected)
+      }
+    } finally {
+      timeouts.mockRestore()
+    }
   })
 
   it('keeps the grant\'s scopes per account, narrowing Page permissions to the Pages they name', () => {
@@ -259,7 +301,7 @@ describe('YouTube replies', () => {
     const cases: Array<[Reply, Record<string, unknown>]> = [
       [timeout, { kind: 'uncertain', code: 'response_lost' }],
       [googleError(500, 'backendError'), { kind: 'uncertain', code: 'platform_error' }],
-      [refused, { kind: 'failed', retryable: true, code: 'unreachable' }],
+      [refused, { kind: 'uncertain', code: 'response_lost' }],
       [googleError(403, 'quotaExceeded'), { kind: 'failed', retryable: false, code: 'quota_exceeded' }],
       [googleError(403, 'rateLimitExceeded'), { kind: 'failed', retryable: true, code: 'rate_limited' }],
       [googleError(403, 'insufficientPermissions'), { kind: 'failed', retryable: false, code: 'missing_permission', permission: youtubeReplyScope }],
