@@ -185,12 +185,21 @@ export interface MetricsInput {
   spendCall?: () => void
   /** See `AccountMetricsInput.slowDown`. */
   slowDown?: (limit: RateLimited) => void
+  /** The job's `settings.format`, when it named one (a story's numbers are read differently, and only for a day). */
+  format?: string
+  /** When the post was due: a story's numbers end 24 hours after it. */
+  publishedAt?: Date
 }
 
 export interface MetricsResult {
   values: MetricValues
   /** Metrics the grant may not read (a missing permission), or that the platform does not report for this post. */
   unavailable: MetricName[]
+  /**
+   * The platform reports nothing more for this post (a story after 24 hours):
+   * the numbers read so far stay, and the post is not read again.
+   */
+  final?: boolean
 }
 
 export interface AccountMetricsInput {
@@ -300,6 +309,8 @@ export interface ChannelLimits {
   lengthUnit?: LengthUnit
   /** The longest `title` setting, in characters, where the channel kind takes one. */
   titleMaxLength?: number
+  /** The post formats the kind publishes (`settings.format`), src/platforms/formats.ts. */
+  formats?: string[]
 }
 
 /** What a reply on a channel kind needs: the permission the grant must hold, and the longest text. */
@@ -370,6 +381,16 @@ export type FindReplyOutcome =
   | { kind: 'found', externalId: string, url?: string }
   | { kind: 'not_found' }
   | { kind: 'ambiguous', detail: string }
+
+export interface FirstCommentInput {
+  channel: ChannelTarget
+  token: string
+  /** The published post's ID from the job receipt. */
+  postExternalId: string
+  /** The job's `settings.format`, when it named one. */
+  format?: string
+  text: string
+}
 
 /** What sending a direct message on a channel kind needs. */
 export interface MessageRules {
@@ -504,6 +525,11 @@ export interface PlatformAdapter {
   replyRules?(kind: ChannelKind): ReplyRules | null
   /** Posts one reply under a comment: a single platform request. */
   reply?(app: ResolvedProviderApp | null, input: ReplyInput): Promise<ReplyOutcome>
+  /**
+   * Comments on the channel's own published post as the account (a first
+   * comment): a single platform request. Absent where the kind takes none.
+   */
+  firstComment?(app: ResolvedProviderApp | null, input: FirstCommentInput): Promise<ReplyOutcome>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
   findReply?(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome>
   /** Reads up a deep thread to its top-level comment (where `ReplyRules.deepThreads`). Reads only. */

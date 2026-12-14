@@ -90,7 +90,7 @@ describe('other browser platforms', () => {
 
   it('takes images or one video on X and LinkedIn, and no settings', () => {
     const x = rulesFor('x')
-    expect(x.limits()).toEqual({ maxLength: 280, maxMedia: 4, lengthUnit: 'x_weighted' })
+    expect(x.limits()).toEqual({ maxLength: 280, maxMedia: 4, lengthUnit: 'x_weighted', formats: ['post', 'thread'] })
     expect(() => x.validateSettings('x_account', {}, [])).not.toThrow()
     expect(() => x.validateSettings('x_account', {}, [image, image, image, image])).not.toThrow()
     expect(() => x.validateSettings('x_account', {}, [video, image])).toThrow('one video')
@@ -116,7 +116,7 @@ describe('other browser platforms', () => {
 
   it('accepts mixed media on Threads up to its limit', () => {
     const threads = rulesFor('threads')
-    expect(threads.limits()).toEqual({ maxLength: 500, maxMedia: 10 })
+    expect(threads.limits()).toEqual({ maxLength: 500, maxMedia: 10, formats: ['post', 'thread'] })
     expect(() => threads.validateSettings('threads_account', {}, [image, video])).not.toThrow()
   })
 

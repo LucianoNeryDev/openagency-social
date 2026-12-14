@@ -194,10 +194,29 @@ export interface AttemptUpload {
   uploadedAt: string
 }
 
+/**
+ * A post's first comment (`settings.firstComment`, src/jobs/first-comment.ts):
+ * `pending` until the worker claims it, `sending` while its one request is
+ * out, then `posted` or `failed`. It never changes the job's own state.
+ */
+export interface FirstCommentReceipt {
+  state: 'pending' | 'sending' | 'posted' | 'failed'
+  /** The comment's platform ID, once posted. */
+  externalId?: string
+  /** Why it failed: `uncertain` (may have been posted; never sent again), `too_late`, `channel_inactive`, or the platform's refusal. */
+  code?: string
+  /** Tries so far; a try that never reached the platform may be repeated. */
+  tries: number
+  /** Not before this instant (a retry after a rate limit). */
+  notBefore?: string
+  updatedAt: string
+}
+
 export interface JobReceipt {
   externalId: string
   url?: string
   settledBy: 'worker' | 'reconcile' | 'operator'
+  firstComment?: FirstCommentReceipt
 }
 
 export const jobs = pgTable('jobs', {

@@ -137,7 +137,9 @@ export async function collectDueResponses(context: EngineContext, budget?: CallB
     .leftJoin(channelMetrics, eq(channelMetrics.channelId, channels.id))
     .where(and(eq(jobs.state, 'published'), isNotNull(jobs.receipt), gt(jobs.publishAt, new Date(now.getTime() - responsesWindowMs)),
       eq(channels.status, 'active'), inArray(channels.platform, platforms), isNotNull(channels.providerAppId), accessUsable(now),
-      or(isNull(responseChecks.jobId), lte(responseChecks.nextCheckAt, now)), notPaused(now)))
+      or(isNull(responseChecks.jobId), lte(responseChecks.nextCheckAt, now)), notPaused(now),
+      // A story takes no comments.
+      sql`${jobs.payload}->'settings'->>'format' is distinct from 'story'`))
     .orderBy(desc(watched), asc(sql`coalesce(${responseChecks.nextCheckAt}, ${now})`), desc(jobs.publishAt))
     .limit(200)
   const due = pickDueChecks(rows.map(row => ({ ...row, channelId: row.channel.id })), limit)

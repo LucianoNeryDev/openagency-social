@@ -1,0 +1,241 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { and, eq } from 'drizzle-orm'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { finishConnect, startConnect } from '../src/channels.js'
+import type { EngineContext } from '../src/context.js'
+import type { Database } from '../src/db/client.js'
+import { events, jobs, postMetrics, providerApps } from '../src/db/schema.js'
+import { firstCommentMaxTries, firstCommentStaleMs, postFirstComments } from '../src/jobs/first-comment.js'
+import { reconcileJob, resolveJob, submitJobs, type SubmitInput } from '../src/jobs/service.js'
+import { claimNext, executeClaimed } from '../src/jobs/worker.js'
+import { collectDueMetrics, metricsWindowMs } from '../src/metrics.js'
+import type {
+  ConnectedAccount, FirstCommentInput, MetricsInput, MetricsResult, PlatformAdapter, PublishOutcome, ReconcileOutcome, ReplyOutcome,
+} from '../src/platforms/types.js'
+import { postgresFixture } from './fixtures/postgres.js'
+
+const required = process.env.REQUIRE_DATABASE_TESTS === 'true'
+
+class FakeAdapter implements PlatformAdapter {
+  readonly platform = 'meta' as const
+  accounts: ConnectedAccount[] = []
+  outcomes: PublishOutcome[] = []
+  reconcileOutcome: ReconcileOutcome = { kind: 'not_found' }
+  comments: FirstCommentInput[] = []
+  commentOutcomes: ReplyOutcome[] = []
+  /** Runs inside the comment request, e.g. to start a second pass while the first is out. */
+  duringComment: () => Promise<void> = async () => undefined
+  metricsResults: MetricsResult[] = []
+  metricsCalls: MetricsInput[] = []
+  authorizeUrl(_app: unknown, state: string) { return `https://example.test/oauth?state=${state}` }
+  async finishConnect() { return this.accounts }
+  limits() { return { maxLength: 100, maxMedia: 2 } }
+  validateSettings() {}
+  async publish() { return this.outcomes.shift() ?? { kind: 'published' as const, externalId: `post-${randomUUID()}` } }
+  async reconcile() { return this.reconcileOutcome }
+  async metrics(_app: unknown, input: MetricsInput) {
+    this.metricsCalls.push(input)
+    return this.metricsResults.shift() ?? { values: {}, unavailable: [] }
+  }
+  async firstComment(_app: unknown, input: FirstCommentInput) {
+    this.comments.push(input)
+    await this.duringComment()
+    return this.commentOutcomes.shift() ?? { kind: 'sent' as const, externalId: `comment-${this.comments.length}` }
+  }
+}
+
+describe.skipIf(!required)('post formats on PostgreSQL 17', () => {
+  let fixture: Awaited<ReturnType<typeof postgresFixture>>
+  let db: Database
+  let adapter: FakeAdapter
+  let context: EngineContext
+  let now: Date
+  let org: string
+
+  beforeAll(async () => {
+    fixture = await postgresFixture()
+    db = fixture.db
+    await db.insert(providerApps).values({ id: 'meta-agency', platform: 'meta', externalAppId: '111', ownerKind: 'agency', secretRef: 'meta-agency' })
+  }, 300_000)
+  afterAll(async () => { await fixture?.cleanup() }, 30_000)
+
+  beforeEach(async () => {
+    await fixture.migrator.query('truncate control_events, post_metric_samples, post_metrics, attempts, jobs, events, oauth_states, channel_credentials, channels, publishing_controls cascade')
+    adapter = new FakeAdapter()
+    now = new Date('2030-01-01T10:00:00Z')
+    org = `org-${randomUUID()}`
+    context = { db, adapters: new Map([['meta', adapter]]), keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) },
+      providerSecrets: new Map([['meta-agency', 'agency-secret']]), now: () => now }
+  })
+
+  const advance = (ms: number) => { now = new Date(now.getTime() + ms) }
+
+  async function connect() {
+    adapter.accounts = [{ kind: 'facebook_page', externalId: `page-${randomUUID()}`, name: 'Bottega', token: 'token-secret', tokenExpiresAt: null }]
+    const { state } = await startConnect(context, org, 'meta-agency')
+    return (await finishConnect(context, org, state, 'code')).channels[0]!
+  }
+
+  function submission(channelId: string, settings: Record<string, unknown>, overrides: Partial<SubmitInput> = {}): SubmitInput {
+    return { organizationId: org, postId: randomUUID(), revision: 1, approvedByUserId: 'user-1', approvedAt: now.toISOString(),
+      publishAt: new Date(now.getTime() + 60 * 60_000).toISOString(), content: 'Ciao Brescia', mediaIds: [],
+      channels: [{ channelId, settings }], ...overrides }
+  }
+
+  /** Submits a post with a first comment and publishes it (or leaves it as the publish outcome says). */
+  async function published(settings: Record<string, unknown> = { firstComment: 'Primo commento' }) {
+    const channel = await connect()
+    const [job] = (await submitJobs(context, submission(channel.id, settings))).jobs
+    advance(60 * 60_000)
+    const claimed = await claimNext(context)
+    await executeClaimed(context, claimed!)
+    return job!.id
+  }
+
+  const read = async (id: string) => (await db.select().from(jobs).where(eq(jobs.id, id)))[0]!
+
+  it('posts the first comment once, after the post, and never again', async () => {
+    const id = await published()
+    expect((await read(id)).receipt?.firstComment).toMatchObject({ state: 'pending', tries: 0 })
+    expect(adapter.comments).toHaveLength(0)
+
+    expect(await postFirstComments(context)).toEqual({ posted: 1, failed: 0, retried: 0 })
+    const job = await read(id)
+    expect(job.state).toBe('published')
+    expect(adapter.comments).toEqual([expect.objectContaining({ postExternalId: job.receipt!.externalId, text: 'Primo commento' })])
+    expect(job.receipt!.firstComment).toMatchObject({ state: 'posted', externalId: 'comment-1', tries: 1 })
+    const recorded = await db.select().from(events).where(and(eq(events.jobId, id), eq(events.kind, 'job.first_comment')))
+    expect(recorded.map(event => event.detail)).toEqual([{ state: 'posted' }])
+
+    advance(60_000)
+    expect(await postFirstComments(context)).toEqual({ posted: 0, failed: 0, retried: 0 })
+    expect(adapter.comments).toHaveLength(1)
+  })
+
+  it('sends a comment once when two passes run at the same time', async () => {
+    await published()
+    let second: Promise<unknown> | undefined
+    adapter.duringComment = async () => {
+      adapter.duringComment = async () => undefined
+      second = postFirstComments(context)
+      await second
+    }
+    await postFirstComments(context)
+    await second
+    expect(adapter.comments).toHaveLength(1)
+  })
+
+  it('posts nothing for a job without a first comment', async () => {
+    const id = await published({})
+    expect((await read(id)).receipt).not.toHaveProperty('firstComment')
+    await postFirstComments(context)
+    expect(adapter.comments).toHaveLength(0)
+  })
+
+  it('never sends an uncertain comment again, and settles a claim whose engine died as uncertain', async () => {
+    const id = await published()
+    adapter.commentOutcomes = [{ kind: 'uncertain', code: 'response_lost', detail: 'lost' }]
+    expect(await postFirstComments(context)).toMatchObject({ failed: 1 })
+    expect((await read(id)).receipt!.firstComment).toMatchObject({ state: 'failed', code: 'uncertain' })
+    advance(60 * 60_000)
+    await postFirstComments(context)
+    expect(adapter.comments).toHaveLength(1)
+
+    // A claim left `sending` (the engine stopped mid-request) is never sent again.
+    const other = await published()
+    const job = await read(other)
+    await db.update(jobs).set({ receipt: { ...job.receipt!, firstComment: { state: 'sending', tries: 1, updatedAt: now.toISOString() } } }).where(eq(jobs.id, other))
+    await postFirstComments(context)
+    expect((await read(other)).receipt!.firstComment!.state).toBe('sending')
+    advance(firstCommentStaleMs + 1)
+    expect(await postFirstComments(context)).toMatchObject({ failed: 1 })
+    expect((await read(other)).receipt!.firstComment).toMatchObject({ state: 'failed', code: 'uncertain' })
+    expect(adapter.comments).toHaveLength(1)
+  })
+
+  it('tries again a comment that never reached the platform, three times at most, and leaves the post published', async () => {
+    const id = await published()
+    const limited = { kind: 'failed' as const, retryable: true, code: 'rate_limited', detail: 'slow down' }
+    adapter.commentOutcomes = [limited, limited, limited]
+    expect(await postFirstComments(context)).toMatchObject({ retried: 1 })
+    expect((await read(id)).receipt!.firstComment).toMatchObject({ state: 'pending', code: 'rate_limited', tries: 1 })
+    // Not before its backoff.
+    await postFirstComments(context)
+    expect(adapter.comments).toHaveLength(1)
+    for (let tries = 2; tries <= firstCommentMaxTries; tries++) {
+      advance(10 * 60_000)
+      await postFirstComments(context)
+      expect(adapter.comments).toHaveLength(tries)
+    }
+    const job = await read(id)
+    expect(job.state).toBe('published')
+    expect(job.receipt!.firstComment).toMatchObject({ state: 'failed', code: 'rate_limited', tries: 3 })
+  })
+
+  it('fails a refused comment without touching the post', async () => {
+    const id = await published()
+    adapter.commentOutcomes = [{ kind: 'failed', retryable: false, code: 'missing_permission', detail: 'no', permission: 'pages_manage_engagement' }]
+    await postFirstComments(context)
+    const job = await read(id)
+    expect(job.state).toBe('published')
+    expect(job.lastError).toBeNull()
+    expect(job.receipt!.firstComment).toMatchObject({ state: 'failed', code: 'missing_permission' })
+  })
+
+  it('holds the comment while publishing is paused, and gives it up after a day', async () => {
+    const id = await published()
+    const job = await read(id)
+    await fixture.migrator.query('insert into publishing_controls (organization_id, paused) values ($1, true)', [job.organizationId])
+    await postFirstComments(context)
+    expect((await read(id)).receipt!.firstComment!.state).toBe('pending')
+    advance(25 * 60 * 60_000)
+    await postFirstComments(context)
+    expect((await read(id)).receipt!.firstComment).toMatchObject({ state: 'failed', code: 'too_late' })
+    expect(adapter.comments).toHaveLength(0)
+  })
+
+  it('asks for the comment when reconcile finds the post, and gives it up when a person settles it days later', async () => {
+    adapter.outcomes = [{ kind: 'uncertain', code: 'response_lost', detail: 'lost' }]
+    const id = await published()
+    expect((await read(id)).state).toBe('uncertain')
+    adapter.reconcileOutcome = { kind: 'published', externalId: 'found-1' }
+    advance(20 * 60_000)
+    await reconcileJob(context, org, id)
+    expect((await read(id)).receipt).toMatchObject({ externalId: 'found-1', settledBy: 'reconcile', firstComment: { state: 'pending' } })
+    await postFirstComments(context)
+    expect(adapter.comments.map(comment => comment.postExternalId)).toEqual(['found-1'])
+
+    adapter.outcomes = [{ kind: 'uncertain', code: 'response_lost', detail: 'lost' }]
+    const late = await published()
+    advance(2 * 24 * 60 * 60_000)
+    await resolveJob(context, late, { organizationId: org, outcome: 'published', externalId: 'by-hand', resolvedByUserId: 'user-1' })
+    expect((await read(late)).receipt!.firstComment).toMatchObject({ state: 'failed', code: 'too_late' })
+  })
+
+  it('takes a story without text, needs text elsewhere, and checks a thread per post', async () => {
+    const channel = await connect()
+    await expect(submitJobs(context, submission(channel.id, { format: 'story' }, { content: '' }))).resolves.toMatchObject({ created: true })
+    await expect(submitJobs(context, submission(channel.id, {}, { content: '' }))).rejects.toMatchObject({ code: 'content_required' })
+    // The fake kind's whole-text limit is 100; a thread's posts are the adapter's to check.
+    await expect(submitJobs(context, submission(channel.id, {}, { content: 'x'.repeat(150) }))).rejects.toMatchObject({ code: 'content_too_long' })
+    await expect(submitJobs(context, submission(channel.id, { format: 'thread' }, { content: `${'x'.repeat(90)}\n---\n${'y'.repeat(90)}` })))
+      .resolves.toMatchObject({ created: true })
+  })
+
+  it('keeps a story\'s numbers once the platform reports nothing more, and stops reading it', async () => {
+    const id = await published({ format: 'story' })
+    adapter.metricsResults = [{ values: { views: 40, reach: 30 }, unavailable: ['likes'] }]
+    await collectDueMetrics(context)
+    expect(adapter.metricsCalls[0]).toMatchObject({ format: 'story', publishedAt: (await read(id)).publishAt })
+    advance(2 * 60 * 60_000)
+    adapter.metricsResults = [{ values: {}, unavailable: ['views', 'reach', 'likes', 'shares'], final: true }]
+    await collectDueMetrics(context)
+    const [row] = await db.select().from(postMetrics).where(eq(postMetrics.jobId, id))
+    expect(row!.values).toEqual({ views: 40, reach: 30 })
+    expect(row!.unavailable).toEqual(['likes', 'shares'])
+    expect(row!.nextCollectAt.getTime()).toBe((await read(id)).publishAt.getTime() + metricsWindowMs)
+    advance(24 * 60 * 60_000)
+    await collectDueMetrics(context)
+    expect(adapter.metricsCalls).toHaveLength(2)
+  })
+})

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { ChannelKind, ChannelMetricName, ChannelMetricValues, MetricName, MetricValues } from '../../db/schema.js'
 import { invalid } from '../../errors.js'
+import { checkFormat, formatOf, formatsOf } from '../formats.js'
 import { mediaFileBytes } from '../../media.js'
 import {
   AttemptClosedError, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
@@ -35,10 +36,18 @@ export const youtubeVideoRules: VideoRules = {
   platform: 'YouTube', maxBytes: 256 * 1024 ** 3, maxMs: 12 * 3_600_000,
   videoCodecs: new Set([...h264, ...hevc, 'av01', 'vp09', 'vp08', 'mp4v', 'apch', 'apcn', 'apcs', 'apco', 'ap4h', 'ap4x']),
 }
+/**
+ * A Short is a square or vertical video up to three minutes
+ * (https://support.google.com/youtube/answer/15424877, read 2026-12-14);
+ * YouTube itself decides from the video, which is uploaded the same way.
+ */
+export const shortMaxMs = 180_000
 /** YouTube rejects angle brackets in titles and descriptions. */
 const plain = (value: string) => !/[<>]/.test(value)
 
 export const youtubeSettingsSchema = z.strictObject({
+  // `short` asks for a Short: the video must be vertical or square and at most three minutes. `video` (or none) takes any video.
+  format: z.enum(['video', 'short']).optional(),
   title: z.string().trim().min(1).max(400).refine(title => Array.from(title).length <= 100, 'title too long').refine(plain, 'no angle brackets'),
   privacy: z.enum(['public', 'unlisted', 'private']).default('public'),
   madeForKids: z.boolean().default(false),
@@ -103,6 +112,12 @@ const repliesSchema = z.object({ nextPageToken: z.string().max(1_000).optional()
 const playlistSchema = z.object({ items: z.array(z.object({ snippet: z.object({
   title: z.string(), publishedAt: z.string().optional(), resourceId: z.object({ videoId: z.string() }),
 }) })).max(50).default([]) })
+
+/** Refuses a video YouTube would not make a Short: wider than tall, or longer than three minutes. What the file does not say is let through. */
+function checkShort(video: MediaInfo) {
+  if (video.width && video.height && video.width > video.height) throw invalid('aspect_ratio', 'A YouTube Short is vertical or square')
+  if (video.durationMs != null && video.durationMs > shortMaxMs) throw invalid('video_too_long', 'A YouTube Short is at most three minutes long')
+}
 
 /** Thumbnails.set takes images up to 2 MB. */
 const maxThumbnailBytes = 2 * 1024 * 1024
@@ -177,16 +192,18 @@ export class YoutubeAdapter implements PlatformAdapter {
 
   limits(): ChannelLimits {
     // The description, in UTF-8 bytes as the Data API counts it; a thumbnail may follow the video.
-    return { maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100 }
+    return { maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100, ...formatsOf('youtube_channel') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {
     if (kind !== 'youtube_channel') throw invalid('unsupported_channel', 'Not a YouTube channel')
+    checkFormat(kind, settings)
     if (!youtubeSettingsSchema.safeParse(settings).success) throw invalid('invalid_settings', 'YouTube needs a title of up to 100 characters, without < or >')
     if (!media.length || media[0]!.mimeType !== 'video/mp4' || media.length > 2 || (media[1] && media[1].mimeType === 'video/mp4')) {
       throw invalid('unsupported_media', 'A YouTube post is one MP4 video, optionally followed by a JPEG or PNG thumbnail')
     }
     checkVideo(media[0]!, youtubeVideoRules)
+    if (formatOf(settings) === 'short') checkShort(media[0]!)
     if (media[1] && media[1].sizeBytes > maxThumbnailBytes) throw invalid('unsupported_media', 'YouTube thumbnails may be up to 2 MB')
     if (content !== undefined && (!plain(content) || Buffer.byteLength(content) > 5_000)) {
       throw invalid('content_too_long', 'YouTube descriptions are up to 5,000 bytes, without < or >')

@@ -11,7 +11,7 @@ JSON (at most 1 MB) except media uploads. Errors have the shape
 | --- | --- |
 | `POST /v1/connect/start` | `{organizationId, providerAppId}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. |
 | `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels}`. Called by the dashboard's OAuth callback. |
-| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, replies, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit). `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
+| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, formats?, replies, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
 | `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?, timeZone?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in the organization's `timeZone`: an IANA name such as `America/New_York`, written exactly as the database lists it, `Europe/Rome` until one is set. A `PUT` without `maxPostsPerChannelPerDay` or `timeZone` keeps the stored one; `GET` and `PUT` answer both. Any other name, a UTC offset included, is refused (`invalid_time_zone`). The zone cannot change while any job of the tenant is `queued`, `running` or `uncertain` (`409 time_zone_has_queued_jobs`, nothing in the request is stored); a `PUT` that omits or repeats the stored zone still works. |
@@ -125,12 +125,17 @@ route above.
 }
 ```
 
-A channel's `content` (optional, 1 to 100,000 characters) replaces the post's
+A channel's `content` (optional, up to 100,000 characters) replaces the post's
 `content` on that channel only: a caption written for one platform. Without
 it the channel publishes the post's `content`, as before. Each job stores the
 text its channel publishes, and its check hash covers that text, so
 submitting a revision again with a different caption for any channel, or
 adding or removing one, is `409 revision_conflict`.
+
+The post's `content` and a channel's own may be empty only where the
+channel's format publishes no text (a story); anywhere else empty text is
+`400 content_required` (`detail.channelId`). `mediaIds` holds up to 35
+files (TikTok's photo mode); each kind still takes its own `maxMedia`.
 
 It creates one job per channel (`201`). Submitting the same revision again with
 identical content returns the existing jobs (`200`); different content or
@@ -139,7 +144,8 @@ channels for that revision is `409 revision_conflict`. Other refusals:
 `channel_access_expired` (see "Access expiry"), `content_too_long`
 (`detail`: `channelId`, `length`, `maxLength`, `lengthUnit`),
 `too_many_media`, `invalid_settings`, `daily_limit`,
-`instagram_publishing_limit` (below),
+`instagram_publishing_limit` (below), `unsupported_format` (`detail.formats`
+lists the kind's), `content_required`, `invalid_thread`,
 `media_required`, `unsupported_media`, `aspect_ratio`, `not_found`, and for
 videos `video_too_large`, `video_too_short`, `video_too_long` and
 `unsupported_codec`. Videos stored before their length and codecs were read
@@ -170,6 +176,129 @@ The engine checks it twice:
   the post back.
 
 The limit is `instagramPostsPerWindow` in `src/platforms/meta/instagram.ts`.
+Every format counts as one post: a carousel is one, and so are a reel and a
+story. Meta's pages do not say whether stories and reels count
+(read 2026-12-14); the engine counts them, so it never lets through a post
+Instagram might refuse, and the live `content_publishing_limit` read is
+Instagram's own count of whatever it counts.
+
+### Post formats
+
+Each channel's `settings` takes an optional `format`: what kind of post it
+publishes. Without one the engine infers it from the media, as it always has,
+so jobs and clients that send none are unchanged. A value the kind does not
+publish is `400 unsupported_format`. The formats are validated on submit and
+again when the job runs. The channel list gives each kind's `formats`.
+
+| Kind | `format` | Media | Text |
+| --- | --- | --- | --- |
+| `instagram_account` | `feed` | exactly one JPEG image (4:5 to 1.91:1, up to 8 MB) | the caption |
+| | `carousel` | 2 to 10 JPEG images and MP4 videos, mixed, in any order | the caption |
+| | `reel` | one MP4, optionally followed by a JPEG cover; `shareToFeed` (default true), `thumbOffsetMs` | the caption |
+| | `story` | exactly one JPEG image or one MP4 video | none: not published, may be empty |
+| | (none) | 1 to 10 JPEG images (several make a carousel), or a reel | the caption |
+| `facebook_page` | `post` (the default) | text, a `link`, or up to 10 JPEG or PNG photos; `unpublished` | the message |
+| | `video` | exactly one MP4; optional `title` (up to 255 characters) | the description |
+| | `reel` | exactly one vertical MP4, 3 to 90 seconds | the description |
+| | `story` | exactly one JPEG or PNG photo (up to 10 MB), or one MP4 of 3 to 60 seconds | none |
+| `youtube_channel` | `video` (the default), `short` | one MP4 (and a thumbnail); a `short` is vertical or square and at most 3 minutes | the description |
+| `x_account`, `threads_account` | `post` (the default), `thread` | as for a post; with a thread, they go with its first post | a thread: see below |
+| `tiktok_account` | `video` (the default) | exactly one MP4 | the caption |
+| | `photo` | 1 to 35 JPEG or PNG images (TikTok's photo mode) | the caption |
+| `linkedin_profile`, `linkedin_page` | `post` | as without a format | |
+| `pinterest_account` | `pin` | as without a format | |
+| `reddit_account` | `post` | as without a format | |
+
+- **Instagram** (both the Page-linked and the Instagram-login kind) publishes
+  each format through containers, as before. A `carousel` makes one
+  container per item (`is_carousel_item=true`; a video item is
+  `media_type=VIDEO`, never a reel), waits until every item is `FINISHED`,
+  then the `CAROUSEL` container with the caption
+  ([Content Publishing](https://developers.facebook.com/docs/instagram-platform/content-publishing),
+  read 2026-12-14; the page now allows 20 items, the engine keeps 10). A
+  carousel's video is H.264 or HEVC with AAC, 3 to 60 seconds and at most
+  100 MB. A `story` is `media_type=STORIES` with `image_url` or `video_url`
+  and no caption; its video follows the same rules as a carousel's.
+- **Facebook** `video` is `POST /{page-id}/videos` with `file_url` (Meta
+  fetches the file from the engine's signed URL), `description` and
+  `title`; that one request publishes it. `reel` is `POST
+  /{page-id}/video_reels` with `upload_phase=start`, the upload host
+  (`rupload.facebook.com`) fetching the file from `file_url`, then
+  `upload_phase=finish` with `video_state=PUBLISHED` and the description. A
+  video `story` is the same three phases on `/{page-id}/video_stories`; a
+  photo `story` is an unpublished photo (`/{page-id}/photos`,
+  `published=false`, kept for retries as a post's photos are) then
+  `POST /{page-id}/photo_stories` with its `photo_id`
+  ([Video API publishing](https://developers.facebook.com/docs/video-api/guides/publishing),
+  [Reels publishing](https://developers.facebook.com/docs/video-api/guides/reels-publishing),
+  [Page Stories API](https://developers.facebook.com/docs/page-stories-api),
+  read 2026-12-14). Only the request that publishes (the video post, `finish`,
+  `photo_stories`) can leave a job `uncertain`; a failed `start` or upload
+  published nothing and is tried again. Facebook videos, reels and video
+  stories need `PUBLIC_MEDIA_URL` (`public_media_unavailable` on submit
+  otherwise). A reel's receipt is the video ID, a story's its post ID.
+  Meta allows 30 API-published Reels per Page in 24 hours; the engine does
+  not count them, so the 31st fails with Meta's refusal.
+- **YouTube** uploads a `short` exactly as a `video`; YouTube makes it a
+  Short from the video itself ([a square or vertical video up to three
+  minutes](https://support.google.com/youtube/answer/15424877), read
+  2026-12-14). The format only refuses, on submit, a wide (`aspect_ratio`)
+  or longer (`video_too_long`) video.
+- **Threads on X and Threads**: with `format: thread` the content is split on
+  lines that hold only `---`; each part is trimmed and empty parts dropped.
+  A thread has 2 to 25 posts (`400 invalid_thread`, `detail.parts`), and each
+  is checked against the kind's `maxLength` in its `lengthUnit` (X's weighted
+  length; `400 content_too_long` with `detail` `{part, length, maxLength,
+  lengthUnit}`); the whole text is not. The runner writes every post in the
+  site's composer ("+" on X, "Add to thread" on Threads), media on the
+  first, and sends them with one click. The receipt is the first post.
+- Videos stored before their details were read are checked for size only,
+  so a reel's or a Short's shape is then left to the platform.
+
+### First comment
+
+`settings.firstComment` (optional, 1 to 2,200 characters, trimmed) on an
+Instagram `feed`, `carousel` or `reel` (or a post without a format) and on a
+Facebook `post`, `video` or `reel` is commented on the post as the account
+right after it is published: `POST /{ig-media-id}/comments` or
+`POST /{post-or-video-id}/comments` with `message`
+([IG Media comments](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/comments),
+[Object comments](https://developers.facebook.com/docs/graph-api/reference/object/comments)).
+It needs the comment permission replies need (`instagram_manage_comments`,
+`instagram_business_manage_comments`, `pages_manage_engagement`). Stories
+and every other kind refuse it as `invalid_settings`.
+
+A first comment never fails or retries the post: the job is `published`
+whatever happens to it. Its outcome is on the job's receipt
+(`GET /v1/jobs`, `receipt.firstComment`):
+
+```json
+{ "externalId": "18000…", "url": "https://www.instagram.com/p/…/", "settledBy": "worker",
+  "firstComment": { "state": "posted", "externalId": "17900…", "tries": 1, "updatedAt": "2026-12-14T09:00:31Z" } }
+```
+
+| `state` | Meaning |
+| --- | --- |
+| `pending` | Waiting for the worker (every 30 seconds), or for a retry at `notBefore`; held while publishing is paused |
+| `sending` | Its one request is out |
+| `posted` | Done; `externalId` is the comment's platform ID |
+| `failed` | Not posted; `code` says why |
+
+`code` on `failed`: `uncertain` (the request got no answer, or its engine
+stopped mid-request: it may be on the post, and it is never sent again),
+`too_late` (not posted within 24 hours of `publishAt`, for example a post a
+person settled days later), `channel_inactive`, or the platform's refusal
+(`missing_permission`, `reply_not_allowed`, `rejected`, `rate_limited`, …).
+A refusal sent before anything was created (a rate limit, an unreachable
+host) is tried again after 1 and 2 minutes, three tries in all; `pending`
+then keeps the last `code`.
+
+It is sent at most once: the worker claims it (`sending`) in a committed
+update before the request, so a second pass, a second engine, a retried or
+reconciled job can never send it again. It is asked for when the job becomes
+`published`, by the worker, by reconcile or by a person (`resolve`). Each
+settled comment records `job.first_comment` (`detail` `{state, code?}`) and
+sends Portal `jobs.changed`.
 
 ### Text length
 
@@ -199,7 +328,7 @@ shows the same numbers the engine checks.
 
 Facebook Page settings: `{"link": "https://…"}` shares a link with its preview
 card (not combinable with images); `{"unpublished": true}` creates a hidden
-post.
+post; `format`, `title` (a video's) and `firstComment` as above.
 
 Browser channels publish through the browser runner, like a person using the
 site, without the platform's API; see "Browser accounts" below. Media are JPEG
@@ -207,17 +336,19 @@ or PNG images and MP4 videos.
 
 | Kind | Text | Media | Settings |
 | --- | --- | --- | --- |
-| `tiktok_account` | 2,200 | exactly one MP4 | none |
-| `x_account` | 280, X's weighted length (links 23, emoji and CJK 2) | up to 4 images, or one video | none |
-| `linkedin_profile`, `linkedin_page` | 3,000 | up to 9 images, or one video | none |
-| `threads_account` | 500 | up to 10 images and videos | none |
-| `pinterest_account` | 500, the Pin's description | exactly one image or video | `board` (required, its exact name), `title` (up to 100), `link` |
-| `reddit_account` | 40,000, the body | none (text post), up to 20 images, or one video | `subreddit` (required: the name without `r/`, or `u_<username>` for the account's profile), `title` (required, up to 300) |
+| `tiktok_account` | 2,200 | exactly one MP4, or 1 to 35 images with `format: photo` | `format` |
+| `x_account` | 280 per post, X's weighted length (links 23, emoji and CJK 2) | up to 4 images, or one video | `format` |
+| `linkedin_profile`, `linkedin_page` | 3,000 | up to 9 images, or one video | `format` |
+| `threads_account` | 500 per post | up to 10 images and videos | `format` |
+| `pinterest_account` | 500, the Pin's description | exactly one image or video | `board` (required, its exact name), `title` (up to 100), `link`, `format` |
+| `reddit_account` | 40,000, the body | none (text post), up to 20 images, or one video | `subreddit` (required: the name without `r/`, or `u_<username>` for the account's profile), `title` (required, up to 300), `format` |
 
 Instagram accounts, linked to a Facebook Page (`meta`) or connected with
-Instagram's own login (`instagram`), take either an image post or a reel. An
+Instagram's own login (`instagram`), take the formats above; without one,
+either an image post or a reel. An
 image post is 1 to 10 JPEG images of at most 8 MB each, with an aspect ratio
-between 4:5 and 1.91:1 (several become a carousel), and no settings. A reel is
+between 4:5 and 1.91:1 (several become a carousel), and no settings but
+`format` and `firstComment`. A reel is
 one MP4 video, optionally followed by one JPEG cover, with the settings
 `{"shareToFeed": true, "thumbOffsetMs": 15000}` (both optional; the offset
 picks the cover frame when no cover image is attached). The caption is limited
@@ -234,7 +365,7 @@ bytes. Settings:
 
 ```json
 { "title": "…", "privacy": "public", "madeForKids": false, "tags": ["…"],
-  "categoryId": "20", "containsSyntheticMedia": false }
+  "categoryId": "20", "containsSyntheticMedia": false, "format": "short" }
 ```
 
 `title` (1 to 100 characters) is required; the rest are optional, with
@@ -251,7 +382,7 @@ ordinary video.
 | `POST /v1/jobs/cancel` | `{organizationId, postId, revision}` → per job `cancelled`, or `too_late` with its current state. |
 | `POST /v1/jobs/restore` | `{organizationId, postId, revision}` brings back the jobs a pause cancelled (`cancelled` with `lastError` `paused`), for Portal's "Ripristina" once the pause is lifted → per job `{jobId, channelId, state, result}`. `result` is `restored` (queued again, `lastError` null, to start now or at `publishAt` if still ahead), `paused` (publishing is still paused for its channel), `too_late` (more than 59 minutes past `publishAt`: submit a new revision), `channel_inactive`, `channel_access_expired`, `daily_limit` (the channel's day filled up meanwhile) or `not_cancelled_by_pause` (any other state, or cancelled by a person). Unknown post: `404`. |
 | `GET /v1/jobs?organizationId=&postId=` | Jobs with state, attempt count, receipt and last error. |
-| `POST /v1/jobs/:id/reconcile` | `{organizationId}`. Reads the platform for an `uncertain` job: `published`, `failed`, `ambiguous` or `too_early`. A post matches when its caption equals the job's once both are normalised (Unicode NFKC, emoji variation selectors and zero-width characters removed, whitespace collapsed), or, when none does, when the first 60 characters of a caption of 20 or more agree and the post appeared within 30 minutes of the attempt (Meta may trim a caption or change its hashtags and emojis). Posts other jobs hold are skipped. On Facebook, posts the Page hid or made with `unpublished` are found in the feed (`include_hidden`) when the published posts have no match. |
+| `POST /v1/jobs/:id/reconcile` | `{organizationId}`. Reads the platform for an `uncertain` job: `published`, `failed`, `ambiguous` or `too_early`. A post matches when its caption equals the job's once both are normalised (Unicode NFKC, emoji variation selectors and zero-width characters removed, whitespace collapsed), or, when none does, when the first 60 characters of a caption of 20 or more agree and the post appeared within 30 minutes of the attempt (Meta may trim a caption or change its hashtags and emojis). Posts other jobs hold are skipped. On Facebook, posts the Page hid or made with `unpublished` are found in the feed (`include_hidden`) when the published posts have no match. A Facebook `video` or `reel` is looked for among the Page's videos or reels (`/{page-id}/videos`, `/{page-id}/video_reels`) by its description. A `story`, which has no text, is the one story made since the attempt that no other job holds (`/{page-id}/stories`, Instagram's `/{ig-user-id}/stories`); two are `ambiguous`. Instagram lists stories for 24 hours only, so a story reconciled later is `not_found`. |
 | `POST /v1/jobs/:id/resolve` | A person settles an `uncertain` job: `{organizationId, outcome: "published", externalId, url?, resolvedByUserId}` (the post's platform ID, so metrics and replies keep working; refused with `receipt_taken` when another post of the channel has it) or `{organizationId, outcome: "not_published", resolvedByUserId}` (`failed`, `resolved_not_published`; submit a new revision to post it). Any other state: `409 not_uncertain`. |
 
 Job states: `queued`, `running`, `published`, `failed`, `uncertain`,
@@ -331,6 +462,18 @@ post:
 
 A channel connected before its app asked for an insights permission keeps
 reporting those metrics as unavailable until it is connected again.
+
+By format: an Instagram `story` reports views, reach and shares (no likes,
+comments or saves), and only for its first 24 hours, as Instagram keeps them
+([IG Media insights](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/insights),
+read 2026-12-14). After that day, or once the story is gone, the read is
+final: the numbers read last stay, the rest are `unavailable`, and the post
+is not read again. A Facebook `video` or `reel` reports reactions and
+comments from the video, and views and reach from `video_insights`
+(`total_video_views` and `total_video_impressions_unique`; a reel's
+`blue_reels_play_count` and `post_impressions_unique`, with `read_insights`);
+shares are unavailable. A Facebook `story` reports nothing (all
+unavailable). Stories are not read for comments.
 
 ## Metric history and account metrics
 

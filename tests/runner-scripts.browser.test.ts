@@ -59,6 +59,36 @@ const fakes: Record<string, Record<string, string>> = {
     `${record}; document.querySelector('[data-testid=tweetButton]').onclick = () => { window.result = window.posted(); document.querySelector('[role=dialog]').remove()
       document.body.insertAdjacentHTML('beforeend', '<div data-testid="toast">Post inviato <a href="/bottega/status/1850000000000000001">Visualizza</a></div>') }`),
   },
+  // X's composer with the "+" that adds a post to a thread; the profile shows the thread's first post.
+  xThread: {
+    'https://x.com/compose/post': page(`<div role="dialog"><div data-testid="tweetTextarea_0" contenteditable="true"></div>
+      <input type="file" data-testid="fileInput" multiple style="display:none"><button data-testid="addButton">+</button><button data-testid="tweetButton">Posta tutto</button></div>`,
+    `const d = document.querySelector('[role=dialog]'); let n = 1
+      d.querySelector('[data-testid=addButton]').onclick = () => d.querySelector('[data-testid=addButton]').insertAdjacentHTML('beforebegin', '<div data-testid="tweetTextarea_' + n++ + '" contenteditable="true"></div>')
+      d.querySelector('[data-testid=tweetButton]').onclick = () => {
+        sessionStorage.result = JSON.stringify({ parts: [...d.querySelectorAll('[contenteditable]')].map(e => e.innerText), files: d.querySelector('input').files.length }); d.remove() }`),
+    'https://x.com/bottega': page(`<article data-testid="tweet">Terza parte <a href="/bottega/status/1850000000000000009">t</a></article>
+      <article data-testid="tweet">Prima parte <a href="/bottega/status/1850000000000000007">t</a></article>`, 'window.result = JSON.parse(sessionStorage.result)'),
+  },
+  // Threads' composer with "Add to thread".
+  threadsThread: {
+    'https://www.threads.com/intent/post': page(`<div role="dialog"><div contenteditable="true"></div><input type="file" multiple style="display:none"><span id="add">Aggiungi al thread</span><div role="button" tabindex="0">Pubblica</div></div>`,
+    `const d = document.querySelector('[role=dialog]')
+      d.querySelector('#add').onclick = () => d.querySelector('#add').insertAdjacentHTML('beforebegin', '<div contenteditable="true"></div>')
+      d.querySelector('[role=button]').onclick = () => {
+        sessionStorage.result = JSON.stringify({ parts: [...d.querySelectorAll('[contenteditable]')].map(e => e.innerText), files: d.querySelector('input').files.length }); d.remove() }`),
+    'https://www.threads.com/@bottega': page(`<div data-pressable-container="true">Prima parte <a href="/@bottega/post/DQfirst1">p</a></div>`, 'window.result = JSON.parse(sessionStorage.result)'),
+  },
+  // TikTok Studio's upload page with a photo tab.
+  tiktokPhoto: {
+    'https://www.tiktok.com/tiktokstudio/upload?from=webapp': page(`<div role="tab" id="photo">Foto</div><input type="file" multiple><div contenteditable="true" role="combobox"></div>
+      <button data-e2e="post_video_button" disabled>Pubblica</button>`,
+    `${record}; let tab = false; document.querySelector('#photo').onclick = () => { tab = true }
+      document.querySelector('input').onchange = () => { document.querySelector('[data-e2e=post_video_button]').disabled = false }
+      document.querySelector('[data-e2e=post_video_button]').onclick = () => { sessionStorage.result = JSON.stringify({ ...window.posted(), tab }); location.href = '/tiktokstudio/content' }`),
+    'https://www.tiktok.com/tiktokstudio/content': page('<p>Contenuti</p>'),
+    'https://www.tiktok.com/@bottega': page('<a href="/@bottega/photo/7560000000000000003">p</a>', 'window.result = JSON.parse(sessionStorage.result)'),
+  },
   linkedin: {
     'https://www.linkedin.com/feed/?shareActive=true': page(`<a href="/feed/update/urn:li:activity:111/">someone else</a>
       <div role="dialog"><div contenteditable="true"></div><button aria-label="Aggiungi contenuti multimediali">m</button><input type="file" multiple style="display:none">
@@ -96,7 +126,9 @@ const fakes: Record<string, Record<string, string>> = {
 }
 const cookies: Record<string, { name: string, url: string }> = {
   tiktok: { name: 'sessionid', url: 'https://www.tiktok.com' }, tiktokTour: { name: 'sessionid', url: 'https://www.tiktok.com' },
-  x: { name: 'auth_token', url: 'https://x.com' }, linkedin: { name: 'li_at', url: 'https://www.linkedin.com' },
+  tiktokPhoto: { name: 'sessionid', url: 'https://www.tiktok.com' },
+  x: { name: 'auth_token', url: 'https://x.com' }, xThread: { name: 'auth_token', url: 'https://x.com' },
+  threadsThread: { name: 'sessionid', url: 'https://www.threads.com' }, linkedin: { name: 'li_at', url: 'https://www.linkedin.com' },
   threads: { name: 'sessionid', url: 'https://www.threads.com' }, pinterest: { name: '_auth', url: 'https://www.pinterest.com' },
   reddit: { name: 'reddit_session', url: 'https://www.reddit.com' },
 }
@@ -179,5 +211,28 @@ describe.skipIf(!executablePath)('runner scripts against fake pages', () => {
     const { receipt, result } = await run('reddit', redditScripts, { settings: { subreddit: 'brescia', title: 'Ciao Brescia' } })
     expect(result).toMatchObject({ text: 'Ciao Brescia\nSiti web veloci', title: 'Ciao Brescia' })
     expect(receipt).toEqual({ externalId: 't3_1abc2de', url: 'https://www.reddit.com/r/brescia/comments/1abc2de/ciao_brescia/' })
+  })
+
+  it('writes an X thread in one composer, media on the first post, and takes the first post as the receipt', async () => {
+    const content = 'Prima parte\n---\nSeconda parte\n---\nTerza parte'
+    const { receipt, visible, result } = await run('xThread', xScripts, { content, settings: { format: 'thread' } }, [png])
+    expect(visible).toBe(true)
+    expect(result).toEqual({ parts: ['Prima parte', 'Seconda parte', 'Terza parte'], files: 1 })
+    expect(receipt).toEqual({ externalId: '1850000000000000007', url: 'https://x.com/bottega/status/1850000000000000007' })
+  })
+
+  it('writes a Threads thread through "Add to thread"', async () => {
+    const content = 'Prima parte\n---\nSeconda parte'
+    const { receipt, result } = await run('threadsThread', threadsScripts, { content, settings: { format: 'thread' } })
+    expect(result).toEqual({ parts: ['Prima parte', 'Seconda parte'], files: 0 })
+    expect(receipt).toEqual({ externalId: 'DQfirst1', url: 'https://www.threads.com/@bottega/post/DQfirst1' })
+  })
+
+  it('posts TikTok photos in photo mode and reads the /photo/ receipt', async () => {
+    const second = png.replace(/1\.png$/, '2.png')
+    writeFileSync(second, Buffer.from('89504e470d0a1a0a', 'hex'))
+    const { receipt, result } = await run('tiktokPhoto', tiktokScripts, { settings: { format: 'photo' } }, [png, second])
+    expect(result).toMatchObject({ text: 'Ciao Brescia\nSiti web veloci', files: 2, tab: true })
+    expect(receipt).toEqual({ externalId: '7560000000000000003', url: 'https://www.tiktok.com/@bottega/photo/7560000000000000003' })
   })
 })

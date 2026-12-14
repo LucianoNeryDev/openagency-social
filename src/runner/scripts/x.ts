@@ -1,7 +1,7 @@
 import type { Page } from 'playwright-core'
 import type { Profiles } from '../browser.js'
 import type { Script, ScriptContext } from '../executor.js'
-import { answerTotp, codeInput, ensureLogin, findOwnPost, hasCookie, linkMatching, need, open, typeInto, waitPressable } from './common.js'
+import { answerTotp, codeInput, ensureLogin, findOwnPost, hasCookie, linkMatching, need, open, postParts, typeInto, waitPressable } from './common.js'
 
 // X's web app, driven like a person would, without the API. Selectors follow
 // x.com as of 2026-10 (its data-testid attributes are stable across
@@ -37,29 +37,43 @@ export function xScripts(profiles: Profiles): Record<'login' | 'publish_post', S
 
     async publish_post(context) {
       const { action } = context
+      // A thread (`format: thread`) is written in one composer, a post per part, and sent with one click; media go with the first.
+      const parts = postParts(action)
       const page = await profiles.page(action.account.id)
       await login(page, context)
       await open(page, 'https://x.com/compose/post')
 
       const dialog = page.locator('[role="dialog"]')
       const editor = await need(context, dialog.locator('[data-testid="tweetTextarea_0"]'), 'composer did not open')
-      await typeInto(page, editor, action.content)
+      await typeInto(page, editor, parts[0]!)
       if (context.files.length) {
         const input = await need(context, dialog.locator('input[data-testid="fileInput"]'), 'media input missing', { state: 'attached' })
         await input.setInputFiles(context.files)
       }
+      for (let index = 1; index < parts.length; index++) {
+        // The composer's "+" adds the next post of the thread below the last one.
+        const add = await need(context, dialog.locator('[data-testid="addButton"]'), 'add-post button missing')
+        await waitPressable(page, context, add, 'add-post button stays disabled (upload or length)')
+        await add.click()
+        const next = await need(context, dialog.locator(`[data-testid="tweetTextarea_${index}"]`), `thread post ${index + 1} did not open`)
+        await typeInto(page, next, parts[index]!)
+      }
+      // "Post", or "Post all" for a thread: the same button.
       const post = dialog.locator('[data-testid="tweetButton"]')
       await waitPressable(page, context, post, 'post button stays disabled (upload or length)')
 
       context.visible()
       await post.first().click()
-      // The toast's "View" link carries the new post's ID.
-      const toast = await linkMatching(page.locator('[data-testid="toast"] a[href*="/status/"]'), /\/status\/(\d+)/, 30_000)
-      if (toast) return { externalId: toast[1]!, url: `https://x.com/${action.account.handle}/status/${toast[1]}` }
+      // The toast's "View" link carries the new post's ID; for a thread it may name a later post, so the profile is read instead.
+      if (parts.length === 1) {
+        const toast = await linkMatching(page.locator('[data-testid="toast"] a[href*="/status/"]'), /\/status\/(\d+)/, 30_000)
+        if (toast) return { externalId: toast[1]!, url: `https://x.com/${action.account.handle}/status/${toast[1]}` }
+      }
       await editor.waitFor({ state: 'detached', timeout: 60_000 })
 
+      // The receipt is the thread's first post, recognised by its text.
       await page.goto(`https://x.com/${action.account.handle}`, { waitUntil: 'domcontentloaded' })
-      const found = await findOwnPost(page.locator('article[data-testid="tweet"]'), 'a[href*="/status/"]', /\/status\/(\d+)/, action.content)
+      const found = await findOwnPost(page.locator('article[data-testid="tweet"]'), 'a[href*="/status/"]', /\/status\/(\d+)/, parts[0]!)
       if (found) return { externalId: found[1]!, url: `https://x.com/${action.account.handle}/status/${found[1]}` }
       // Posted (the composer closed) but the receipt could not be read: the runner's action ID stands in.
       return undefined

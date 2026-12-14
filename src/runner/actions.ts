@@ -21,7 +21,7 @@ export const actionRequestSchema = z.strictObject({
   // Checked by the engine for the platform: Pinterest's board, Reddit's subreddit and title.
   settings: z.record(z.string().max(100), z.union([z.string().max(2_000), z.number(), z.boolean()])).default({}),
   content: z.string().max(50_000).default(''),
-  media: z.array(z.strictObject({ url: z.url({ protocol: /^https$/ }), mimeType: z.enum(['video/mp4', 'image/jpeg', 'image/png']) })).max(20).default([]),
+  media: z.array(z.strictObject({ url: z.url({ protocol: /^https$/ }), mimeType: z.enum(['video/mp4', 'image/jpeg', 'image/png']) })).max(35).default([]),
 })
 export type ActionRequest = z.infer<typeof actionRequestSchema>
 

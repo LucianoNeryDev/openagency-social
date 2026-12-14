@@ -1,9 +1,11 @@
 import { z } from 'zod'
 import type { ChannelKind } from '../../db/schema.js'
 import { invalid } from '../../errors.js'
-import { mediaFileBytes } from '../../media.js'
+import { mediaFileBytes, maxVideoBytes } from '../../media.js'
+import { checkFormat, firstCommentSchema, formatOf, formatsOf } from '../formats.js'
+import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import type {
-  AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput,
+  AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput,
   ConversationsResult, FindMessageInput, FindReplyInput, FindReplyOutcome, MediaInfo, MessageRules, MetricsInput, MetricsResult, PlatformAdapter, PlatformMessage,
   PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyInput, ReplyOutcome, ReplyRules, ReplyTargetInput, ReplyTargetOutcome, ResolvedProviderApp,
   ResponsesInput, ResponsesResult, SendMessageInput, SendMessageOutcome,
@@ -12,9 +14,9 @@ import { classify, guardRateLimit, watchUsage } from './classify.js'
 import { pickPost, type PostCandidate } from '../post-match.js'
 import { GraphClient, graphTime, spendAfterFirst, type GraphOptions } from './graph.js'
 import { facebookActivity, instagramActivity } from './activity.js'
-import { InstagramPublisher, validateInstagram, type ContainerPoll } from './instagram.js'
+import { InstagramPublisher, maxCarouselItems, validateInstagram, type ContainerPoll } from './instagram.js'
 import { findDirectMessage, readConversationMessages, readConversations, sendDirectMessage } from './messages.js'
-import { facebookPageMetrics, facebookPostMetrics, instagramAccountMetrics, instagramMediaMetrics } from './metrics.js'
+import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics } from './metrics.js'
 import { facebookFindReply, facebookReply, facebookThreadTop, instagramFindReply, instagramReply } from './replies.js'
 import { facebookResponses, instagramResponses } from './responses.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from './token-expiry.js'
@@ -68,11 +70,46 @@ const feedSchema = z.object({
     is_hidden: z.boolean().optional() })).max(100),
 })
 const facebookSettingsSchema = z.strictObject({
+  format: z.enum(['post', 'video', 'reel', 'story']).optional(),
   // Creates a hidden Page post. Used for end-to-end tests on real Pages.
   unpublished: z.boolean().optional(),
   // Shared link with Facebook's preview card. Not combinable with photos.
   link: z.url({ protocol: /^https$/ }).max(2_000).optional(),
+  // A Page video's title.
+  title: z.string().trim().min(1).max(255).optional(),
+  firstComment: firstCommentSchema,
 })
+type FacebookFormat = NonNullable<z.infer<typeof facebookSettingsSchema>['format']>
+const facebookFormatSettings: Record<FacebookFormat, ReadonlySet<string>> = {
+  post: new Set(['format', 'unpublished', 'link', 'firstComment']),
+  video: new Set(['format', 'title', 'firstComment']),
+  reel: new Set(['format', 'firstComment']),
+  story: new Set(['format']),
+}
+const startSchema = z.object({ video_id: z.string().regex(/^\d+$/), upload_url: z.string().max(2_000).optional() })
+const finishSchema = z.object({ success: z.boolean().optional(), post_id: z.string().regex(/^[\d_]+$/).optional() })
+const videoListSchema = z.object({
+  data: z.array(z.object({ id: z.string(), description: z.string().optional(), created_time: z.string().optional(), permalink_url: z.string().optional() })).max(100),
+})
+const storyListSchema = z.object({
+  data: z.array(z.object({ post_id: z.string(), creation_time: z.union([z.string(), z.number()]).optional(), url: z.string().optional() })).max(100),
+})
+const facebookVideoCodecs = new Set([...h264, ...hevc, 'av01', 'vp09'])
+/**
+ * A Page video: any common codec, up to the engine's 1 GB (Meta's guides set
+ * no smaller limit, https://developers.facebook.com/docs/video-api/guides/publishing,
+ * read 2026-12-14).
+ */
+export const facebookVideoRules: VideoRules = { platform: 'Facebook', maxBytes: maxVideoBytes, minMs: 1_000, maxMs: 240 * 60_000, videoCodecs: facebookVideoCodecs }
+/**
+ * A Reel: 3 to 90 seconds, vertical (9:16 recommended, at least 540x960);
+ * a video story at most 60 seconds
+ * (https://developers.facebook.com/docs/video-api/guides/reels-publishing, read 2026-12-14).
+ */
+export const facebookReelRules: VideoRules = { ...facebookVideoRules, minMs: 3_000, maxMs: 90_000 }
+export const facebookVideoStoryRules: VideoRules = { ...facebookReelRules, maxMs: 60_000 }
+/** A Page story's photo: JPEG or PNG up to 10 MB (Page Stories API, https://developers.facebook.com/docs/page-stories-api). */
+const maxStoryPhotoBytes = 10 * 1024 * 1024
 
 /**
  * How long an unpublished Page photo is used again by a retry. Meta keeps
@@ -163,26 +200,62 @@ export class MetaAdapter implements PlatformAdapter {
   }
 
   limits(kind: ChannelKind): ChannelLimits {
-    if (kind === 'facebook_page') return { maxLength: 63_206, maxMedia: 10 }
-    return { maxLength: 2_200, maxMedia: 10 }
+    if (kind === 'facebook_page') return { maxLength: 63_206, maxMedia: 10, titleMaxLength: 255, ...formatsOf(kind) }
+    return { maxLength: 2_200, maxMedia: maxCarouselItems, ...formatsOf('instagram_account') }
   }
 
+  /**
+   * A Page's `format` (docs/api.md#post-formats): `post` (the default) is
+   * text, a link or up to 10 photos; `video` one MP4 with an optional
+   * `title`; `reel` one vertical MP4 of 3 to 90 seconds; `story` one JPEG or
+   * PNG photo, or one MP4 of 3 to 60 seconds, without text.
+   */
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[]) {
     if (kind === 'instagram_account') return validateInstagram(settings, media)
     if (kind !== 'facebook_page') throw invalid('unsupported_channel', 'Publishing to this channel kind is not supported yet')
+    checkFormat(kind, settings)
     const parsed = facebookSettingsSchema.safeParse(settings)
-    if (!parsed.success) throw invalid('invalid_settings', 'Invalid Facebook Page settings')
-    if (media.some(file => !file.mimeType.startsWith('image/'))) throw invalid('unsupported_media', 'Facebook posts take JPEG or PNG images')
-    if (parsed.data.link && media.length > 0) throw invalid('invalid_settings', 'A Facebook post has either a link or images, not both')
+    const format = parsed.data?.format ?? 'post'
+    if (!parsed.success || Object.keys(settings).some(key => !facebookFormatSettings[format].has(key))) {
+      throw invalid('invalid_settings', format === 'post' ? 'Invalid Facebook Page settings' : `Invalid Facebook Page ${format} settings`)
+    }
+    const video = media[0]?.mimeType === 'video/mp4' ? media[0] : undefined
+    switch (format) {
+      case 'post':
+        if (media.some(file => !file.mimeType.startsWith('image/'))) throw invalid('unsupported_media', 'Facebook posts take JPEG or PNG images')
+        if (parsed.data.link && media.length > 0) throw invalid('invalid_settings', 'A Facebook post has either a link or images, not both')
+        return
+      case 'video':
+        if (media.length !== 1 || !video) throw invalid('unsupported_media', 'A Facebook video is one MP4')
+        checkVideo(video, facebookVideoRules)
+        return
+      case 'reel':
+        if (media.length !== 1 || !video) throw invalid('unsupported_media', 'A Facebook reel is one MP4')
+        checkVideo(video, facebookReelRules)
+        if (video.width && video.height && video.width >= video.height) throw invalid('aspect_ratio', 'A Facebook reel is vertical (9:16)')
+        return
+      case 'story':
+        if (media.length !== 1) throw invalid('unsupported_media', 'A Facebook story is one photo or one MP4')
+        if (video) checkVideo(video, facebookVideoStoryRules)
+        else if (!['image/jpeg', 'image/png'].includes(media[0]!.mimeType) || media[0]!.sizeBytes > maxStoryPhotoBytes) {
+          throw invalid('unsupported_media', 'A Facebook story photo is a JPEG or PNG up to 10 MB')
+        }
+    }
   }
 
   async publish(app: ResolvedProviderApp | null, input: PublishInput): Promise<PublishOutcome> {
     if (!app) return { kind: 'failed', retryable: false, code: 'missing_provider_app', detail: 'Meta channels need their provider app' }
     if (input.channel.kind === 'instagram_account') return this.instagram.publish({ token: input.token, appSecret: app.secret }, input)
     if (input.channel.kind !== 'facebook_page') return { kind: 'failed', retryable: false, code: 'unsupported_channel', detail: input.channel.kind }
-    const settings = facebookSettingsSchema.parse(input.settings)
+    const parsed = facebookSettingsSchema.safeParse(input.settings)
+    if (!parsed.success) return { kind: 'failed', retryable: false, code: 'invalid_settings', detail: 'Invalid Facebook Page settings' }
+    const settings = parsed.data
     const page = input.channel.externalId
     const call = { token: input.token, appSecret: app.secret }
+    const format = settings.format ?? 'post'
+    if (format === 'video') return this.publishVideo(call, input, settings.title)
+    if (format === 'reel') return this.publishVideoPhases(call, input, 'video_reels')
+    if (format === 'story' && input.media[0]?.mimeType === 'video/mp4') return this.publishVideoPhases(call, input, 'video_stories')
 
     // Photos are uploaded unpublished first; they are not visible on their
     // own, so a failure here is not a publish and can be retried. A retry
@@ -208,6 +281,20 @@ export class MetaAdapter implements PlatformAdapter {
       await input.heartbeat?.()
     }
 
+    if (format === 'story') {
+      // `/{page-id}/photo_stories` with the unpublished photo: no text.
+      if (photoIds.length !== 1) return { kind: 'failed', retryable: false, code: 'media_required', detail: 'A Facebook story needs one photo or video' }
+      let story: z.infer<typeof finishSchema>
+      await input.beforeVisible?.()
+      try {
+        story = finishSchema.parse(await this.graph.request('POST', `/${page}/photo_stories`, { ...call, timeoutMs: this.graph.timeouts.publish,
+          form: { photo_id: photoIds[0]! } }))
+      } catch (error) {
+        return classify(error, true)
+      }
+      return storyOutcome(story)
+    }
+
     const form: Record<string, string> = { message: input.content }
     photoIds.forEach((id, index) => { form[`attached_media[${index}]`] = JSON.stringify({ media_fbid: id }) })
     if (settings.link && !photoIds.length) form.link = settings.link
@@ -220,6 +307,64 @@ export class MetaAdapter implements PlatformAdapter {
       return classify(error, true)
     }
     return { kind: 'published', externalId: created.id, url: `https://www.facebook.com/${created.id}` }
+  }
+
+  /**
+   * A Page video: `POST /{page-id}/videos` with `file_url` (Meta fetches the
+   * file from the engine's signed URL), the content as its description and
+   * an optional title. That one request publishes it, so it is the visible one.
+   */
+  private async publishVideo(call: { token: string, appSecret: string }, input: PublishInput, title: string | undefined): Promise<PublishOutcome> {
+    const video = input.media[0]
+    if (!video || video.mimeType !== 'video/mp4' || input.media.length !== 1) return { kind: 'failed', retryable: false, code: 'media_required', detail: 'A Facebook video is one MP4' }
+    if (!video.publicUrl) return { kind: 'failed', retryable: false, code: 'public_media_unavailable', detail: 'PUBLIC_MEDIA_URL is not configured' }
+    let created: z.infer<typeof createdSchema>
+    await input.beforeVisible?.()
+    try {
+      created = createdSchema.parse(await this.graph.request('POST', `/${input.channel.externalId}/videos`, { ...call, timeoutMs: this.graph.timeouts.upload,
+        form: { file_url: video.publicUrl, description: input.content, ...(title ? { title } : {}) } }))
+    } catch (error) {
+      return classify(error, true)
+    }
+    return { kind: 'published', externalId: created.id, url: `https://www.facebook.com/${input.channel.externalId}/videos/${created.id}` }
+  }
+
+  /**
+   * A Reel (`video_reels`) or a video story (`video_stories`) in three
+   * phases: `start` reserves a video ID, the upload host fetches the file
+   * from the engine's signed URL (`file_url`), and `finish` publishes it.
+   * Only `finish` makes anything visible; an unfinished video is never shown
+   * and expires. A Reel's description is the content; a story has no text.
+   */
+  private async publishVideoPhases(call: { token: string, appSecret: string }, input: PublishInput, edge: 'video_reels' | 'video_stories'): Promise<PublishOutcome> {
+    const video = input.media[0]
+    const page = input.channel.externalId
+    if (!video || video.mimeType !== 'video/mp4' || input.media.length !== 1) return { kind: 'failed', retryable: false, code: 'media_required', detail: 'A Facebook reel or video story is one MP4' }
+    if (!video.publicUrl) return { kind: 'failed', retryable: false, code: 'public_media_unavailable', detail: 'PUBLIC_MEDIA_URL is not configured' }
+    let videoId: string
+    try {
+      const started = startSchema.parse(await this.graph.request('POST', `/${page}/${edge}`, { ...call, form: { upload_phase: 'start' } }))
+      videoId = started.video_id
+      const uploaded = z.object({ success: z.boolean().optional() }).parse(await this.graph.request('POST', ruploadPath(started, this.options.version), {
+        ...call, timeoutMs: this.graph.timeouts.upload, rupload: { file_url: video.publicUrl } }))
+      if (uploaded.success === false) return { kind: 'failed', retryable: true, code: 'upload_failed', detail: 'Facebook did not take the video from its URL' }
+    } catch (error) {
+      return classify(error, false)
+    }
+    await input.heartbeat?.()
+
+    let finished: z.infer<typeof finishSchema>
+    await input.beforeVisible?.()
+    try {
+      finished = finishSchema.parse(await this.graph.request('POST', `/${page}/${edge}`, { ...call, timeoutMs: this.graph.timeouts.publish, form: edge === 'video_reels'
+        ? { upload_phase: 'finish', video_id: videoId, video_state: 'PUBLISHED', description: input.content }
+        : { upload_phase: 'finish', video_id: videoId } }))
+    } catch (error) {
+      return classify(error, true)
+    }
+    if (edge === 'video_stories') return storyOutcome(finished)
+    if (finished.success === false) return { kind: 'failed', retryable: false, code: 'rejected', detail: 'Facebook did not publish the reel' }
+    return { kind: 'published', externalId: videoId, url: `https://www.facebook.com/reel/${videoId}` }
   }
 
   /** Whether an unpublished photo an earlier attempt uploaded can still be attached. Any doubt uploads it again. */
@@ -248,6 +393,21 @@ export class MetaAdapter implements PlatformAdapter {
     if (input.channel.kind === 'instagram_account') return this.instagram.reconcile({ token: input.token, appSecret: app.secret }, input)
     const call = { token: input.token, appSecret: app.secret }
     const since = String(Math.floor(input.since.getTime() / 1000))
+    const format = formatOf(input.settings)
+    if (format === 'video' || format === 'reel') {
+      // A Page's uploaded videos and its reels are listed apart from its posts, with the content as their description.
+      const listed = videoListSchema.parse(await this.graph.request('GET', `/${input.channel.externalId}/${format === 'reel' ? 'video_reels' : 'videos'}`, {
+        ...call, query: { fields: 'id,description,created_time,permalink_url', since, limit: '100' },
+      }))
+      return pickPost(listed.data.map(video => ({ id: video.id, text: video.description ?? null, createdAt: graphTime(video.created_time),
+        ...(video.permalink_url ? { url: absoluteFacebookUrl(video.permalink_url) } : {}) })), input)
+    }
+    if (format === 'story') {
+      // A story has no text: the one story the Page made since the attempt that no other job holds.
+      const listed = storyListSchema.parse(await this.graph.request('GET', `/${input.channel.externalId}/stories`, { ...call, query: { since, limit: '100' } }))
+      return pickPost(listed.data.map(story => ({ id: story.post_id, text: null, createdAt: storyTime(story.creation_time),
+        ...(story.url?.startsWith('https://') ? { url: story.url } : {}) })), { ...input, content: '' })
+    }
     const candidates = (posts: z.infer<typeof feedSchema>['data']): PostCandidate[] => posts.map(post => ({ id: post.id, text: post.message ?? null,
       createdAt: graphTime(post.created_time), ...(post.permalink_url ? { url: post.permalink_url } : {}) }))
     const published = feedSchema.parse(await this.graph.request('GET', `/${input.channel.externalId}/published_posts`, {
@@ -266,7 +426,12 @@ export class MetaAdapter implements PlatformAdapter {
   async metrics(app: ResolvedProviderApp | null, input: MetricsInput): Promise<MetricsResult> {
     if (!app) throw new Error('Meta channels need their provider app')
     const call = { token: input.token, appSecret: app.secret, ...spendAfterFirst(input.spendCall), ...watchUsage(input.slowDown) }
-    if (input.channel.kind === 'instagram_account') return guardRateLimit(() => instagramMediaMetrics(this.graph, call, input.externalId))
+    if (input.channel.kind === 'instagram_account') {
+      if (input.format === 'story') return guardRateLimit(() => instagramStoryMetrics(this.graph, call, input.externalId, input.publishedAt))
+      return guardRateLimit(() => instagramMediaMetrics(this.graph, call, input.externalId))
+    }
+    if (input.format === 'story') return facebookStoryMetrics()
+    if (input.format === 'video' || input.format === 'reel') return guardRateLimit(() => facebookVideoMetrics(this.graph, call, input.externalId, input.format === 'reel'))
     return guardRateLimit(() => facebookPostMetrics(this.graph, call, input.externalId))
   }
 
@@ -294,6 +459,16 @@ export class MetaAdapter implements PlatformAdapter {
 
   replyRules(kind: ChannelKind) {
     return metaReplyRules[kind] ?? null
+  }
+
+  /** A first comment as the Page (`POST /{post-or-video-id}/comments`, `pages_manage_engagement`) or the Instagram account. */
+  async firstComment(app: ResolvedProviderApp | null, input: FirstCommentInput): Promise<ReplyOutcome> {
+    if (!app) return { kind: 'failed', retryable: false, code: 'not_supported', detail: 'Meta channels need their provider app' }
+    const call = { token: input.token, appSecret: app.secret }
+    if (input.channel.kind === 'instagram_account') return this.instagram.comment(call, input, 'instagram_manage_comments')
+    if (input.channel.kind !== 'facebook_page') return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    return facebookReply(this.graph, call, { channel: input.channel, token: input.token, postExternalId: input.postExternalId,
+      targetExternalId: input.postExternalId, text: input.text })
   }
 
   async reply(app: ResolvedProviderApp | null, input: ReplyInput): Promise<ReplyOutcome> {
@@ -343,6 +518,35 @@ export class MetaAdapter implements PlatformAdapter {
     if (!app) throw new Error('Meta channels need their provider app')
     return guardRateLimit(() => findDirectMessage(this.graph, { token: input.token, appSecret: app.secret }, input))
   }
+}
+
+/** The upload host's path for a video: the one Meta returned when it is on that host, or its documented form. */
+function ruploadPath(started: z.infer<typeof startSchema>, version: string) {
+  try {
+    const url = new URL(started.upload_url ?? '')
+    if (url.protocol === 'https:' && url.hostname === 'rupload.facebook.com' && /^\/[A-Za-z0-9_/.-]+$/.test(url.pathname)) return url.pathname
+  } catch {
+    // Falls back below.
+  }
+  return `/video-upload/${version}/${started.video_id}`
+}
+
+/** A published story: its post ID, or a refusal Meta answered with `success: false`. */
+function storyOutcome(result: z.infer<typeof finishSchema>): PublishOutcome {
+  if (result.success === false || !result.post_id) return { kind: 'failed', retryable: false, code: 'rejected', detail: 'Facebook did not publish the story' }
+  return { kind: 'published', externalId: result.post_id }
+}
+
+/** A story's `creation_time`: Unix seconds, as a number or a string, or a Graph time. */
+function storyTime(value: string | number | undefined) {
+  if (typeof value === 'number') return value * 1000
+  if (value && /^\d+$/.test(value)) return Number(value) * 1000
+  return graphTime(value)
+}
+
+/** A video's `permalink_url` is a path on facebook.com. */
+function absoluteFacebookUrl(value: string) {
+  return value.startsWith('/') ? `https://www.facebook.com${value}` : value
 }
 
 /**

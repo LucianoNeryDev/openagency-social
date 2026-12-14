@@ -1,7 +1,7 @@
 import type { Page } from 'playwright-core'
 import type { Profiles } from '../browser.js'
 import type { Script, ScriptContext } from '../executor.js'
-import { answerTotp, codeInput, ensureLogin, findOwnPost, hasCookie, linkMatching, need, open, typeInto, waitPressable } from './common.js'
+import { answerTotp, codeInput, ensureLogin, findOwnPost, hasCookie, linkMatching, need, open, postParts, typeInto, waitPressable } from './common.js'
 
 // Threads' web app, driven like a person would, without the API. An account
 // signs in with its own Threads login or the Instagram login it is linked to.
@@ -10,6 +10,7 @@ import { answerTotp, codeInput, ensureLogin, findOwnPost, hasCookie, linkMatchin
 const site = ['https://www.threads.com', 'https://www.threads.net']
 const signedIn = (page: Page) => hasCookie(page, site, ['sessionid'])
 const postButton = /^(post|pubblica)$/i
+const addToThread = /^(add to thread|aggiungi al thread)$/i
 
 async function login(page: Page, context: ScriptContext) {
   // The plain form (not the choice screen); it takes the Instagram login of Instagram-linked accounts too.
@@ -29,30 +30,43 @@ export function threadsScripts(profiles: Profiles): Record<'login' | 'publish_po
 
     async publish_post(context) {
       const { action } = context
+      // A thread (`format: thread`) is written in one composer, a post per part, and sent with one click; media go with the first.
+      const parts = postParts(action)
       const page = await profiles.page(action.account.id)
       await login(page, context)
       // Threads' own share intent opens the composer; the text is typed, not passed in the URL.
       await open(page, 'https://www.threads.com/intent/post')
 
       const dialog = page.locator('[role="dialog"]').filter({ has: page.locator('[contenteditable="true"]') })
-      const editor = await need(context, dialog.locator('[contenteditable="true"]'), 'composer did not open')
-      await typeInto(page, editor, action.content)
+      const editors = dialog.locator('[contenteditable="true"]')
+      const editor = await need(context, editors, 'composer did not open')
+      await typeInto(page, editor, parts[0]!)
       if (context.files.length) {
         const input = await need(context, dialog.locator('input[type="file"]'), 'media input missing', { state: 'attached' })
         await input.setInputFiles(context.files)
+      }
+      for (let index = 1; index < parts.length; index++) {
+        // "Add to thread" under the last post opens the next one.
+        const add = await need(context, dialog.getByText(addToThread), 'add-to-thread missing')
+        await add.click()
+        await need(context, editors.nth(index), `thread post ${index + 1} did not open`)
+        await typeInto(page, editors.nth(index), parts[index]!)
       }
       const post = dialog.getByRole('button', { name: postButton })
       await waitPressable(page, context, post, 'post button stays disabled (upload or length)')
 
       context.visible()
       await post.last().click()
-      // The "Posted" toast's View link carries the post's code.
-      const toast = await linkMatching(page.locator('[role="alert"] a[href*="/post/"], [role="status"] a[href*="/post/"]'), /\/@[^/]+\/post\/([A-Za-z0-9_-]+)/, 30_000)
-      if (toast) return { externalId: toast[1]!, url: `https://www.threads.com/@${action.account.handle}/post/${toast[1]}` }
+      // The "Posted" toast's View link carries the post's code; for a thread it may name a later post, so the profile is read instead.
+      if (parts.length === 1) {
+        const toast = await linkMatching(page.locator('[role="alert"] a[href*="/post/"], [role="status"] a[href*="/post/"]'), /\/@[^/]+\/post\/([A-Za-z0-9_-]+)/, 30_000)
+        if (toast) return { externalId: toast[1]!, url: `https://www.threads.com/@${action.account.handle}/post/${toast[1]}` }
+      }
       await editor.waitFor({ state: 'detached', timeout: 60_000 })
 
+      // The receipt is the thread's first post, recognised by its text.
       await page.goto(`https://www.threads.com/@${action.account.handle}`, { waitUntil: 'domcontentloaded' })
-      const found = await findOwnPost(page.locator('[data-pressable-container="true"]'), 'a[href*="/post/"]', /\/post\/([A-Za-z0-9_-]+)/, action.content)
+      const found = await findOwnPost(page.locator('[data-pressable-container="true"]'), 'a[href*="/post/"]', /\/post\/([A-Za-z0-9_-]+)/, parts[0]!)
       if (found) return { externalId: found[1]!, url: `https://www.threads.com/@${action.account.handle}/post/${found[1]}` }
       // Posted (the composer closed) but the receipt could not be read: the runner's action ID stands in.
       return undefined

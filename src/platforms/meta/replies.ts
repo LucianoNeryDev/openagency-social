@@ -100,6 +100,20 @@ export async function instagramReply(graph: GraphClient, call: GraphCall, input:
   return { kind: 'sent', externalId: created.id }
 }
 
+/**
+ * A comment on the account's own Instagram post, as the account (a first
+ * comment): `POST /{ig-media-id}/comments`. Needs the same permission as a reply.
+ */
+export async function instagramComment(graph: GraphClient, call: GraphCall, input: { mediaId: string, text: string }, permission: string): Promise<ReplyOutcome> {
+  let created: z.infer<typeof createdSchema>
+  try {
+    created = createdSchema.parse(await graph.request('POST', `/${input.mediaId}/comments`, { ...call, form: { message: input.text } }))
+  } catch (error) {
+    return classifyReply(error, permission)
+  }
+  return { kind: 'sent', externalId: created.id }
+}
+
 const time = (value: string | undefined) => {
   const parsed = value ? Date.parse(value) : Number.NaN
   return Number.isNaN(parsed) ? null : parsed

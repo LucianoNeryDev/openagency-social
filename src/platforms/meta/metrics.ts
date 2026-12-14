@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { ChannelMetricName, ChannelMetricValues, MetricValues } from '../../db/schema.js'
+import type { ChannelMetricName, ChannelMetricValues, MetricName, MetricValues } from '../../db/schema.js'
 import type { AccountMetricsResult, MetricsResult } from '../types.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
 
@@ -24,6 +24,8 @@ const instagramUserSchema = z.object({ followers_count: count.optional(), follow
 type InsightEntry = z.infer<typeof insightsSchema>['data'][number]
 interface InsightsOptions {
   query?: Record<string, string>
+  /** The insights edge: `insights`, or `video_insights` for a Page's video. */
+  edge?: string
   /** Which value of a metric to keep; by default its total, or its first value. */
   pick?: (entry: InsightEntry) => unknown
 }
@@ -51,7 +53,7 @@ function readInsights<N extends string>(payload: unknown, names: Record<string, 
  * one alone, so a single unsupported metric does not hide the others.
  */
 async function insights<N extends string>(graph: GraphClient, call: GraphCall, id: string, names: Record<string, N>, options: InsightsOptions = {}) {
-  const request = (metrics: string[]) => graph.request('GET', `/${id}/insights`, { ...call, query: { ...options.query, metric: metrics.join(',') } })
+  const request = (metrics: string[]) => graph.request('GET', `/${id}/${options.edge ?? 'insights'}`, { ...call, query: { ...options.query, metric: metrics.join(',') } })
   // Without the insights permission, Pages answer 200 with no data rather than an error.
   const missing = (values: Partial<Record<N, number>>) => Object.values(names).filter(name => values[name] === undefined)
   try {
@@ -99,6 +101,58 @@ export async function instagramMediaMetrics(graph: GraphClient, call: GraphCall,
   if (media.comments_count !== undefined) values.comments = media.comments_count
   const unavailable = [...measured.unavailable, ...(media.like_count === undefined ? ['likes' as const] : [])]
   return { values, unavailable }
+}
+
+/** Instagram keeps a story's numbers for 24 hours after it is posted ("Story media metrics are only available for 24 hours", ig-media/insights). */
+export const storyMetricsMs = 24 * 60 * 60_000
+const allMetrics = (names: MetricName[]) => ({ values: {}, unavailable: names, final: true })
+
+/**
+ * A story's views, reach and shares, while Instagram keeps them (24 hours,
+ * https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/insights,
+ * read 2026-12-14). A story has no likes, comments or saves. After the day,
+ * or once the story is gone, the read is final: the numbers read so far stay.
+ */
+export async function instagramStoryMetrics(graph: GraphClient, call: GraphCall, mediaId: string, publishedAt: Date | undefined, now = new Date()): Promise<MetricsResult> {
+  const unread: MetricName[] = ['views', 'reach', 'shares', 'likes', 'comments', 'saves']
+  if (publishedAt && now.getTime() - publishedAt.getTime() >= storyMetricsMs) return allMetrics(unread)
+  try {
+    const measured = await insights(graph, call, mediaId, { views: 'views', reach: 'reach', shares: 'shares' })
+    return { values: measured.values, unavailable: [...measured.unavailable, 'likes', 'comments', 'saves'] }
+  } catch (error) {
+    // A story past its day, or deleted, is gone from the API: nothing more to read.
+    if (error instanceof GraphError && error.failure.kind === 'http' && error.failure.code === 100) return allMetrics(unread)
+    throw error
+  }
+}
+
+const facebookVideoSchema = z.object({
+  reactions: z.object({ summary: z.object({ total_count: count }) }).optional(),
+  comments: z.object({ summary: z.object({ total_count: count }) }).optional(),
+})
+
+/**
+ * A Page video's or reel's reactions and comments (the Video node's edges;
+ * it has no `shares` field), and its views and reach from `video_insights`
+ * (`total_video_views` and `total_video_impressions_unique`; a reel's
+ * `blue_reels_play_count` and `post_impressions_unique`), which need
+ * `read_insights` and are unavailable without it.
+ */
+export async function facebookVideoMetrics(graph: GraphClient, call: GraphCall, videoId: string, reel: boolean): Promise<MetricsResult> {
+  const video = facebookVideoSchema.parse(await graph.request('GET', `/${videoId}`, { ...call, query: {
+    fields: 'reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0)',
+  } }))
+  const viewed = await insights(graph, call, videoId, reel ? { blue_reels_play_count: 'views', post_impressions_unique: 'reach' }
+    : { total_video_views: 'views', total_video_impressions_unique: 'reach' }, { edge: 'video_insights' })
+  return {
+    values: { likes: video.reactions?.summary.total_count ?? 0, comments: video.comments?.summary.total_count ?? 0, ...viewed.values },
+    unavailable: [...viewed.unavailable, 'shares'],
+  }
+}
+
+/** A Page story's numbers are not read: the engine asks for none, and the read is final at once. */
+export function facebookStoryMetrics(): MetricsResult {
+  return allMetrics(['views', 'reach', 'likes', 'comments', 'shares', 'saves'])
 }
 
 /** The value of the latest day that ended by `now`. Page insights answer `period=day` with the last few days. */

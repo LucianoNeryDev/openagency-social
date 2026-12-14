@@ -22,6 +22,7 @@ import { AttemptClosedError, type PublishOutcome } from '../platforms/types.js'
 import { pausedUntil } from '../pause.js'
 import { changeChannelStatus, deliverDueWebhooks, emitJobOutcome, webhooksIntervalMs } from '../webhooks.js'
 import { autoReconcileIntervalMs, autoReconcileJobs } from './auto-reconcile.js'
+import { firstCommentIntervalMs, firstCommentOnPublish, postFirstComments } from './first-comment.js'
 
 export const maxAttempts = 5
 /** A job later than this after publishAt is not started any more. */
@@ -247,7 +248,9 @@ export async function settleAttempt(context: EngineContext, claimed: ClaimedJob,
     }
     let values: Partial<typeof jobs.$inferInsert>
     if (outcome.kind === 'published') {
-      values = { state: 'published', receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'worker' }, lastError: null }
+      const firstComment = firstCommentOnPublish(job.payload, job.publishAt, now)
+      values = { state: 'published', receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'worker', ...(firstComment ? { firstComment } : {}) },
+        lastError: null }
     } else if (outcome.kind === 'uncertain') {
       values = { state: 'uncertain', lastError: outcome.code }
     } else if (outcome.retryable && job.attemptCount < maxAttempts) {
@@ -327,6 +330,7 @@ export class Worker {
   private lastAnswering = 0
   private lastTokenCheck = 0
   private lastReconcile = 0
+  private lastFirstComments = 0
   // Collectors run beside publishing, never in its way: one pass of each at a time, outside the job slots.
   private metrics: Promise<void> | undefined
   private responses: Promise<void> | undefined
@@ -345,6 +349,8 @@ export class Worker {
   private tokenCheck: Promise<void> | undefined
   // Uncertain publish jobs: read the platform once the propagation window has passed, from the shared read budget.
   private reconcile: Promise<void> | undefined
+  // First comments on published posts: one after another, outside the job slots.
+  private firstComments: Promise<void> | undefined
   // Post, account and comment reads share about 60 platform calls a minute; each request spends one.
   private readonly budget = new CallBudget()
 
@@ -383,7 +389,8 @@ export class Worker {
   async stop(graceMs = 25_000) {
     this.stopping = true
     clearInterval(this.timer)
-    const background = [this.metrics, this.responses, this.replies, this.conversations, this.messages, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile]
+    const background = [this.metrics, this.responses, this.replies, this.conversations, this.messages, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile,
+      this.firstComments]
     const settled = (ms: number) => Promise.race([
       Promise.allSettled([...this.running.keys(), ...background]).then(() => true),
       new Promise<false>(resolve => setTimeout(() => resolve(false), ms).unref()),
@@ -483,6 +490,13 @@ export class Worker {
           .then(result => { if (result.checked) log('info', 'uncertain jobs reconciled', result) })
           .catch(error => log('error', 'reconcile pass failed', errorFields(error)))
           .finally(() => { this.reconcile = undefined })
+      }
+      if (!this.firstComments && Date.now() - this.lastFirstComments >= firstCommentIntervalMs) {
+        this.lastFirstComments = Date.now()
+        this.firstComments = postFirstComments(this.context)
+          .then(result => { if (result.posted || result.failed || result.retried) log('info', 'first comments processed', result) })
+          .catch(error => log('error', 'first comments pass failed', errorFields(error)))
+          .finally(() => { this.firstComments = undefined })
       }
       if (!this.retention && Date.now() - this.lastRetention >= retentionIntervalMs) {
         this.lastRetention = Date.now()

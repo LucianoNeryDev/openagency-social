@@ -49,10 +49,12 @@ export const submitSchema = z.strictObject({
   approvedByUserId: identifier,
   approvedAt: z.iso.datetime({ offset: true }),
   publishAt: z.iso.datetime({ offset: true }),
-  content: z.string().min(1).max(100_000),
-  mediaIds: z.array(z.uuid()).max(10).default([]),
+  // Empty only for channels whose format publishes no text (a story): checked per channel on submit.
+  content: z.string().max(100_000),
+  // Up to TikTok's 35 photos; each channel kind checks its own `maxMedia`.
+  mediaIds: z.array(z.uuid()).max(35).default([]),
   // `content` on a channel replaces the post's for that channel only.
-  channels: z.array(z.strictObject({ channelId: z.uuid(), settings: settings.default({}), content: z.string().min(1).max(100_000).optional() })).min(1).max(20),
+  channels: z.array(z.strictObject({ channelId: z.uuid(), settings: settings.default({}), content: z.string().max(100_000).optional() })).min(1).max(20),
 })
 
 /** A comma-separated list of UUIDs in a query string. */

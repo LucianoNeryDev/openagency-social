@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Post formats ([docs/api.md](docs/api.md#post-formats)): a channel's
+  `settings.format` picks the kind of post, and the channel list gives each
+  kind's `formats`. Instagram `feed`, `carousel` (images and videos mixed),
+  `reel` and `story`; Facebook `post`, `video`, `reel` and `story` (photo or
+  video); YouTube `video` and `short`; `thread` on X and Threads (the content
+  split on `---` lines, 2 to 25 posts, each within the length) and TikTok's
+  `photo` mode (1 to 35 images) through the browser runner; `post`, `pin`
+  and `post` on LinkedIn, Pinterest and Reddit. Without a format nothing
+  changes. A story publishes no text, so its content may be empty
+  (`content_required` elsewhere); a post takes up to 35 media. Stories'
+  numbers are read for their 24 hours and then kept; Facebook videos and
+  reels read theirs from `video_insights`; reconcile finds stories, videos
+  and reels on their own lists. Facebook videos need `PUBLIC_MEDIA_URL`. No
+  migration. The browser runner's thread and photo steps are not yet proven
+  on the live sites.
+- A first comment ([docs/api.md](docs/api.md#first-comment)):
+  `settings.firstComment` on Instagram and Facebook posts, videos and reels is
+  commented as the account right after publishing, at most once, and its
+  outcome is on the job's receipt (`receipt.firstComment`: `pending`,
+  `sending`, `posted` or `failed` with a `code`). It never fails or retries
+  the post.
+
 - Engine metrics for AI calls
   ([docs/api.md](docs/api.md#engine-metrics), migration `0036`): each
   decision, drafting and revision call's duration, outcome and error, the

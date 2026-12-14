@@ -34,6 +34,12 @@ export interface GraphCall {
   onUsage?: (usage: GraphUsage) => void
   /** Overrides the client's timeout: uploads and `media_publish` take longer than a read. */
   timeoutMs?: number
+  /**
+   * Meta's video upload host (`rupload.facebook.com`) instead of the Graph
+   * host, for Reels and video stories: no body, the token as `OAuth`, and
+   * these headers (`file_url`, or `offset` and `file_size`).
+   */
+  rupload?: Record<string, string>
 }
 
 /**
@@ -105,7 +111,7 @@ export class GraphClient {
 
   async request(method: 'GET' | 'POST' | 'DELETE', path: string, call: GraphCall = {}): Promise<unknown> {
     if (!/^\/[A-Za-z0-9_/.-]*$/.test(path)) throw new Error('Invalid Graph path')
-    const url = new URL(`${call.unversioned ? this.origin : this.base}${path}`)
+    const url = new URL(call.rupload ? `https://rupload.facebook.com${path}` : `${call.unversioned ? this.origin : this.base}${path}`)
     for (const [key, value] of Object.entries(call.query ?? {})) url.searchParams.set(key, value)
     const headers: Record<string, string> = { Accept: 'application/json' }
     const secrets: string[] = []
@@ -116,7 +122,11 @@ export class GraphClient {
     }
     if (call.appSecret) secrets.push(call.appSecret)
     const proof = call.token && call.appSecret ? appSecretProof(call.token, call.appSecret) : undefined
-    if (call.json !== undefined) {
+    if (call.rupload) {
+      if (call.token) headers.Authorization = `OAuth ${call.token}`
+      Object.assign(headers, call.rupload)
+      if (proof) url.searchParams.set('appsecret_proof', proof)
+    } else if (call.json !== undefined) {
       headers['Content-Type'] = 'application/json'
       body = JSON.stringify(call.json)
       if (proof) url.searchParams.set('appsecret_proof', proof)
