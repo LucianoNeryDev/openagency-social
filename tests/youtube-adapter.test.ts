@@ -151,7 +151,7 @@ describe('YouTube validation', () => {
     // The title counts characters: 100 emoji fit, 101 letters do not.
     expect(() => adapter.validateSettings('youtube_channel', { title: '🎮'.repeat(100) }, [info('video/mp4')])).not.toThrow()
     expect(() => adapter.validateSettings('youtube_channel', { title: 'a'.repeat(101) }, [info('video/mp4')])).toThrow('title')
-    expect(adapter.limits()).toEqual({ maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100 })
+    expect(adapter.limits()).toEqual({ maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100, formats: ['video', 'short'] })
   })
 })
 

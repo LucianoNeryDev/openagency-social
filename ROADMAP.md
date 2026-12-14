@@ -4,10 +4,17 @@ Where OpenAgency Social is going. OpenAgency Portal is the control plane it is
 normally used with; items that need a change there say so. Released changes are in
 [CHANGELOG.md](CHANGELOG.md).
 
-Updated 2026-12-13.
+Updated 2026-12-14.
 
 ## Done
 
+- Post formats (2026-12-14): Instagram stories, carousels mixing images and
+  video, a first comment, Facebook video, Reels and stories, YouTube Shorts,
+  threads on X and Threads and TikTok photo posts, picked by
+  `settings.format`, with each kind's formats in the channel list
+  ([docs/api.md](docs/api.md#post-formats)). Needs Portal to offer them.
+  The runner's thread and photo steps wait for a live test on each site,
+  and Facebook's 30 Reels a day are not counted ahead.
 - YouTube's daily read share kept in the database (2026-12-13): every
   request to Google reserves its units per Pacific day in
   `youtube_quota_days` (migration `0037`) before it is sent, on every path
@@ -211,8 +218,6 @@ Updated 2026-12-13.
 - Official APIs for Threads and LinkedIn, then Google Business Profile and
   Bluesky.
 - Release 0.2.0, with tagged releases from then on.
-- Instagram stories, carousels mixing images and video, a first comment,
-  and Facebook video and Reels. Needs Portal.
 - Hiding comments.
 - Google Business Profile reviews: new reviews read, answered through the
   same decision, drafts, risk gate and approval as comments, and their

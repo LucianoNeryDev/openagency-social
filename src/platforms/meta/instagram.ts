@@ -1,9 +1,11 @@
 import { z } from 'zod'
 import { invalid } from '../../errors.js'
-import type { MediaInfo, PublishingQuota, PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome } from '../types.js'
+import { checkFormat, firstCommentSchema, formatOf } from '../formats.js'
+import { instagramComment } from './replies.js'
+import type { FirstCommentInput, MediaInfo, PublishingQuota, PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyOutcome } from '../types.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import { classify } from './classify.js'
-import { pickPost } from '../post-match.js'
+import { pickPost, pickStory } from '../post-match.js'
 import { GraphError, graphTime, type GraphCall, type GraphClient } from './graph.js'
 
 const createdSchema = z.object({ id: z.string().regex(/^[\d_]+$/) })
@@ -31,16 +33,33 @@ export const instagramPostsPerWindow = 100
 export const instagramLimitWindowMs = 24 * 60 * 60_000
 export const instagramLimitCode = 'instagram_publishing_limit'
 
-/** Reels settings; image posts take none. */
-const reelSettingsSchema = z.strictObject({
+/**
+ * Instagram settings, for every format. Which ones a format takes is checked
+ * by `validateInstagram`: image posts take `format` and `firstComment`, reels
+ * also `shareToFeed` and `thumbOffsetMs`, stories only `format`.
+ */
+const instagramSettingsSchema = z.strictObject({
+  format: z.enum(['feed', 'carousel', 'reel', 'story']).optional(),
   // Also show the reel in the profile grid (Instagram's default).
   shareToFeed: z.boolean().optional(),
   // Cover frame, when no cover image is attached.
   thumbOffsetMs: z.number().int().min(0).max(15 * 60_000).optional(),
+  firstComment: firstCommentSchema,
 })
+type InstagramSettings = z.infer<typeof instagramSettingsSchema>
+export type InstagramFormat = NonNullable<InstagramSettings['format']>
+const formatSettings: Record<InstagramFormat, ReadonlySet<string>> = {
+  feed: new Set(['format', 'firstComment']),
+  carousel: new Set(['format', 'firstComment']),
+  reel: new Set(['format', 'shareToFeed', 'thumbOffsetMs', 'firstComment']),
+  story: new Set(['format']),
+}
+
 /** Instagram's limits for API-published feed images. */
 const maxImageBytes = 8 * 1024 * 1024
 const imageRatio = { min: 4 / 5, max: 1.91 }
+/** Instagram takes 10 items in a carousel through the API (the engine's contract with Portal; the reference now says 20). */
+export const maxCarouselItems = 10
 /**
  * Reels through the Content Publishing API: MP4 or MOV, H.264 or HEVC video,
  * AAC audio, 3 seconds to 15 minutes, at most 300 MB ("Reel specifications",
@@ -52,6 +71,14 @@ export const reelRules: VideoRules = {
   platform: 'Instagram', maxBytes: 300 * 1024 * 1024, minMs: 3_000, maxMs: 15 * 60_000,
   videoCodecs: new Set([...h264, ...hevc]), audioCodecs: new Set(['mp4a']),
 }
+/**
+ * A story's video, and a video inside a carousel: H.264 or HEVC with AAC, 3
+ * to 60 seconds, at most 100 MB, as the media reference's video and story
+ * specifications have asked (the pages read 2026-12-14 no longer restate
+ * them; Instagram has the last word after processing).
+ */
+export const storyVideoRules: VideoRules = { ...reelRules, maxBytes: 100 * 1024 * 1024, maxMs: 60_000 }
+export const carouselVideoRules: VideoRules = storyVideoRules
 
 export interface ContainerPoll {
   intervalMs: number
@@ -71,27 +98,68 @@ const isVideo = (file: { mimeType: string }) => file.mimeType === 'video/mp4'
 const downloadSubcodes = new Set([2207003, 2207020, 2207052])
 const downloadFailed = (error: unknown) => error instanceof GraphError && error.failure.kind === 'http' && downloadSubcodes.has(error.failure.subcode ?? 0)
 
+/** The format a post without `format` has always had: a reel when it has a video, a carousel for several images, else a feed image. */
+export function inferInstagramFormat(media: ReadonlyArray<{ mimeType: string }>): InstagramFormat {
+  if (media.some(isVideo)) return 'reel'
+  return media.length > 1 ? 'carousel' : 'feed'
+}
+
+/** The format of a job's settings, or the inferred one. Null when the settings are not Instagram's. */
+export function instagramFormat(settings: Record<string, unknown>, media: ReadonlyArray<{ mimeType: string }>): InstagramFormat | null {
+  const parsed = instagramSettingsSchema.safeParse(settings)
+  return parsed.success ? parsed.data.format ?? inferInstagramFormat(media) : null
+}
+
+function checkImage(file: MediaInfo, ratio: boolean) {
+  if (file.mimeType !== 'image/jpeg' || file.sizeBytes > maxImageBytes) throw invalid('unsupported_media', 'Instagram accepts JPEG images up to 8 MB')
+  if (!ratio) return
+  if (!file.width || !file.height) throw invalid('unsupported_media', 'Upload the image again so its size can be checked')
+  const value = file.width / file.height
+  if (value < imageRatio.min - 0.005 || value > imageRatio.max + 0.005) throw invalid('aspect_ratio', 'Instagram images must be between 4:5 and 1.91:1')
+}
+
 /**
- * A post is 1 to 10 JPEG images (several make a carousel), or a reel: one MP4
- * video, optionally followed by a JPEG cover.
+ * A post's `format` (docs/api.md#post-formats): `feed` is one JPEG image,
+ * `carousel` 2 to 10 JPEG images and MP4 videos in any order, `reel` one MP4
+ * video optionally followed by a JPEG cover, `story` one JPEG image or one
+ * MP4 video (its text is not published). Without one, 1 to 10 JPEG images
+ * (several make a carousel) or a reel, as always.
  */
 export function validateInstagram(settings: Record<string, unknown>, media: MediaInfo[]) {
+  checkFormat('instagram_account', settings)
   if (!media.length) throw invalid('media_required', 'Instagram posts need at least one image or a video')
-  if (media.some(isVideo)) {
-    if (!isVideo(media[0]!) || media.length > 2 || (media[1] && media[1].mimeType !== 'image/jpeg')) {
-      throw invalid('unsupported_media', 'An Instagram reel is one MP4 video, optionally followed by one JPEG cover')
-    }
-    if (!reelSettingsSchema.safeParse(settings).success) throw invalid('invalid_settings', 'Instagram reels take only shareToFeed and thumbOffsetMs')
-    checkVideo(media[0]!, reelRules)
-    if (media[1] && media[1].sizeBytes > maxImageBytes) throw invalid('unsupported_media', 'Instagram accepts JPEG images up to 8 MB')
-    return
+  const parsed = instagramSettingsSchema.safeParse(settings)
+  const format = parsed.data?.format ?? inferInstagramFormat(media)
+  const allowed = formatSettings[format]
+  if (!parsed.success || Object.keys(settings).some(key => !allowed.has(key))) {
+    if (format === 'reel') throw invalid('invalid_settings', 'Instagram reels take only format, shareToFeed, thumbOffsetMs and firstComment')
+    if (format === 'story') throw invalid('invalid_settings', 'Instagram stories take only format')
+    throw invalid('invalid_settings', 'Instagram image posts take no channel settings but format and firstComment')
   }
-  if (Object.keys(settings).length) throw invalid('invalid_settings', 'Instagram image posts take no channel settings')
+  switch (format) {
+    case 'reel':
+      if (!isVideo(media[0]!) || media.length > 2 || (media[1] && media[1].mimeType !== 'image/jpeg')) {
+        throw invalid('unsupported_media', 'An Instagram reel is one MP4 video, optionally followed by one JPEG cover')
+      }
+      checkVideo(media[0]!, reelRules)
+      if (media[1]) checkImage(media[1], false)
+      return
+    case 'story':
+      if (media.length !== 1) throw invalid('unsupported_media', 'An Instagram story is one JPEG image or one MP4 video')
+      if (isVideo(media[0]!)) checkVideo(media[0]!, storyVideoRules)
+      else checkImage(media[0]!, false)
+      return
+    case 'feed':
+      if (media.length !== 1 || isVideo(media[0]!)) throw invalid('unsupported_media', 'An Instagram feed post is one JPEG image; use carousel for several, reel for a video')
+      break
+    case 'carousel':
+      if (media.length < 2 || media.length > maxCarouselItems) throw invalid('unsupported_media', `An Instagram carousel has 2 to ${maxCarouselItems} images and videos`)
+      break
+  }
   for (const file of media) {
-    if (file.mimeType !== 'image/jpeg' || file.sizeBytes > maxImageBytes) throw invalid('unsupported_media', 'Instagram accepts JPEG images up to 8 MB')
-    if (!file.width || !file.height) throw invalid('unsupported_media', 'Upload the image again so its size can be checked')
-    const ratio = file.width / file.height
-    if (ratio < imageRatio.min - 0.005 || ratio > imageRatio.max + 0.005) throw invalid('aspect_ratio', 'Instagram images must be between 4:5 and 1.91:1')
+    // Videos mix with images only in an explicit carousel; without a format a video makes a reel, above.
+    if (isVideo(file)) checkVideo(file, carouselVideoRules)
+    else checkImage(file, true)
   }
 }
 
@@ -120,37 +188,42 @@ export class InstagramPublisher {
     const user = input.channel.externalId
     if (!input.media.length) return { kind: 'failed', retryable: false, code: 'media_required', detail: 'Instagram posts need an image or a video' }
     if (input.media.some(file => !file.publicUrl)) return { kind: 'failed', retryable: false, code: 'public_media_unavailable', detail: 'PUBLIC_MEDIA_URL is not configured' }
-    const reel = isVideo(input.media[0]!)
-    const poll = reel ? this.polls.video ?? defaultVideoPoll : this.polls.image ?? defaultImagePoll
-    const upload = this.graph.timeouts.upload
+    const parsed = instagramSettingsSchema.safeParse(input.settings)
+    if (!parsed.success) return { kind: 'failed', retryable: false, code: 'invalid_settings', detail: 'Invalid Instagram settings' }
+    const settings = parsed.data
+    const format = settings.format ?? inferInstagramFormat(input.media)
+    const poll = input.media.some(isVideo) ? this.polls.video ?? defaultVideoPoll : this.polls.image ?? defaultImagePoll
+    const container = async (form: Record<string, string>) =>
+      createdSchema.parse(await this.graph.request('POST', `/${user}/media`, { ...call, timeoutMs: this.graph.timeouts.upload, form })).id
 
     let containerId: string
     try {
-      if (reel) {
-        const settings = reelSettingsSchema.parse(input.settings)
+      if (format === 'reel') {
         const cover = input.media[1]?.publicUrl
-        containerId = createdSchema.parse(await this.graph.request('POST', `/${user}/media`, { ...call, timeoutMs: upload, form: {
+        containerId = await container({
           media_type: 'REELS', video_url: input.media[0]!.publicUrl!, caption: input.content,
           share_to_feed: String(settings.shareToFeed ?? true),
           ...(cover ? { cover_url: cover } : settings.thumbOffsetMs === undefined ? {} : { thumb_offset: String(settings.thumbOffsetMs) }),
-        } })).id
-      } else if (input.media.length === 1) {
-        containerId = createdSchema.parse(await this.graph.request('POST', `/${user}/media`, { ...call, timeoutMs: upload,
-          form: { image_url: input.media[0]!.publicUrl!, caption: input.content } })).id
+        })
+      } else if (format === 'story') {
+        // A story publishes no caption.
+        const file = input.media[0]!
+        containerId = await container({ media_type: 'STORIES', ...(isVideo(file) ? { video_url: file.publicUrl! } : { image_url: file.publicUrl! }) })
+      } else if (format === 'feed') {
+        containerId = await container({ image_url: input.media[0]!.publicUrl!, caption: input.content })
       } else {
+        // Each item is its own container; videos are VIDEO items, never reels (reels cannot be in a carousel).
         const children: string[] = []
         for (const file of input.media) {
-          children.push(createdSchema.parse(await this.graph.request('POST', `/${user}/media`, { ...call, timeoutMs: upload,
-            form: { image_url: file.publicUrl!, is_carousel_item: 'true' } })).id)
+          children.push(await container(isVideo(file) ? { media_type: 'VIDEO', video_url: file.publicUrl!, is_carousel_item: 'true' }
+            : { image_url: file.publicUrl!, is_carousel_item: 'true' }))
           await input.heartbeat?.()
         }
         for (const child of children) {
           const ready = await this.waitForContainer(call, child, poll, input.heartbeat)
           if (ready) return ready
         }
-        containerId = createdSchema.parse(await this.graph.request('POST', `/${user}/media`, { ...call, timeoutMs: upload, form: {
-          media_type: 'CAROUSEL', children: children.join(','), caption: input.content,
-        } })).id
+        containerId = await container({ media_type: 'CAROUSEL', children: children.join(','), caption: input.content })
       }
       const ready = await this.waitForContainer(call, containerId, poll, input.heartbeat)
       if (ready) return ready
@@ -191,11 +264,24 @@ export class InstagramPublisher {
     return { kind: 'failed', retryable: true, code: 'container_timeout', detail: `Container ${id} was not ready in time` }
   }
 
+  /**
+   * Finds an uncertain post among the account's media by its caption; a story
+   * among the account's live stories (`/{ig-user-id}/stories`, the last 24
+   * hours), where nothing is published but the media, by its time
+   * (`pickStory`).
+   */
   async reconcile(call: GraphCall, input: ReconcileInput): Promise<ReconcileOutcome> {
-    const result = mediaListSchema.parse(await this.graph.request('GET', `/${input.channel.externalId}/media`, {
+    const story = formatOf(input.settings) === 'story'
+    const result = mediaListSchema.parse(await this.graph.request('GET', `/${input.channel.externalId}/${story ? 'stories' : 'media'}`, {
       ...call, query: { fields: 'id,caption,timestamp,permalink', limit: '50' },
     }))
-    return pickPost(result.data.map(post => ({ id: post.id, text: post.caption ?? null, createdAt: graphTime(post.timestamp),
-      ...(post.permalink ? { url: post.permalink } : {}) })), input)
+    const candidates = result.data.map(post => ({ id: post.id, text: story ? null : post.caption ?? null, createdAt: graphTime(post.timestamp),
+      ...(post.permalink ? { url: post.permalink } : {}) }))
+    return story ? pickStory(candidates, input) : pickPost(candidates, input)
+  }
+
+  /** A first comment on the account's own post: `POST /{ig-media-id}/comments`. */
+  async comment(call: GraphCall, input: FirstCommentInput, permission: string): Promise<ReplyOutcome> {
+    return instagramComment(this.graph, call, { mediaId: input.postExternalId, text: input.text }, permission)
   }
 }

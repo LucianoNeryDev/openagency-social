@@ -9,6 +9,7 @@ import { notPaused, pauseForRateLimit, SlowDown } from './pause.js'
 import { RateLimited, ReauthRequired } from './platforms/types.js'
 import { emitWebhookEvents, metricChanges, watchedPostMetricsIntervalMs, watchedPostMetricsWindowMs, webhookWatches } from './webhooks.js'
 import { markNeedsReauth } from './token-check.js'
+import { formatOf } from './platforms/formats.js'
 
 /** Posts older than this are no longer refreshed; their last numbers stay. */
 export const metricsWindowMs = 90 * 86_400_000
@@ -68,9 +69,19 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
       const slowDown = new SlowDown()
       const result = await context.adapters.get(channel.platform)!.metrics!(app, {
         channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token, externalId: job.receipt!.externalId,
-        spendCall: () => budget?.spend(), slowDown: slowDown.note,
+        spendCall: () => budget?.spend(), slowDown: slowDown.note, publishedAt: job.publishAt,
+        ...(formatOf(job.payload.settings) ? { format: formatOf(job.payload.settings)! } : {}),
       })
       const finished = clock(context)
+      if (result.final) {
+        // The platform reports nothing more (a story after its day): the numbers read so far stay, and the post is not read again.
+        const kept = (previousAt ? previous ?? {} : {}) as Record<string, number>
+        const values = { values: kept, unavailable: result.unavailable.filter(name => kept[name] === undefined), collectedAt: previousAt ?? finished,
+          nextCollectAt: new Date(job.publishAt.getTime() + metricsWindowMs), failureCount: 0, lastError: null, updatedAt: finished }
+        await context.db.insert(postMetrics).values({ ...base, ...values }).onConflictDoUpdate({ target: postMetrics.jobId, set: values })
+        collected++
+        continue
+      }
       await context.db.transaction(async transaction => {
         const watched = await webhookWatches(transaction, job.organizationId, channel.id, 'post.metrics.changed')
         const values = { values: result.values, unavailable: [...new Set(result.unavailable)], collectedAt: finished,

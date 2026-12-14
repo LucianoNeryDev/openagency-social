@@ -3,6 +3,7 @@ import { RunnerClient } from '../src/platforms/browser/runner-client.js'
 import { BrowserAdapter } from '../src/platforms/browser/adapter.js'
 import { browserChannelKind, browserRules } from '../src/platforms/browser/rules.js'
 import type { PublishInput } from '../src/platforms/types.js'
+import { actionRequestSchema } from '../src/runner/actions.js'
 import { mediaFile } from './fixtures/media.js'
 
 const accountId = '6b1f4c0e-8a52-4d3c-9b7e-2f1a3c4d5e6f'
@@ -90,7 +91,7 @@ describe('other browser platforms', () => {
 
   it('takes images or one video on X and LinkedIn, and no settings', () => {
     const x = rulesFor('x')
-    expect(x.limits()).toEqual({ maxLength: 280, maxMedia: 4, lengthUnit: 'x_weighted' })
+    expect(x.limits()).toEqual({ maxLength: 280, maxMedia: 4, lengthUnit: 'x_weighted', formats: ['post', 'thread'] })
     expect(() => x.validateSettings('x_account', {}, [])).not.toThrow()
     expect(() => x.validateSettings('x_account', {}, [image, image, image, image])).not.toThrow()
     expect(() => x.validateSettings('x_account', {}, [video, image])).toThrow('one video')
@@ -116,7 +117,7 @@ describe('other browser platforms', () => {
 
   it('accepts mixed media on Threads up to its limit', () => {
     const threads = rulesFor('threads')
-    expect(threads.limits()).toEqual({ maxLength: 500, maxMedia: 10 })
+    expect(threads.limits()).toEqual({ maxLength: 500, maxMedia: 10, formats: ['post', 'thread'] })
     expect(() => threads.validateSettings('threads_account', {}, [image, video])).not.toThrow()
   })
 
@@ -133,5 +134,44 @@ describe('other browser platforms', () => {
     expect(browserChannelKind('linkedin', '12345678')).toBe('linkedin_page')
     expect(browserChannelKind('reddit')).toBe('reddit_account')
     expect(() => browserChannelKind('x', '1')).toThrow('Only LinkedIn')
+  })
+})
+
+describe('formats through the runner', () => {
+  const xInput = (settings: Record<string, unknown>) => input({ channel: { id: 'c', kind: 'x_account', externalId: 'bottega' }, settings, media: [],
+    content: 'Uno\n---\nDue' })
+
+  it('sends a thread or photo post as the action\'s own format, never inside its settings', async () => {
+    const thread = adapter([json(view('succeeded', { receipt: { externalId: '1' } }), 202)], undefined, browserRules.x)
+    await thread.adapter.publish(null, xInput({ format: 'thread' }))
+    const body = JSON.parse(String(thread.calls[0]!.init!.body))
+    expect(body).toMatchObject({ format: 'thread', settings: {} })
+    expect(body.settings).not.toHaveProperty('format')
+    expect(actionRequestSchema.parse(body).format).toBe('thread')
+
+    // A plain post names no format at all, so every runner takes it.
+    const post = adapter([json(view('succeeded', { receipt: { externalId: '2' } }), 202)], undefined, browserRules.x)
+    await post.adapter.publish(null, xInput({ format: 'post' }))
+    const plain = JSON.parse(String(post.calls[0]!.init!.body))
+    expect(plain).not.toHaveProperty('format')
+    expect(plain.settings).toEqual({})
+
+    const photo = adapter([json(view('succeeded', { receipt: { externalId: '3' } }), 202)])
+    await photo.adapter.publish(null, input({ settings: { format: 'photo' }, media: [{ ...mediaFile('p', 'a.jpg', 'image/jpeg'), publicUrl: 'https://dash-api.example.com/m' }] }))
+    expect(JSON.parse(String(photo.calls[0]!.init!.body))).toMatchObject({ format: 'photo', settings: {} })
+  })
+
+  it('fails a thread as runner_rejected on a runner older than formats, which refuses the unknown field', async () => {
+    // The request schema of a runner released before formats: the same strict object without `format`.
+    const old = actionRequestSchema.omit({ format: true })
+    const sent = adapter([json(view('succeeded'), 202)], undefined, browserRules.x)
+    await sent.adapter.publish(null, xInput({ format: 'thread' }))
+    expect(old.safeParse(JSON.parse(String(sent.calls[0]!.init!.body))).success).toBe(false)
+    // That runner answers 400, and nothing is posted.
+    const refused = adapter([json({ error: 'invalid_request' }, 400)], undefined, browserRules.x)
+    expect(await refused.adapter.publish(null, xInput({ format: 'thread' }))).toMatchObject({ kind: 'failed', retryable: false, code: 'runner_rejected' })
+    // The new runner takes only the formats it knows.
+    const base = JSON.parse(String(sent.calls[0]!.init!.body))
+    expect(actionRequestSchema.safeParse({ ...base, format: 'reel' }).success).toBe(false)
   })
 })

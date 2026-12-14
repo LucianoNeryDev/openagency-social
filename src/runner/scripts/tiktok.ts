@@ -2,12 +2,14 @@ import type { Page } from 'playwright-core'
 import type { Profiles } from '../browser.js'
 import { ScriptError, type Script, type ScriptContext } from '../executor.js'
 import { totp } from '../totp.js'
+import { clickIfVisible } from './common.js'
 
 // TikTok's web UI, driven like a person would. Selectors follow TikTok Studio
 // as of 2026-10; when they drift the script stops for a person (needs_human)
 // instead of guessing, before the visible step.
 const studioUpload = 'https://www.tiktok.com/tiktokstudio/upload?from=webapp'
 const loginUrl = 'https://www.tiktok.com/login/phone-or-email/email'
+const photoTab = /^(foto|photos?|immagini|images)$/i
 
 async function signedIn(page: Page) {
   const cookies = await page.context().cookies('https://www.tiktok.com')
@@ -64,15 +66,22 @@ export function tiktokScripts(profiles: Profiles): Record<'login' | 'publish_pos
 
     async publish_post(context) {
       const { action } = context
-      if (context.files.length !== 1 || action.media[0]?.mimeType !== 'video/mp4') throw new ScriptError('unsupported_media', 'TikTok posts need exactly one MP4 video')
+      // `format: photo` is TikTok's photo mode: 1 to 35 images in one post. Otherwise one video.
+      const photo = action.format === 'photo'
+      if (photo && (!context.files.length || context.files.length > 35 || action.media.some(file => file.mimeType === 'video/mp4'))) {
+        throw new ScriptError('unsupported_media', 'TikTok photo posts take 1 to 35 JPEG or PNG images')
+      }
+      if (!photo && (context.files.length !== 1 || action.media[0]?.mimeType !== 'video/mp4')) throw new ScriptError('unsupported_media', 'TikTok posts need exactly one MP4 video')
       const page = await profiles.page(action.account.id)
       await login(page, context)
       await page.goto(studioUpload, { waitUntil: 'domcontentloaded' })
 
+      // Studio's upload page takes photos on the same input once its photo tab is chosen, where it shows one.
+      if (photo) await clickIfVisible(page.getByRole('tab', { name: photoTab }).or(page.getByRole('button', { name: photoTab })), 5_000).catch(() => false)
       const input = page.locator('input[type="file"]').first()
       await input.waitFor({ state: 'attached', timeout: 30_000 }).catch(() => undefined)
       if (!await input.count()) await context.needHuman('upload page changed', async () => await page.locator('input[type="file"]').count() > 0)
-      await page.locator('input[type="file"]').first().setInputFiles(context.files[0]!)
+      await page.locator('input[type="file"]').first().setInputFiles(photo ? context.files : context.files[0]!)
 
       const post = page.locator('button[data-e2e="post_video_button"]')
       const ready = () => post.isEnabled({ timeout: 1_000 }).catch(() => false)
@@ -94,11 +103,11 @@ export function tiktokScripts(profiles: Profiles): Record<'login' | 'publish_pos
       if (await confirm.isVisible({ timeout: 5_000 }).catch(() => false)) await confirm.click()
       await page.waitForURL(/tiktokstudio\/content|\/@/, { timeout: 120_000 })
 
-      // The newest video on the profile is the receipt; reconcile checks the caption later.
+      // The newest post on the profile is the receipt (a photo post's link says /photo/); reconcile checks the caption later.
       await page.goto(`https://www.tiktok.com/@${action.account.handle}`, { waitUntil: 'domcontentloaded' })
-      const href = await page.locator('a[href*="/video/"]').first().getAttribute('href', { timeout: 30_000 }).catch(() => null)
-      const id = href?.match(/\/video\/(\d+)/)?.[1]
-      return id ? { externalId: id, url: `https://www.tiktok.com/@${action.account.handle}/video/${id}` } : undefined
+      const href = await page.locator('a[href*="/video/"], a[href*="/photo/"]').first().getAttribute('href', { timeout: 30_000 }).catch(() => null)
+      const match = href?.match(/\/(video|photo)\/(\d+)/)
+      return match ? { externalId: match[2]!, url: `https://www.tiktok.com/@${action.account.handle}/${match[1]}/${match[2]}` } : undefined
     },
   }
 }
