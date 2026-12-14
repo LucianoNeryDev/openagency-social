@@ -248,7 +248,7 @@ export async function settleAttempt(context: EngineContext, claimed: ClaimedJob,
     }
     let values: Partial<typeof jobs.$inferInsert>
     if (outcome.kind === 'published') {
-      const firstComment = firstCommentOnPublish(job.payload, job.publishAt, now)
+      const firstComment = await firstCommentOnPublish(transaction, job, now)
       values = { state: 'published', receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'worker', ...(firstComment ? { firstComment } : {}) },
         lastError: null }
     } else if (outcome.kind === 'uncertain') {

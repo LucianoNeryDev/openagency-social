@@ -339,9 +339,9 @@ export interface ReplyInput {
 /**
  * The platform did not create the reply. `retryable`: nothing was sent and
  * trying again may work. `permission`: the grant lacks it. `reauth`: the
- * grant is gone.
+ * grant is gone. `platformCode`: the platform's own error code, when it gave one.
  */
-export type ReplyFailure = { kind: 'failed', retryable: boolean, code: string, detail: string, permission?: string, reauth?: boolean }
+export type ReplyFailure = { kind: 'failed', retryable: boolean, code: string, detail: string, permission?: string, reauth?: boolean, platformCode?: number }
 
 export type ReplyOutcome =
   | { kind: 'sent', externalId: string, url?: string }

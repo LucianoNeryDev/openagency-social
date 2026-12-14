@@ -215,7 +215,7 @@ describe.skipIf(!executablePath)('runner scripts against fake pages', () => {
 
   it('writes an X thread in one composer, media on the first post, and takes the first post as the receipt', async () => {
     const content = 'Prima parte\n---\nSeconda parte\n---\nTerza parte'
-    const { receipt, visible, result } = await run('xThread', xScripts, { content, settings: { format: 'thread' } }, [png])
+    const { receipt, visible, result } = await run('xThread', xScripts, { content, format: 'thread' }, [png])
     expect(visible).toBe(true)
     expect(result).toEqual({ parts: ['Prima parte', 'Seconda parte', 'Terza parte'], files: 1 })
     expect(receipt).toEqual({ externalId: '1850000000000000007', url: 'https://x.com/bottega/status/1850000000000000007' })
@@ -223,7 +223,7 @@ describe.skipIf(!executablePath)('runner scripts against fake pages', () => {
 
   it('writes a Threads thread through "Add to thread"', async () => {
     const content = 'Prima parte\n---\nSeconda parte'
-    const { receipt, result } = await run('threadsThread', threadsScripts, { content, settings: { format: 'thread' } })
+    const { receipt, result } = await run('threadsThread', threadsScripts, { content, format: 'thread' })
     expect(result).toEqual({ parts: ['Prima parte', 'Seconda parte'], files: 0 })
     expect(receipt).toEqual({ externalId: 'DQfirst1', url: 'https://www.threads.com/@bottega/post/DQfirst1' })
   })
@@ -231,7 +231,7 @@ describe.skipIf(!executablePath)('runner scripts against fake pages', () => {
   it('posts TikTok photos in photo mode and reads the /photo/ receipt', async () => {
     const second = png.replace(/1\.png$/, '2.png')
     writeFileSync(second, Buffer.from('89504e470d0a1a0a', 'hex'))
-    const { receipt, result } = await run('tiktokPhoto', tiktokScripts, { settings: { format: 'photo' } }, [png, second])
+    const { receipt, result } = await run('tiktokPhoto', tiktokScripts, { format: 'photo' }, [png, second])
     expect(result).toMatchObject({ text: 'Ciao Brescia\nSiti web veloci', files: 2, tab: true })
     expect(receipt).toEqual({ externalId: '7560000000000000003', url: 'https://www.tiktok.com/@bottega/photo/7560000000000000003' })
   })

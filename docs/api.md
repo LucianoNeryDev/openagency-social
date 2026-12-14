@@ -234,7 +234,8 @@ again when the job runs. The channel list gives each kind's `formats`.
   [Page Stories API](https://developers.facebook.com/docs/page-stories-api),
   read 2026-12-14). Only the request that publishes (the video post, `finish`,
   `photo_stories`) can leave a job `uncertain`; a failed `start` or upload
-  published nothing and is tried again. Facebook videos, reels and video
+  published nothing and is tried again. A story's answer without a post ID
+  is `uncertain` too (reconcile decides); only `success: false` fails it. Facebook videos, reels and video
   stories need `PUBLIC_MEDIA_URL` (`public_media_unavailable` on submit
   otherwise). A reel's receipt is the video ID, a story's its post ID.
   Meta allows 30 API-published Reels per Page in 24 hours; the engine does
@@ -251,7 +252,10 @@ again when the job runs. The channel list gives each kind's `formats`.
   length; `400 content_too_long` with `detail` `{part, length, maxLength,
   lengthUnit}`); the whole text is not. The runner writes every post in the
   site's composer ("+" on X, "Add to thread" on Threads), media on the
-  first, and sends them with one click. The receipt is the first post.
+  first, and sends them with one click. The receipt is the first post. A
+  runner released before post formats refuses a thread or TikTok photo post
+  (the job fails as `runner_rejected`); see
+  [docs/deploy.md](deploy.md#browser-runner) for the release order.
 - Videos stored before their details were read are checked for size only,
   so a reel's or a Short's shape is then left to the platform.
 
@@ -279,7 +283,7 @@ whatever happens to it. Its outcome is on the job's receipt
 
 | `state` | Meaning |
 | --- | --- |
-| `pending` | Waiting for the worker (every 30 seconds), or for a retry at `notBefore`; held while publishing is paused |
+| `pending` | Waiting for the worker (every 30 seconds), or until `notBefore` (a retry, or a video's processing); held while publishing is paused |
 | `sending` | Its one request is out |
 | `posted` | Done; `externalId` is the comment's platform ID |
 | `failed` | Not posted; `code` says why |
@@ -292,6 +296,19 @@ person settled days later), `channel_inactive`, or the platform's refusal
 A refusal sent before anything was created (a rate limit, an unreachable
 host) is tried again after 1 and 2 minutes, three tries in all; `pending`
 then keeps the last `code`.
+
+A video post (a `reel`, a Facebook `video`, a carousel holding a video, or
+an MP4 without a format) is still being processed by Meta when it is
+published, and Meta refuses comments on it until then: its comment waits
+two minutes (`notBefore`), and until `processingUntil` (15 minutes after
+publishing) a refusal that reads as "not ready" (Graph code 100, or a
+permission error that names no permission) is tried again two minutes
+later, within the same three tries.
+
+When the platform refuses the channel's token (Meta codes 190 and 102) the
+comment fails as `channel_inactive` and the channel becomes `needs_reauth`
+(`channel.needs_reauth`, `detail.reason` `first_comment_refused`), as when a
+reply is refused.
 
 It is sent at most once: the worker claims it (`sending`) in a committed
 update before the request, so a second pass, a second engine, a retried or
@@ -382,7 +399,7 @@ ordinary video.
 | `POST /v1/jobs/cancel` | `{organizationId, postId, revision}` → per job `cancelled`, or `too_late` with its current state. |
 | `POST /v1/jobs/restore` | `{organizationId, postId, revision}` brings back the jobs a pause cancelled (`cancelled` with `lastError` `paused`), for Portal's "Ripristina" once the pause is lifted → per job `{jobId, channelId, state, result}`. `result` is `restored` (queued again, `lastError` null, to start now or at `publishAt` if still ahead), `paused` (publishing is still paused for its channel), `too_late` (more than 59 minutes past `publishAt`: submit a new revision), `channel_inactive`, `channel_access_expired`, `daily_limit` (the channel's day filled up meanwhile) or `not_cancelled_by_pause` (any other state, or cancelled by a person). Unknown post: `404`. |
 | `GET /v1/jobs?organizationId=&postId=` | Jobs with state, attempt count, receipt and last error. |
-| `POST /v1/jobs/:id/reconcile` | `{organizationId}`. Reads the platform for an `uncertain` job: `published`, `failed`, `ambiguous` or `too_early`. A post matches when its caption equals the job's once both are normalised (Unicode NFKC, emoji variation selectors and zero-width characters removed, whitespace collapsed), or, when none does, when the first 60 characters of a caption of 20 or more agree and the post appeared within 30 minutes of the attempt (Meta may trim a caption or change its hashtags and emojis). Posts other jobs hold are skipped. On Facebook, posts the Page hid or made with `unpublished` are found in the feed (`include_hidden`) when the published posts have no match. A Facebook `video` or `reel` is looked for among the Page's videos or reels (`/{page-id}/videos`, `/{page-id}/video_reels`) by its description. A `story`, which has no text, is the one story made since the attempt that no other job holds (`/{page-id}/stories`, Instagram's `/{ig-user-id}/stories`); two are `ambiguous`. Instagram lists stories for 24 hours only, so a story reconciled later is `not_found`. |
+| `POST /v1/jobs/:id/reconcile` | `{organizationId}`. Reads the platform for an `uncertain` job: `published`, `failed`, `ambiguous` or `too_early`. A post matches when its caption equals the job's once both are normalised (Unicode NFKC, emoji variation selectors and zero-width characters removed, whitespace collapsed), or, when none does, when the first 60 characters of a caption of 20 or more agree and the post appeared within 30 minutes of the attempt (Meta may trim a caption or change its hashtags and emojis). Posts other jobs hold are skipped. On Facebook, posts the Page hid or made with `unpublished` are found in the feed (`include_hidden`) when the published posts have no match. A Facebook `video` or `reel` is looked for among the Page's videos or reels (`/{page-id}/videos`, `/{page-id}/video_reels`) by its description. A `story`, which has no text, is the one story made within 30 minutes of the attempt that no other job holds (`/{page-id}/stories`, Instagram's `/{ig-user-id}/stories`); two are `ambiguous`, and a story with no readable time is not taken. Stories are listed for 24 hours only, so a story not found a day or more after its attempt is `ambiguous` (a person decides with `resolve`), never `failed`. |
 | `POST /v1/jobs/:id/resolve` | A person settles an `uncertain` job: `{organizationId, outcome: "published", externalId, url?, resolvedByUserId}` (the post's platform ID, so metrics and replies keep working; refused with `receipt_taken` when another post of the channel has it) or `{organizationId, outcome: "not_published", resolvedByUserId}` (`failed`, `resolved_not_published`; submit a new revision to post it). Any other state: `409 not_uncertain`. |
 
 Job states: `queued`, `running`, `published`, `failed`, `uncertain`,
@@ -466,9 +483,10 @@ reporting those metrics as unavailable until it is connected again.
 By format: an Instagram `story` reports views, reach and shares (no likes,
 comments or saves), and only for its first 24 hours, as Instagram keeps them
 ([IG Media insights](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/insights),
-read 2026-12-14). After that day, or once the story is gone, the read is
-final: the numbers read last stay, the rest are `unavailable`, and the post
-is not read again. A Facebook `video` or `reel` reports reactions and
+read 2026-12-14). After that day, or once Graph says the story is gone
+(code 100, subcode 33), the read is final: the numbers read last stay, the
+rest are `unavailable`, and the post is not read again. Any other refusal
+within the day is a failed read, counted like any other. A Facebook `video` or `reel` reports reactions and
 comments from the video, and views and reach from `video_insights`
 (`total_video_views` and `total_video_impressions_unique`; a reel's
 `blue_reels_play_count` and `post_impressions_unique`, with `read_insights`);

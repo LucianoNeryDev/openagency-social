@@ -97,12 +97,12 @@ export async function typeInto(page: Page, editor: Locator, text: string) {
 
 /**
  * The posts an action publishes: its content, or for a thread
- * (`settings.format` `thread`, checked by the engine on submit) the parts
+ * (the action's `format` `thread`, checked by the engine on submit) the parts
  * between lines that hold only `---`. Refused before anything is opened when
  * a thread does not split into 2 to 25 posts.
  */
-export function postParts(action: Pick<Action, 'content' | 'settings'>): string[] {
-  if (action.settings.format !== 'thread') return [action.content]
+export function postParts(action: Pick<Action, 'content' | 'format'>): string[] {
+  if (action.format !== 'thread') return [action.content]
   const parts = splitThread(action.content)
   if (parts.length < threadParts.min || parts.length > threadParts.max) {
     throw new ScriptError('invalid_thread', `A thread has ${threadParts.min} to ${threadParts.max} posts; this one has ${parts.length}`)

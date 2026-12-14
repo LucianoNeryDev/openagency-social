@@ -234,7 +234,7 @@ export async function reconcileJob(context: EngineContext, organizationId: strin
     return { job: jobView(job), result: 'too_early', detail: 'Try again after the propagation window' }
   }
   return context.db.transaction(async transaction => {
-    const firstComment = firstCommentOnPublish(job.payload, job.publishAt, now)
+    const firstComment = await firstCommentOnPublish(transaction, job, now)
     const values = outcome.kind === 'published'
       ? { state: 'published' as const, receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'reconcile' as const,
         ...(firstComment ? { firstComment } : {}) }, lastError: null }
@@ -273,7 +273,7 @@ export async function resolveJob(context: EngineContext, jobId: string, input: z
         .where(and(eq(jobs.channelId, job.channelId), eq(jobs.state, 'published'), ne(jobs.id, job.id), sql`${jobs.receipt}->>'externalId' = ${input.externalId}`)).limit(1)
       if (taken) throw conflict('receipt_taken', 'Another post of this channel already has that platform ID')
     }
-    const firstComment = firstCommentOnPublish(job.payload, job.publishAt, now)
+    const firstComment = await firstCommentOnPublish(transaction, job, now)
     const values = input.outcome === 'published'
       ? { state: 'published' as const, receipt: { externalId: input.externalId, ...(input.url ? { url: input.url } : {}), settledBy: 'operator' as const,
         ...(firstComment ? { firstComment } : {}) }, lastError: null }

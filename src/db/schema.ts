@@ -203,12 +203,14 @@ export interface FirstCommentReceipt {
   state: 'pending' | 'sending' | 'posted' | 'failed'
   /** The comment's platform ID, once posted. */
   externalId?: string
-  /** Why it failed: `uncertain` (may have been posted; never sent again), `too_late`, `channel_inactive`, or the platform's refusal. */
+  /** Why it failed: `uncertain` (may have been posted; never sent again), `too_late`, `channel_inactive` (also when the platform refused the token: the channel then needs a new login), or the platform's refusal. */
   code?: string
   /** Tries so far; a try that never reached the platform may be repeated. */
   tries: number
-  /** Not before this instant (a retry after a rate limit). */
+  /** Not before this instant (a retry after a rate limit, or a video's wait while Meta processes it). */
   notBefore?: string
+  /** A video post: until this instant a "not ready" refusal is tried again. */
+  processingUntil?: string
   updatedAt: string
 }
 

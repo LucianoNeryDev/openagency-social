@@ -327,6 +327,13 @@ Reach noVNC through an SSH forward (`ssh -L 6080:127.0.0.1:6080 <host>`, then
 `http://127.0.0.1:6080/vnc.html`). Release the runner before the engine when
 the action request changes: the runner rejects fields it does not know.
 
+Post formats changed the action request: the engine sends an X or Threads
+`thread` and a TikTok `photo` post as the action's own `format` field, never
+inside `settings`. Release the runner first. A runner older than formats
+refuses such an action (the job fails as `runner_rejected`, nothing is
+posted) instead of typing a whole thread, `---` lines included, as one post;
+plain posts keep working on it.
+
 Logins are sealed to the runner's public key and stored by the engine, which
 cannot open them:
 

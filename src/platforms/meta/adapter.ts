@@ -11,7 +11,7 @@ import type {
   ResponsesInput, ResponsesResult, SendMessageInput, SendMessageOutcome,
 } from '../types.js'
 import { classify, guardRateLimit, watchUsage } from './classify.js'
-import { pickPost, type PostCandidate } from '../post-match.js'
+import { pickPost, pickStory, type PostCandidate } from '../post-match.js'
 import { GraphClient, graphTime, spendAfterFirst, type GraphOptions } from './graph.js'
 import { facebookActivity, instagramActivity } from './activity.js'
 import { InstagramPublisher, maxCarouselItems, validateInstagram, type ContainerPoll } from './instagram.js'
@@ -403,10 +403,10 @@ export class MetaAdapter implements PlatformAdapter {
         ...(video.permalink_url ? { url: absoluteFacebookUrl(video.permalink_url) } : {}) })), input)
     }
     if (format === 'story') {
-      // A story has no text: the one story the Page made since the attempt that no other job holds.
+      // A story has no text: told apart by its time (pickStory).
       const listed = storyListSchema.parse(await this.graph.request('GET', `/${input.channel.externalId}/stories`, { ...call, query: { since, limit: '100' } }))
-      return pickPost(listed.data.map(story => ({ id: story.post_id, text: null, createdAt: storyTime(story.creation_time),
-        ...(story.url?.startsWith('https://') ? { url: story.url } : {}) })), { ...input, content: '' })
+      return pickStory(listed.data.map(story => ({ id: story.post_id, text: null, createdAt: storyTime(story.creation_time),
+        ...(story.url?.startsWith('https://') ? { url: story.url } : {}) })), input)
     }
     const candidates = (posts: z.infer<typeof feedSchema>['data']): PostCandidate[] => posts.map(post => ({ id: post.id, text: post.message ?? null,
       createdAt: graphTime(post.created_time), ...(post.permalink_url ? { url: post.permalink_url } : {}) }))
@@ -532,9 +532,15 @@ function ruploadPath(started: z.infer<typeof startSchema>, version: string) {
 }
 
 /** A published story: its post ID, or a refusal Meta answered with `success: false`. */
+/**
+ * A story's publishing answer: only an explicit `success: false` says
+ * nothing was published. Any other answer without a post ID may have
+ * published it, so it is left to reconcile.
+ */
 function storyOutcome(result: z.infer<typeof finishSchema>): PublishOutcome {
-  if (result.success === false || !result.post_id) return { kind: 'failed', retryable: false, code: 'rejected', detail: 'Facebook did not publish the story' }
-  return { kind: 'published', externalId: result.post_id }
+  if (result.post_id) return { kind: 'published', externalId: result.post_id }
+  if (result.success === false) return { kind: 'failed', retryable: false, code: 'rejected', detail: 'Facebook did not publish the story' }
+  return { kind: 'uncertain', code: 'missing_post_id', detail: 'Facebook answered the story without its post ID' }
 }
 
 /** A story's `creation_time`: Unix seconds, as a number or a string, or a Graph time. */

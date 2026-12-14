@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { z } from 'zod'
 import { browserPlatforms, channelKinds } from '../db/schema.js'
+import { runnerFormats } from '../platforms/formats.js'
 
 export const actionStates = ['queued', 'running', 'needs_human', 'succeeded', 'failed', 'uncertain', 'cancelled'] as const
 export type ActionState = typeof actionStates[number]
@@ -18,7 +19,11 @@ export const actionRequestSchema = z.strictObject({
   }),
   // Where to post: the channel's kind and external ID (a LinkedIn Page's company ID, or the handle).
   target: z.strictObject({ kind: z.enum(channelKinds), externalId: z.string().min(1).max(200) }).optional(),
-  // Checked by the engine for the platform: Pinterest's board, Reddit's subreddit and title.
+  // A format other than the platform's plain post (X and Threads `thread`, TikTok `photo`). A top-level
+  // field on purpose: a runner older than formats refuses the unknown key instead of posting a thread
+  // as one post, so the engine must be deployed after the runners (docs/deploy.md).
+  format: z.enum(runnerFormats).optional(),
+  // Checked by the engine for the platform: Pinterest's board, Reddit's subreddit and title. Never the format.
   settings: z.record(z.string().max(100), z.union([z.string().max(2_000), z.number(), z.boolean()])).default({}),
   content: z.string().max(50_000).default(''),
   media: z.array(z.strictObject({ url: z.url({ protocol: /^https$/ }), mimeType: z.enum(['video/mp4', 'image/jpeg', 'image/png']) })).max(35).default([]),

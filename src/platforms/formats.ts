@@ -27,6 +27,9 @@ export function formatsOf(kind: ChannelKind): { formats?: string[] } {
 }
 
 /** The format the settings ask for, or undefined when they name none (the inferred behaviour). */
+/** The browser formats besides a plain post, sent to the runner as the action's own `format` field. */
+export const runnerFormats = ['thread', 'photo'] as const
+
 export function formatOf(settings: Record<string, unknown>): string | undefined {
   return typeof settings.format === 'string' ? settings.format : undefined
 }

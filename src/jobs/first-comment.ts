@@ -1,13 +1,15 @@
-import { and, asc, eq, gt, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm'
 import { accessState } from '../access.js'
 import { readPublishing } from '../channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from '../context.js'
 import { queueControlEvent } from '../control-events.js'
-import { channels, jobs, type FirstCommentReceipt, type JobPayload } from '../db/schema.js'
+import type { Executor } from '../db/client.js'
+import { channels, jobs, media, type FirstCommentReceipt, type JobPayload } from '../db/schema.js'
 import { sendRetryDelayMs } from '../exactly-once.js'
 import { errorFields, log } from '../log.js'
 import { formatOf } from '../platforms/formats.js'
 import type { ReplyOutcome } from '../platforms/types.js'
+import { changeChannelStatus } from '../webhooks.js'
 import { channelDriver } from './driver.js'
 
 // A post's first comment (`settings.firstComment`, docs/api.md#first-comment):
@@ -22,6 +24,12 @@ import { channelDriver } from './driver.js'
 // `uncertain` and is never sent again. Only a refusal the platform answered
 // before anything was created (a rate limit, an unreachable host) is tried
 // again, up to three tries within the day.
+//
+// A video (a reel, a Facebook video, a carousel holding one) is still being
+// processed by Meta right after publishing and refuses comments until then:
+// its comment waits two minutes, and for its first quarter hour a refusal
+// that reads as "not ready" (Graph code 100, or a permission error naming no
+// permission) is tried again within the same three tries.
 
 /** How often the worker looks for first comments to post. */
 export const firstCommentIntervalMs = 30_000
@@ -30,6 +38,13 @@ export const firstCommentWindowMs = 24 * 60 * 60_000
 /** A claim older than this ended without an answer: its engine stopped or died mid-request. */
 export const firstCommentStaleMs = 10 * 60_000
 export const firstCommentMaxTries = 3
+/** A video's comment waits this long after publishing, while Meta processes the video. */
+export const firstCommentVideoDelayMs = 2 * 60_000
+/** For this long after publishing a video, a "not ready" refusal is tried again. */
+export const firstCommentVideoProcessingMs = 15 * 60_000
+const videoFormats = new Set(['video', 'reel'])
+/** Formats that hold no video, whatever their media: a feed post, a Facebook post. */
+const stillFormats = new Set(['feed', 'post'])
 const batchSize = 10
 /** Published jobs looked at: a week back, past the window, so late ones still settle as `too_late`. */
 const lookBackMs = 7 * 24 * 60 * 60_000
@@ -45,11 +60,23 @@ export function firstCommentText(payload: Pick<JobPayload, 'settings'>) {
  * with `too_late` when the post's time is more than a day ago. Undefined
  * when the job asked for none.
  */
-export function firstCommentOnPublish(payload: Pick<JobPayload, 'settings'>, publishAt: Date, now: Date): FirstCommentReceipt | undefined {
-  if (!firstCommentText(payload)) return undefined
+export async function firstCommentOnPublish(executor: Executor, job: { organizationId: string, payload: JobPayload, publishAt: Date }, now: Date): Promise<FirstCommentReceipt | undefined> {
+  if (!firstCommentText(job.payload)) return undefined
   const updatedAt = now.toISOString()
-  if (now.getTime() - publishAt.getTime() > firstCommentWindowMs) return { state: 'failed', code: 'too_late', tries: 0, updatedAt }
-  return { state: 'pending', tries: 0, updatedAt }
+  if (now.getTime() - job.publishAt.getTime() > firstCommentWindowMs) return { state: 'failed', code: 'too_late', tries: 0, updatedAt }
+  if (!await holdsVideo(executor, job.organizationId, job.payload)) return { state: 'pending', tries: 0, updatedAt }
+  return { state: 'pending', tries: 0, updatedAt, notBefore: new Date(now.getTime() + firstCommentVideoDelayMs).toISOString(),
+    processingUntil: new Date(now.getTime() + firstCommentVideoProcessingMs).toISOString() }
+}
+
+/** Whether the post publishes a video: by its format, or (a carousel, an inferred format) by its media. */
+async function holdsVideo(executor: Executor, organizationId: string, payload: JobPayload) {
+  const format = formatOf(payload.settings)
+  if (format && videoFormats.has(format)) return true
+  if ((format && stillFormats.has(format)) || !payload.mediaIds.length) return false
+  const files = await executor.select({ mimeType: media.mimeType }).from(media)
+    .where(and(eq(media.organizationId, organizationId), inArray(media.id, payload.mediaIds)))
+  return files.some(file => file.mimeType.startsWith('video/'))
 }
 
 export type FirstCommentsResult = {
@@ -108,7 +135,8 @@ async function postOne(context: EngineContext, job: typeof jobs.$inferSelect, ch
   if (refused) return settle(context, job.id, 'pending', comment => ({ ...comment, state: 'failed', code: refused }))
 
   // The claim commits before the request: from here the comment is never sent twice.
-  const claimed = await settle(context, job.id, 'pending', comment => ({ state: 'sending', tries: comment.tries + 1, updatedAt: now.toISOString() }))
+  const claimed = await settle(context, job.id, 'pending', comment => ({ state: 'sending', tries: comment.tries + 1, updatedAt: now.toISOString(),
+    ...(comment.processingUntil ? { processingUntil: comment.processingUntil } : {}) }))
   if (!claimed) return null
   let prepared
   try {
@@ -136,15 +164,23 @@ async function postOne(context: EngineContext, job: typeof jobs.$inferSelect, ch
 function finish(context: EngineContext, jobId: string, claimed: FirstCommentReceipt, outcome: ReplyOutcome) {
   const now = clock(context)
   const updatedAt = now.toISOString()
+  const kept = claimed.processingUntil ? { processingUntil: claimed.processingUntil } : {}
+  // A video Meta is still processing refuses the comment as if it did not exist, or without saying which permission.
+  const notReady = outcome.kind === 'failed' && !outcome.reauth && !outcome.permission && claimed.processingUntil !== undefined
+    && now.getTime() < Date.parse(claimed.processingUntil) && (outcome.platformCode === 100 || outcome.code === 'reply_not_allowed')
   return settle(context, jobId, 'sending', () => {
-    if (outcome.kind === 'sent') return { state: 'posted', externalId: outcome.externalId, tries: claimed.tries, updatedAt }
-    if (outcome.kind === 'uncertain') return { state: 'failed', code: 'uncertain', tries: claimed.tries, updatedAt }
-    if (outcome.retryable && claimed.tries < firstCommentMaxTries) {
-      return { state: 'pending', code: outcome.code, tries: claimed.tries, updatedAt,
-        notBefore: new Date(now.getTime() + sendRetryDelayMs(claimed.tries)).toISOString() }
+    if (outcome.kind === 'sent') return { state: 'posted', externalId: outcome.externalId, tries: claimed.tries, updatedAt, ...kept }
+    if (outcome.kind === 'uncertain') return { state: 'failed', code: 'uncertain', tries: claimed.tries, updatedAt, ...kept }
+    if ((outcome.retryable || notReady) && claimed.tries < firstCommentMaxTries) {
+      return { state: 'pending', code: outcome.code, tries: claimed.tries, updatedAt, ...kept,
+        notBefore: new Date(now.getTime() + (notReady ? firstCommentVideoDelayMs : sendRetryDelayMs(claimed.tries))).toISOString() }
     }
-    return { state: 'failed', code: outcome.code, tries: claimed.tries, updatedAt }
-  })
+    return { state: 'failed', code: outcome.code, tries: claimed.tries, updatedAt, ...kept }
+  }, outcome.kind === 'failed' && outcome.reauth ? async (transaction, job) => {
+    // The platform refused the token: the channel needs a new login, as when a reply is refused (src/replies.ts).
+    await changeChannelStatus(transaction, job.channelId, 'needs_reauth', 'first_comment_refused', now)
+    await recordEvent(transaction, { organizationId: job.organizationId, kind: 'channel.needs_reauth', channelId: job.channelId, detail: { reason: 'first_comment_refused' } })
+  } : undefined)
 }
 
 /**
@@ -154,7 +190,8 @@ function finish(context: EngineContext, jobId: string, claimed: FirstCommentRece
  * `jobs.changed`.
  */
 async function settle(context: EngineContext, jobId: string, from: FirstCommentReceipt['state'],
-  change: (comment: FirstCommentReceipt) => FirstCommentReceipt): Promise<FirstCommentReceipt | null> {
+  change: (comment: FirstCommentReceipt) => FirstCommentReceipt,
+  also?: (transaction: Executor, job: typeof jobs.$inferSelect) => Promise<void>): Promise<FirstCommentReceipt | null> {
   return context.db.transaction(async transaction => {
     const now = clock(context)
     const [job] = await transaction.select().from(jobs).where(eq(jobs.id, jobId)).for('update').limit(1)
@@ -162,6 +199,7 @@ async function settle(context: EngineContext, jobId: string, from: FirstCommentR
     if (!job || job.state !== 'published' || !job.receipt || current?.state !== from) return null
     const next = { ...change(current), updatedAt: now.toISOString() }
     await transaction.update(jobs).set({ receipt: { ...job.receipt, firstComment: next }, updatedAt: now }).where(eq(jobs.id, jobId))
+    await also?.(transaction, job)
     if (next.state === 'posted' || next.state === 'failed') {
       await recordEvent(transaction, { organizationId: job.organizationId, kind: 'job.first_comment', jobId, channelId: job.channelId,
         detail: { state: next.state, ...(next.code ? { code: next.code } : {}) } })

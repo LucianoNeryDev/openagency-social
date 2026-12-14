@@ -5,7 +5,7 @@ import { instagramComment } from './replies.js'
 import type { FirstCommentInput, MediaInfo, PublishingQuota, PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyOutcome } from '../types.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import { classify } from './classify.js'
-import { pickPost } from '../post-match.js'
+import { pickPost, pickStory } from '../post-match.js'
 import { GraphError, graphTime, type GraphCall, type GraphClient } from './graph.js'
 
 const createdSchema = z.object({ id: z.string().regex(/^[\d_]+$/) })
@@ -267,8 +267,8 @@ export class InstagramPublisher {
   /**
    * Finds an uncertain post among the account's media by its caption; a story
    * among the account's live stories (`/{ig-user-id}/stories`, the last 24
-   * hours), where nothing is published but the media, by the one story made
-   * since the attempt that no other job holds.
+   * hours), where nothing is published but the media, by its time
+   * (`pickStory`).
    */
   async reconcile(call: GraphCall, input: ReconcileInput): Promise<ReconcileOutcome> {
     const story = formatOf(input.settings) === 'story'
@@ -277,7 +277,7 @@ export class InstagramPublisher {
     }))
     const candidates = result.data.map(post => ({ id: post.id, text: story ? null : post.caption ?? null, createdAt: graphTime(post.timestamp),
       ...(post.permalink ? { url: post.permalink } : {}) }))
-    return pickPost(candidates, story ? { ...input, content: '' } : input)
+    return story ? pickStory(candidates, input) : pickPost(candidates, input)
   }
 
   /** A first comment on the account's own post: `POST /{ig-media-id}/comments`. */

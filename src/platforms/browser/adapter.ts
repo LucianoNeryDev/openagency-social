@@ -1,7 +1,7 @@
 import type { ChannelKind } from '../../db/schema.js'
 import { invalid } from '../../errors.js'
 import { textLength } from '../../text-length.js'
-import { checkFormat, formatOf, formatsOf, splitThread, threadParts } from '../formats.js'
+import { checkFormat, formatOf, formatsOf, runnerFormats, splitThread, threadParts } from '../formats.js'
 import type { ChannelLimits, MediaInfo, PlatformAdapter, PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome } from '../types.js'
 import type { BrowserRules } from './rules.js'
 import { RunnerError, type RunnerAction, type RunnerClient } from './runner-client.js'
@@ -72,13 +72,18 @@ export class BrowserAdapter implements PlatformAdapter {
     const settings = this.rules.settings.safeParse(input.settings)
     if (!settings.success) return { kind: 'failed', retryable: false, code: 'invalid_settings', detail: `Invalid ${this.rules.label} settings` }
 
+    // The format goes as the action's own field, and only when it is not a plain post: a runner too
+    // old to know it refuses the request (runner_rejected) rather than posting a thread as one post.
+    const { format, ...rest } = settings.data
+    const runnerFormat = runnerFormats.find(known => known === format)
+
     let action: RunnerAction
     // Once submitted, the runner may click post at any time.
     await input.beforeVisible?.()
     try {
       action = await this.runner.submit({
-        actionId: input.attemptId, kind: 'publish_post', content: input.content, media,
-        target: { kind: input.channel.kind, externalId: input.channel.externalId }, settings: settings.data,
+        actionId: input.attemptId, kind: 'publish_post', content: input.content, media, ...(runnerFormat ? { format: runnerFormat } : {}),
+        target: { kind: input.channel.kind, externalId: input.channel.externalId }, settings: rest,
         account: { id: account.id, platform: this.platform, handle: account.handle, sealed: {
           ephemeralPublicKey: account.sealed.ephemeralPublicKey.toString('base64'),
           nonce: account.sealed.nonce.toString('base64'), ciphertext: account.sealed.ciphertext.toString('base64') } },

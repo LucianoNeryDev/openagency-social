@@ -67,7 +67,7 @@ export function tiktokScripts(profiles: Profiles): Record<'login' | 'publish_pos
     async publish_post(context) {
       const { action } = context
       // `format: photo` is TikTok's photo mode: 1 to 35 images in one post. Otherwise one video.
-      const photo = action.settings.format === 'photo'
+      const photo = action.format === 'photo'
       if (photo && (!context.files.length || context.files.length > 35 || action.media.some(file => file.mimeType === 'video/mp4'))) {
         throw new ScriptError('unsupported_media', 'TikTok photo posts take 1 to 35 JPEG or PNG images')
       }

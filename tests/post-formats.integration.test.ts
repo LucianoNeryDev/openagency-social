@@ -4,10 +4,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { finishConnect, startConnect } from '../src/channels.js'
 import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
-import { events, jobs, postMetrics, providerApps } from '../src/db/schema.js'
-import { firstCommentMaxTries, firstCommentStaleMs, postFirstComments } from '../src/jobs/first-comment.js'
+import { channels, events, jobs, postMetrics, providerApps } from '../src/db/schema.js'
+import { firstCommentMaxTries, firstCommentStaleMs, firstCommentVideoDelayMs, firstCommentVideoProcessingMs, postFirstComments } from '../src/jobs/first-comment.js'
 import { reconcileJob, resolveJob, submitJobs, type SubmitInput } from '../src/jobs/service.js'
 import { claimNext, executeClaimed } from '../src/jobs/worker.js'
+import { storeMedia } from '../src/media.js'
 import { collectDueMetrics, metricsWindowMs } from '../src/metrics.js'
 import type {
   ConnectedAccount, FirstCommentInput, MetricsInput, MetricsResult, PlatformAdapter, PublishOutcome, ReconcileOutcome, ReplyOutcome,
@@ -60,7 +61,7 @@ describe.skipIf(!required)('post formats on PostgreSQL 17', () => {
   afterAll(async () => { await fixture?.cleanup() }, 30_000)
 
   beforeEach(async () => {
-    await fixture.migrator.query('truncate control_events, post_metric_samples, post_metrics, attempts, jobs, events, oauth_states, channel_credentials, channels, publishing_controls cascade')
+    await fixture.migrator.query('truncate control_events, post_metric_samples, post_metrics, attempts, jobs, events, oauth_states, channel_credentials, channels, publishing_controls, media cascade')
     adapter = new FakeAdapter()
     now = new Date('2030-01-01T10:00:00Z')
     org = `org-${randomUUID()}`
@@ -83,9 +84,9 @@ describe.skipIf(!required)('post formats on PostgreSQL 17', () => {
   }
 
   /** Submits a post with a first comment and publishes it (or leaves it as the publish outcome says). */
-  async function published(settings: Record<string, unknown> = { firstComment: 'Primo commento' }) {
+  async function published(settings: Record<string, unknown> = { firstComment: 'Primo commento' }, mediaIds: string[] = []) {
     const channel = await connect()
-    const [job] = (await submitJobs(context, submission(channel.id, settings))).jobs
+    const [job] = (await submitJobs(context, submission(channel.id, settings, { mediaIds }))).jobs
     advance(60 * 60_000)
     const claimed = await claimNext(context)
     await executeClaimed(context, claimed!)
@@ -237,5 +238,55 @@ describe.skipIf(!required)('post formats on PostgreSQL 17', () => {
     advance(24 * 60 * 60_000)
     await collectDueMetrics(context)
     expect(adapter.metricsCalls).toHaveLength(2)
+  })
+
+  it('marks the channel for a new login when the platform refuses its token, and fails the comment', async () => {
+    const id = await published()
+    adapter.commentOutcomes = [{ kind: 'failed', retryable: false, code: 'channel_inactive', detail: 'HTTP 401 code 190', reauth: true, platformCode: 190 }]
+    expect(await postFirstComments(context)).toMatchObject({ failed: 1 })
+    const job = await read(id)
+    expect(job.state).toBe('published')
+    expect(job.receipt!.firstComment).toMatchObject({ state: 'failed', code: 'channel_inactive' })
+    const [channel] = await db.select().from(channels).where(eq(channels.id, job.channelId))
+    expect(channel!.status).toBe('needs_reauth')
+    const flagged = await db.select().from(events).where(and(eq(events.channelId, job.channelId), eq(events.kind, 'channel.needs_reauth')))
+    expect(flagged.map(event => event.detail)).toEqual([{ reason: 'first_comment_refused' }])
+  })
+
+  it('waits for a video to be processed, and tries a "not ready" refusal again only while it may still be processing', async () => {
+    const id = await published({ format: 'reel', firstComment: 'Primo commento' })
+    expect((await read(id)).receipt!.firstComment).toMatchObject({ state: 'pending',
+      notBefore: new Date(now.getTime() + firstCommentVideoDelayMs).toISOString(), processingUntil: new Date(now.getTime() + firstCommentVideoProcessingMs).toISOString() })
+    await postFirstComments(context)
+    expect(adapter.comments).toHaveLength(0)
+
+    // Meta answers code 100 while it processes the video: tried again, within the same three tries.
+    const notReady = { kind: 'failed' as const, retryable: false, code: 'rejected', detail: 'HTTP 400 code 100', platformCode: 100 }
+    adapter.commentOutcomes = [notReady]
+    advance(firstCommentVideoDelayMs)
+    expect(await postFirstComments(context)).toMatchObject({ retried: 1 })
+    expect((await read(id)).receipt!.firstComment).toMatchObject({ state: 'pending', code: 'rejected', tries: 1 })
+    advance(firstCommentVideoDelayMs)
+    expect(await postFirstComments(context)).toMatchObject({ posted: 1 })
+    expect((await read(id)).receipt!.firstComment).toMatchObject({ state: 'posted', tries: 2 })
+
+    // Past the processing window the same refusal is final.
+    const late = await published({ format: 'video', firstComment: 'Primo commento' })
+    advance(firstCommentVideoProcessingMs + 1)
+    adapter.commentOutcomes = [notReady]
+    expect(await postFirstComments(context)).toMatchObject({ failed: 1 })
+    expect((await read(late)).receipt!.firstComment).toMatchObject({ state: 'failed', code: 'rejected', tries: 1 })
+  })
+
+  it('waits for a carousel that holds a video, and not for one of images or a post without format', async () => {
+    const clip = await storeMedia(context, org, 'clip.mp4', 'video/mp4', Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypisom'), randomBytes(64)]))
+    const photo = await storeMedia(context, org, 'a.png', 'image/png', Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), randomBytes(32)]))
+    const mixed = await published({ format: 'carousel', firstComment: 'Primo' }, [photo.id, clip.id])
+    expect((await read(mixed)).receipt!.firstComment).toHaveProperty('processingUntil')
+    const images = await published({ format: 'carousel', firstComment: 'Primo' }, [photo.id, photo.id])
+    expect((await read(images)).receipt!.firstComment).not.toHaveProperty('notBefore')
+    // Without a format, an MP4 is published as a video (an Instagram reel).
+    const inferred = await published({ firstComment: 'Primo' }, [clip.id])
+    expect((await read(inferred)).receipt!.firstComment).toHaveProperty('notBefore')
   })
 })

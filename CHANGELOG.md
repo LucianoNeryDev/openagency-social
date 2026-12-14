@@ -13,16 +13,22 @@
   changes. A story publishes no text, so its content may be empty
   (`content_required` elsewhere); a post takes up to 35 media. Stories'
   numbers are read for their 24 hours and then kept; Facebook videos and
-  reels read theirs from `video_insights`; reconcile finds stories, videos
-  and reels on their own lists. Facebook videos need `PUBLIC_MEDIA_URL`. No
+  reels read theirs from `video_insights`; reconcile finds stories (by their
+  time, within 30 minutes of the attempt; a day on, a person decides),
+  videos and reels on their own lists. Facebook videos need `PUBLIC_MEDIA_URL`. No
   migration. The browser runner's thread and photo steps are not yet proven
-  on the live sites.
+  on the live sites. Deploy order: release the runner before the engine. The
+  engine sends a thread or photo post as the action's own `format` field,
+  which an older runner refuses (`runner_rejected`) rather than posting a
+  thread as one post ([docs/deploy.md](docs/deploy.md#browser-runner)).
 - A first comment ([docs/api.md](docs/api.md#first-comment)):
   `settings.firstComment` on Instagram and Facebook posts, videos and reels is
   commented as the account right after publishing, at most once, and its
   outcome is on the job's receipt (`receipt.firstComment`: `pending`,
   `sending`, `posted` or `failed` with a `code`). It never fails or retries
-  the post.
+  the post. A video's comment waits two minutes while Meta processes it, and
+  a "not ready" refusal in its first quarter hour is tried again; a refused
+  token marks the channel `needs_reauth`.
 
 - Engine metrics for AI calls
   ([docs/api.md](docs/api.md#engine-metrics), migration `0036`): each

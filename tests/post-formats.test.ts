@@ -33,7 +33,7 @@ const meta = (replies: Reply[]) => {
   return { calls, adapter: new MetaAdapter({ version: 'v26.0', redirectUri: 'https://example.test/cb', fetch: fetcher, containerPoll: { intervalMs: 0, attempts: 3 } }) }
 }
 const json = (body: unknown, status = 200) => () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
-const graphError = (status: number, code: number) => json({ error: { message: 'boom', code } }, status)
+const graphError = (status: number, code: number, subcode?: number) => json({ error: { message: 'boom', code, ...(subcode ? { error_subcode: subcode } : {}) } }, status)
 const timeout = () => { throw Object.assign(new Error('timed out'), { name: 'TimeoutError' }) }
 
 const info = (mimeType: string, extra: Partial<MediaInfo> = {}): MediaInfo => ({ id: mimeType, mimeType, sizeBytes: 100_000, width: null, height: null, ...extra })
@@ -165,15 +165,20 @@ describe('Instagram formats', () => {
   })
 
   it('reconciles a story among the account\'s stories, by time, ignoring receipts other jobs hold', async () => {
-    const reconcile = { attemptId: 'a', channel: igChannel, token: 't', content: 'ignored text', settings: { format: 'story' }, since: new Date('2026-12-14T10:00:00Z'),
-      excludeExternalIds: ['1'] }
-    const found = meta([json({ data: [{ id: '1', timestamp: '2026-12-14T10:01:00+0000' }, { id: '2', timestamp: '2026-12-14T10:02:00+0000' },
-      { id: '3', timestamp: '2026-12-14T09:00:00+0000' }] })])
+    const since = new Date(Date.now() - 60 * 60_000)
+    const at = (minutes: number) => new Date(since.getTime() + minutes * 60_000).toISOString()
+    const reconcile = { attemptId: 'a', channel: igChannel, token: 't', content: 'ignored text', settings: { format: 'story' }, since, excludeExternalIds: ['1'] }
+    const found = meta([json({ data: [{ id: '1', timestamp: at(1) }, { id: '2', timestamp: at(2) }, { id: '3', timestamp: at(-60) }] })])
     expect(await found.adapter.reconcile(app, reconcile)).toEqual({ kind: 'published', externalId: '2' })
     expect(found.calls[0]!.url.pathname).toBe('/v26.0/17841400000000002/stories')
-    const two = meta([json({ data: [{ id: '4', timestamp: '2026-12-14T10:01:00+0000' }, { id: '5', timestamp: '2026-12-14T10:02:00+0000' }] })])
+    const two = meta([json({ data: [{ id: '4', timestamp: at(1) }, { id: '5', timestamp: at(2) }] })])
     expect(await two.adapter.reconcile(app, reconcile)).toMatchObject({ kind: 'ambiguous' })
     expect(await meta([json({ data: [] })]).adapter.reconcile(app, reconcile)).toEqual({ kind: 'not_found' })
+    // Empty content matches any story: only one made within half an hour of the attempt counts, and one without a time never.
+    expect(await meta([json({ data: [{ id: '6', timestamp: at(45) }, { id: '7' }] })]).adapter.reconcile(app, reconcile)).toEqual({ kind: 'not_found' })
+    // A day after the attempt Instagram no longer lists the story: not finding it proves nothing.
+    const dayOld = { ...reconcile, since: new Date(Date.now() - 25 * 60 * 60_000) }
+    expect(await meta([json({ data: [] })]).adapter.reconcile(app, dayOld)).toMatchObject({ kind: 'ambiguous' })
   })
 
   it('comments first as the account, on graph.facebook.com and graph.instagram.com', async () => {
@@ -205,9 +210,18 @@ describe('Instagram formats', () => {
     expect(expired).toMatchObject({ values: {}, final: true })
     expect(old.calls).toHaveLength(0)
 
-    const gone = meta([graphError(400, 100), graphError(400, 100), graphError(400, 100), graphError(400, 100)])
+    // Gone (code 100, subcode 33): final. A bare code 100 within the day is a failed read, counted like any other.
+    const gone = meta([graphError(400, 100, 33), graphError(400, 100, 33), graphError(400, 100, 33), graphError(400, 100, 33)])
     expect(await gone.adapter.metrics(app, { channel: igChannel, token: 't', externalId: '18000', format: 'story', publishedAt }))
-      .toMatchObject({ values: {}, unavailable: expect.arrayContaining(['views', 'reach', 'shares']) })
+      .toMatchObject({ values: {}, final: true, unavailable: expect.arrayContaining(['views', 'reach', 'shares']) })
+    const refused = meta([graphError(400, 100), graphError(400, 100), graphError(400, 100), graphError(400, 100)])
+    await expect(refused.adapter.metrics(app, { channel: igChannel, token: 't', externalId: '18000', format: 'story', publishedAt })).rejects.toThrow()
+    expect(await meta([graphError(403, 10)]).adapter.metrics(app, { channel: igChannel, token: 't', externalId: '18000', format: 'story', publishedAt }))
+      .toEqual({ values: {}, unavailable: ['views', 'reach', 'shares', 'likes', 'comments', 'saves'] })
+    // Without a known publishing time a bare code 100 is not taken as the end of the day either.
+    const unknown = meta([graphError(400, 100), graphError(400, 100), graphError(400, 100), graphError(400, 100)])
+    await expect(unknown.adapter.metrics(app, { channel: igChannel, token: 't', externalId: '18000', format: 'story' })).rejects.toThrow()
+
   })
 })
 
@@ -298,6 +312,13 @@ describe('Facebook formats', () => {
     expect(finish).not.toHaveProperty('description')
     expect(await meta([json({ id: '502' }), json({ success: false })]).adapter.publish(app, input({ media: [file('p1', 'image/png')], settings: { format: 'story' } })))
       .toMatchObject({ kind: 'failed', code: 'rejected' })
+    // Success without a post ID may have published the story: reconcile decides. Only success: false is a refusal.
+    expect(await meta([json({ id: '503' }), json({ success: true })]).adapter.publish(app, input({ media: [file('p1', 'image/png')], settings: { format: 'story' } })))
+      .toMatchObject({ kind: 'uncertain', code: 'missing_post_id' })
+    expect(await meta([json({ video_id: '991' }), json({ success: true }), json({ success: true })])
+      .adapter.publish(app, input({ media: [file('v1', 'video/mp4')], settings: { format: 'story' } }))).toMatchObject({ kind: 'uncertain', code: 'missing_post_id' })
+    expect(await meta([json({ id: '504' }), json({})]).adapter.publish(app, input({ media: [file('p1', 'image/png')], settings: { format: 'story' } })))
+      .toMatchObject({ kind: 'uncertain' })
   })
 
   it('reconciles videos, reels and stories on their own edges', async () => {
@@ -310,10 +331,15 @@ describe('Facebook formats', () => {
     const reels = meta([json({ data: [{ id: '880', description: 'Other', created_time: '2026-12-14T10:01:00+0000' }] })])
     expect(await reels.adapter.reconcile(app, { ...base, settings: { format: 'reel' } })).toEqual({ kind: 'not_found' })
     expect(reels.calls[0]!.url.pathname).toBe('/v26.0/1000000000000101/video_reels')
-    const stories = meta([json({ data: [{ post_id: '1_9', creation_time: String(Date.parse('2026-12-14T10:03:00Z') / 1000), status: 'PUBLISHED' },
-      { post_id: '1_8', creation_time: Date.parse('2026-12-14T09:00:00Z') / 1000 }] })])
-    expect(await stories.adapter.reconcile(app, { ...base, settings: { format: 'story' } })).toEqual({ kind: 'published', externalId: '1_9' })
+    const recent = new Date(Math.floor((Date.now() - 60 * 60_000) / 1000) * 1000)
+    const seconds = (minutes: number) => Math.floor(recent.getTime() / 1000) + minutes * 60
+    const stories = meta([json({ data: [{ post_id: '1_9', creation_time: String(seconds(3)), status: 'PUBLISHED' }, { post_id: '1_8', creation_time: seconds(-60) },
+      { post_id: '1_7', creation_time: seconds(40) }] })])
+    expect(await stories.adapter.reconcile(app, { ...base, since: recent, settings: { format: 'story' } })).toEqual({ kind: 'published', externalId: '1_9' })
     expect(stories.calls[0]!.url.pathname).toBe('/v26.0/1000000000000101/stories')
+    // A day on, Facebook no longer lists it: a person decides.
+    expect(await meta([json({ data: [] })]).adapter.reconcile(app, { ...base, since: new Date(Date.now() - 25 * 60 * 60_000), settings: { format: 'story' } }))
+      .toMatchObject({ kind: 'ambiguous' })
   })
 
   it('reads a video\'s numbers from the Video node and video_insights, and none for a story', async () => {
@@ -409,8 +435,8 @@ describe('Browser formats', () => {
   })
 
   it('splits a thread in the runner the way the engine checked it', () => {
-    expect(postParts({ content: 'Uno\n---\nDue', settings: { format: 'thread' } })).toEqual(['Uno', 'Due'])
-    expect(postParts({ content: 'Uno\n---\nDue', settings: {} })).toEqual(['Uno\n---\nDue'])
-    expect(() => postParts({ content: 'Uno', settings: { format: 'thread' } })).toThrow(expect.objectContaining({ code: 'invalid_thread' }))
+    expect(postParts({ content: 'Uno\n---\nDue', format: 'thread' })).toEqual(['Uno', 'Due'])
+    expect(postParts({ content: 'Uno\n---\nDue' })).toEqual(['Uno\n---\nDue'])
+    expect(() => postParts({ content: 'Uno', format: 'thread' })).toThrow(expect.objectContaining({ code: 'invalid_thread' }))
   })
 })

@@ -111,17 +111,29 @@ const allMetrics = (names: MetricName[]) => ({ values: {}, unavailable: names, f
  * A story's views, reach and shares, while Instagram keeps them (24 hours,
  * https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/insights,
  * read 2026-12-14). A story has no likes, comments or saves. After the day,
- * or once the story is gone, the read is final: the numbers read so far stay.
+ * or once Graph says the story is gone (code 100, subcode 33), the read is
+ * final: the numbers read so far stay. A bare code 100 within the day is a
+ * failed read, counted like any other; without the insights permission the
+ * numbers are unavailable.
  */
 export async function instagramStoryMetrics(graph: GraphClient, call: GraphCall, mediaId: string, publishedAt: Date | undefined, now = new Date()): Promise<MetricsResult> {
   const unread: MetricName[] = ['views', 'reach', 'shares', 'likes', 'comments', 'saves']
-  if (publishedAt && now.getTime() - publishedAt.getTime() >= storyMetricsMs) return allMetrics(unread)
+  const pastDay = () => publishedAt !== undefined && now.getTime() - publishedAt.getTime() >= storyMetricsMs
+  if (pastDay()) return allMetrics(unread)
+  const names = { views: 'views', reach: 'reach', shares: 'shares' } as const
   try {
-    const measured = await insights(graph, call, mediaId, { views: 'views', reach: 'reach', shares: 'shares' })
-    return { values: measured.values, unavailable: [...measured.unavailable, 'likes', 'comments', 'saves'] }
+    // One request, not the per-metric fallback: a story takes all three, and a refusal here is about the story.
+    const values = readInsights(await graph.request('GET', `/${mediaId}/insights`, { ...call, query: { metric: Object.keys(names).join(',') } }), names)
+    const missing = Object.values(names).filter(name => values[name] === undefined)
+    return { values, unavailable: [...missing, 'likes', 'comments', 'saves'] }
   } catch (error) {
-    // A story past its day, or deleted, is gone from the API: nothing more to read.
-    if (error instanceof GraphError && error.failure.kind === 'http' && error.failure.code === 100) return allMetrics(unread)
+    if (error instanceof GraphError && error.failure.kind === 'http') {
+      const code = error.failure.code ?? 0
+      // Gone from the API (deleted, or past its day): nothing more to read. A bare code 100 within the day is a failed read.
+      if (code === 100 && (error.failure.subcode === 33 || pastDay())) return allMetrics(unread)
+      // Without the insights permission the numbers are unavailable, as for any post.
+      if (code === 10 || (code >= 200 && code <= 299)) return { values: {}, unavailable: unread }
+    }
     throw error
   }
 }
