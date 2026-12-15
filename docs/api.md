@@ -3,18 +3,29 @@
 The engine listens on loopback only. Every route except `/healthz` and
 `/readyz` needs `Authorization: Bearer <service token>`. Request bodies are
 JSON (at most 1 MB) except media uploads. Errors have the shape
-`{ "error": "<code>", "message": "…" }`; validation errors add `issues`.
+`{ "error": "<code>", "message": "…" }`; validation errors add `issues`. A
+route that needs a platform read the platform's limit refuses (YouTube's
+[daily read share](#youtubes-daily-read-share), for one) answers `429
+rate_limited` with `Retry-After` and, when the end is known, `detail.until`;
+nothing past the limit was sent. `Retry-After` counts the seconds to that
+end; `1` when the end has already passed (a request reserved before the
+share's reset and refused after it: the share has started over, and
+`detail.until` is left out); an hour only when the platform named no end.
+The end is the reset time the database gave. For `connect/finish` the
+state and the provider's one-time code are spent by then, so the same
+request cannot succeed later: it also answers `detail.restart: true`, and
+`Retry-After` says when to start the authorization again (`connect/start`).
 
 ## Channels
 
 | Route | Purpose |
 | --- | --- |
 | `POST /v1/connect/start` | `{organizationId, providerAppId}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. |
-| `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels}`. Called by the dashboard's OAuth callback. |
-| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, replies, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit). `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
+| `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
+| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, formats?, replies, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
-| `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in Europe/Rome. |
+| `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?, timeZone?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in the organization's `timeZone`: an IANA name such as `America/New_York`, written exactly as the database lists it, `Europe/Rome` until one is set. A `PUT` without `maxPostsPerChannelPerDay` or `timeZone` keeps the stored one; `GET` and `PUT` answer both. Any other name, a UTC offset included, is refused (`invalid_time_zone`). The zone cannot change while any job of the tenant is `queued`, `running` or `uncertain` (`409 time_zone_has_queued_jobs`, nothing in the request is stored); a `PUT` that omits or repeats the stored zone still works. |
 
 ### Access expiry
 
@@ -125,12 +136,17 @@ route above.
 }
 ```
 
-A channel's `content` (optional, 1 to 100,000 characters) replaces the post's
+A channel's `content` (optional, up to 100,000 characters) replaces the post's
 `content` on that channel only: a caption written for one platform. Without
 it the channel publishes the post's `content`, as before. Each job stores the
 text its channel publishes, and its check hash covers that text, so
 submitting a revision again with a different caption for any channel, or
 adding or removing one, is `409 revision_conflict`.
+
+The post's `content` and a channel's own may be empty only where the
+channel's format publishes no text (a story); anywhere else empty text is
+`400 content_required` (`detail.channelId`). `mediaIds` holds up to 35
+files (TikTok's photo mode); each kind still takes its own `maxMedia`.
 
 It creates one job per channel (`201`). Submitting the same revision again with
 identical content returns the existing jobs (`200`); different content or
@@ -139,7 +155,8 @@ channels for that revision is `409 revision_conflict`. Other refusals:
 `channel_access_expired` (see "Access expiry"), `content_too_long`
 (`detail`: `channelId`, `length`, `maxLength`, `lengthUnit`),
 `too_many_media`, `invalid_settings`, `daily_limit`,
-`instagram_publishing_limit` (below),
+`instagram_publishing_limit` (below), `unsupported_format` (`detail.formats`
+lists the kind's), `content_required`, `invalid_thread`,
 `media_required`, `unsupported_media`, `aspect_ratio`, `not_found`, and for
 videos `video_too_large`, `video_too_short`, `video_too_long` and
 `unsupported_codec`. Videos stored before their length and codecs were read
@@ -170,6 +187,147 @@ The engine checks it twice:
   the post back.
 
 The limit is `instagramPostsPerWindow` in `src/platforms/meta/instagram.ts`.
+Every format counts as one post: a carousel is one, and so are a reel and a
+story. Meta's pages do not say whether stories and reels count
+(read 2026-12-14); the engine counts them, so it never lets through a post
+Instagram might refuse, and the live `content_publishing_limit` read is
+Instagram's own count of whatever it counts.
+
+### Post formats
+
+Each channel's `settings` takes an optional `format`: what kind of post it
+publishes. Without one the engine infers it from the media, as it always has,
+so jobs and clients that send none are unchanged. A value the kind does not
+publish is `400 unsupported_format`. The formats are validated on submit and
+again when the job runs. The channel list gives each kind's `formats`.
+
+| Kind | `format` | Media | Text |
+| --- | --- | --- | --- |
+| `instagram_account` | `feed` | exactly one JPEG image (4:5 to 1.91:1, up to 8 MB) | the caption |
+| | `carousel` | 2 to 10 JPEG images and MP4 videos, mixed, in any order | the caption |
+| | `reel` | one MP4, optionally followed by a JPEG cover; `shareToFeed` (default true), `thumbOffsetMs` | the caption |
+| | `story` | exactly one JPEG image or one MP4 video | none: not published, may be empty |
+| | (none) | 1 to 10 JPEG images (several make a carousel), or a reel | the caption |
+| `facebook_page` | `post` (the default) | text, a `link`, or up to 10 JPEG or PNG photos; `unpublished` | the message |
+| | `video` | exactly one MP4; optional `title` (up to 255 characters) | the description |
+| | `reel` | exactly one vertical MP4, 3 to 90 seconds | the description |
+| | `story` | exactly one JPEG or PNG photo (up to 10 MB), or one MP4 of 3 to 60 seconds | none |
+| `youtube_channel` | `video` (the default), `short` | one MP4 (and a thumbnail); a `short` is vertical or square and at most 3 minutes | the description |
+| `x_account`, `threads_account` | `post` (the default), `thread` | as for a post; with a thread, they go with its first post | a thread: see below |
+| `tiktok_account` | `video` (the default) | exactly one MP4 | the caption |
+| | `photo` | 1 to 35 JPEG or PNG images (TikTok's photo mode) | the caption |
+| `linkedin_profile`, `linkedin_page` | `post` | as without a format | |
+| `pinterest_account` | `pin` | as without a format | |
+| `reddit_account` | `post` | as without a format | |
+
+- **Instagram** (both the Page-linked and the Instagram-login kind) publishes
+  each format through containers, as before. A `carousel` makes one
+  container per item (`is_carousel_item=true`; a video item is
+  `media_type=VIDEO`, never a reel), waits until every item is `FINISHED`,
+  then the `CAROUSEL` container with the caption
+  ([Content Publishing](https://developers.facebook.com/docs/instagram-platform/content-publishing),
+  read 2026-12-14; the page now allows 20 items, the engine keeps 10). A
+  carousel's video is H.264 or HEVC with AAC, 3 to 60 seconds and at most
+  100 MB. A `story` is `media_type=STORIES` with `image_url` or `video_url`
+  and no caption; its video follows the same rules as a carousel's.
+- **Facebook** `video` is `POST /{page-id}/videos` with `file_url` (Meta
+  fetches the file from the engine's signed URL), `description` and
+  `title`; that one request publishes it. `reel` is `POST
+  /{page-id}/video_reels` with `upload_phase=start`, the upload host
+  (`rupload.facebook.com`) fetching the file from `file_url`, then
+  `upload_phase=finish` with `video_state=PUBLISHED` and the description. A
+  video `story` is the same three phases on `/{page-id}/video_stories`; a
+  photo `story` is an unpublished photo (`/{page-id}/photos`,
+  `published=false`, kept for retries as a post's photos are) then
+  `POST /{page-id}/photo_stories` with its `photo_id`
+  ([Video API publishing](https://developers.facebook.com/docs/video-api/guides/publishing),
+  [Reels publishing](https://developers.facebook.com/docs/video-api/guides/reels-publishing),
+  [Page Stories API](https://developers.facebook.com/docs/page-stories-api),
+  read 2026-12-14). Only the request that publishes (the video post, `finish`,
+  `photo_stories`) can leave a job `uncertain`; a failed `start` or upload
+  published nothing and is tried again. A story's answer without a post ID
+  is `uncertain` too (reconcile decides); only `success: false` fails it. Facebook videos, reels and video
+  stories need `PUBLIC_MEDIA_URL` (`public_media_unavailable` on submit
+  otherwise). A reel's receipt is the video ID, a story's its post ID.
+  Meta allows 30 API-published Reels per Page in 24 hours; the engine does
+  not count them, so the 31st fails with Meta's refusal.
+- **YouTube** uploads a `short` exactly as a `video`; YouTube makes it a
+  Short from the video itself ([a square or vertical video up to three
+  minutes](https://support.google.com/youtube/answer/15424877), read
+  2026-12-14). The format only refuses, on submit, a wide (`aspect_ratio`)
+  or longer (`video_too_long`) video.
+- **Threads on X and Threads**: with `format: thread` the content is split on
+  lines that hold only `---`; each part is trimmed and empty parts dropped.
+  A thread has 2 to 25 posts (`400 invalid_thread`, `detail.parts`), and each
+  is checked against the kind's `maxLength` in its `lengthUnit` (X's weighted
+  length; `400 content_too_long` with `detail` `{part, length, maxLength,
+  lengthUnit}`); the whole text is not. The runner writes every post in the
+  site's composer ("+" on X, "Add to thread" on Threads), media on the
+  first, and sends them with one click. The receipt is the first post. A
+  runner released before post formats refuses a thread or TikTok photo post
+  (the job fails as `runner_rejected`); see
+  [docs/deploy.md](deploy.md#browser-runner) for the release order.
+- Videos stored before their details were read are checked for size only,
+  so a reel's or a Short's shape is then left to the platform.
+
+### First comment
+
+`settings.firstComment` (optional, 1 to 2,200 characters, trimmed) on an
+Instagram `feed`, `carousel` or `reel` (or a post without a format) and on a
+Facebook `post`, `video` or `reel` is commented on the post as the account
+right after it is published: `POST /{ig-media-id}/comments` or
+`POST /{post-or-video-id}/comments` with `message`
+([IG Media comments](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/comments),
+[Object comments](https://developers.facebook.com/docs/graph-api/reference/object/comments)).
+It needs the comment permission replies need (`instagram_manage_comments`,
+`instagram_business_manage_comments`, `pages_manage_engagement`). Stories
+and every other kind refuse it as `invalid_settings`.
+
+A first comment never fails or retries the post: the job is `published`
+whatever happens to it. Its outcome is on the job's receipt
+(`GET /v1/jobs`, `receipt.firstComment`):
+
+```json
+{ "externalId": "18000…", "url": "https://www.instagram.com/p/…/", "settledBy": "worker",
+  "firstComment": { "state": "posted", "externalId": "17900…", "tries": 1, "updatedAt": "2026-12-14T09:00:31Z" } }
+```
+
+| `state` | Meaning |
+| --- | --- |
+| `pending` | Waiting for the worker (every 30 seconds), or until `notBefore` (a retry, or a video's processing); held while publishing is paused |
+| `sending` | Its one request is out |
+| `posted` | Done; `externalId` is the comment's platform ID |
+| `failed` | Not posted; `code` says why |
+
+`code` on `failed`: `uncertain` (the request got no answer, or its engine
+stopped mid-request: it may be on the post, and it is never sent again),
+`too_late` (not posted within 24 hours of `publishAt`, for example a post a
+person settled days later), `channel_inactive`, or the platform's refusal
+(`missing_permission`, `reply_not_allowed`, `rejected`, `rate_limited`, …).
+A refusal the platform answered before anything was created (a rate
+limit) is tried again after 1 and 2 minutes, three tries in all; `pending`
+then keeps the last `code`. Any network failure of the request is
+`uncertain`, as for every write to Meta.
+
+A video post (a `reel`, a Facebook `video`, a carousel holding a video, or
+an MP4 without a format) is still being processed by Meta when it is
+published, and Meta refuses comments on it until then: its comment waits
+two minutes (`notBefore`), and until `processingUntil` (15 minutes after
+publishing) a refusal that reads as "not ready" (Graph code 100, or a
+permission error that names no permission) is tried again two minutes
+later, within the same three tries.
+
+When the platform refuses the channel's token (Meta codes 190 and 102) the
+comment fails as `channel_inactive` and the channel becomes `needs_reauth`
+(`channel.needs_reauth`, `detail.reason` `first_comment_refused`), as when a
+reply is refused.
+
+It is sent at most once: the worker claims it (`sending`) in a committed
+update before the request, so a second pass, a second engine, a retried or
+reconciled job can never send it again. It is asked for when the job becomes
+`published`, by the worker, by reconcile or by a person (`resolve`). Each
+settled comment records `job.first_comment` (`detail` `{state, code?}`) and
+sends Portal `jobs.changed`.
 
 ### Text length
 
@@ -199,7 +357,7 @@ shows the same numbers the engine checks.
 
 Facebook Page settings: `{"link": "https://…"}` shares a link with its preview
 card (not combinable with images); `{"unpublished": true}` creates a hidden
-post.
+post; `format`, `title` (a video's) and `firstComment` as above.
 
 Browser channels publish through the browser runner, like a person using the
 site, without the platform's API; see "Browser accounts" below. Media are JPEG
@@ -207,17 +365,19 @@ or PNG images and MP4 videos.
 
 | Kind | Text | Media | Settings |
 | --- | --- | --- | --- |
-| `tiktok_account` | 2,200 | exactly one MP4 | none |
-| `x_account` | 280, X's weighted length (links 23, emoji and CJK 2) | up to 4 images, or one video | none |
-| `linkedin_profile`, `linkedin_page` | 3,000 | up to 9 images, or one video | none |
-| `threads_account` | 500 | up to 10 images and videos | none |
-| `pinterest_account` | 500, the Pin's description | exactly one image or video | `board` (required, its exact name), `title` (up to 100), `link` |
-| `reddit_account` | 40,000, the body | none (text post), up to 20 images, or one video | `subreddit` (required: the name without `r/`, or `u_<username>` for the account's profile), `title` (required, up to 300) |
+| `tiktok_account` | 2,200 | exactly one MP4, or 1 to 35 images with `format: photo` | `format` |
+| `x_account` | 280 per post, X's weighted length (links 23, emoji and CJK 2) | up to 4 images, or one video | `format` |
+| `linkedin_profile`, `linkedin_page` | 3,000 | up to 9 images, or one video | `format` |
+| `threads_account` | 500 per post | up to 10 images and videos | `format` |
+| `pinterest_account` | 500, the Pin's description | exactly one image or video | `board` (required, its exact name), `title` (up to 100), `link`, `format` |
+| `reddit_account` | 40,000, the body | none (text post), up to 20 images, or one video | `subreddit` (required: the name without `r/`, or `u_<username>` for the account's profile), `title` (required, up to 300), `format` |
 
 Instagram accounts, linked to a Facebook Page (`meta`) or connected with
-Instagram's own login (`instagram`), take either an image post or a reel. An
+Instagram's own login (`instagram`), take the formats above; without one,
+either an image post or a reel. An
 image post is 1 to 10 JPEG images of at most 8 MB each, with an aspect ratio
-between 4:5 and 1.91:1 (several become a carousel), and no settings. A reel is
+between 4:5 and 1.91:1 (several become a carousel), and no settings but
+`format` and `firstComment`. A reel is
 one MP4 video, optionally followed by one JPEG cover, with the settings
 `{"shareToFeed": true, "thumbOffsetMs": 15000}` (both optional; the offset
 picks the cover frame when no cover image is attached). The caption is limited
@@ -234,7 +394,7 @@ bytes. Settings:
 
 ```json
 { "title": "…", "privacy": "public", "madeForKids": false, "tags": ["…"],
-  "categoryId": "20", "containsSyntheticMedia": false }
+  "categoryId": "20", "containsSyntheticMedia": false, "format": "short" }
 ```
 
 `title` (1 to 100 characters) is required; the rest are optional, with
@@ -251,7 +411,7 @@ ordinary video.
 | `POST /v1/jobs/cancel` | `{organizationId, postId, revision}` → per job `cancelled`, or `too_late` with its current state. |
 | `POST /v1/jobs/restore` | `{organizationId, postId, revision}` brings back the jobs a pause cancelled (`cancelled` with `lastError` `paused`), for Portal's "Ripristina" once the pause is lifted → per job `{jobId, channelId, state, result}`. `result` is `restored` (queued again, `lastError` null, to start now or at `publishAt` if still ahead), `paused` (publishing is still paused for its channel), `too_late` (more than 59 minutes past `publishAt`: submit a new revision), `channel_inactive`, `channel_access_expired`, `daily_limit` (the channel's day filled up meanwhile) or `not_cancelled_by_pause` (any other state, or cancelled by a person). Unknown post: `404`. |
 | `GET /v1/jobs?organizationId=&postId=` | Jobs with state, attempt count, receipt and last error. |
-| `POST /v1/jobs/:id/reconcile` | `{organizationId}`. Reads the platform for an `uncertain` job: `published`, `failed`, `ambiguous` or `too_early`. A post matches when its caption equals the job's once both are normalised (Unicode NFKC, emoji variation selectors and zero-width characters removed, whitespace collapsed), or, when none does, when the first 60 characters of a caption of 20 or more agree and the post appeared within 30 minutes of the attempt (Meta may trim a caption or change its hashtags and emojis). Posts other jobs hold are skipped. On Facebook, posts the Page hid or made with `unpublished` are found in the feed (`include_hidden`) when the published posts have no match. |
+| `POST /v1/jobs/:id/reconcile` | `{organizationId}`. Reads the platform for an `uncertain` job: `published`, `failed`, `ambiguous` or `too_early`. A post matches when its caption equals the job's once both are normalised (Unicode NFKC, emoji variation selectors and zero-width characters removed, whitespace collapsed), or, when none does, when the first 60 characters of a caption of 20 or more agree and the post appeared within 30 minutes of the attempt (Meta may trim a caption or change its hashtags and emojis). Posts other jobs hold are skipped. On Facebook, posts the Page hid or made with `unpublished` are found in the feed (`include_hidden`) when the published posts have no match. A Facebook `video` or `reel` is looked for among the Page's videos or reels (`/{page-id}/videos`, `/{page-id}/video_reels`) by its description. A `story`, which has no text, is the one story made within 30 minutes of the attempt that no other job holds (`/{page-id}/stories`, Instagram's `/{ig-user-id}/stories`); two are `ambiguous`, and a story with no readable time is not taken. Stories are listed for 24 hours only, so a story not found a day or more after its attempt is `ambiguous` (a person decides with `resolve`), never `failed`. |
 | `POST /v1/jobs/:id/resolve` | A person settles an `uncertain` job: `{organizationId, outcome: "published", externalId, url?, resolvedByUserId}` (the post's platform ID, so metrics and replies keep working; refused with `receipt_taken` when another post of the channel has it) or `{organizationId, outcome: "not_published", resolvedByUserId}` (`failed`, `resolved_not_published`; submit a new revision to post it). Any other state: `409 not_uncertain`. |
 
 Job states: `queued`, `running`, `published`, `failed`, `uncertain`,
@@ -264,7 +424,8 @@ receipt, or `failed` with `not_found_on_platform`, the same events with
 read that fails, leaves the job `uncertain` and records
 `job.reconcile_undecided`; the worker looks again 15 minutes, 1, 6 and 24
 hours later (five looks in all, from the shared read budget), then leaves
-it to a person. The route and resolve keep working at any time. A receipt's `settledBy` is `worker`, `reconcile` or
+it to a person. A read the platform's limit refuses is not a look: the job
+waits until the limit ends. The route and resolve keep working at any time. A receipt's `settledBy` is `worker`, `reconcile` or
 `operator`.
 
 Each attempt records `sentAt`, when the request that can make the post
@@ -332,6 +493,98 @@ post:
 A channel connected before its app asked for an insights permission keeps
 reporting those metrics as unavailable until it is connected again.
 
+By format: an Instagram `story` reports views, reach and shares (no likes,
+comments or saves), and only for its first 24 hours, as Instagram keeps them
+([IG Media insights](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/insights),
+read 2026-12-14). After that day, or once Graph says the story is gone
+(code 100, subcode 33), the read is final: the numbers read last stay, the
+rest are `unavailable`, and the post is not read again. A bare code 100
+within the day is a failed read, counted like any other; without the
+insights permission the numbers are unavailable. A Facebook `video` or
+`reel` reports reactions and comments from the video, and views and reach from `video_insights`
+(`total_video_views` and `total_video_impressions_unique`; a reel's
+`blue_reels_play_count` and `post_impressions_unique`, with `read_insights`);
+shares are unavailable. A Facebook `story` reports nothing (all
+unavailable). Stories are not read for comments.
+
+### YouTube's daily read share
+
+A Google project has 10,000 YouTube Data API units a day; the engine keeps
+its requests to a share of 2,500 units per Pacific day, the day Google's
+quota resets on. Every request to Google reserves its units in the database
+(`youtube_quota_days`) first and is sent only once the reservation has
+committed. The one exception is the read of an upload session's status after
+a lost response: it takes no units and makes no reservation, so a database
+failure does not stop it. A restart does not refill the day. A unit is given back only when
+no request was made: it was refused before it was sent (see near midnight,
+below, and a reply's deadline). Those units are given back to the day they
+were counted on, once per reservation, never taking the day below zero. Once
+a request is made, any network failure or any answer from Google keeps its
+units, since Google may have counted it. That includes a refused connection
+or a failed DNS lookup, on a read too: after HTTP 421 the request can be sent
+again on a new connection, and that connection's error says nothing about the
+first. A read that is tried again reserves its own units. A reply that failed
+so is uncertain, never sent again: reconciliation decides (see
+[Replies](#replies)). So does an upload request whose session cannot say
+whether it finished.
+
+A `421` response can make the client send the same request again, and that
+repeat is not charged to the share. The share is a budget, not a hard ceiling
+against transport replays.
+
+| Request | Units from the share |
+| --- | --- |
+| Each read (`GET` under `/youtube/v3/`: channels, playlist items, videos, comment threads, comments) | 1 |
+| A reply (`comments.insert`; `commentThreads.insert` alike) | 50 |
+| A custom thumbnail (`thumbnails.set`) | 50 |
+| An upload (`videos.insert`, its session and chunks) | 0: Google counts it in a bucket of its own (1 unit a call, 100 calls a day, since June 2026), not in the 10,000 |
+| The OAuth token endpoint (code exchange, refresh) | 0: outside the Data API quota |
+
+A request that would go past the share is not sent: YouTube's channels
+pause until midnight Pacific time, as for Google's own `quotaExceeded`. A
+reply the share refuses fails that try as `rate_limited`, which counts as
+one of its three tries and is retried with the usual backoff (see
+[Replies](#replies)); it does not wait for midnight. A post
+with a thumbnail is checked for the thumbnail's 50 units before anything is
+uploaded and is held back when they do not fit (when the share runs out
+during the upload itself, the video is published without its thumbnail).
+The database's clock decides when a held-back post is tried again, never
+the engine's time of day: the refusal says how long the share had left
+until it starts over by that clock, and the post waits that long (at least
+a minute) on the engine's clock; when the database says the reset has
+already passed and the share refuses all the same, it waits a minute. Such
+a wait does not count against the post's attempts, but every one counts
+toward a cap of 10 per post; with the cap reached, or when the next try
+would come after its last start (a minute inside its lateness limit), the
+refusal counts and the post fails at once (`rate_limited`, or
+`retries_exhausted:rate_limited` at the cap). A refusal by Google of a
+request that was sent counts as usual.
+Midnight is the database's, with the time zone's rules, so the days the
+clocks change are 23 or 25 hours long, and so is the wait. When the
+reservation itself fails (the database refuses it), the request is not sent
+either.
+
+Near midnight: Google counts a request on the day it arrives, so one
+counted just before midnight and arriving after it would count on the next
+day, which this count would not know. So the share holds two guards, both
+120 seconds before the end of the Pacific day. No reservation that takes
+units is made after it (the time comes from the database, in the reserving
+statement). And no request whose units are reserved starts after it: the
+reservation says how long its day had left by the database's clock, and
+just before the request is sent the engine takes off the time since (its
+own monotonic and wall clocks, the larger of the two; never its time of
+day), so a process that stopped between the reservation and the send (a
+long pause, a frozen container) does not send a request into the cut-off or
+into the next day. Such a request is refused as a used-up share is
+(`rate_limited`, until midnight) and its units are given back. Every request
+to Google gives up after 30 seconds (an upload's chunks, which take no
+units, may take longer), so one started before the cut-off is over at least
+90 seconds before midnight by the database's clock; those 90 seconds are the
+room for the database's clock and Google's to differ. Requests that take no
+units (the token endpoint, uploads) are not refused at the cut-off: they add
+nothing to either day, and refusing a chunk would abort an upload in
+flight.
+
 ## Metric history and account metrics
 
 Each successful post read also keeps a sample (kept 120 days). The worker reads
@@ -348,6 +601,77 @@ Account metric names: `followers`, `following`, `posts`, `views`, `reach`,
 last full day and need the insights permission (`read_insights`,
 `instagram_manage_insights` or `instagram_business_manage_insights`). YouTube
 reports `followers` (unless hidden), `totalViews` and `posts`.
+
+## Engine metrics
+
+`GET /v1/engine/metrics` (service token) answers the engine as a whole in
+Prometheus text (`text/plain; version=0.0.4`), for the monitoring that watches
+it: work that is stuck, and access that is about to end before a post fails.
+It is not tenant-scoped; `/v1/tenants/:org/metrics` stays the posts' numbers.
+It also answers what the model calls of the last 24 hours did and cost. Every
+figure is a gauge, all read in one transaction. No label holds a name, an ID
+or content: labels are the enumerated kinds, outcomes, platforms, statuses and
+states below, and every series is present, at 0 when nothing has it, except
+the two duration series.
+
+| Series | Labels | Meaning |
+| --- | --- | --- |
+| `openagency_social_jobs` | `kind` (channel kind), `state` | Publishing jobs. Settled jobs count until retention removes them. |
+| `openagency_social_jobs_oldest_due_seconds` | | Seconds the oldest queued job whose `notBefore` has passed has waited; 0 when none waits. |
+| `openagency_social_jobs_uncertain` | | Jobs in state `uncertain`, also in the first series. |
+| `openagency_social_replies` | `state` | Comment replies. |
+| `openagency_social_messages` | `state` | Direct messages sent from the dashboard. |
+| `openagency_social_channels` | `platform`, `status` | Channels. |
+| `openagency_social_channel_access_expired` | `platform` | Enabled channels whose access has run out: the earlier of the token's end and Meta's data access end. |
+| `openagency_social_channel_access_expiring` | `platform` | Enabled channels whose access runs out within seven days and has not yet. |
+| `openagency_social_webhook_deliveries` | `state` | Webhook deliveries kept (30 days), by state. |
+| `openagency_social_ai_calls` | `kind` (`decision`, `draft`, `revision`), `outcome` (`ok`, `failed`; a revision is only `ok`) | Model calls in the last 24 hours: an item's decision and drafting calls, and the revisions a person asked for that the model answered. A failed revision writes no event, so it has no series. |
+| `openagency_social_ai_input_tokens` | `kind` (`draft`, `revision`) | Input tokens of those drafting calls, cached input included. |
+| `openagency_social_ai_output_tokens` | `kind` (`draft`, `revision`) | Output tokens of those drafting calls. |
+| `openagency_social_ai_cost_usd` | | USD the decision model reported for its calls. |
+| `openagency_social_ai_call_duration_median_seconds` | `kind` | Median duration of those calls. |
+| `openagency_social_ai_call_duration_p95_seconds` | `kind` | 95th percentile duration of those calls. |
+
+Job, reply, message and delivery counts scan the stored rows, so scrape the
+route every minute or so, not per second. Disabled channels appear in the
+channels series only. The access series use the times the platform gave and a
+seven-day window; the channel's `accessState` in the API says `expiring` from
+fourteen days out. States: jobs are `queued`, `running`, `published`,
+`failed`, `uncertain` and `cancelled`; replies and messages are `queued`,
+`sending`, `sent`, `failed`, `uncertain` and `cancelled`; deliveries are
+`pending`, `delivered` and `failed`.
+
+A model call's figures are kept on the row its answer writes anyway, never in
+a write of their own: an item's decision and drafting calls on its decision
+and draft (migration `0036`), and a revision on its `draft.revised` event (see
+[Revising a draft](#revising-a-draft)). Each is the call's duration, its
+outcome and error code, the decision's reported cost, and the drafting call's
+input and output tokens, and none of the prompt or the answer. The answer
+waits for nothing more than it did, and erasing an organization removes its
+calls with those rows. A call that failed is counted and measured like any
+other, with what it reported: a decision reply that could not be used keeps
+its cost, and a drafting call that yielded no draft (refused, cut off,
+unreadable) keeps its tokens, read before the rest of the response is
+checked. Tokens are those of every attempt, fallbacks included (the response's
+`usage.iterations`); a response that reports none counts none, never a guess.
+The drafting API reports no cost and the decision model no tokens, so
+`ai_cost_usd` is the decision calls' alone. A figure the row cannot hold is
+left out rather than failing the answer. Items decided before the figures
+were kept are not counted. A revision whose model call fails is the
+exception: it writes no event (the `502` and the logs show it), so revision
+failures are not in the figures, and the scrape has no `revision` series
+with `outcome` `failed`.
+
+The window is the 24 hours before the scrape, and nothing stamped after it.
+Percentiles are computed from the window's durations, interpolating linearly
+between the two nearest (PostgreSQL's `percentile_cont`). A kind with no
+measured call in the window has no duration series: the `# HELP` and `# TYPE`
+lines are there, with no sample, never 0. The revision figures scan the event
+log, which has no index on its time for this, so keep to a scrape a minute.
+
+```sh
+curl -s -H "Authorization: Bearer $SERVICE_TOKEN" http://127.0.0.1:<port>/v1/engine/metrics
+```
 
 ## Responses
 
@@ -447,9 +771,19 @@ States: `queued`, `sending`, `sent`, `failed`, `uncertain`, `cancelled`.
   channel cancels it (`paused`); so does an automatic send whose guards no
   longer pass (the `guard_*` code, see [Automatic sends](#automatic-sends));
   an inactive channel or more than an hour past `sendAt` fails it.
-- A request that never left, or a platform rate limit, is tried again after
-  1, 2 and 4 minutes, three tries at most and never past the hour.
-- A lost or unreadable answer, a timeout or a 5xx is `uncertain`, and so is a
+- A failure before the reply is sent (a token renewal or thread read that got
+  no answer), a platform rate limit, or YouTube's daily share refusing it, is
+  tried again after 1, 2 and 4 minutes, three tries at most, and no later
+  than its last start (15 seconds before the hour): a retry whose backoff
+  passes it goes there, and one refused at or after it is queued again at
+  once. It fails as `too_late` only once the hour has passed: at its claim,
+  just before its request (a token renewal, a thread read or YouTube's quota
+  reservation that took that long), or when its refusal came back after it.
+  Nothing is sent after the hour, and a request still in flight is
+  abandoned at the hour (it is then uncertain).
+- A lost or unreadable answer, a timeout, any network failure of the send (a
+  reset, a refused connection or a failed DNS lookup included) or a 5xx is
+  `uncertain`, and so is a
   reply whose worker died after the claim (five minutes later). An uncertain
   reply is never sent again: the worker looks under the comment for a reply
   by the channel's own account with the same text 1, 5 and 15 minutes and 1,
@@ -595,9 +929,10 @@ States, retries, the sweep and resolution work as for replies: the worker
 claims a due message and checks the claim just before the one request; a
 paused tenant or channel, or an automatic send whose guards no longer pass
 (the `guard_*` code), cancels it, an inactive channel, more than an hour
-past `sendAt` or a window closed by then fails it. A request that never left,
-or a platform rate limit, is tried again after 1, 2 and 4 minutes. A lost
-answer, a timeout or a 5xx is `uncertain`: the worker reads the
+past `sendAt` or a window closed by then fails it. A request that never left
+(never a failed request to Meta), or a platform rate limit, is tried again
+after 1, 2 and 4 minutes. A lost answer, a network failure, a timeout or a
+5xx is `uncertain`: the worker reads the
 conversation's newest 20 messages 1, 5 and 15 minutes and 1, 3, 6 and 24
 hours after the attempt, for one by the channel's own account with the same
 text. Failure codes include `outside_window`, `missing_permission`,
@@ -1074,7 +1409,11 @@ answer, `503 drafting_unavailable` without `ANTHROPIC_API_KEY`, `409
 answering_not_configured` for a tenant without answering settings (nothing
 is sent to a model), `404 not_found` for a conversation or comment that is
 not the tenant's. The
-engine stores only an audit event, without text.
+engine stores only an audit event, `draft.revised`, without text, for a call
+the model answered, with what the call took for the
+[engine metrics](#engine-metrics) (`outcome`, `durationMs`, `errorCode`,
+`inputTokens`, `outputTokens`). A failed revision writes no event: the `502`
+and the logs show it, and the metrics do not count it.
 
 ## Control plane events
 

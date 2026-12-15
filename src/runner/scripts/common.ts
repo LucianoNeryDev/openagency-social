@@ -1,5 +1,7 @@
 import type { Locator, Page } from 'playwright-core'
-import type { ScriptContext } from '../executor.js'
+import type { Action } from '../actions.js'
+import { ScriptError, type ScriptContext } from '../executor.js'
+import { splitThread, threadParts } from '../../platforms/formats.js'
 import { totp } from '../totp.js'
 
 // Shared steps for the platform scripts. The runner's Chromium runs in
@@ -91,6 +93,21 @@ export async function typeInto(page: Page, editor: Locator, text: string) {
     if (index) await page.keyboard.press('Enter')
     if (line) await page.keyboard.insertText(line)
   }
+}
+
+/**
+ * The posts an action publishes: its content, or for a thread
+ * (the action's `format` `thread`, checked by the engine on submit) the parts
+ * between lines that hold only `---`. Refused before anything is opened when
+ * a thread does not split into 2 to 25 posts.
+ */
+export function postParts(action: Pick<Action, 'content' | 'format'>): string[] {
+  if (action.format !== 'thread') return [action.content]
+  const parts = splitThread(action.content)
+  if (parts.length < threadParts.min || parts.length > threadParts.max) {
+    throw new ScriptError('invalid_thread', `A thread has ${threadParts.min} to ${threadParts.max} posts; this one has ${parts.length}`)
+  }
+  return parts
 }
 
 /** The start of a post's text, to recognise it on a profile. */

@@ -4,10 +4,40 @@ Where OpenAgency Social is going. OpenAgency Portal is the control plane it is
 normally used with; items that need a change there say so. Released changes are in
 [CHANGELOG.md](CHANGELOG.md).
 
-Updated 2026-12-10.
+Updated 2026-12-14.
 
 ## Done
 
+- Post formats (2026-12-14): Instagram stories, carousels mixing images and
+  video, a first comment, Facebook video, Reels and stories, YouTube Shorts,
+  threads on X and Threads and TikTok photo posts, picked by
+  `settings.format`, with each kind's formats in the channel list
+  ([docs/api.md](docs/api.md#post-formats)). Needs Portal to offer them.
+  The runner's thread and photo steps wait for a live test on each site,
+  and Facebook's 30 Reels a day are not counted ahead.
+- YouTube's daily read share kept in the database (2026-12-13): every
+  request to Google reserves its units per Pacific day in
+  `youtube_quota_days` (migration `0037`) before it is sent, on every path
+  (collectors, account activity, reconcile, connect), and a restart no
+  longer refills the day ([docs/api.md](docs/api.md#youtubes-daily-read-share)).
+- Engine metrics for AI calls (2026-12-13): each decision, drafting and
+  revision call's duration, outcome and error, the decision's reported cost
+  (kept for a reply it could not use) and the drafting API's tokens (also
+  for a call that yielded no draft) are kept on the rows the answer already
+  writes: the item's decision-and-draft row (migration `0036`, nullable
+  columns) and the revision's `draft.revised` event. No write of their own,
+  and erasure removes them with those rows. `GET /v1/engine/metrics` adds
+  the last 24 hours' calls, failures, tokens, cost and median and 95th
+  percentile duration ([docs/api.md](docs/api.md#engine-metrics)). A failed
+  revision writes no event, so revision failures are not in these figures.
+  What is left of the YouTube daily read units is issue #81.
+- A daily limit counted in each organization's own time zone (2026-12-13):
+  the publishing settings take an optional IANA `timeZone`, `Europe/Rome`
+  until one is set, and submission and restore count that day (migration
+  `0035`). Portal does not send it yet.
+- Database and role names chosen by the operator: the migrations read them
+  from database settings instead of fixed pairs
+  (#11, [docs/deploy.md](docs/deploy.md#database)).
 - Node 24 LTS (2026-12-10): the image, the browser runner's build and CI
   run Node 24.24.0 instead of 22, ahead of Node 22's end of support in
   April 2027; Renovate keeps them on 24.x.
@@ -140,6 +170,39 @@ Updated 2026-12-10.
   - The o1 watchdog's Social alerts (why publishing stopped) on the
     second route too, through the status Worker's `POST /alert`: an
     infrastructure apply. That publishing stopped already goes by email.
+- Engine metrics for the queue, channels and webhooks:
+  - Goal: an operator sees stuck work and expiring access before a post fails.
+  - Done when: `GET /v1/engine/metrics`, behind the service token, answers
+    Prometheus text with jobs by kind and state, the age of the oldest due
+    queued job, uncertain jobs, replies and messages, channels by platform and
+    status, access that has expired or expires within 7 days, and webhook
+    deliveries by state. No name, ID or content is in a label. `docs/api.md`
+    describes it and tests cover an empty and a filled database.
+  - Touches: a new `src/http/` route and its query module, `src/jobs/health.ts`
+    for the oldest due job, `docs/api.md`, tests.
+  - Depends on: nothing. `/v1/tenants/:org/metrics` stays the posts' numbers.
+- Read budgets per provider app:
+  - Goal: one busy app cannot use up the reads of the others.
+  - Done when: the per-minute, burst and YouTube daily budgets are counted per
+    provider app (a channel without one keeps a shared budget), every reader
+    passes the channel's app, and a test shows one app exhausted while another
+    still reads.
+  - Touches: `src/budget.ts`, `src/jobs/worker.ts`, `src/metrics.ts`,
+    `src/channel-metrics.ts`, `src/responses.ts`, `src/conversations.ts`,
+    `src/channel-activity.ts`, `src/messages.ts`, tests.
+  - Depends on: nothing; with the AI-call metrics, the second of the two
+    reports the units left per app.
+- More post numbers from Meta:
+  - Goal: profile visits and follows an Instagram post brought, and watch time
+    on reels, are kept with the post's other numbers.
+  - Done when: the Instagram reader asks for the insights Meta's current
+    documentation names for these (reel-only ones for reels only), keeps the
+    ones returned, marks refused ones unavailable as it does today, and the
+    other numbers are unaffected. Portal ignores the new names until it shows
+    them.
+  - Touches: `src/platforms/meta/metrics.ts`, `src/db/schema.ts` (the metric
+    names; no migration), `docs/api.md`, tests.
+  - Depends on: nothing.
 
 ## Next
 
@@ -148,22 +211,13 @@ Updated 2026-12-10.
   clearer errors from Meta on failed sends, documentation of the token
   types, quieter logs for a tenant without an organization, and templates
   and media so a conversation can be reopened after 24 hours.
-- A daily limit counted in each organization's own time zone. Today the day
-  is Europe/Rome's.
-- Read budgets per provider app instead of one for the whole engine, and
-  YouTube's quota counted per app at its current costs and kept across
-  restarts.
 - Comments through Meta's webhooks instead of reading every watched post on
   a schedule.
-- Metrics: queue depth, the oldest due job, uncertain jobs, token expiry,
-  budgets, webhook failures and AI cost.
 - Media kept outside PostgreSQL, in object storage, so backups and restores
   stay small.
 - Official APIs for Threads and LinkedIn, then Google Business Profile and
   Bluesky.
 - Release 0.2.0, with tagged releases from then on.
-- Instagram stories, carousels mixing images and video, a first comment,
-  and Facebook video and Reels. Needs Portal.
 - Hiding comments.
 - Google Business Profile reviews: new reviews read, answered through the
   same decision, drafts, risk gate and approval as comments, and their
@@ -171,8 +225,6 @@ Updated 2026-12-10.
 - Clients who connect their own Facebook Pages and Instagram accounts,
   once Meta's App Review grants Advanced Access, instead of the operator's
   partner access only.
-- Database and role names chosen by the operator. The migrations accept only
-  the fixed pairs listed in [docs/deploy.md](docs/deploy.md#database).
 - What Portal's social analysis needs from the engine:
   - Statistics for posts made outside OpenAgency on Facebook Pages,
     Instagram and YouTube, so an account is analysed whole. Today only the
@@ -180,9 +232,8 @@ Updated 2026-12-10.
     `channel.post.created`.
   - Reads at fixed ages after publishing (one and two days, one and four
     weeks), so posts are compared at the same age.
-  - More numbers where a platform's API gives them: profile visits and
-    follows a post brought, watch time on reels and videos, and where views
-    came from.
+  - More numbers where a platform's API gives them: watch time on videos
+    outside Instagram, and where views came from.
   - Audience statistics: when followers are online, and their countries and
     ages.
   - Competitors' public numbers, through the organization's own connected

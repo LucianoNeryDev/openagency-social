@@ -1,9 +1,11 @@
-import { and, asc, eq, lt, lte, or, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, lt, lte, notInArray, or, isNull, sql } from 'drizzle-orm'
 import type { CallBudget } from '../budget.js'
 import { clock, recordEvent, type EngineContext } from '../context.js'
-import { attempts, channels, jobs } from '../db/schema.js'
+import { attempts, channels, jobs, type Platform } from '../db/schema.js'
 import { EngineError } from '../errors.js'
 import { errorFields, log } from '../log.js'
+import { rateLimitPauseMs } from '../pause.js'
+import { RateLimited } from '../platforms/types.js'
 import { propagationWindowMs, reconcileJob } from './service.js'
 
 /** How often the worker looks for uncertain jobs to reconcile. */
@@ -33,28 +35,35 @@ export type AutoReconcileResult = {
  * outcome; an ambiguous answer or a failed read leaves the job uncertain for
  * a later look and, after the last one, for a person. Each look is taken
  * before the platform is read, so a crash cannot repeat it at once, and
- * costs one call of the shared read budget.
+ * costs one call of the shared read budget. A read the platform's limit
+ * refuses (YouTube's daily read share included) is not a look: it is given
+ * back and the job waits until the limit ends. A platform whose daily share
+ * is used up is left out of the query, so its jobs do not fill the batch
+ * and hold up other platforms' due jobs.
  */
 export async function autoReconcileJobs(context: EngineContext, budget?: CallBudget): Promise<AutoReconcileResult> {
   const now = clock(context)
   const result: AutoReconcileResult = { checked: 0, published: 0, failed: 0, undecided: 0 }
   const lastAttempt = sql<Date>`(select max(${attempts.startedAt}) from ${attempts} where ${attempts.jobId} = ${jobs.id})`
+  const spent = (budget ? await budget.spentShares() : []) as Platform[]
   const due = await context.db.select({ id: jobs.id, organizationId: jobs.organizationId, channelId: jobs.channelId, count: jobs.autoReconcileCount,
     platform: channels.platform })
     .from(jobs).innerJoin(channels, eq(channels.id, jobs.channelId))
     .where(and(eq(jobs.state, 'uncertain'), lt(jobs.autoReconcileCount, maxAutoReconciles),
       or(isNull(jobs.autoReconcileAt), lte(jobs.autoReconcileAt, now)),
-      sql`${lastAttempt} <= ${new Date(now.getTime() - propagationWindowMs)}`))
+      sql`${lastAttempt} <= ${new Date(now.getTime() - propagationWindowMs)}`,
+      spent.length ? notInArray(channels.platform, spent) : undefined))
     .orderBy(asc(jobs.updatedAt)).limit(autoReconcileBatch)
   for (const job of due) {
-    if (budget && !budget.take(job.platform)) break
+    // The share may run out during the pass.
+    if (budget && !(await budget.allows(job.platform))) continue
+    if (budget && !budget.take()) break
     const count = job.count + 1
     const next = count < maxAutoReconciles ? new Date(now.getTime() + autoReconcileDelaysMs[count - 1]!) : null
     // The look is counted before the read: another engine's pass, or this one after a crash, waits for the next time.
     const [taken] = await context.db.update(jobs).set({ autoReconcileCount: count, autoReconcileAt: next })
       .where(and(eq(jobs.id, job.id), eq(jobs.state, 'uncertain'), eq(jobs.autoReconcileCount, job.count))).returning({ id: jobs.id })
     if (!taken) continue
-    result.checked++
     let outcome: string
     let detail: string | undefined
     try {
@@ -63,11 +72,22 @@ export async function autoReconcileJobs(context: EngineContext, budget?: CallBud
       detail = 'detail' in reconciled ? reconciled.detail : undefined
     } catch (error) {
       // The job settled meanwhile (a person, the API): nothing to do.
-      if (error instanceof EngineError && error.code === 'not_uncertain') continue
+      if (error instanceof EngineError && error.code === 'not_uncertain') {
+        result.checked++
+        continue
+      }
+      if (error instanceof RateLimited) {
+        const until = error.until && error.until.getTime() > now.getTime() ? error.until : new Date(now.getTime() + rateLimitPauseMs)
+        await context.db.update(jobs).set({ autoReconcileCount: job.count, autoReconcileAt: until })
+          .where(and(eq(jobs.id, job.id), eq(jobs.state, 'uncertain'), eq(jobs.autoReconcileCount, count)))
+        log('warn', 'automatic reconcile waits for the platform\'s limit', { jobId: job.id, scope: error.scope, until: until.toISOString() })
+        continue
+      }
       log('warn', 'automatic reconcile could not read the platform', { jobId: job.id, ...errorFields(error) })
       outcome = 'error'
       detail = error instanceof Error ? error.message.slice(0, 300) : undefined
     }
+    result.checked++
     if (outcome === 'published') result.published++
     else if (outcome === 'failed') result.failed++
     else {

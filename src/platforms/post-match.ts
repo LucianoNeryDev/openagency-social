@@ -44,6 +44,25 @@ export function pickPost(candidates: PostCandidate[], input: Pick<ReconcileInput
   return started.length ? settle(started, 'start like the caption') : { kind: 'not_found' }
 }
 
+/** How long a story stays listed (Instagram's and Facebook's stories last a day). */
+export const storyLifetimeMs = 24 * 60 * 60_000
+
+/**
+ * The one story made within half an hour of the attempt that no other job
+ * holds: a story carries no text, so only its time tells it apart, and a
+ * story with no readable time is not taken. Once the attempt is a day old
+ * the platform no longer lists the story, so not finding it proves
+ * nothing: a person decides (`ambiguous`).
+ */
+export function pickStory(candidates: PostCandidate[], input: Pick<ReconcileInput, 'since' | 'excludeExternalIds'>, now = Date.now()): ReconcileOutcome {
+  const start = input.since.getTime()
+  const open = candidates.filter(candidate => !input.excludeExternalIds.includes(candidate.id)
+    && candidate.createdAt !== null && candidate.createdAt >= start && candidate.createdAt <= start + reconcileWindowMs)
+  if (open.length) return settle(open, 'are stories made around the attempt')
+  if (now - start >= storyLifetimeMs) return { kind: 'ambiguous', detail: 'The story would be more than a day old: the platform no longer lists it' }
+  return { kind: 'not_found' }
+}
+
 function settle(matches: PostCandidate[], what: string): ReconcileOutcome {
   if (matches.length > 1) return { kind: 'ambiguous', detail: `${matches.length} posts ${what}` }
   return { kind: 'published', externalId: matches[0]!.id, ...(matches[0]!.url ? { url: matches[0]!.url } : {}) }

@@ -590,14 +590,14 @@ async function rivalFor(executor: Executor, message: Outgoing) {
  */
 export async function reconcileDueMessages(context: EngineContext, budget?: CallBudget, limit = reconcilesPerPass) {
   const now = clock(context)
-  const blocked = budget ? [...context.adapters.keys()].filter(platform => !budget.allows(platform)) : []
+  const blocked = budget ? await budget.usedUp(context.adapters.keys()) : []
   const due = await context.db.select({ message: outgoingMessages, channel: channels, conversation: conversations }).from(outgoingMessages)
     .innerJoin(channels, eq(channels.id, outgoingMessages.channelId)).innerJoin(conversations, eq(conversations.id, outgoingMessages.conversationId))
     .where(and(lookingFor, lte(outgoingMessages.notBefore, now), blocked.length ? notInArray(channels.platform, blocked) : undefined))
     .orderBy(asc(outgoingMessages.notBefore)).limit(limit)
   let found = 0
   for (const { message, channel, conversation } of due) {
-    if (budget && !budget.take(channel.platform)) break
+    if (budget && !budget.take()) break
     const check = message.reconcileCount + 1
     const attempted = (message.attemptedAt ?? message.updatedAt).getTime()
     const nextDelay = messageReconcileDelaysMs[check]

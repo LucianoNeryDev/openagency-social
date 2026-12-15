@@ -1,5 +1,6 @@
 import { and, count, eq, gte, isNotNull, lte, min, or } from 'drizzle-orm'
 import { clock, type EngineContext } from '../context.js'
+import type { Executor } from '../db/client.js'
 import { inboundDrafts, jobs } from '../db/schema.js'
 import { lateStartMs, type WorkerHealth } from './worker.js'
 
@@ -11,14 +12,28 @@ export function stalledAfterMs(pollMs: number) {
 }
 
 /**
+ * The earliest `notBefore` among queued jobs that are due at `now`; null when
+ * none is. The driver may hand back a `min()` over a timestamp as a Date or as
+ * text, so it is converted here, before anything compares it.
+ */
+export async function oldestDueJob(executor: Executor, now: Date) {
+  const [row] = await executor.select({ oldest: min(jobs.notBefore) }).from(jobs).where(and(eq(jobs.state, 'queued'), lte(jobs.notBefore, now)))
+  return row?.oldest ? new Date(row.oldest) : null
+}
+
+/** Whole seconds a job has waited since `notBefore`; 0 when it is not yet due. */
+export function waitingSecondsSince(notBefore: Date, now: Date) {
+  return Math.max(0, Math.floor((now.getTime() - notBefore.getTime()) / 1000))
+}
+
+/**
  * The worker's liveness and the oldest due job that has not started, for
  * readiness. `off` when this process runs no worker.
  */
 export async function publishingHealth(context: EngineContext, worker: WorkerHealth | undefined) {
   const now = clock(context)
-  const [row] = await context.db.select({ oldest: min(jobs.notBefore) }).from(jobs).where(and(eq(jobs.state, 'queued'), lte(jobs.notBefore, now)))
-  const oldest = row?.oldest ? new Date(row.oldest) : null
-  const waitingSeconds = oldest ? Math.max(0, Math.floor((now.getTime() - oldest.getTime()) / 1000)) : 0
+  const oldest = await oldestDueJob(context.db, now)
+  const waitingSeconds = oldest ? waitingSecondsSince(oldest, now) : 0
   const lastTickAt = worker?.lastTickAt ?? null
   const status: PublishingStatus = !worker?.enabled ? 'off'
     : !lastTickAt || now.getTime() - lastTickAt.getTime() > stalledAfterMs(worker.pollMs) ? 'stalled'

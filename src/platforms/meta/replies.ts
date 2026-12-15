@@ -60,29 +60,31 @@ export function classifyReply(error: unknown, permission: string): ReplyOutcome 
   if (!(error instanceof GraphError)) return { kind: 'uncertain', code: 'unexpected_response', detail: 'Unreadable success response' }
   const failure = error.failure
   if (failure.kind === 'unreachable') return { kind: 'failed', retryable: true, code: 'unreachable', detail: error.message }
+  if (failure.kind === 'late') return { kind: 'failed', retryable: false, code: 'too_late', detail: error.message }
   if (failure.kind === 'lost') return { kind: 'uncertain', code: 'response_lost', detail: error.message }
   const code = failure.code ?? 0
   const detail = `HTTP ${failure.status} code ${code}${failure.subcode ? `/${failure.subcode}` : ''}: ${failure.message}`
-  if (code === 190 || code === 102) return { kind: 'failed', retryable: false, code: 'channel_inactive', detail, reauth: true }
+  const coded = failure.code === undefined ? {} : { platformCode: failure.code }
+  if (code === 190 || code === 102) return { kind: 'failed', retryable: false, code: 'channel_inactive', detail, reauth: true, ...coded }
   if (code === 10 || (code >= 200 && code <= 299)) {
     // Only a refusal that names the permission says the grant lacks it; any
     // other permission error is about this comment (a hidden commenter, a
     // restricted thread) and fails just this reply.
     const named = namedPermission(failure.message, permission)
-    return named ? { kind: 'failed', retryable: false, code: 'missing_permission', detail, permission: named }
-      : { kind: 'failed', retryable: false, code: 'reply_not_allowed', detail }
+    return named ? { kind: 'failed', retryable: false, code: 'missing_permission', detail, permission: named, ...coded }
+      : { kind: 'failed', retryable: false, code: 'reply_not_allowed', detail, ...coded }
   }
-  if (rateLimited(error)) return { kind: 'failed', retryable: true, code: 'rate_limited', detail }
-  if (code === 100 && failure.subcode === 33) return { kind: 'failed', retryable: false, code: 'comment_gone', detail }
+  if (rateLimited(error)) return { kind: 'failed', retryable: true, code: 'rate_limited', detail, ...coded }
+  if (code === 100 && failure.subcode === 33) return { kind: 'failed', retryable: false, code: 'comment_gone', detail, ...coded }
   if (failure.transient || failure.status >= 500) return { kind: 'uncertain', code: 'platform_error', detail }
-  return { kind: 'failed', retryable: false, code: 'rejected', detail }
+  return { kind: 'failed', retryable: false, code: 'rejected', detail, ...coded }
 }
 
 /** A reply under a Facebook comment, as the Page: `POST /{comment-id}/comments`. Needs `pages_manage_engagement`. */
 export async function facebookReply(graph: GraphClient, call: GraphCall, input: ReplyInput): Promise<ReplyOutcome> {
   let created: z.infer<typeof createdSchema>
   try {
-    created = createdSchema.parse(await graph.request('POST', `/${input.targetExternalId}/comments`, { ...call, form: { message: input.text } }))
+    created = createdSchema.parse(await graph.request('POST', `/${input.targetExternalId}/comments`, { ...call, deadlineInMs: input.deadlineInMs, form: { message: input.text } }))
   } catch (error) {
     return classifyReply(error, 'pages_manage_engagement')
   }
@@ -93,7 +95,21 @@ export async function facebookReply(graph: GraphClient, call: GraphCall, input: 
 export async function instagramReply(graph: GraphClient, call: GraphCall, input: ReplyInput, permission: string): Promise<ReplyOutcome> {
   let created: z.infer<typeof createdSchema>
   try {
-    created = createdSchema.parse(await graph.request('POST', `/${input.targetExternalId}/replies`, { ...call, form: { message: input.text } }))
+    created = createdSchema.parse(await graph.request('POST', `/${input.targetExternalId}/replies`, { ...call, deadlineInMs: input.deadlineInMs, form: { message: input.text } }))
+  } catch (error) {
+    return classifyReply(error, permission)
+  }
+  return { kind: 'sent', externalId: created.id }
+}
+
+/**
+ * A comment on the account's own Instagram post, as the account (a first
+ * comment): `POST /{ig-media-id}/comments`. Needs the same permission as a reply.
+ */
+export async function instagramComment(graph: GraphClient, call: GraphCall, input: { mediaId: string, text: string }, permission: string): Promise<ReplyOutcome> {
+  let created: z.infer<typeof createdSchema>
+  try {
+    created = createdSchema.parse(await graph.request('POST', `/${input.mediaId}/comments`, { ...call, form: { message: input.text } }))
   } catch (error) {
     return classifyReply(error, permission)
   }

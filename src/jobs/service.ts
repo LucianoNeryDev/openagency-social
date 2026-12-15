@@ -12,7 +12,12 @@ import { loadMediaInfo } from '../media.js'
 import type { Executor } from '../db/client.js'
 import { lastStartMs } from './worker.js'
 import { textLength } from '../text-length.js'
+import { formatOf, textRule } from '../platforms/formats.js'
 import { checkInstagramLimit } from './publishing-limit.js'
+import { firstCommentOnPublish } from './first-comment.js'
+
+/** Facebook formats that publish an MP4 by URL. */
+const facebookVideoFormats = new Set(['video', 'reel', 'story'])
 
 export const minimumLeadMs = 5 * 60_000
 /** Reconcile may only conclude "not published" after this long. */
@@ -78,8 +83,10 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
         throw conflict('channel_access_expired', `The platform's access for ${channel.name} has run out: connect it again`,
           { channelId: channel.id, expiredAt: accessEndsAt(channel)!.toISOString() })
       }
-      // Instagram and the browser runner fetch media from PUBLIC_MEDIA_URL: refused now rather than failing when due.
-      if (input.mediaIds.length && !context.publicMedia && (channel.kind === 'instagram_account' || channel.platform === 'instagram' || channel.browserAccountId)) {
+      // Instagram, the browser runner and Facebook's video formats fetch media from PUBLIC_MEDIA_URL: refused now rather than failing when due.
+      const fetched = channel.kind === 'instagram_account' || channel.platform === 'instagram' || channel.browserAccountId
+        || (channel.kind === 'facebook_page' && facebookVideoFormats.has(formatOf(target.settings) ?? '') && mediaInfo.some(file => file.mimeType === 'video/mp4'))
+      if (input.mediaIds.length && !context.publicMedia && fetched) {
         throw invalid('public_media_unavailable', `${channel.name} needs PUBLIC_MEDIA_URL to post media`)
       }
       const adapter = adapterFor(context, channel.platform)
@@ -87,17 +94,19 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
       adapter.validateSettings(channel.kind, target.settings, mediaInfo, content)
       const limits = adapter.limits(channel.kind)
       const unit = limits.lengthUnit ?? 'characters'
+      // A story publishes no text; a thread's posts are each checked by the adapter.
+      const rule = textRule(target.settings)
+      if (rule !== 'none' && !content) throw invalid('content_required', `${channel.name} needs text`, { channelId: channel.id })
       const length = textLength(content, unit)
-      if (length > limits.maxLength) {
+      if (rule === 'whole' && length > limits.maxLength) {
         throw invalid('content_too_long', `Content is too long for ${channel.name}`, { channelId: channel.id, length, maxLength: limits.maxLength, lengthUnit: unit })
       }
       if (input.mediaIds.length > limits.maxMedia) throw invalid('too_many_media', `Too many images for ${channel.name}`)
     }
     // Counted under the tenant lock, so concurrent submissions cannot both pass.
-    const day = sql`(${publishAt.toISOString()}::timestamptz at time zone 'Europe/Rome')::date`
     const counts = await transaction.select({ channelId: jobs.channelId, count: sql<number>`count(*)::int` }).from(jobs)
       .where(and(eq(jobs.organizationId, input.organizationId), inArray(jobs.channelId, channelIds),
-        notInArray(jobs.state, ['cancelled', 'failed']), sql`(${jobs.publishAt} at time zone 'Europe/Rome')::date = ${day}`))
+        notInArray(jobs.state, ['cancelled', 'failed']), sameDay(publishAt, controls.timeZone)))
       .groupBy(jobs.channelId)
     const full = counts.find(row => row.count >= controls.maxPostsPerChannelPerDay)
     if (full) throw conflict('daily_limit', `Daily limit of ${controls.maxPostsPerChannelPerDay} posts reached for a channel`, { channelId: full.channelId })
@@ -118,6 +127,11 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
     }
     return { jobs: created.map(jobView), created: true }
   })
+}
+
+/** Jobs due on the same calendar day as `instant` in the tenant's time zone, for the daily limit. */
+function sameDay(instant: Date, timeZone: string) {
+  return sql`(${jobs.publishAt} at time zone ${timeZone}::text)::date = (${instant.toISOString()}::timestamptz at time zone ${timeZone}::text)::date`
 }
 
 export async function cancelJobs(context: EngineContext, organizationId: string, postId: string, revision: number) {
@@ -187,7 +201,7 @@ async function restorable(transaction: Executor, job: JobRow, controls: Awaited<
   // Cancelled jobs do not count toward the daily limit, so one brought back must fit again.
   const [count] = await transaction.select({ count: sql<number>`count(*)::int` }).from(jobs)
     .where(and(eq(jobs.organizationId, job.organizationId), eq(jobs.channelId, job.channelId), notInArray(jobs.state, ['cancelled', 'failed']),
-      sql`(${jobs.publishAt} at time zone 'Europe/Rome')::date = (${job.publishAt.toISOString()}::timestamptz at time zone 'Europe/Rome')::date`))
+      sameDay(job.publishAt, controls.timeZone)))
   if ((count?.count ?? 0) >= controls.maxPostsPerChannelPerDay) return 'daily_limit'
   return 'restored'
 }
@@ -220,8 +234,10 @@ export async function reconcileJob(context: EngineContext, organizationId: strin
     return { job: jobView(job), result: 'too_early', detail: 'Try again after the propagation window' }
   }
   return context.db.transaction(async transaction => {
+    const firstComment = await firstCommentOnPublish(transaction, job, now)
     const values = outcome.kind === 'published'
-      ? { state: 'published' as const, receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'reconcile' as const }, lastError: null }
+      ? { state: 'published' as const, receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'reconcile' as const,
+        ...(firstComment ? { firstComment } : {}) }, lastError: null }
       : { state: 'failed' as const, lastError: 'not_found_on_platform' }
     const [updated] = await transaction.update(jobs).set({ ...values, updatedAt: now })
       .where(and(eq(jobs.id, job.id), eq(jobs.state, 'uncertain'))).returning()
@@ -257,8 +273,10 @@ export async function resolveJob(context: EngineContext, jobId: string, input: z
         .where(and(eq(jobs.channelId, job.channelId), eq(jobs.state, 'published'), ne(jobs.id, job.id), sql`${jobs.receipt}->>'externalId' = ${input.externalId}`)).limit(1)
       if (taken) throw conflict('receipt_taken', 'Another post of this channel already has that platform ID')
     }
+    const firstComment = await firstCommentOnPublish(transaction, job, now)
     const values = input.outcome === 'published'
-      ? { state: 'published' as const, receipt: { externalId: input.externalId, ...(input.url ? { url: input.url } : {}), settledBy: 'operator' as const }, lastError: null }
+      ? { state: 'published' as const, receipt: { externalId: input.externalId, ...(input.url ? { url: input.url } : {}), settledBy: 'operator' as const,
+        ...(firstComment ? { firstComment } : {}) }, lastError: null }
       : { state: 'failed' as const, lastError: 'resolved_not_published' }
     const [updated] = await transaction.update(jobs).set({ ...values, updatedAt: now }).where(eq(jobs.id, job.id)).returning()
     await recordEvent(transaction, { organizationId: input.organizationId, kind: 'job.resolved', jobId: job.id, channelId: job.channelId,

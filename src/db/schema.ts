@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { bigserial, boolean, check, customType, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 
 const bytea = customType<{ data: Buffer, driverData: Buffer }>({ dataType: () => 'bytea' })
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
@@ -142,8 +142,10 @@ export const publishingControls = pgTable('publishing_controls', {
   organizationId: text('organization_id').primaryKey(),
   paused: boolean('paused').notNull().default(false),
   pausedChannelIds: text('paused_channel_ids').array().notNull().default(sql`'{}'::text[]`),
-  // Safety limit for automations: posts per channel per calendar day (Europe/Rome).
+  // Safety limit for automations: posts per channel per calendar day of the tenant's time zone.
   maxPostsPerChannelPerDay: integer('max_posts_per_channel_per_day').notNull().default(10),
+  // IANA name; null means Europe/Rome.
+  timeZone: text('time_zone'),
   updatedAt: updatedAt(),
 }, () => [
   check('publishing_controls_daily_limit', sql`max_posts_per_channel_per_day between 1 and 100`),
@@ -192,10 +194,31 @@ export interface AttemptUpload {
   uploadedAt: string
 }
 
+/**
+ * A post's first comment (`settings.firstComment`, src/jobs/first-comment.ts):
+ * `pending` until the worker claims it, `sending` while its one request is
+ * out, then `posted` or `failed`. It never changes the job's own state.
+ */
+export interface FirstCommentReceipt {
+  state: 'pending' | 'sending' | 'posted' | 'failed'
+  /** The comment's platform ID, once posted. */
+  externalId?: string
+  /** Why it failed: `uncertain` (may have been posted; never sent again), `too_late`, `channel_inactive` (also when the platform refused the token: the channel then needs a new login), or the platform's refusal. */
+  code?: string
+  /** Tries so far; a try that never reached the platform may be repeated. */
+  tries: number
+  /** Not before this instant (a retry after a rate limit, or a video's wait while Meta processes it). */
+  notBefore?: string
+  /** A video post: until this instant a "not ready" refusal is tried again. */
+  processingUntil?: string
+  updatedAt: string
+}
+
 export interface JobReceipt {
   externalId: string
   url?: string
   settledBy: 'worker' | 'reconcile' | 'operator'
+  firstComment?: FirstCommentReceipt
 }
 
 export const jobs = pgTable('jobs', {
@@ -214,6 +237,8 @@ export const jobs = pgTable('jobs', {
   // Earliest next execution after a retryable failure.
   notBefore: timestamp('not_before', { withTimezone: true }).notNull(),
   attemptCount: integer('attempt_count').notNull().default(0),
+  // Times YouTube's daily share held the job back until it starts over, counted apart from its attempts (src/jobs/worker.ts).
+  shareDeferrals: integer('share_deferrals').notNull().default(0),
   receipt: jsonb('receipt').$type<JobReceipt>(),
   lastError: text('last_error'),
   // The worker's looks at an uncertain job (src/jobs/auto-reconcile.ts): how many so far, and when the next is due (null: after the propagation window).
@@ -886,6 +911,9 @@ export type DraftKind = typeof draftKinds[number]
 /** `auto` (full), `review` (draft), `none` (no answer needed), `skipped` (not decided: treated as review). */
 export const decisionOutcomes = ['auto', 'review', 'none', 'skipped'] as const
 export type DecisionOutcome = typeof decisionOutcomes[number]
+/** How a decision, drafting or revision call ended: it answered, or it did not (src/answering/ai-calls.ts). */
+export const aiCallOutcomes = ['ok', 'failed'] as const
+export type AiCallOutcome = typeof aiCallOutcomes[number]
 /** How risky answering an item without a person would be, as the decision model chose. */
 export const riskLevels = ['low', 'medium', 'high'] as const
 export type RiskLevel = typeof riskLevels[number]
@@ -937,6 +965,15 @@ export const inboundDrafts = pgTable('inbound_drafts', {
   draftLanguage: text('draft_language'),
   draftFlags: text('draft_flags').array().notNull().default(sql`'{}'::text[]`),
   draftErrorCode: text('draft_error_code'),
+  // What the decision call and the drafting call took (src/answering/ai-calls.ts): null without such a call, and for items decided before
+  // they were kept (migration 0036). The outcome is `ok` or `failed`; the error codes and the decision's cost are the columns above. The
+  // tokens are the drafting API's, null when it reported none. The engine metrics add them up over the last 24 hours.
+  decisionCallMs: integer('decision_call_ms'),
+  decisionCallOutcome: text('decision_call_outcome').$type<AiCallOutcome>(),
+  draftCallMs: integer('draft_call_ms'),
+  draftCallOutcome: text('draft_call_outcome').$type<AiCallOutcome>(),
+  draftInputTokens: integer('draft_input_tokens'),
+  draftOutputTokens: integer('draft_output_tokens'),
   // The hosts of the draft's links that are not the brand's (`guard_foreign_link`): a host, or a scheme and a colon (`tel:`), never a path
   // or query. Empty when every link is the brand's; null without a draft, or for drafts made before the check existed.
   foreignLinkHosts: text('foreign_link_hosts').array(),
@@ -1066,3 +1103,14 @@ export const runnerProfileRemovals = pgTable('runner_profile_removals', {
   check('runner_profile_removals_attempts', sql`attempt_count >= 0`),
   index('runner_profile_removals_due').on(table.nextAttemptAt),
 ])
+
+/**
+ * YouTube's daily read share (src/budget.ts): the units reserved on each
+ * Pacific day, the day Google resets the project's quota on. Every request
+ * to Google adds its units here before it is sent. Not tenant data: the
+ * quota belongs to the engine's Google project.
+ */
+export const youtubeQuotaDays = pgTable('youtube_quota_days', {
+  day: date('day').primaryKey(),
+  units: integer('units').notNull().default(0),
+})

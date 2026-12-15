@@ -7,6 +7,18 @@ import { RateLimited } from './platforms/types.js'
 export const rateLimitPauseMs = 60 * 60_000
 
 /**
+ * `Retry-After` seconds for a limit that ends at `until` (for YouTube's
+ * daily share, the reset time the database gave): the seconds until then,
+ * or 1 once it has passed (the request was reserved before the reset and
+ * refused after it, so the limit has already started over); the usual pause
+ * only when no end is known.
+ */
+export function retryAfterSeconds(until: Date | undefined, now: Date) {
+  if (!until) return rateLimitPauseMs / 1000
+  return Math.max(1, Math.ceil((until.getTime() - now.getTime()) / 1000))
+}
+
+/**
  * Holds back every read on a channel until `until`; never shortens a longer
  * pause. The pause lives on the channel's `channel_metrics` row.
  */

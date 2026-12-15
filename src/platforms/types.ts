@@ -56,9 +56,12 @@ export interface ChannelCredential {
  * channel for an hour, or until `until`; it is never counted as a failure.
  * `app` means the limit belongs to the provider app or project (Meta's app
  * limit, YouTube's daily quota), so every channel on that app is paused.
+ * `untilInMs`: for YouTube's daily share, how long until `until` by the
+ * database's clock when it refused (0 or less: that clock says it has
+ * passed), so a held-back try waits by that clock, not this process's.
  */
 export class RateLimited extends Error {
-  constructor(message: string, readonly scope: 'channel' | 'app' = 'channel', readonly until?: Date) {
+  constructor(message: string, readonly scope: 'channel' | 'app' = 'channel', readonly until?: Date, readonly untilInMs?: number) {
     super(message)
     this.name = 'RateLimited'
   }
@@ -154,8 +157,12 @@ export type PublishOutcome =
   /**
    * The platform did not create the post. `retryable` means trying again is
    * safe; `retryAt`, when the platform says when a rate limit lifts.
+   * `heldBack`: this engine's own budget (YouTube's daily share) refused it
+   * before anything was sent; `retryAt` is when the budget starts over and
+   * `retryInMs` how long that was by the database's clock, which decides
+   * when it is tried again (`shareRetryAt`).
    */
-  | { kind: 'failed', retryable: boolean, code: string, detail: string, reauth?: boolean, retryAt?: Date }
+  | { kind: 'failed', retryable: boolean, code: string, detail: string, reauth?: boolean, retryAt?: Date, heldBack?: boolean, retryInMs?: number }
   /** The request may have reached the platform and no result was confirmed. */
   | { kind: 'uncertain', code: string, detail: string }
 
@@ -185,12 +192,21 @@ export interface MetricsInput {
   spendCall?: () => void
   /** See `AccountMetricsInput.slowDown`. */
   slowDown?: (limit: RateLimited) => void
+  /** The job's `settings.format`, when it named one (a story's numbers are read differently, and only for a day). */
+  format?: string
+  /** When the post was due: a story's numbers end 24 hours after it. */
+  publishedAt?: Date
 }
 
 export interface MetricsResult {
   values: MetricValues
   /** Metrics the grant may not read (a missing permission), or that the platform does not report for this post. */
   unavailable: MetricName[]
+  /**
+   * The platform reports nothing more for this post (a story after 24 hours):
+   * the numbers read so far stay, and the post is not read again.
+   */
+  final?: boolean
 }
 
 export interface AccountMetricsInput {
@@ -300,6 +316,8 @@ export interface ChannelLimits {
   lengthUnit?: LengthUnit
   /** The longest `title` setting, in characters, where the channel kind takes one. */
   titleMaxLength?: number
+  /** The post formats the kind publishes (`settings.format`), src/platforms/formats.ts. */
+  formats?: string[]
 }
 
 /** What a reply on a channel kind needs: the permission the grant must hold, and the longest text. */
@@ -323,14 +341,24 @@ export interface ReplyInput {
   /** The comment the reply is posted under: its thread's top-level comment. */
   targetExternalId: string
   text: string
+  /**
+   * How long is left until the reply's deadline, read just before the
+   * request: at 0 or less nothing is sent (`too_late`), and a request is
+   * abandoned by the deadline.
+   */
+  deadlineInMs?: () => number
 }
 
 /**
  * The platform did not create the reply. `retryable`: nothing was sent and
  * trying again may work. `permission`: the grant lacks it. `reauth`: the
- * grant is gone.
+ * grant is gone. `heldBack`, `retryAt` and `retryInMs`: this engine's own
+ * budget refused it before it was sent, as for posts; a reply counts it as a
+ * try all the same (src/replies.ts). `platformCode`: the platform's own
+ * error code, when it gave one.
  */
-export type ReplyFailure = { kind: 'failed', retryable: boolean, code: string, detail: string, permission?: string, reauth?: boolean }
+export type ReplyFailure = { kind: 'failed', retryable: boolean, code: string, detail: string, permission?: string, reauth?: boolean, retryAt?: Date,
+  heldBack?: boolean, retryInMs?: number, platformCode?: number }
 
 export type ReplyOutcome =
   | { kind: 'sent', externalId: string, url?: string }
@@ -370,6 +398,16 @@ export type FindReplyOutcome =
   | { kind: 'found', externalId: string, url?: string }
   | { kind: 'not_found' }
   | { kind: 'ambiguous', detail: string }
+
+export interface FirstCommentInput {
+  channel: ChannelTarget
+  token: string
+  /** The published post's ID from the job receipt. */
+  postExternalId: string
+  /** The job's `settings.format`, when it named one. */
+  format?: string
+  text: string
+}
 
 /** What sending a direct message on a channel kind needs. */
 export interface MessageRules {
@@ -504,6 +542,11 @@ export interface PlatformAdapter {
   replyRules?(kind: ChannelKind): ReplyRules | null
   /** Posts one reply under a comment: a single platform request. */
   reply?(app: ResolvedProviderApp | null, input: ReplyInput): Promise<ReplyOutcome>
+  /**
+   * Comments on the channel's own published post as the account (a first
+   * comment): a single platform request. Absent where the kind takes none.
+   */
+  firstComment?(app: ResolvedProviderApp | null, input: FirstCommentInput): Promise<ReplyOutcome>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
   findReply?(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome>
   /** Reads up a deep thread to its top-level comment (where `ReplyRules.deepThreads`). Reads only. */

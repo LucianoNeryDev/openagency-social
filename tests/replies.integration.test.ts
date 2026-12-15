@@ -3,12 +3,12 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { eq } from 'drizzle-orm'
 import { toNodeListener } from 'h3'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { disableChannel, finishConnect, listChannels, setPublishing, startConnect } from '../src/channels.js'
 import type { EngineContext } from '../src/context.js'
 import { runnerKeyPair } from '../src/crypto/sealed.js'
 import type { Database } from '../src/db/client.js'
-import { CallBudget } from '../src/budget.js'
+import { CallBudget, type ReserveUnits } from '../src/budget.js'
 import { channels, events, jobs, postResponses, providerApps, replies, replyCancellations, responseChecks } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
 import { listJobs, submitJobs } from '../src/jobs/service.js'
@@ -20,9 +20,11 @@ import type {
 } from '../src/platforms/types.js'
 import { pinProviderScopes, providerScopes } from '../src/provider-scopes.js'
 import {
-  cancelReply, claimNextReply, executeReply, listReplies, reconcileDueReplies, replyDigest, replyReconcileDelaysMs, replyRequestKey, resolveReply,
-  runReplies, settleReply, submitReply, sweepReplies, type ReplySubmission,
+  cancelReply, claimNextReply, executeReply, listReplies, maxReplyAttempts, maxReplyLatenessMs, reconcileDueReplies, replyDigest, replyLastStartMs,
+  replyReconcileDelaysMs, replyRequestKey, replyRetryDelayMs, resolveReply, runReplies, settleReply, submitReply, sweepReplies, type ReplySubmission,
 } from '../src/replies.js'
+import { YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
+import { granted } from './fixtures/reservation.js'
 import { collectDueResponses, readResponses } from '../src/responses.js'
 import { applyRetention } from '../src/retention.js'
 import { linkBrowserChannel, putBrowserAccount } from '../src/vault.js'
@@ -673,6 +675,190 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     }
   })
 
+  // I3, I4: a reply never waits for the share to start over. Its refusal is one of the three tries, with the usual backoff, whatever the
+  // database says of the reset (ahead, passed, or a duration gone stale across midnight), so no number of refusals outlasts the tries.
+  it('counts each refusal by the YouTube share as a try with the usual backoff, whatever the reset, and ends the reply with its tries', async () => {
+    const own = await publishedPost(youtube)
+    const row = async (requestKey: string) => (await db.select().from(replies).where(eq(replies.requestKey, requestKey)))[0]!
+    for (const retryInMs of [20 * minute, -5_000, 90_000]) {
+      youtube.replyCalls = []
+      youtube.replyWith = async () => ({ kind: 'failed', retryable: true, code: 'rate_limited', detail: 'share used up', heldBack: true,
+        retryAt: new Date(now.getTime() + retryInMs), retryInMs })
+      const { reply } = await submitReply(context, org, replyFor(own.job.id, 'c1', { text: `Grazie ${retryInMs}` }))
+      advance(minute)
+      await runReplies(context)
+      // Not again in the same pass, nor before its backoff.
+      expect(youtube.replyCalls, String(retryInMs)).toHaveLength(1)
+      expect(await row(reply.requestKey), String(retryInMs)).toMatchObject({ state: 'queued', errorCode: 'rate_limited', attemptCount: 1,
+        notBefore: new Date(now.getTime() + replyRetryDelayMs(1)) })
+      for (let pass = 0; pass < 10; pass++) {
+        advance(minute)
+        await runReplies(context)
+      }
+      expect(youtube.replyCalls, String(retryInMs)).toHaveLength(maxReplyAttempts)
+      expect(await row(reply.requestKey), String(retryInMs)).toMatchObject({ state: 'failed', errorCode: 'rate_limited', attemptCount: maxReplyAttempts })
+    }
+  })
+
+  // B4, I2 and I1.
+  describe('near its deadline (sendAt + 1h)', () => {
+    const row = async (requestKey: string) => (await db.select().from(replies).where(eq(replies.requestKey, requestKey)))[0]!
+    /** A reply on the post to send now, approved a minute ago. */
+    const submitted = async (jobId: string, text: string) => (await submitReply(context, org, { ...replyFor(jobId, 'c1', { text }),
+      approvedAt: new Date(now.getTime() - minute).toISOString(), sendAt: now.toISOString() })).reply
+    const refused = async (): Promise<ReplyOutcome> => ({ kind: 'failed', retryable: true, code: 'rate_limited', detail: 'HTTP 429' })
+
+    // Test 1 (I2, I1).
+    it('retries a reply Google refused at 58m59s inside the deadline, and sends it once Google takes replies again at 59m10s', async () => {
+      const own = await publishedPost(youtube)
+      const reply = await submitted(own.job.id, 'Grazie')
+      const sendAt = (await row(reply.requestKey)).sendAt
+      const recovers = sendAt.getTime() + 59 * minute + 10_000
+      youtube.replyWith = async input => now.getTime() < recovers ? refused() : { kind: 'sent', externalId: youtube.create(input).id }
+      now = new Date(sendAt.getTime() + 58 * minute + 59_000)
+      await runReplies(context)
+      expect(youtube.replyCalls).toHaveLength(1)
+      // The backoff (59m59s) would leave a claim a pass later no time: queued for the last start, 15 s inside the deadline, counted.
+      const queued = await row(reply.requestKey)
+      expect(queued).toMatchObject({ state: 'queued', errorCode: 'rate_limited', attemptCount: 1, notBefore: new Date(sendAt.getTime() + replyLastStartMs) })
+      expect(queued.notBefore.getTime()).toBeGreaterThan(recovers)
+      expect(queued.notBefore.getTime()).toBeLessThan(sendAt.getTime() + maxReplyLatenessMs)
+      now = queued.notBefore
+      await runReplies(context)
+      expect(youtube.replyCalls).toHaveLength(2)
+      expect(await row(reply.requestKey)).toMatchObject({ state: 'sent', attemptCount: 2 })
+    })
+
+    // Test 2 (I2, I4).
+    it('queues a reply refused after its last start again at once while a claim still fits before the deadline; Google\'s refusals use up its tries', async () => {
+      const own = await publishedPost(youtube)
+      const shareRefused = async (): Promise<ReplyOutcome> => ({ kind: 'failed', retryable: true, code: 'rate_limited', detail: 'share used up', heldBack: true,
+        retryAt: new Date(now.getTime() + 3 * hour), retryInMs: 3 * hour })
+      // Refused by Google or by the share at 58m59s (queued for the last start), and again at 59m46s, after it: a claim at 59m50s still passes
+      // the deadline check, so the reply is queued at once, not ended as too_late, and that claim sends it.
+      for (const refusal of [refused, shareRefused]) {
+        const last = await submitted(own.job.id, `Grazie ${youtube.replyCalls.length}`)
+        const sendAt = (await row(last.requestKey)).sendAt
+        youtube.replyWith = refusal
+        now = new Date(sendAt.getTime() + 58 * minute + 59_000)
+        await executeReply(context, (await claimNextReply(context))!)
+        now = new Date(sendAt.getTime() + 59 * minute + 46_000)
+        await executeReply(context, (await claimNextReply(context))!)
+        expect(await row(last.requestKey)).toMatchObject({ state: 'queued', errorCode: 'rate_limited', attemptCount: 2, notBefore: now })
+        youtube.replyWith = async input => ({ kind: 'sent', externalId: youtube.create(input).id })
+        now = new Date(sendAt.getTime() + 59 * minute + 50_000)
+        await runReplies(context)
+        expect(await row(last.requestKey)).toMatchObject({ state: 'sent', attemptCount: 3 })
+      }
+
+      // A refusal whose answer comes after the deadline ends as too_late, with a try left: the same comparison the claim makes.
+      const slow = await submitted(own.job.id, 'Grazie tardi')
+      let sendAt = (await row(slow.requestKey)).sendAt
+      youtube.replyWith = async () => {
+        now = new Date(sendAt.getTime() + maxReplyLatenessMs)
+        return refused()
+      }
+      now = new Date(sendAt.getTime() + 59 * minute + 55_000)
+      await runReplies(context)
+      expect(await row(slow.requestKey)).toMatchObject({ state: 'failed', errorCode: 'too_late', attemptCount: 1 })
+
+      // Refused at 58m, at 59m and at the last start: the third refusal uses up its tries (Google's refusals count), with Google's code.
+      youtube.replyWith = refused
+      const earlier = await submitted(own.job.id, 'Grazie ancora')
+      sendAt = (await row(earlier.requestKey)).sendAt
+      now = new Date(sendAt.getTime() + 58 * minute)
+      await runReplies(context)
+      now = new Date(sendAt.getTime() + 59 * minute)
+      await runReplies(context)
+      expect(await row(earlier.requestKey)).toMatchObject({ state: 'queued', errorCode: 'rate_limited', attemptCount: 2,
+        notBefore: new Date(sendAt.getTime() + replyLastStartMs) })
+      const calls = youtube.replyCalls.length
+      now = new Date(sendAt.getTime() + replyLastStartMs)
+      await runReplies(context)
+      expect(youtube.replyCalls).toHaveLength(calls + 1)
+      expect(await row(earlier.requestKey)).toMatchObject({ state: 'failed', errorCode: 'rate_limited', attemptCount: 3 })
+    })
+
+    /** YouTube's own adapter behind the fake, on a fetch and a quota reservation the test gives. */
+    const google = (fetcher: (input: URL | string | Request, init?: RequestInit) => Promise<Response>, reserve?: ReserveUnits) => {
+      const adapter = new YoutubeAdapter({ fetch: fetcher as typeof fetch, reserve: reserve ?? (async () => granted()) })
+      youtube.replyWith = input => adapter.reply(null, input)
+    }
+    const createdComment = () => Response.json({ id: 'Ug1.reply', snippet: { textDisplay: 'Grazie', publishedAt: now.toISOString() } })
+
+    // I1: the adapter reads the time left by the engine's clock after its quota reservation, with nothing awaited before the request.
+    it('sends nothing when the YouTube quota reservation returns after the deadline, gives the units back, and ends the reply as too_late', async () => {
+      const own = await publishedPost(youtube)
+      const late = await submitted(own.job.id, 'Grazie')
+      const sendAt = (await row(late.requestKey)).sendAt
+      const sent: string[] = []
+      const refunded: number[] = []
+      // Claimed at its last start, 59m45s; the reservation takes 20 s and commits at 60m05s.
+      google(async input => {
+        sent.push(String(input))
+        return createdComment()
+      }, async units => {
+        advance(20_000)
+        return granted({ onRefund: () => refunded.push(units) })
+      })
+      now = new Date(sendAt.getTime() + replyLastStartMs)
+      await runReplies(context)
+      expect(sent).toEqual([])
+      expect(refunded).toEqual([50])
+      expect(await row(late.requestKey)).toMatchObject({ state: 'failed', errorCode: 'too_late', attemptCount: 1 })
+    })
+
+    // I1: a request in flight is abandoned by the deadline, by the engine's clock; it may have arrived, so it is looked for.
+    it('gives a YouTube reply request started at 59m45s until 60m00s, not 30 s, and leaves one cut short uncertain', async () => {
+      const own = await publishedPost(youtube)
+      const reply = await submitted(own.job.id, 'Grazie')
+      const sendAt = (await row(reply.requestKey)).sendAt
+      const timeouts = vi.spyOn(AbortSignal, 'timeout')
+      try {
+        google(async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError') })
+        now = new Date(sendAt.getTime() + replyLastStartMs)
+        await runReplies(context)
+        expect(timeouts.mock.calls).toEqual([[maxReplyLatenessMs - replyLastStartMs]])
+        expect(await row(reply.requestKey)).toMatchObject({ state: 'uncertain', errorCode: 'response_lost', reconciling: true, attemptCount: 1 })
+      } finally {
+        timeouts.mockRestore()
+      }
+    })
+
+    // Reviews at d5fad86 and 02f051f: the POST may have reached Google, so it is never sent again, only looked for.
+    it('leaves a YouTube reply whose insert failed in the network uncertain for the looks, a refused connection or failed lookup included', async () => {
+      const own = await publishedPost(youtube)
+      const fetchFailed = (code: string) => async (): Promise<Response> => {
+        throw new TypeError('fetch failed', { cause: Object.assign(new Error(`connect ${code}`), { code, syscall: 'connect' }) })
+      }
+      for (const code of ['EHOSTUNREACH', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']) {
+        const reply = await submitted(own.job.id, `Grazie ${code}`)
+        google(fetchFailed(code))
+        await runReplies(context)
+        expect(await row(reply.requestKey), code).toMatchObject({ state: 'uncertain', errorCode: 'response_lost', reconciling: true, attemptCount: 1 })
+      }
+    })
+
+    // I1.
+    it('sends nothing once the deadline has passed between the claim and the request, and ends the reply as too_late', async () => {
+      const { job } = await publishedPost()
+      const late = await submitted(job.id, 'Grazie')
+      await db.update(replies).set({ targetResolved: false }).where(eq(replies.requestKey, late.requestKey))
+      const sendAt = (await row(late.requestKey)).sendAt
+      // Claimed at its last start; reading the thread first takes 30 s, past the deadline.
+      meta.replyTarget = async (_app: unknown, input: ReplyTargetInput) => {
+        meta.targetCalls.push(input)
+        advance(30_000)
+        return { kind: 'top', externalId: input.commentExternalId }
+      }
+      now = new Date(sendAt.getTime() + replyLastStartMs)
+      await runReplies(context)
+      expect(meta.targetCalls).toHaveLength(1)
+      expect(meta.replyCalls).toHaveLength(0)
+      expect(await row(late.requestKey)).toMatchObject({ state: 'failed', errorCode: 'too_late', attemptCount: 1 })
+    })
+  })
+
   // Review N4.
   it('charges every page a look reads, and leaves a platform out of its daily share without holding up the others', async () => {
     const tube = await publishedPost(youtube)
@@ -688,12 +874,12 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     await uncertain(page.job.id, 'Pagina')
     advance(minute)
     meta.findPages = 3
-    const budget = new CallBudget(1, 3, () => now.getTime(), { youtube: 0 })
+    const budget = new CallBudget(1, 3, () => now.getTime(), { youtube: { hasUnitLeft: async () => false } })
     await reconcileDueReplies(context, budget)
     expect(youtube.findCalls).toHaveLength(0)
     expect(meta.findCalls).toHaveLength(1)
     // One token for the look and one for each further page: the minute's three are spent.
-    expect(budget.take('meta')).toBe(false)
+    expect(budget.take()).toBe(false)
   })
 
   // Review N10.

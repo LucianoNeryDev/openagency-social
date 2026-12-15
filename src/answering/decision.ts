@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { elapsedMs, type AiCall } from './ai-calls.js'
 import { riskLevels, type AnsweringCase, type AnsweringContextEntry, type AnsweringSettings, type DecisionOutcome, type DraftKind, type RiskLevel,
   type RiskProbabilities } from '../db/schema.js'
 
@@ -61,7 +62,7 @@ export interface Decision {
   decisionThreshold: number
   noneThreshold: number
   riskThreshold: number
-  /** What the decision call cost (USD), when reported. */
+  /** What the decision call cost (USD), when reported: a failed call that reported it keeps it too. */
   cost: number | null
   /** Why the call failed, as a code. */
   errorCode: string | null
@@ -110,7 +111,8 @@ export interface DecisionModel {
 }
 
 export class DecisionError extends Error {
-  constructor(readonly code: string, message: string) {
+  /** `cost` is what the failed call was charged (USD), when its response reported it. */
+  constructor(readonly code: string, message: string, readonly cost?: number) {
     super(message)
     this.name = 'DecisionError'
   }
@@ -194,16 +196,35 @@ export function buildDecisionRequest(settings: AnsweringSettings, context: Answe
   return { state, questions: { answer, risk } }
 }
 
-/** Asks the model and checks it answered every question asked. */
-async function ask<Asked extends DecisionQuestions>(model: DecisionModel, name: string, state: Record<string, unknown>, questions: Asked) {
-  const answer = await model.decide({ model: name, state, questions })
-  if (decisionQuestionIds.some(id => questions[id] && !answer[id])) throw new DecisionError('malformed', 'The decision model left a question unanswered')
+/**
+ * Asks the model, checks it answered every question asked, and reports the
+ * call to `onCall`: its duration, outcome and the cost it reported, also for
+ * an answer it could not use.
+ */
+async function ask<Asked extends DecisionQuestions>(model: DecisionModel, name: string, state: Record<string, unknown>, questions: Asked,
+  onCall: ((call: AiCall) => void) | undefined) {
+  const started = performance.now()
+  const report = (outcome: AiCall['outcome'], errorCode: string | null, cost: number | null) =>
+    onCall?.({ outcome, durationMs: elapsedMs(started), errorCode, cost, inputTokens: null, outputTokens: null })
+  let answer: DecisionModelAnswer
+  try {
+    answer = await model.decide({ model: name, state, questions })
+    if (decisionQuestionIds.some(id => questions[id] && !answer[id])) {
+      throw new DecisionError('malformed', 'The decision model left a question unanswered', answer.cost)
+    }
+  } catch (error) {
+    report('failed', failureCode(error), chargedCost(error))
+    throw error
+  }
+  report('ok', null, answer.cost ?? null)
   return answer as DecisionModelAnswer & { [K in keyof Asked]-?: NonNullable<DecisionModelAnswer[K & keyof DecisionModelAnswer]> }
 }
 
 const assessment = (answer: ChoiceAnswer<RiskLevel>): RiskAssessment =>
   ({ level: answer.choice, score: riskScore(answer.probabilities), probabilities: answer.probabilities, confidence: answer.confidence })
 const failureCode = (error: unknown) => error instanceof DecisionError ? error.code : 'error'
+/** What a failed call was charged, when its response said. */
+const chargedCost = (error: unknown) => error instanceof DecisionError ? error.cost ?? null : null
 
 /** A learned answer the item matched (learning.ts), as the decision sees it. */
 export interface LearnedDecisionMatch { id: string, similarity: number }
@@ -222,9 +243,11 @@ export interface LearnedDecisionMatch { id: string, similarity: number }
  * decision model. An `auto` result stays `auto` only with a risk score
  * strictly below the risk threshold; an unknown risk never clears. With
  * automatic sending off, an `auto` result keeps its numbers but becomes `review`.
+ * The model call, when one is made (at most one per item), is reported to
+ * `onCall` (ai-calls.ts).
  */
 export async function decide(input: { settings: AnsweringSettings, context: AnsweringContextEntry[], item: DecisionItem, flagged: boolean,
-  model: DecisionModel | undefined, learned?: LearnedDecisionMatch | null }): Promise<Decision> {
+  model: DecisionModel | undefined, learned?: LearnedDecisionMatch | null, onCall?: (call: AiCall) => void }): Promise<Decision> {
   const decision = await decideRaw(input)
   if (decision.outcome !== 'auto') return decision
   if (!riskClears(decision.risk?.score ?? null, decision.riskThreshold)) return { ...decision, outcome: 'review', reason: 'risk_above_threshold' }
@@ -233,7 +256,7 @@ export async function decide(input: { settings: AnsweringSettings, context: Answ
 }
 
 async function decideRaw(input: { settings: AnsweringSettings, context: AnsweringContextEntry[], item: DecisionItem, flagged: boolean,
-  model: DecisionModel | undefined, learned?: LearnedDecisionMatch | null }): Promise<Decision> {
+  model: DecisionModel | undefined, learned?: LearnedDecisionMatch | null, onCall?: (call: AiCall) => void }): Promise<Decision> {
   const { settings, item, model } = input
   const base = { model: null, probabilities: null, confidence: null, risk: null, caseId: null, learnedAnswerId: null, learnedSimilarity: null,
     decisionThreshold: settings.decisionThreshold,
@@ -243,10 +266,11 @@ async function decideRaw(input: { settings: AnsweringSettings, context: Answerin
   const assessed = async (decision: Decision): Promise<Decision> => {
     if (!model) return decision
     try {
-      const answer = await ask(model, settings.decisionModel, state, { risk: questions.risk })
+      const answer = await ask(model, settings.decisionModel, state, { risk: questions.risk }, input.onCall)
       return { ...decision, model: answer.model, risk: assessment(answer.risk), cost: answer.cost ?? null }
     } catch (error) {
-      return { ...decision, errorCode: failureCode(error), ...decision.outcome === 'auto' ? { outcome: 'skipped', reason: 'decision_failed' } as const : {} }
+      return { ...decision, errorCode: failureCode(error), cost: chargedCost(error),
+        ...decision.outcome === 'auto' ? { outcome: 'skipped', reason: 'decision_failed' } as const : {} }
     }
   }
   const never = firstMatch(settings, 'never', item)
@@ -263,9 +287,9 @@ async function decideRaw(input: { settings: AnsweringSettings, context: Answerin
   if (!settings.decisionPrompt) return assessed({ ...base, outcome: 'review', reason: 'no_decision_prompt' })
   let answers: Awaited<ReturnType<typeof ask<typeof questions>>>
   try {
-    answers = await ask(model, settings.decisionModel, state, questions)
+    answers = await ask(model, settings.decisionModel, state, questions, input.onCall)
   } catch (error) {
-    return { ...base, outcome: 'skipped', reason: 'decision_failed', errorCode: failureCode(error) }
+    return { ...base, outcome: 'skipped', reason: 'decision_failed', errorCode: failureCode(error), cost: chargedCost(error) }
   }
   const { answer } = answers
   const asked = { ...base, model: answers.model, probabilities: answer.probabilities, confidence: answer.confidence, risk: assessment(answers.risk),
@@ -291,6 +315,8 @@ const liquidResponseSchema = z.object({
   answers: z.record(z.string(), z.unknown()),
   usage: z.object({ cost: z.number().nonnegative().optional() }).partial().optional(),
 })
+/** The cost of a response, read on its own: an answer that cannot be used was still charged. */
+const chargedSchema = z.object({ usage: z.object({ cost: z.number().nonnegative() }) })
 
 export const liquidEndpoint = 'https://api.liquid.ai/v1/systemone'
 
@@ -317,10 +343,13 @@ export class LiquidDecisionModel implements DecisionModel {
       throw new DecisionError('unreachable', 'Decision model not reachable')
     }
     if (!response.ok) throw new DecisionError(response.status === 429 ? 'rate_limited' : `http_${response.status}`, `Decision model returned ${response.status}`)
-    const parsed = liquidResponseSchema.safeParse(await response.json().catch(() => null))
+    const body: unknown = await response.json().catch(() => null)
+    const parsed = liquidResponseSchema.safeParse(body)
     const answer = parsed.success && input.questions.answer ? answerSchemas.answer.safeParse(parsed.data.answers.answer) : undefined
     const risk = parsed.success && input.questions.risk ? answerSchemas.risk.safeParse(parsed.data.answers.risk) : undefined
-    if (!parsed.success || answer?.success === false || risk?.success === false) throw new DecisionError('malformed', 'Unexpected decision model response')
+    if (!parsed.success || answer?.success === false || risk?.success === false) {
+      throw new DecisionError('malformed', 'Unexpected decision model response', chargedSchema.safeParse(body).data?.usage.cost)
+    }
     return { model: parsed.data.model, ...(answer ? { answer: answer.data } : {}), ...(risk ? { risk: risk.data } : {}),
       ...(parsed.data.usage?.cost !== undefined ? { cost: parsed.data.usage.cost } : {}) }
   }

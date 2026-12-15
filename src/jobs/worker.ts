@@ -8,7 +8,7 @@ import { refreshIdleCredentials, TransientCredentialError } from '../credentials
 import { EngineError } from '../errors.js'
 import { errorFields, log } from '../log.js'
 import { loadMedia, publicMediaUrl } from '../media.js'
-import { CallBudget } from '../budget.js'
+import { CallBudget, maxShareDeferrals, shareRetryAt, YoutubeReadShare } from '../budget.js'
 import { collectDueChannelMetrics } from '../channel-metrics.js'
 import { collectDueMetrics, metricsIntervalMs } from '../metrics.js'
 import { collectDueResponses, responsesIntervalMs } from '../responses.js'
@@ -22,6 +22,7 @@ import { AttemptClosedError, type PublishOutcome } from '../platforms/types.js'
 import { pausedUntil } from '../pause.js'
 import { changeChannelStatus, deliverDueWebhooks, emitJobOutcome, webhooksIntervalMs } from '../webhooks.js'
 import { autoReconcileIntervalMs, autoReconcileJobs } from './auto-reconcile.js'
+import { firstCommentIntervalMs, firstCommentOnPublish, postFirstComments } from './first-comment.js'
 
 export const maxAttempts = 5
 /** A job later than this after publishAt is not started any more. */
@@ -247,9 +248,19 @@ export async function settleAttempt(context: EngineContext, claimed: ClaimedJob,
     }
     let values: Partial<typeof jobs.$inferInsert>
     if (outcome.kind === 'published') {
-      values = { state: 'published', receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'worker' }, lastError: null }
+      const firstComment = await firstCommentOnPublish(transaction, job, now)
+      values = { state: 'published', receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'worker', ...(firstComment ? { firstComment } : {}) },
+        lastError: null }
     } else if (outcome.kind === 'uncertain') {
       values = { state: 'uncertain', lastError: outcome.code }
+    } else if (outcome.retryable && outcome.heldBack) {
+      // Held back by this engine's own budget, nothing sent: the try is given back, as an interrupted one is, and the job waits for the share
+      // (`shareRetryAt`, by the database's clock), a wait counted apart. After `maxShareDeferrals` waits, or when the next try would come after
+      // its last start, it is never queued again: the refusal counts and the job ends now.
+      const at = shareRetryAt(outcome.retryInMs, now)
+      values = job.shareDeferrals >= maxShareDeferrals ? { state: 'failed', lastError: `retries_exhausted:${outcome.code}` }
+        : at.getTime() > job.publishAt.getTime() + lastStartMs ? { state: 'failed', lastError: outcome.code }
+          : { state: 'queued', notBefore: at, lastError: outcome.code, attemptCount: Math.max(job.attemptCount - 1, 0), shareDeferrals: job.shareDeferrals + 1 }
     } else if (outcome.retryable && job.attemptCount < maxAttempts) {
       values = { state: 'queued', notBefore: retryAt(job, outcome, now), lastError: outcome.code }
     } else {
@@ -327,6 +338,7 @@ export class Worker {
   private lastAnswering = 0
   private lastTokenCheck = 0
   private lastReconcile = 0
+  private lastFirstComments = 0
   // Collectors run beside publishing, never in its way: one pass of each at a time, outside the job slots.
   private metrics: Promise<void> | undefined
   private responses: Promise<void> | undefined
@@ -345,10 +357,15 @@ export class Worker {
   private tokenCheck: Promise<void> | undefined
   // Uncertain publish jobs: read the platform once the propagation window has passed, from the shared read budget.
   private reconcile: Promise<void> | undefined
-  // Post, account and comment reads share about 60 platform calls a minute; each request spends one.
-  private readonly budget = new CallBudget()
+  // First comments on published posts: one after another, outside the job slots.
+  private firstComments: Promise<void> | undefined
+  // Post, account and comment reads share about 60 platform calls a minute; each request spends one. YouTube's channels
+  // are left out of a pass once its daily read share (in the database) has no unit left.
+  private readonly budget: CallBudget
 
-  constructor(private readonly context: EngineContext, private readonly options: { concurrency: number, pollMs: number, slots?: Partial<LaneSlots> }) {}
+  constructor(private readonly context: EngineContext, private readonly options: { concurrency: number, pollMs: number, slots?: Partial<LaneSlots> }) {
+    this.budget = new CallBudget(60, 10, Date.now, { youtube: new YoutubeReadShare(context.db) })
+  }
 
   /** Slots per lane: standard posts take `concurrency`, videos and browser jobs one each unless set. */
   private slots(): LaneSlots {
@@ -383,7 +400,8 @@ export class Worker {
   async stop(graceMs = 25_000) {
     this.stopping = true
     clearInterval(this.timer)
-    const background = [this.metrics, this.responses, this.replies, this.conversations, this.messages, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile]
+    const background = [this.metrics, this.responses, this.replies, this.conversations, this.messages, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile,
+      this.firstComments]
     const settled = (ms: number) => Promise.race([
       Promise.allSettled([...this.running.keys(), ...background]).then(() => true),
       new Promise<false>(resolve => setTimeout(() => resolve(false), ms).unref()),
@@ -483,6 +501,13 @@ export class Worker {
           .then(result => { if (result.checked) log('info', 'uncertain jobs reconciled', result) })
           .catch(error => log('error', 'reconcile pass failed', errorFields(error)))
           .finally(() => { this.reconcile = undefined })
+      }
+      if (!this.firstComments && Date.now() - this.lastFirstComments >= firstCommentIntervalMs) {
+        this.lastFirstComments = Date.now()
+        this.firstComments = postFirstComments(this.context)
+          .then(result => { if (result.posted || result.failed || result.retried) log('info', 'first comments processed', result) })
+          .catch(error => log('error', 'first comments pass failed', errorFields(error)))
+          .finally(() => { this.firstComments = undefined })
       }
       if (!this.retention && Date.now() - this.lastRetention >= retentionIntervalMs) {
         this.lastRetention = Date.now()

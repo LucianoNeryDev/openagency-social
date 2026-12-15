@@ -199,10 +199,18 @@ export const replyModels: Record<ReplyModelChoice, { id: string, effort: 'medium
   opus: { id: 'claude-opus-5-5', effort: 'high', fallback: true },
 }
 
+/** Tokens one drafting call used, over every attempt it made, cached input included. */
+export interface TokenUsage {
+  inputTokens: number
+  outputTokens: number
+}
+
 export interface DraftResult {
   /** The model that produced the output, as the API reports it (a fallback may differ from the one requested). */
   model: string
   output: DraftOutput
+  /** Absent when the API reported none. */
+  usage?: TokenUsage
 }
 
 export interface DraftModel {
@@ -210,7 +218,8 @@ export interface DraftModel {
 }
 
 export class DraftError extends Error {
-  constructor(readonly code: string, message: string) {
+  /** `usage` is what a call that yielded no draft still used, when its response reported it. */
+  constructor(readonly code: string, message: string, readonly usage?: TokenUsage) {
     super(message)
     this.name = 'DraftError'
   }
@@ -221,6 +230,29 @@ const responseSchema = z.object({
   content: z.array(z.object({ type: z.string(), text: z.string().optional() })),
   stop_reason: z.string().nullable().optional(),
 })
+
+const tokenCount = z.number().int().nonnegative()
+const optionalTokens = tokenCount.nullish().transform(value => value ?? 0)
+const attemptSchema = z.object({ input_tokens: tokenCount, output_tokens: tokenCount, cache_creation_input_tokens: optionalTokens,
+  cache_read_input_tokens: optionalTokens })
+const usageSchema = attemptSchema.extend({ iterations: z.array(attemptSchema).nullish() })
+
+/**
+ * The response's token usage, cached input included. With a server-side
+ * fallback the top-level counts are the answering attempt's only and
+ * `iterations` lists every attempt, so those are added up. Undefined when the
+ * usage is absent or unreadable (no count is made up as 0): that never fails
+ * the draft.
+ */
+export function tokenUsage(value: unknown): TokenUsage | undefined {
+  const parsed = usageSchema.safeParse(value)
+  if (!parsed.success) return undefined
+  const attempts = parsed.data.iterations?.length ? parsed.data.iterations : [parsed.data]
+  return attempts.reduce((total, attempt) => ({
+    inputTokens: total.inputTokens + attempt.input_tokens + attempt.cache_creation_input_tokens + attempt.cache_read_input_tokens,
+    outputTokens: total.outputTokens + attempt.output_tokens,
+  }), { inputTokens: 0, outputTokens: 0 })
+}
 
 /** Anthropic Messages API with structured JSON output and no tools. */
 export class AnthropicDraftModel implements DraftModel {
@@ -248,17 +280,20 @@ export class AnthropicDraftModel implements DraftModel {
       throw new DraftError('unreachable', 'Anthropic API not reachable')
     }
     if (!response.ok) throw new DraftError(response.status === 429 ? 'rate_limited' : `http_${response.status}`, `Anthropic API returned ${response.status}`)
-    const parsed = responseSchema.safeParse(await response.json().catch(() => null))
-    if (!parsed.success) throw new DraftError('malformed', 'Unexpected Anthropic response')
-    if (parsed.data.stop_reason === 'refusal') throw new DraftError('refused', 'The model declined to draft this reply')
-    if (parsed.data.stop_reason === 'max_tokens') throw new DraftError('truncated', 'Model output was cut off')
+    const body: unknown = await response.json().catch(() => null)
+    // A call that yields no draft used its tokens all the same: they are read before the rest of the body is checked.
+    const usage = tokenUsage(typeof body === 'object' && body !== null ? (body as { usage?: unknown }).usage : undefined)
+    const parsed = responseSchema.safeParse(body)
+    if (!parsed.success) throw new DraftError('malformed', 'Unexpected Anthropic response', usage)
+    if (parsed.data.stop_reason === 'refusal') throw new DraftError('refused', 'The model declined to draft this reply', usage)
+    if (parsed.data.stop_reason === 'max_tokens') throw new DraftError('truncated', 'Model output was cut off', usage)
     const text = parsed.data.content.find(part => part.type === 'text')?.text
     let value: unknown
-    try { value = JSON.parse(text ?? '') } catch { throw new DraftError('invalid_output', 'Model output was not JSON') }
+    try { value = JSON.parse(text ?? '') } catch { throw new DraftError('invalid_output', 'Model output was not JSON', usage) }
     const output = draftOutputSchema.safeParse(value)
-    if (!output.success) throw new DraftError('invalid_output', 'Model output did not match the draft schema')
+    if (!output.success) throw new DraftError('invalid_output', 'Model output did not match the draft schema', usage)
     const reply = output.data.reply?.trim() || null
-    return { model: parsed.data.model, output: { ...output.data, reply } }
+    return { model: parsed.data.model, output: { ...output.data, reply }, ...(usage ? { usage } : {}) }
   }
 }
 

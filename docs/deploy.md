@@ -106,13 +106,14 @@ database) and the migrator overrides them for itself in this database.
 long as the engine runs, and the pool closes idle connections after 30 s.
 
 The runtime defaults sit well above what the engine needs: its transactions
-make no provider, AI or webhook call while open, and the largest production
+make no provider, AI or webhook call while open (a token renewal reads the
+grant, asks the provider with no connection held, then writes the new one
+in a short transaction of its own), and the largest production
 table had under 10,000 rows on 2026-12-10. The engine raises them with
 `SET LOCAL`, for the rest of one transaction, where its work needs more:
 
 | Work | Raised to | Why |
 | --- | --- | --- |
-| Renewing a channel's token | lock wait 30 s | A concurrent renewal holds the credential row across its provider call (20 s at most) |
 | Erasing a tenant, disabling a channel | statement 5 minutes, lock wait 30 s | Every row of the tenant or channel goes in one transaction, unbatched, possibly behind a renewal |
 | The hourly retention pass | statement 5 minutes | Its unbatched deletes run in one transaction; a backlog or a shortened period makes them large. Media, jobs and events go in their own batches after it |
 | Storing an upload | idle in transaction 16 minutes | The transaction waits for the client between 16 MB chunks, up to the upload's 15-minute request timeout |
@@ -174,8 +175,10 @@ over it is refused with `413 storage_quota_exceeded`.
 
 ### One engine per database
 
-Budgets and quotas (the read budget, YouTube's daily units) are counted in
-memory, so only one engine may run per database. At start the engine takes a
+The per-minute read budget and other quotas are counted in memory, so only
+one engine may run per database. YouTube's daily read units are counted in
+the database (`youtube_quota_days`, [api.md](api.md#youtubes-daily-read-share))
+and survive a restart. At start the engine takes a
 PostgreSQL session advisory lock (`pg_try_advisory_lock`) on a connection of
 its own and holds it while it runs. When another engine holds it, the new one
 logs `another engine holds this database`, tries again every 2 s for
@@ -326,6 +329,13 @@ checks).
 Reach noVNC through an SSH forward (`ssh -L 6080:127.0.0.1:6080 <host>`, then
 `http://127.0.0.1:6080/vnc.html`). Release the runner before the engine when
 the action request changes: the runner rejects fields it does not know.
+
+Post formats changed the action request: the engine sends an X or Threads
+`thread` and a TikTok `photo` post as the action's own `format` field, never
+inside `settings`. Release the runner first. A runner older than formats
+refuses such an action (the job fails as `runner_rejected`, nothing is
+posted) instead of typing a whole thread, `---` lines included, as one post;
+plain posts keep working on it.
 
 Logins are sealed to the runner's public key and stored by the engine, which
 cannot open them:

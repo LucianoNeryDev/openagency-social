@@ -17,8 +17,11 @@ import { answeringHealth, publishingHealth } from '../jobs/health.js'
 import type { WorkerHealth } from '../jobs/worker.js'
 import { errorFields, log } from '../log.js'
 import { maxMediaBytes, readMedia, storeMedia } from '../media.js'
+import { RateLimited } from '../platforms/types.js'
+import { retryAfterSeconds } from '../pause.js'
 import { maxHistoryDays, readChannelMetrics } from '../channel-metrics.js'
 import { readMetricHistory, readMetrics } from '../metrics.js'
+import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
 import { readResponses, watchResponses } from '../responses.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
@@ -48,10 +51,12 @@ export const submitSchema = z.strictObject({
   approvedByUserId: identifier,
   approvedAt: z.iso.datetime({ offset: true }),
   publishAt: z.iso.datetime({ offset: true }),
-  content: z.string().min(1).max(100_000),
-  mediaIds: z.array(z.uuid()).max(10).default([]),
+  // Empty only for channels whose format publishes no text (a story): checked per channel on submit.
+  content: z.string().max(100_000),
+  // Up to TikTok's 35 photos; each channel kind checks its own `maxMedia`.
+  mediaIds: z.array(z.uuid()).max(35).default([]),
   // `content` on a channel replaces the post's for that channel only.
-  channels: z.array(z.strictObject({ channelId: z.uuid(), settings: settings.default({}), content: z.string().min(1).max(100_000).optional() })).min(1).max(20),
+  channels: z.array(z.strictObject({ channelId: z.uuid(), settings: settings.default({}), content: z.string().max(100_000).optional() })).min(1).max(20),
 })
 
 /** A comma-separated list of UUIDs in a query string. */
@@ -97,8 +102,8 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.get('/v1/tenants/:org/publishing', authed(async event => readPublishing(context.db, organizationId.parse(getRouterParam(event, 'org')))))
   router.put('/v1/tenants/:org/publishing', authed(async event => {
     const body = z.strictObject({ paused: z.boolean(), pausedChannelIds: z.array(z.uuid()).max(1_000),
-      maxPostsPerChannelPerDay: z.number().int().min(1).max(100).optional() }).parse(await readJson(event))
-    return setPublishing(context, organizationId.parse(getRouterParam(event, 'org')), body.paused, body.pausedChannelIds, body.maxPostsPerChannelPerDay)
+      maxPostsPerChannelPerDay: z.number().int().min(1).max(100).optional(), timeZone: z.string().min(1).max(64).optional() }).parse(await readJson(event))
+    return setPublishing(context, organizationId.parse(getRouterParam(event, 'org')), body.paused, body.pausedChannelIds, body.maxPostsPerChannelPerDay, body.timeZone)
   }))
   router.post('/v1/tenants/:org/media', authed(async event => {
     const org = organizationId.parse(getRouterParam(event, 'org'))
@@ -141,6 +146,12 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.get('/v1/jobs', authed(async event => {
     const query = z.object({ organizationId, postId: identifier }).parse(getQuery(event))
     return listJobs(context, query.organizationId, query.postId)
+  }))
+  // Prometheus gauges for the queue, channels, replies, messages, webhook deliveries and model calls
+  // (docs/api.md#engine-metrics). Engine-wide: no tenant scope, and no name, ID or content in a label.
+  router.get('/v1/engine/metrics', authed(async event => {
+    setResponseHeaders(event, { 'content-type': prometheusContentType, 'cache-control': 'no-store' })
+    return renderEngineMetrics(context)
   }))
   // Latest numbers of published jobs, for the dashboard's post list.
   router.get('/v1/tenants/:org/metrics', authed(async event => {
@@ -348,8 +359,19 @@ function route(handler: Handler) {
     try {
       return await handler(event)
     } catch (error) {
-      if (error instanceof EngineError) return respond(event, error.status, { error: error.code, message: error.message, ...(error.detail ? { detail: error.detail } : {}) })
+      if (error instanceof EngineError) {
+        if (error.retryAfterSeconds !== undefined) setResponseHeader(event, 'Retry-After', error.retryAfterSeconds)
+        return respond(event, error.status, { error: error.code, message: error.message, ...(error.detail ? { detail: error.detail } : {}) })
+      }
       if (error instanceof ZodError) return respond(event, 400, { error: 'invalid_request', message: 'Invalid request', issues: error.issues.map(issue => ({ path: issue.path.join('.'), message: issue.message })) })
+      if (error instanceof RateLimited) {
+        // A platform's limit refused a read the route needed (YouTube's daily read share, for one): nothing past it was sent.
+        // An end that passed while the request waited (reserved before the share's reset, refused after it): the limit has started over.
+        const now = new Date()
+        const until = error.until && error.until.getTime() > now.getTime() ? error.until : undefined
+        setResponseHeader(event, 'Retry-After', retryAfterSeconds(error.until, now))
+        return respond(event, 429, { error: 'rate_limited', message: 'The platform\'s limit refused the read; try again later', ...(until ? { detail: { until: until.toISOString() } } : {}) })
+      }
       const timeout = databaseTimeoutOf(error)
       if (timeout) {
         // A database limit ended the request and its transaction rolled back: worth trying again shortly.

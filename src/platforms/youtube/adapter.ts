@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { ChannelKind, ChannelMetricName, ChannelMetricValues, MetricName, MetricValues } from '../../db/schema.js'
 import { invalid } from '../../errors.js'
+import { checkFormat, formatOf, formatsOf } from '../formats.js'
 import { mediaFileBytes } from '../../media.js'
 import {
   AttemptClosedError, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
@@ -10,7 +11,9 @@ import {
   type ResponsesInput, type ResponsesResult,
 } from '../types.js'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
-import { GoogleClient, GoogleError } from './google.js'
+import { youtubeWriteUnits, type ReserveUnits } from '../../budget.js'
+import { log } from '../../log.js'
+import { GoogleClient, GoogleError, type Stopwatch } from './google.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import { activityPostsPerRead, clipText } from '../activity.js'
 
@@ -35,10 +38,18 @@ export const youtubeVideoRules: VideoRules = {
   platform: 'YouTube', maxBytes: 256 * 1024 ** 3, maxMs: 12 * 3_600_000,
   videoCodecs: new Set([...h264, ...hevc, 'av01', 'vp09', 'vp08', 'mp4v', 'apch', 'apcn', 'apcs', 'apco', 'ap4h', 'ap4x']),
 }
+/**
+ * A Short is a square or vertical video up to three minutes
+ * (https://support.google.com/youtube/answer/15424877, read 2026-12-14);
+ * YouTube itself decides from the video, which is uploaded the same way.
+ */
+export const shortMaxMs = 180_000
 /** YouTube rejects angle brackets in titles and descriptions. */
 const plain = (value: string) => !/[<>]/.test(value)
 
 export const youtubeSettingsSchema = z.strictObject({
+  // `short` asks for a Short: the video must be vertical or square and at most three minutes. `video` (or none) takes any video.
+  format: z.enum(['video', 'short']).optional(),
   title: z.string().trim().min(1).max(400).refine(title => Array.from(title).length <= 100, 'title too long').refine(plain, 'no angle brackets'),
   privacy: z.enum(['public', 'unlisted', 'private']).default('public'),
   madeForKids: z.boolean().default(false),
@@ -104,6 +115,12 @@ const playlistSchema = z.object({ items: z.array(z.object({ snippet: z.object({
   title: z.string(), publishedAt: z.string().optional(), resourceId: z.object({ videoId: z.string() }),
 }) })).max(50).default([]) })
 
+/** Refuses a video YouTube would not make a Short: wider than tall, or longer than three minutes. What the file does not say is let through. */
+function checkShort(video: MediaInfo) {
+  if (video.width && video.height && video.width > video.height) throw invalid('aspect_ratio', 'A YouTube Short is vertical or square')
+  if (video.durationMs != null && video.durationMs > shortMaxMs) throw invalid('video_too_long', 'A YouTube Short is at most three minutes long')
+}
+
 /** Thumbnails.set takes images up to 2 MB. */
 const maxThumbnailBytes = 2 * 1024 * 1024
 /** About 300 comments per read: three pages of 100 threads, with the replies YouTube includes. */
@@ -126,7 +143,8 @@ export class YoutubeAdapter implements PlatformAdapter {
   readonly refreshBeforeMs = 10 * 60_000
   private readonly google: GoogleClient
 
-  constructor(private readonly options: { redirectUri?: string, fetch?: typeof fetch, uploadTimeoutMs?: number } = {}) {
+  /** `reserve`: YouTube's daily read share (src/budget.ts); only the upload-status probe is sent without it. `stopwatch`: in tests only. */
+  constructor(private readonly options: { redirectUri?: string, fetch?: typeof fetch, uploadTimeoutMs?: number, reserve: ReserveUnits, stopwatch?: Stopwatch }) {
     this.google = new GoogleClient(options)
   }
 
@@ -151,8 +169,9 @@ export class YoutubeAdapter implements PlatformAdapter {
       code, client_id: app.externalAppId, client_secret: app.secret, redirect_uri: this.options.redirectUri, grant_type: 'authorization_code',
     } })).payload)
     if (!token.refresh_token) throw invalid('invalid_state', 'Google did not grant offline access; connect again')
-    const { items } = channelListSchema.parse((await this.google.request('GET', `${api}/channels`, { token: token.access_token,
-      query: { part: 'snippet', mine: 'true', maxResults: '50' } })).payload)
+    // Google's own quota refusal is a limit like the share's (src/channels.ts answers both with a restart).
+    const { items } = channelListSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/channels`, { token: token.access_token,
+      query: { part: 'snippet', mine: 'true', maxResults: '50' } }))).payload)
     const expiresAt = new Date(Date.now() + token.expires_in * 1000)
     return items.map(item => ({ kind: 'youtube_channel' as const, externalId: item.id, name: item.snippet?.title ?? item.id,
       token: token.access_token, refreshToken: token.refresh_token, tokenExpiresAt: expiresAt, ...scopesOf(token.scope),
@@ -177,16 +196,18 @@ export class YoutubeAdapter implements PlatformAdapter {
 
   limits(): ChannelLimits {
     // The description, in UTF-8 bytes as the Data API counts it; a thumbnail may follow the video.
-    return { maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100 }
+    return { maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100, ...formatsOf('youtube_channel') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {
     if (kind !== 'youtube_channel') throw invalid('unsupported_channel', 'Not a YouTube channel')
+    checkFormat(kind, settings)
     if (!youtubeSettingsSchema.safeParse(settings).success) throw invalid('invalid_settings', 'YouTube needs a title of up to 100 characters, without < or >')
     if (!media.length || media[0]!.mimeType !== 'video/mp4' || media.length > 2 || (media[1] && media[1].mimeType === 'video/mp4')) {
       throw invalid('unsupported_media', 'A YouTube post is one MP4 video, optionally followed by a JPEG or PNG thumbnail')
     }
     checkVideo(media[0]!, youtubeVideoRules)
+    if (formatOf(settings) === 'short') checkShort(media[0]!)
     if (media[1] && media[1].sizeBytes > maxThumbnailBytes) throw invalid('unsupported_media', 'YouTube thumbnails may be up to 2 MB')
     if (content !== undefined && (!plain(content) || Buffer.byteLength(content) > 5_000)) {
       throw invalid('content_too_long', 'YouTube descriptions are up to 5,000 bytes, without < or >')
@@ -197,6 +218,14 @@ export class YoutubeAdapter implements PlatformAdapter {
     const settings = youtubeSettingsSchema.parse(input.settings)
     const [video, thumbnail] = input.media
     if (!video || video.mimeType !== 'video/mp4') return { kind: 'failed', retryable: false, code: 'media_required', detail: 'YouTube posts need one MP4 video' }
+    // The thumbnail is charged to the daily share (thumbnails.set, 50 units): a post whose thumbnail the share cannot take now waits, before anything is sent.
+    if (thumbnail) {
+      try {
+        await this.google.checkShare(youtubeWriteUnits, 'the thumbnail')
+      } catch (error) {
+        return classify(error, false)
+      }
+    }
 
     // Opening the session creates nothing.
     let session: string
@@ -251,7 +280,7 @@ export class YoutubeAdapter implements PlatformAdapter {
   /** Reads an upload session after a lost response: a finished video, a definite non-upload, or null when unknown. */
   private async sessionState(session: string, token: string, video: MediaFile): Promise<PublishOutcome | null> {
     try {
-      const status = await this.google.request('PUT', session, { token, headers: { 'Content-Range': `bytes */${video.sizeBytes}` }, accept: [308] })
+      const status = await this.google.probeUpload(session, token, video.sizeBytes)
       if (status.status === 308) return { kind: 'failed', retryable: true, code: 'upload_incomplete', detail: 'The upload did not finish; nothing was published' }
       const parsed = videoSchema.safeParse(status.payload)
       return parsed.success ? { kind: 'published', externalId: parsed.data.id, url: `https://youtu.be/${parsed.data.id}` } : null
@@ -260,12 +289,19 @@ export class YoutubeAdapter implements PlatformAdapter {
     }
   }
 
-  /** Best effort: custom thumbnails need a verified channel, and the video exists either way. */
+  /**
+   * Best effort: custom thumbnails need a verified channel, and the video
+   * exists either way. Its 50 units are reserved as it is sent; the share
+   * was checked before the upload, so it is refused here only when the
+   * share ran out (or the day closed) during the upload.
+   */
   private async setThumbnail(videoId: string, thumbnail: MediaFile | undefined, token: string) {
     if (!thumbnail) return
     await mediaFileBytes(thumbnail).then(data => this.google.request('POST', 'https://www.googleapis.com/upload/youtube/v3/thumbnails/set', {
       token, query: { videoId }, bytes: { data, type: thumbnail.mimeType },
-    })).catch(() => undefined)
+    })).catch((error: unknown) => {
+      if (error instanceof RateLimited) log('warn', 'youtube thumbnail not set: the daily share refused it after the upload', { videoId })
+    })
   }
 
   async checkCredential(_app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string }) {
@@ -361,6 +397,11 @@ export class YoutubeAdapter implements PlatformAdapter {
           part: 'snippet,replies', videoId: input.externalId, order: 'time', maxResults: '100', textFormat: 'plainText', ...(pageToken ? { pageToken } : {}),
         } }))).payload)
       } catch (error) {
+        // A later page refused for the quota (the read share used up, or Google's own limit): keep what was read, and the channel pauses after it is stored.
+        if (page > 0 && error instanceof RateLimited) {
+          input.slowDown?.(error)
+          break
+        }
         const reason = page === 0 ? commentsRefusal(error) : null
         if (reason) return { kind: 'unavailable', reason }
         throw error
@@ -388,12 +429,15 @@ export class YoutubeAdapter implements PlatformAdapter {
     return kind === 'youtube_channel' ? { permission: youtubeReplyScope, maxLength: 10_000 } : null
   }
 
-  /** `comments.insert` with the top-level comment as `parentId`: 50 quota units. */
+  /**
+   * `comments.insert` with the top-level comment as `parentId`: 50 units of the daily share, reserved before it is sent, and sent only
+   * while the reply's deadline has not passed (`deadlineInMs`).
+   */
   async reply(_app: ResolvedProviderApp | null, input: ReplyInput): Promise<ReplyOutcome> {
     let created: z.infer<typeof commentSchema>
     try {
       created = commentSchema.parse((await this.google.request('POST', `${api}/comments`, { token: input.token, query: { part: 'snippet' },
-        json: { snippet: { parentId: input.targetExternalId, textOriginal: input.text } } })).payload)
+        json: { snippet: { parentId: input.targetExternalId, textOriginal: input.text } }, ...(input.deadlineInMs ? { deadlineInMs: input.deadlineInMs } : {}) })).payload)
     } catch (error) {
       return classifyReply(error)
     }
@@ -429,13 +473,26 @@ const replyRefusals: Record<string, string> = {
   operationNotSupported: 'reply_not_allowed', parentCommentIsPrivate: 'reply_not_allowed', commentsDisabled: 'reply_not_allowed',
 }
 
+/**
+ * Refused by the daily share before it was sent (src/platforms/youtube/google.ts): nothing reached YouTube. A post waits for the share to
+ * start over, by the database's clock (`retryInMs`; src/jobs/worker.ts); a reply counts it as a try like any other (src/replies.ts).
+ */
+function heldBack(error: RateLimited) {
+  return { kind: 'failed' as const, retryable: true, code: 'rate_limited', detail: error.message, heldBack: true, ...(error.until ? { retryAt: error.until } : {}),
+    ...(error.untilInMs !== undefined ? { retryInMs: error.untilInMs } : {}) }
+}
+
 /** A refused reply is definite; only a request that may have arrived without a readable answer is uncertain. */
 function classifyReply(error: unknown): ReplyOutcome {
+  if (error instanceof RateLimited) return heldBack(error)
   if (!(error instanceof GoogleError)) return { kind: 'uncertain', code: 'unexpected_response', detail: 'Unreadable success response' }
   const failure = error.failure
   if (failure.kind === 'unreachable') return { kind: 'failed', retryable: true, code: 'unreachable', detail: error.message }
+  if (failure.kind === 'late') return { kind: 'failed', retryable: false, code: 'too_late', detail: error.message }
   if (failure.kind === 'lost') return { kind: 'uncertain', code: 'response_lost', detail: error.message }
   const detail = `HTTP ${failure.status}${failure.reason ? ` ${failure.reason}` : ''}: ${failure.message}`
+  // YouTube may have taken the reply before it failed, whatever reason the answer names: decided before any reason is read.
+  if (failure.status >= 500) return { kind: 'uncertain', code: 'platform_error', detail }
   // The project's daily quota is gone until midnight Pacific: retrying within the hour cannot help.
   if (failure.reason === 'quotaExceeded' || failure.reason === 'dailyLimitExceeded') return { kind: 'failed', retryable: false, code: 'quota_exceeded', detail }
   if (failure.status === 429 || (failure.reason && rateReasons.has(failure.reason))) return { kind: 'failed', retryable: true, code: 'rate_limited', detail }
@@ -448,7 +505,6 @@ function classifyReply(error: unknown): ReplyOutcome {
   const refusal = failure.reason ? replyRefusals[failure.reason] : undefined
   if (refusal) return { kind: 'failed', retryable: false, code: refusal, detail }
   if (failure.status === 404) return { kind: 'failed', retryable: false, code: 'comment_gone', detail }
-  if (failure.status >= 500) return { kind: 'uncertain', code: 'platform_error', detail }
   return { kind: 'failed', retryable: false, code: 'rejected', detail }
 }
 
@@ -459,22 +515,15 @@ async function guardQuota<T>(read: () => Promise<T>): Promise<T> {
   } catch (error) {
     if (error instanceof GoogleError && error.failure.kind === 'http' && error.failure.status === 401) throw new ReauthRequired(error.message)
     if (error instanceof GoogleError && error.failure.kind === 'http' && (error.failure.status === 429 || (error.failure.reason && rateReasons.has(error.failure.reason)))) {
-      // The daily quota belongs to the Google project and resets at midnight Pacific time.
+      // The daily quota belongs to the Google project and resets at midnight Pacific time: the end of the request's reservation's day, by the
+      // database's clock and time zone rules (src/budget.ts), so a 23- or 25-hour day ends when it does.
       if (error.failure.reason === 'quotaExceeded' || error.failure.reason === 'dailyLimitExceeded') {
-        throw new RateLimited(error.message, 'app', nextPacificMidnight(new Date()))
+        throw new RateLimited(error.message, 'app', error.resetsAt)
       }
       throw new RateLimited(error.message)
     }
     throw error
   }
-}
-
-/** The next midnight in America/Los_Angeles, when the Data API quota resets. */
-export function nextPacificMidnight(now: Date) {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hourCycle: 'h23',
-    hour: 'numeric', minute: 'numeric', second: 'numeric' }).formatToParts(now).map(part => [part.type, part.value]))
-  const elapsed = ((Number(parts.hour) * 60 + Number(parts.minute)) * 60 + Number(parts.second)) * 1000 + now.getMilliseconds()
-  return new Date(now.getTime() - elapsed + 86_400_000)
 }
 
 function commentsRefusal(error: unknown): string | null {
@@ -488,12 +537,14 @@ function commentsRefusal(error: unknown): string | null {
 
 /** `sent` is true for the request that creates the video. */
 function classify(error: unknown, sent: boolean): PublishOutcome {
+  if (error instanceof RateLimited) return heldBack(error)
   if (!(error instanceof GoogleError)) {
     return sent ? { kind: 'uncertain', code: 'unexpected_response', detail: 'Unreadable success response' }
       : { kind: 'failed', retryable: true, code: 'unexpected_response', detail: 'Unreadable response before upload' }
   }
   const failure = error.failure
   if (failure.kind === 'unreachable') return { kind: 'failed', retryable: true, code: 'unreachable', detail: error.message }
+  if (failure.kind === 'late') return { kind: 'failed', retryable: false, code: 'too_late', detail: error.message }
   if (failure.kind === 'lost') {
     return sent ? { kind: 'uncertain', code: 'response_lost', detail: error.message } : { kind: 'failed', retryable: true, code: 'response_lost', detail: error.message }
   }
@@ -502,7 +553,9 @@ function classify(error: unknown, sent: boolean): PublishOutcome {
     return { kind: 'failed', retryable: false, code: 'auth', detail, reauth: true }
   }
   if (failure.status === 403 && failure.reason && permissionReasons.has(failure.reason)) return { kind: 'failed', retryable: false, code: 'permission_missing', detail }
+  // Before the rate reasons: a 5xx that names one is still no proof that the video was not created.
+  if (sent && failure.status >= 500) return { kind: 'uncertain', code: 'platform_error', detail }
   if (failure.status === 429 || (failure.reason && rateReasons.has(failure.reason))) return { kind: 'failed', retryable: true, code: 'rate_limited', detail }
-  if (failure.status >= 500) return sent ? { kind: 'uncertain', code: 'platform_error', detail } : { kind: 'failed', retryable: true, code: 'platform_error', detail }
+  if (failure.status >= 500) return { kind: 'failed', retryable: true, code: 'platform_error', detail }
   return { kind: 'failed', retryable: false, code: 'rejected', detail }
 }

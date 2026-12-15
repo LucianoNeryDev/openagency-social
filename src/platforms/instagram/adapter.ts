@@ -3,15 +3,16 @@ import type { ChannelKind } from '../../db/schema.js'
 import { invalid } from '../../errors.js'
 import { GraphClient, GraphError, spendAfterFirst, type GraphOptions } from '../meta/graph.js'
 import { instagramActivity } from '../meta/activity.js'
-import { InstagramPublisher, validateInstagram, type ContainerPoll } from '../meta/instagram.js'
+import { InstagramPublisher, maxCarouselItems, validateInstagram, type ContainerPoll } from '../meta/instagram.js'
+import { formatsOf } from '../formats.js'
 import { guardRateLimit, watchUsage } from '../meta/classify.js'
-import { instagramAccountMetrics, instagramMediaMetrics } from '../meta/metrics.js'
+import { instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics } from '../meta/metrics.js'
 import { findDirectMessage, readConversationMessages, readConversations, sendDirectMessage } from '../meta/messages.js'
 import { instagramFindReply, instagramReply } from '../meta/replies.js'
 import { instagramResponses } from '../meta/responses.js'
 import {
   ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
-  type ConversationMessagesInput, type ConversationsInput, type ConversationsResult, type FindMessageInput, type FindReplyInput, type FindReplyOutcome,
+  type ConversationMessagesInput, type ConversationsInput, type ConversationsResult, type FindMessageInput, type FindReplyInput, type FindReplyOutcome, type FirstCommentInput,
   type MediaInfo, type MessageRules, type PlatformAdapter, type PlatformMessage, type MetricsInput, type MetricsResult, type PublishInput,
   type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput,
   type ResponsesResult, type SendMessageInput, type SendMessageOutcome, type ChannelTarget,
@@ -101,7 +102,7 @@ export class InstagramLoginAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: 2_200, maxMedia: 10 }
+    return { maxLength: 2_200, maxMedia: maxCarouselItems, ...formatsOf('instagram_account') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[]) {
@@ -126,7 +127,9 @@ export class InstagramLoginAdapter implements PlatformAdapter {
   }
 
   async metrics(_app: ResolvedProviderApp | null, input: MetricsInput): Promise<MetricsResult> {
-    return guardRateLimit(() => instagramMediaMetrics(this.graph, { token: input.token, ...spendAfterFirst(input.spendCall), ...watchUsage(input.slowDown) }, input.externalId))
+    const call = { token: input.token, ...spendAfterFirst(input.spendCall), ...watchUsage(input.slowDown) }
+    if (input.format === 'story') return guardRateLimit(() => instagramStoryMetrics(this.graph, call, input.externalId, input.publishedAt))
+    return guardRateLimit(() => instagramMediaMetrics(this.graph, call, input.externalId))
   }
 
   async accountMetrics(_app: ResolvedProviderApp | null, input: AccountMetricsInput): Promise<AccountMetricsResult> {
@@ -149,6 +152,11 @@ export class InstagramLoginAdapter implements PlatformAdapter {
 
   async reply(_app: ResolvedProviderApp | null, input: ReplyInput): Promise<ReplyOutcome> {
     return instagramReply(this.graph, { token: input.token }, input, 'instagram_business_manage_comments')
+  }
+
+  /** A first comment as the account: `POST /{ig-media-id}/comments` with `instagram_business_manage_comments`. */
+  async firstComment(_app: ResolvedProviderApp | null, input: FirstCommentInput): Promise<ReplyOutcome> {
+    return this.publisher.comment({ token: input.token }, input, 'instagram_business_manage_comments')
   }
 
   async findReply(_app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome> {
