@@ -206,6 +206,12 @@ Updated 2026-12-17.
 
 ## Next
 
+- Nothing is dropped on intake: every comment and direct message read or
+  received by webhook is stored before drafting; a failed read, model call,
+  guard or send is retried and the item stays visible; reconciliation re-reads
+  the channels to find what was missed; events to Portal are retried from a
+  durable outbox until acknowledged. Portal owns the closing state (answered
+  or explicitly archived).
 - Response deadlines and holding replies for comments and direct messages:
   Social records when every comment and message arrived and when it was
   answered (not only the ones it drafted), so Portal can run its
