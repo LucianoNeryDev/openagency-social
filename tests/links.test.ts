@@ -81,6 +81,10 @@ describe('the link guard', () => {
     expect(refused('mailto:info@esempio.it?body=Prenota%20https%3A%2F%2Fprenota.altro.it%2Ftavolo')).toEqual([])
     expect(refused('mailto:info@esempio.it')).toEqual([])
     expect(refused('mailto:info@esempio.it#https://evil.com')).toEqual(['evil.com'])
+    expect(refused(`mailto:info@esempio.it?body=${'a'.repeat(2100)}%20https%3A%2F%2Fevil%2Ecom`)).toEqual(['mailto:'])
+    expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fevil%2Ecom%20%')).toEqual(['evil.com'])
+    expect(refused('mailto:info@esempio.it?cc=x%40evil.com%')).toEqual(['evil.com'])
+    expect(refused('mailto:info@esempio.it?subject=Ciao%20100%25%')).toEqual([])
     expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fesempio.it%2F%3Fnext%3Dhttps%253A%252F%252Fesempio.it%252F%253Fx%253D1')).toEqual(['esempio.it'])
   })
 

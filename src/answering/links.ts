@@ -254,7 +254,14 @@ function decoded(value: string) {
   try {
     return decodeURIComponent(spaced)
   } catch {
-    return spaced
+    // One malformed `%` must not hide the valid escapes around it.
+    return spaced.replace(/(?:%[0-9A-Fa-f]{2})+/gu, (run) => {
+      try {
+        return decodeURIComponent(run)
+      } catch {
+        return run
+      }
+    })
   }
 }
 
@@ -413,6 +420,10 @@ function collect(text: string, allowlist: LinkAllowlist, depth: number, hosts: S
         }
       }
       if (!allowedAddresses) continue
+      if (link.value.length > maxLink) {
+        hosts.add('mailto:')
+        continue
+      }
       const rest = decoded(link.value.slice('mailto:'.length))
       const queryAt = rest.search(/[?#]/u)
       if (queryAt < 0) continue
