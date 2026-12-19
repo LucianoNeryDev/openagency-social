@@ -401,10 +401,23 @@ function collect(text: string, allowlist: LinkAllowlist, depth: number, hosts: S
     else if (link.kind === 'tel') {
       if (!allowlist.phones.some(phone => samePhone(phone, link.digits))) hosts.add('tel:')
     } else if (link.kind === 'mailto') {
-      if (!link.addresses.length) hosts.add('mailto:')
-      for (const item of link.addresses) {
-        if (!allowlist.addresses.has(item.address) && !(item.host && hostAllowed(item.host, allowlist))) hosts.add(item.host ?? 'mailto:')
+      if (!link.addresses.length) {
+        hosts.add('mailto:')
+        continue
       }
+      let allowedAddresses = true
+      for (const item of link.addresses) {
+        if (!allowlist.addresses.has(item.address) && !(item.host && hostAllowed(item.host, allowlist))) {
+          hosts.add(item.host ?? 'mailto:')
+          allowedAddresses = false
+        }
+      }
+      if (!allowedAddresses) continue
+      const rest = decoded(link.value.slice('mailto:'.length))
+      const queryAt = rest.search(/[?#]/u)
+      if (queryAt < 0) continue
+      if (depth >= maxDepth) hosts.add(link.addresses[0]!.host ?? 'mailto:')
+      else collect(decoded(rest.slice(queryAt + 1)), allowlist, depth + 1, hosts)
     } else if (!link.host) hosts.add(/^https:/iu.test(link.value) ? 'https:' : 'http:')
     else if (!hostAllowed(link.host, allowlist)) hosts.add(link.host)
     else if (link.query) {

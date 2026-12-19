@@ -74,6 +74,16 @@ describe('the link guard', () => {
     expect(refused('Chiama tel:112')).toEqual(['tel:'])
   })
 
+  it('checks what a mailto: query or fragment carries for foreign links', () => {
+    expect(refused('mailto:sales@esempio.it?body=See%20https%3A%2F%2Fevil.com')).toEqual(['evil.com'])
+    expect(refused('mailto:info@esempio.it?subject=hi%20https%3A%2F%2Fevil.com')).toEqual(['evil.com'])
+    expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fbit.ly%2Fx')).toEqual(['bit.ly'])
+    expect(refused('mailto:info@esempio.it?body=Prenota%20https%3A%2F%2Fprenota.altro.it%2Ftavolo')).toEqual([])
+    expect(refused('mailto:info@esempio.it')).toEqual([])
+    expect(refused('mailto:info@esempio.it#https://evil.com')).toEqual(['evil.com'])
+    expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fesempio.it%2F%3Fnext%3Dhttps%253A%252F%252Fesempio.it%252F%253Fx%253D1')).toEqual(['esempio.it'])
+  })
+
   it('refuses any other clickable scheme, and ignores plain e-mail addresses', () => {
     expect(refused('Clicca javascript:alert(1) o whatsapp://send?phone=1 o sms:+391234567')).toEqual(['javascript:', 'whatsapp:', 'sms:'])
     expect(refused('Scrivi a info@altro.org')).toEqual([])
