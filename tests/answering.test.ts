@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { failedDraftCall, revisionCallDetail, storedFigure, type AiCall } from '../src/answering/ai-calls.js'
 import { buildDecisionRequest, caseMatches, decide, DecisionError, LiquidDecisionModel, riskClears, riskScore, type DecisionItem, type DecisionModel } from '../src/answering/decision.js'
 import { AnthropicDraftModel, attr, buildDraftPrompt, commentStyle, directMessageStyle, draftFits, registerRule, draftLimits, DraftError, type DraftInput } from '../src/answering/drafting.js'
+import { brandLinkAllowlist, foreignLinkHosts } from '../src/answering/links.js'
 import { callFigures, draftObjection, receivedAtOf } from '../src/answering/pipeline.js'
 import { answeringPutSchema, answeringSettingsSchema } from '../src/answering/settings.js'
 import { reviseSchema } from '../src/answering/revise.js'
@@ -545,5 +546,36 @@ describe('receivedAtOf', () => {
     expect(receivedAtOf(sent, seen)).toEqual({ receivedAt: sent, receivedAtSource: 'platform' })
     expect(receivedAtOf(seen, seen)).toEqual({ receivedAt: seen, receivedAtSource: 'platform' })
     expect(receivedAtOf(new Date('2030-01-01T10:00:05.000Z'), seen)).toEqual({ receivedAt: seen, receivedAtSource: 'fetched' })
+  })
+})
+
+describe('mailto links in the link guard', () => {
+  const brand = brandLinkAllowlist({ allowedLinkDomains: ['esempio.it'], allowedPhoneNumbers: ['+39 06 1234567'],
+    replyContext: 'Scrivici a ordini@negozio-partner.it' }, [], 'meta')
+  const refused = (text: string) => foreignLinkHosts(text, brand)
+
+  it('checks what a mailto: query or fragment carries for foreign links', () => {
+    expect(refused('mailto:sales@esempio.it?body=See%20https%3A%2F%2Fevil.com')).toEqual(['evil.com'])
+    expect(refused('mailto:info@esempio.it?subject=hi%20https%3A%2F%2Fevil.com')).toEqual(['evil.com'])
+    expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fbit.ly%2Fx')).toEqual(['bit.ly'])
+    expect(refused('mailto:info@esempio.it?body=Prenota%20https%3A%2F%2Fesempio.it%2Ftavolo')).toEqual([])
+    expect(refused('mailto:info@esempio.it')).toEqual([])
+    expect(refused('mailto:info@esempio.it#https://evil.com')).toEqual(['evil.com'])
+    expect(refused('mailto:x@altro.org?body=https%3A%2F%2Fevil.com')).toEqual(['altro.org', 'evil.com'])
+  })
+
+  it('refuses an over-long mailto instead of scanning only its cut prefix', () => {
+    expect(refused(`mailto:info@esempio.it?body=${'a'.repeat(2100)}%20https%3A%2F%2Fevil%2Ecom`)).toEqual(['mailto:'])
+  })
+
+  it('decodes valid escapes around a malformed percent sign', () => {
+    expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fevil%2Ecom%20%')).toEqual(['evil.com'])
+    expect(refused('mailto:info@esempio.it?cc=x%40evil.com%')).toEqual(['evil.com'])
+    expect(refused('mailto:info@esempio.it?subject=Ciao%20100%25%')).toEqual([])
+  })
+
+  it('refuses mailto: links at the depth limit, including a mailto with an allowed address and query', () => {
+    expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fesempio.it%2F%3Fnext%3Dhttps%253A%252F%252Fesempio.it%252F%253Fx%253D1')).toEqual(['esempio.it'])
+    expect(refused('https://esempio.it/?u=https%3A%2F%2Fesempio.it%2F%3Fb%3Dmailto%253Ainfo%2540esempio.it%253Fbody%253Dx')).toEqual(['esempio.it'])
   })
 })

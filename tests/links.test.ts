@@ -61,6 +61,7 @@ describe('the link guard', () => {
     expect(refused('https://l.facebook.com/l.php?u=https%3A%2F%2Fevil.com%2F')).toEqual(['evil.com'])
     expect(refused('https://l.facebook.com/l.php?u=https%3A%2F%2Fesempio.it%2F%3Futm_source%3Dfacebook.com')).toEqual([])
     expect(refused('https://esempio.it/#ref=evil.net')).toEqual(['evil.net'])
+    expect(refused('https://esempio.it/?ref=https%3A%2F%2Fevil%2Ecom%20%')).toEqual(['evil.com'])
   })
 
   it('allows a mailto: address on a brand domain or named in the context, and a tel: number that is the brand\'s', () => {
@@ -72,20 +73,6 @@ describe('the link guard', () => {
     expect(refused('Chiama tel:+39061234567, tel:0039 06 1234567, tel:06-1234567 o tel:+39 02 7654321')).toEqual([])
     expect(refused('Chiama tel:3331112222')).toEqual(['tel:'])
     expect(refused('Chiama tel:112')).toEqual(['tel:'])
-  })
-
-  it('checks what a mailto: query or fragment carries for foreign links', () => {
-    expect(refused('mailto:sales@esempio.it?body=See%20https%3A%2F%2Fevil.com')).toEqual(['evil.com'])
-    expect(refused('mailto:info@esempio.it?subject=hi%20https%3A%2F%2Fevil.com')).toEqual(['evil.com'])
-    expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fbit.ly%2Fx')).toEqual(['bit.ly'])
-    expect(refused('mailto:info@esempio.it?body=Prenota%20https%3A%2F%2Fprenota.altro.it%2Ftavolo')).toEqual([])
-    expect(refused('mailto:info@esempio.it')).toEqual([])
-    expect(refused('mailto:info@esempio.it#https://evil.com')).toEqual(['evil.com'])
-    expect(refused(`mailto:info@esempio.it?body=${'a'.repeat(2100)}%20https%3A%2F%2Fevil%2Ecom`)).toEqual(['mailto:'])
-    expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fevil%2Ecom%20%')).toEqual(['evil.com'])
-    expect(refused('mailto:info@esempio.it?cc=x%40evil.com%')).toEqual(['evil.com'])
-    expect(refused('mailto:info@esempio.it?subject=Ciao%20100%25%')).toEqual([])
-    expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fesempio.it%2F%3Fnext%3Dhttps%253A%252F%252Fesempio.it%252F%253Fx%253D1')).toEqual(['esempio.it'])
   })
 
   it('refuses any other clickable scheme, and ignores plain e-mail addresses', () => {

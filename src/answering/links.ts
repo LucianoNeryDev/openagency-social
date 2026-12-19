@@ -412,14 +412,9 @@ function collect(text: string, allowlist: LinkAllowlist, depth: number, hosts: S
         hosts.add('mailto:')
         continue
       }
-      let allowedAddresses = true
       for (const item of link.addresses) {
-        if (!allowlist.addresses.has(item.address) && !(item.host && hostAllowed(item.host, allowlist))) {
-          hosts.add(item.host ?? 'mailto:')
-          allowedAddresses = false
-        }
+        if (!allowlist.addresses.has(item.address) && !(item.host && hostAllowed(item.host, allowlist))) hosts.add(item.host ?? 'mailto:')
       }
-      if (!allowedAddresses) continue
       if (link.value.length > maxLink) {
         hosts.add('mailto:')
         continue
