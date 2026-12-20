@@ -8,8 +8,8 @@ import pg from 'pg'
 import * as schema from '../../src/db/schema.js'
 
 const command = promisify(execFile)
-// Same pinned PostgreSQL 17 image as the control plane's database tests.
-const image = 'postgres:17@sha256:aa90e97ee862e558111d34cfb8b2c4bec768c2b039fb791341686928560263b3'
+// Same pinned PostgreSQL 17 image as the CI workflows' service container; Renovate moves them together.
+const image = 'postgres:17@sha256:e711be2c7ff64c9eb8883fc87571621be6caa2f943d825a49e5d20ac5b0221d7'
 const label = 'social-test=postgres'
 
 export const migratorRole = 'social_migrator'

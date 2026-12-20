@@ -23,6 +23,7 @@
       "description": "The pnpm that CI and the scripts install, kept level with packageManager",
       "managerFilePatterns": [
         "/(^|/)\\.forgejo/workflows/[^/]+\\.ya?ml$/",
+        "/(^|/)\\.github/workflows/[^/]+\\.ya?ml$/",
         "/(^|/)scripts/[^/]+\\.sh$/"
       ],
       "matchStrings": [
@@ -35,7 +36,8 @@
       "customType": "regex",
       "description": "CI's setup-node version, looked up on nodejs.org (the built-in lookup needs a GitHub token)",
       "managerFilePatterns": [
-        "/(^|/)\\.forgejo/workflows/[^/]+\\.ya?ml$/"
+        "/(^|/)\\.forgejo/workflows/[^/]+\\.ya?ml$/",
+        "/(^|/)\\.github/workflows/[^/]+\\.ya?ml$/"
       ],
       "matchStrings": [
         "node-version:\\s*['\"]?(?<currentValue>\\d+\\.\\d+\\.\\d+)['\"]?"
@@ -43,6 +45,17 @@
       "depNameTemplate": "node",
       "datasourceTemplate": "node-version",
       "versioningTemplate": "node"
+    },
+    {
+      "customType": "regex",
+      "description": "The PostgreSQL image the database tests start, kept level with the CI service containers",
+      "managerFilePatterns": [
+        "/(^|/)tests/fixtures/postgres\\.ts$/"
+      ],
+      "matchStrings": [
+        "'(?<depName>postgres):(?<currentValue>[0-9.]+)@(?<currentDigest>sha256:[a-f0-9]{64})'"
+      ],
+      "datasourceTemplate": "docker"
     }
   ],
   "packageRules": [
