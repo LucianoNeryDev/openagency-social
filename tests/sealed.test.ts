@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createCipheriv, createDecipheriv, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes } from 'node:crypto'
 import { isRunnerPublicKey, openSecret, runnerKeyPair, runnerPublicKeyFor, sealSecret, type SealedSecret } from '../src/crypto/sealed.js'
 
-const secret = JSON.stringify({ username: 'bottega.digitale', password: 'correct horse battery staple', totp: 'JBSWY3DPEHPK3PXP' })
+const secret = JSON.stringify({ username: 'studio.esempio', password: 'correct horse battery staple', totp: 'JBSWY3DPEHPK3PXP' })
 
 describe('sealed secrets', () => {
   const runner = runnerKeyPair()

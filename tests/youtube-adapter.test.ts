@@ -382,7 +382,7 @@ describe('YouTube account activity', () => {
 
   it('reads the channel profile, then its newest uploads with their privacy, two quota units', async () => {
     const { adapter, calls } = fakeGoogle([
-      json({ items: [{ snippet: { title: 'Bottega Digitale', description: 'Video', customUrl: '@bottegadigitale',
+      json({ items: [{ snippet: { title: 'Studio Esempio', description: 'Video', customUrl: '@studioesempio',
         thumbnails: { default: { url: 'https://yt3.ggpht.com/s88' }, high: { url: 'https://yt3.ggpht.com/s800' } } },
         contentDetails: { relatedPlaylists: { uploads: 'UUexampleChannel0000001a' } } }] }),
       json({ items: [{ snippet: { title: 'Nuovo video', publishedAt: '2030-01-02T09:00:00Z' }, contentDetails: { videoId: 'vid2' }, status: { privacyStatus: 'private' } },
@@ -390,7 +390,7 @@ describe('YouTube account activity', () => {
     ])
     let spent = 0
     expect(await adapter.accountActivity(null, { channel, token: 'ya29.access', spendCall: () => { spent++ } })).toEqual({
-      profile: { name: 'Bottega Digitale', username: '@bottegadigitale', description: 'Video', website: null, category: null, pictureUrl: 'https://yt3.ggpht.com/s800' },
+      profile: { name: 'Studio Esempio', username: '@studioesempio', description: 'Video', website: null, category: null, pictureUrl: 'https://yt3.ggpht.com/s800' },
       posts: [
         { externalId: 'vid2', type: 'video', text: 'Nuovo video', url: 'https://www.youtube.com/watch?v=vid2', publishedAt: new Date('2030-01-02T09:00:00Z'), privacy: 'private' },
         { externalId: 'vid1', type: 'video', text: 'Prima', url: 'https://www.youtube.com/watch?v=vid1', publishedAt: new Date('2030-01-01T09:00:00Z'), privacy: 'public' },

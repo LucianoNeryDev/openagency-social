@@ -29,7 +29,7 @@ describe('webhook addresses', () => {
     for (const url of ['https://127.0.0.1/', 'https://[::1]/', 'https://100.64.1.4:3430/', 'https://[::ffff:10.0.0.1]/']) {
       expect(webhookUrlProblem(url), url).toBe('must not point at a private address')
     }
-    for (const url of ['https://localhost/', 'https://o1/', 'https://p1.tail.ts.net/', 'https://router.lan/', 'https://x.internal/']) {
+    for (const url of ['https://localhost/', 'https://o1/', 'https://host.tailnet.ts.net/', 'https://router.lan/', 'https://x.internal/']) {
       expect(webhookUrlProblem(url), url).toBe('must be a public host name')
     }
     expect(webhookCreateSchema.safeParse({ url: 'https://127.0.0.1/', eventTypes: ['comment.created'] }).success).toBe(false)

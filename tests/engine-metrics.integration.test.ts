@@ -112,7 +112,7 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
     const orgA = `org-${randomUUID()}`
     const orgB = `org-${randomUUID()}`
     const [page] = await db.insert(channels).values({ organizationId: orgA, providerAppId: 'meta-agency', platform: 'meta', kind: 'facebook_page',
-      externalId: 'page-1', name: 'Bottega Rossi' }).returning()
+      externalId: 'page-1', name: 'Esempio Rossi' }).returning()
     const [instagram] = await db.insert(channels).values({ organizationId: orgA, providerAppId: 'meta-agency', platform: 'meta', kind: 'instagram_account',
       externalId: 'ig-1', name: '@rossi', status: 'needs_reauth', accessExpiresAt: new Date(now.getTime() + 3 * day), accessCheckedAt: now }).returning()
     // Expired: the earlier end counts, and the channel is enabled.
@@ -207,7 +207,7 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
     expect(valueOf(text, 'openagency_social_webhook_deliveries{state="failed"}')).toBe(1)
 
     // Nothing that identifies a tenant, a channel, a post or what it says appears: labels hold enumerated values only.
-    for (const secret of [orgA, orgB, page!.id, instagram!.id, 'page-1', 'Bottega Rossi', '@rossi', 'Ciao', 'Grazie', 'hooks.example.com', 'post-oldest']) {
+    for (const secret of [orgA, orgB, page!.id, instagram!.id, 'page-1', 'Esempio Rossi', '@rossi', 'Ciao', 'Grazie', 'hooks.example.com', 'post-oldest']) {
       expect(text).not.toContain(secret)
     }
 
@@ -219,7 +219,7 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
   /** A tenant's Page and a conversation on it, for the rows the answers write. */
   async function tenant(organizationId = `org-${randomUUID()}`) {
     const [page] = await db.insert(channels).values({ organizationId, providerAppId: 'meta-agency', platform: 'meta', kind: 'facebook_page',
-      externalId: `page-${randomUUID()}`, name: 'Bottega Rossi' }).returning()
+      externalId: `page-${randomUUID()}`, name: 'Esempio Rossi' }).returning()
     const [chat] = await db.insert(conversations).values({ organizationId, channelId: page!.id, platform: 'messenger', externalId: `t_${randomUUID()}`,
       updatedTime: now, lastMessageAt: now }).returning()
     return { organizationId, channelId: page!.id, conversationId: chat!.id }
@@ -290,7 +290,7 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
     expect(valueOf(text, 'openagency_social_ai_call_duration_p95_seconds{kind="draft"}')).toBe(27.3)
     expect(valueOf(text, 'openagency_social_ai_call_duration_median_seconds{kind="revision"}')).toBe(1)
     expect(valueOf(text, 'openagency_social_ai_call_duration_p95_seconds{kind="revision"}')).toBe(1.45)
-    for (const secret of [owner.organizationId, owner.channelId, owner.conversationId, 'Bottega Rossi', 'refused', 'malformed', 'unreachable']) {
+    for (const secret of [owner.organizationId, owner.channelId, owner.conversationId, 'Esempio Rossi', 'refused', 'malformed', 'unreachable']) {
       expect(text).not.toContain(secret)
     }
   })
