@@ -562,6 +562,11 @@ describe('mailto links in the link guard', () => {
     expect(refused('mailto:info@esempio.it')).toEqual([])
     expect(refused('mailto:info@esempio.it#https://evil.com')).toEqual(['evil.com'])
     expect(refused('mailto:x@altro.org?body=https%3A%2F%2Fevil.com')).toEqual(['altro.org', 'evil.com'])
+    // The query is decoded once, as a mail client decodes a mailto header field once: a double-encoded link
+    // whose userinfo hides another host is read by the recipient's client as a link on evil.com.
+    expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fesempio.it%252F%3A%40evil.com')).toEqual(['evil.com'])
+    expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fesempio.it%255C%3A%40evil.com')).toEqual(['evil.com'])
+    expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fesempio.it%252F%3B%40evil.com%2Fx')).toEqual(['evil.com'])
   })
 
   it('refuses an over-long mailto instead of scanning only its cut prefix', () => {
@@ -572,6 +577,10 @@ describe('mailto links in the link guard', () => {
     expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fevil%2Ecom%20%')).toEqual(['evil.com'])
     expect(refused('mailto:info@esempio.it?cc=x%40evil.com%')).toEqual(['evil.com'])
     expect(refused('mailto:info@esempio.it?subject=Ciao%20100%25%')).toEqual([])
+    // Invalid UTF-8 in one run of escapes does not leave the rest of the run, or the host after it, encoded.
+    const label = `${'a'.repeat(62)}.com`
+    expect(refused(`https://esempio.it/?r=https%C0%3A%2F%2F${label}`)).toEqual([label])
+    expect(refused(`mailto:info@esempio.it?body=https%C0%3A%2F%2F${label}`)).toEqual([label])
   })
 
   it('refuses mailto: links at the depth limit, including a mailto with an allowed address and query', () => {
