@@ -1,0 +1,237 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { eq } from 'drizzle-orm'
+import { toNodeListener } from 'h3'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { EngineContext } from '../src/context.js'
+import { storeCredential } from '../src/credentials.js'
+import type { Database } from '../src/db/client.js'
+import {
+  browserAccounts, channels, conversations, directMessages, jobs, learnedAnswers, media, outgoingMessages, postResponses, providerApps, replies, webhooks,
+} from '../src/db/schema.js'
+import { createEngineApp } from '../src/http/app.js'
+import { claimNext } from '../src/jobs/worker.js'
+import { messageDigest, replyDigest } from '../src/digests.js'
+import { messageRequestKey } from '../src/messages.js'
+import { replyRequestKey } from '../src/replies.js'
+import { createWebhook } from '../src/webhooks.js'
+import { postgresFixture } from './fixtures/postgres.js'
+
+const required = process.env.REQUIRE_DATABASE_TESTS === 'true'
+const token = 's'.repeat(48)
+const hex = () => randomBytes(32).toString('hex')
+
+/**
+ * One service token serves every tenant, so the engine keeps tenants apart by
+ * the organization ID on each row. Tenant B asks every tenant-scoped route
+ * about tenant A's rows, by their real IDs, and must learn nothing and change
+ * nothing. The last case fails when a route is added to src/http/app.ts
+ * without a probe here (or a reason it needs none).
+ */
+describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () => {
+  let fixture: Awaited<ReturnType<typeof postgresFixture>>
+  let db: Database
+  let context: EngineContext
+  let server: Server
+  let base: string
+  const a = `tenant-a-${randomUUID()}`
+  const b = `tenant-b-${randomUUID()}`
+  const now = new Date('2030-01-01T10:00:00Z')
+  const ids = {} as Record<'channel' | 'job' | 'postId' | 'media' | 'browserAccount' | 'response' | 'replyKey' | 'conversation' | 'directMessage' | 'messageKey'
+    | 'learned' | 'webhook', string>
+  const probed = new Set<string>()
+
+  beforeAll(async () => {
+    fixture = await postgresFixture()
+    db = fixture.db
+    context = { db, adapters: new Map(), keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) },
+      providerSecrets: new Map([['tenant-a-app', 'fictional-secret'], ['tenant-a-wa', 'fictional-secret']]), now: () => now }
+    await db.insert(providerApps).values([
+      { id: 'tenant-a-app', platform: 'meta', externalAppId: '901', ownerKind: 'tenant', ownerOrganizationId: a, secretRef: 'tenant-a-app' },
+      { id: 'tenant-a-wa', platform: 'whatsapp', externalAppId: '902', ownerKind: 'tenant', ownerOrganizationId: a, secretRef: 'tenant-a-wa' },
+    ])
+    const [channel] = await db.insert(channels).values({ organizationId: a, providerAppId: 'tenant-a-app', platform: 'meta', kind: 'facebook_page',
+      externalId: '100000000000001', name: 'Fictional Bakery A' }).returning()
+    ids.channel = channel!.id
+    await storeCredential(context, db, channel!.id, { accessToken: 'fictional-page-token', expiresAt: null })
+    ids.postId = `post-${randomUUID()}`
+    const payload = { content: 'Fresh bread today', mediaIds: [], settings: {}, approvedByUserId: 'user-a', approvedAt: now.toISOString() }
+    const [job] = await db.insert(jobs).values({ organizationId: a, postId: ids.postId, revision: 1, channelId: channel!.id, payload, payloadHash: hex(),
+      publishAt: now, notBefore: now, state: 'published', receipt: { externalId: '100000000000001_1', settledBy: 'worker' } }).returning()
+    ids.job = job!.id
+    const [file] = await db.insert(media).values({ organizationId: a, name: 'menu.png', mimeType: 'image/png', sizeBytes: 4, sha256: hex() }).returning()
+    ids.media = file!.id
+    const [account] = await db.insert(browserAccounts).values({ organizationId: a, platform: 'tiktok', handle: 'fictional.bakery',
+      ephemeralPublicKey: randomBytes(32), nonce: randomBytes(24), ciphertext: randomBytes(48) }).returning()
+    ids.browserAccount = account!.id
+    const [response] = await db.insert(postResponses).values({ organizationId: a, channelId: channel!.id, jobId: job!.id, externalId: 'c-1',
+      text: 'Do you open on Sunday?', publishedAt: now, firstSeenAt: now, updatedAt: now }).returning()
+    ids.response = response!.id
+    ids.replyKey = hex()
+    await db.insert(replies).values({ organizationId: a, channelId: channel!.id, jobId: job!.id, requestKey: ids.replyKey, replyId: 'reply-a', revision: 1,
+      digest: hex(), parentExternalId: 'c-1', targetExternalId: 'c-1', text: 'Yes, until noon.', approvedByUserId: 'user-a', approvedAt: now,
+      sendAt: new Date(now.getTime() + 3_600_000), notBefore: new Date(now.getTime() + 3_600_000) })
+    const [conversation] = await db.insert(conversations).values({ organizationId: a, channelId: channel!.id, platform: 'messenger', externalId: 't_1',
+      participantExternalId: '2400001', participantName: 'A Customer', updatedTime: now, lastMessageAt: now }).returning()
+    ids.conversation = conversation!.id
+    const [message] = await db.insert(directMessages).values({ organizationId: a, channelId: channel!.id, conversationId: conversation!.id, externalId: 'm_1',
+      direction: 'in', text: 'Hello', sentAt: now, firstSeenAt: now }).returning()
+    ids.directMessage = message!.id
+    ids.messageKey = hex()
+    await db.insert(outgoingMessages).values({ organizationId: a, channelId: channel!.id, conversationId: conversation!.id, requestKey: ids.messageKey,
+      messageId: 'message-a', revision: 1, digest: hex(), text: 'Hi there', approvedByUserId: 'user-a', approvedAt: now,
+      sendAt: new Date(now.getTime() + 3_600_000), notBefore: new Date(now.getTime() + 3_600_000) })
+    const [learned] = await db.insert(learnedAnswers).values({ organizationId: a, channelId: channel!.id, kind: 'message', fingerprint: hex().slice(0, 32),
+      inboundText: 'Hello', normalizedText: 'hello', inboundAt: now, replyText: 'Hi there', edited: false, approvedByUserId: 'user-a', approvedAt: now }).returning()
+    ids.learned = learned!.id
+    ids.webhook = (await createWebhook(context, a, { url: 'https://hooks.example.com/a', eventTypes: ['post.published'], channelIds: null, description: null })).webhook.id
+
+    server = createServer(toNodeListener(createEngineApp(context, token)))
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  }, 120_000)
+  afterAll(async () => {
+    await new Promise<void>(resolve => server ? server.close(() => resolve()) : resolve())
+    await fixture?.cleanup()
+  }, 30_000)
+
+  /** Calls a route as the control plane, recording its pattern as probed. */
+  async function call(route: string, path: string, init: { method?: string, body?: unknown } = {}) {
+    probed.add(route)
+    const result = await fetch(`${base}${path}`, { method: init.method ?? route.split(' ')[0],
+      headers: { authorization: `Bearer ${token}`, ...(init.body === undefined ? {} : { 'content-type': 'application/json' }) },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }) })
+    const text = await result.text()
+    return { status: result.status, body: (text ? JSON.parse(text) : null) as Record<string, unknown> }
+  }
+  const tenantB = (path: string) => `/v1/tenants/${b}${path}`
+
+  it('lists nothing of tenant A to tenant B', async () => {
+    expect(await call('GET /v1/tenants/:org/channels', tenantB('/channels'))).toEqual({ status: 200, body: { channels: [] } })
+    expect(await call('GET /v1/tenants/:org/browser-accounts', tenantB('/browser-accounts'))).toEqual({ status: 200, body: { accounts: [] } })
+    expect(await call('GET /v1/jobs', `/v1/jobs?organizationId=${b}&postId=${ids.postId}`)).toEqual({ status: 200, body: { jobs: [] } })
+    expect(await call('GET /v1/tenants/:org/metrics', tenantB(`/metrics?jobIds=${ids.job}`))).toEqual({ status: 200, body: { metrics: [] } })
+    expect(await call('GET /v1/tenants/:org/metrics/history', tenantB(`/metrics/history?jobIds=${ids.job}`))).toEqual({ status: 200, body: { history: [] } })
+    expect(await call('GET /v1/tenants/:org/channel-metrics', tenantB(`/channel-metrics?channelIds=${ids.channel}`))).toEqual({ status: 200, body: { channels: [] } })
+    expect(await call('GET /v1/tenants/:org/responses', tenantB(`/responses?jobIds=${ids.job}`)))
+      .toEqual({ status: 200, body: { responses: [], status: [], cursor: null } })
+    expect(await call('GET /v1/tenants/:org/replies', tenantB(`/replies?requestKeys=${ids.replyKey}`))).toEqual({ status: 200, body: { replies: [] } })
+    expect(await call('GET /v1/tenants/:org/conversations', tenantB('/conversations'))).toMatchObject({ status: 200, body: { conversations: [] } })
+    expect(await call('GET /v1/tenants/:org/messages', tenantB(`/messages?requestKeys=${ids.messageKey}`))).toEqual({ status: 200, body: { messages: [] } })
+    expect(await call('GET /v1/tenants/:org/learned-answers', tenantB('/learned-answers'))).toMatchObject({ status: 200, body: { learnedAnswers: [] } })
+    expect(await call('GET /v1/tenants/:org/webhooks', tenantB('/webhooks'))).toEqual({ status: 200, body: { webhooks: [] } })
+    expect(await call('GET /v1/tenants/:org/publishing', tenantB('/publishing'))).toMatchObject({ status: 200, body: { paused: false, pausedChannelIds: [] } })
+    // B has no answering settings of its own; it never sees another tenant's.
+    expect(await call('GET /v1/tenants/:org/answering', tenantB('/answering'))).toMatchObject({ status: 404 })
+  })
+
+  it('answers 404 to tenant B for every row of tenant A it names', async () => {
+    const notFound = async (route: string, path: string, init: { method?: string, body?: unknown } = {}) => {
+      const result = await call(route, path, init)
+      expect({ route, status: result.status, error: result.body?.error }).toEqual({ route, status: 404, error: 'not_found' })
+    }
+    await notFound('POST /v1/connect/start', '/v1/connect/start', { body: { organizationId: b, providerAppId: 'tenant-a-app' } })
+    await notFound('POST /v1/tenants/:org/channels/:channel/disable', tenantB(`/channels/${ids.channel}/disable`))
+    await notFound('GET /v1/tenants/:org/media/:media', tenantB(`/media/${ids.media}`))
+    await notFound('POST /v1/tenants/:org/browser-accounts/:account/login', tenantB(`/browser-accounts/${ids.browserAccount}/login`))
+    await notFound('GET /v1/tenants/:org/browser-accounts/:account/login/:action', tenantB(`/browser-accounts/${ids.browserAccount}/login/${randomUUID()}`))
+    await notFound('POST /v1/jobs', '/v1/jobs', { body: { organizationId: b, postId: 'post-b', revision: 1, approvedByUserId: 'user-b', approvedAt: now.toISOString(),
+      publishAt: new Date(now.getTime() + 3_600_000).toISOString(), content: 'Hello', mediaIds: [ids.media], channels: [{ channelId: ids.channel }] } })
+    await notFound('POST /v1/jobs/cancel', '/v1/jobs/cancel', { body: { organizationId: b, postId: ids.postId, revision: 1 } })
+    await notFound('POST /v1/jobs/restore', '/v1/jobs/restore', { body: { organizationId: b, postId: ids.postId, revision: 1 } })
+    await notFound('POST /v1/jobs/:id/resolve', `/v1/jobs/${ids.job}/resolve`, { body: { organizationId: b, outcome: 'not_published', resolvedByUserId: 'user-b' } })
+    await notFound('POST /v1/jobs/:id/reconcile', `/v1/jobs/${ids.job}/reconcile`, { body: { organizationId: b } })
+    const replyText = 'Hijacked'
+    const replyDigestB = replyDigest({ jobId: ids.job, parentExternalId: 'c-1', text: replyText })
+    await notFound('POST /v1/tenants/:org/replies', tenantB('/replies'), { body: { requestKey: replyRequestKey(b, 'reply-b', 1, replyDigestB), replyId: 'reply-b',
+      revision: 1, digest: replyDigestB, jobId: ids.job, parentExternalId: 'c-1', text: replyText, approvedByUserId: 'user-b', approvedAt: now.toISOString(),
+      sendAt: now.toISOString() } })
+    await notFound('POST /v1/tenants/:org/replies/:key/cancel', tenantB(`/replies/${ids.replyKey}/cancel`))
+    await notFound('POST /v1/tenants/:org/replies/:key/resolve', tenantB(`/replies/${ids.replyKey}/resolve`), { body: { outcome: 'sent' } })
+    await notFound('POST /v1/tenants/:org/conversations/sync', tenantB('/conversations/sync'), { body: { channelId: ids.channel } })
+    await notFound('GET /v1/tenants/:org/conversations/:conversation', tenantB(`/conversations/${ids.conversation}`))
+    await notFound('GET /v1/tenants/:org/conversations/:conversation/messages', tenantB(`/conversations/${ids.conversation}/messages`))
+    await notFound('GET /v1/tenants/:org/conversations/:conversation/messages/:message/attachments/:index',
+      tenantB(`/conversations/${ids.conversation}/messages/${ids.directMessage}/attachments/0`))
+    await notFound('POST /v1/tenants/:org/whatsapp/numbers', tenantB('/whatsapp/numbers'), { body: { providerAppId: 'tenant-a-wa', businessAccountId: '1',
+      phoneNumberId: '2', token: 'fictional-token-000000000' } })
+    const messageDigestB = messageDigest({ conversationId: ids.conversation, text: 'Hijacked' })
+    await notFound('POST /v1/tenants/:org/messages', tenantB('/messages'), { body: { requestKey: messageRequestKey(b, 'message-b', 1, messageDigestB),
+      messageId: 'message-b', revision: 1, digest: messageDigestB, conversationId: ids.conversation, text: 'Hijacked', approvedByUserId: 'user-b',
+      approvedAt: now.toISOString(), sendAt: now.toISOString() } })
+    await notFound('POST /v1/tenants/:org/messages/:key/cancel', tenantB(`/messages/${ids.messageKey}/cancel`))
+    await notFound('POST /v1/tenants/:org/messages/:key/resolve', tenantB(`/messages/${ids.messageKey}/resolve`), { body: { outcome: 'sent' } })
+    await notFound('PATCH /v1/tenants/:org/learned-answers/:id', tenantB(`/learned-answers/${ids.learned}`), { body: { replyText: 'Changed' } })
+    await notFound('DELETE /v1/tenants/:org/learned-answers/:id', tenantB(`/learned-answers/${ids.learned}`))
+    await notFound('PATCH /v1/tenants/:org/webhooks/:webhook', tenantB(`/webhooks/${ids.webhook}`), { body: { enabled: false } })
+    await notFound('POST /v1/tenants/:org/webhooks/:webhook/rotate-secret', tenantB(`/webhooks/${ids.webhook}/rotate-secret`))
+    await notFound('POST /v1/tenants/:org/webhooks/:webhook/test', tenantB(`/webhooks/${ids.webhook}/test`))
+    await notFound('GET /v1/tenants/:org/webhooks/:webhook/deliveries', tenantB(`/webhooks/${ids.webhook}/deliveries`))
+    await notFound('POST /v1/tenants/:org/webhooks/:webhook/deliveries/:delivery/redeliver', tenantB(`/webhooks/${ids.webhook}/deliveries/${randomUUID()}/redeliver`))
+    await notFound('DELETE /v1/tenants/:org/webhooks/:webhook', tenantB(`/webhooks/${ids.webhook}`))
+  })
+
+  it('binds a request key to its tenant, so B cannot submit under A\'s key', async () => {
+    const result = await call('POST /v1/tenants/:org/replies', tenantB('/replies'), { body: { requestKey: ids.replyKey, replyId: 'reply-a', revision: 1,
+      digest: replyDigest({ jobId: ids.job, parentExternalId: 'c-1', text: 'Yes, until noon.' }), jobId: ids.job, parentExternalId: 'c-1', text: 'Yes, until noon.',
+      approvedByUserId: 'user-a', approvedAt: now.toISOString(), sendAt: new Date(now.getTime() + 3_600_000).toISOString() } })
+    expect(result).toMatchObject({ status: 400, body: { error: 'request_key_mismatch' } })
+  })
+
+  it('lets tenant B change only its own rows', async () => {
+    // Watching, bulk deletes and B's own settings touch nothing of A.
+    expect(await call('POST /v1/tenants/:org/responses/watch', tenantB('/responses/watch'), { body: { jobIds: [ids.job] } })).toMatchObject({ status: 200 })
+    expect(await call('DELETE /v1/tenants/:org/learned-answers', tenantB(`/learned-answers?channelId=${ids.channel}`))).toMatchObject({ status: 200 })
+    expect(await call('PUT /v1/tenants/:org/publishing', tenantB('/publishing'), { body: { paused: true, pausedChannelIds: [ids.channel] } }))
+      .toMatchObject({ status: 200, body: { paused: true } })
+    expect(await call('DELETE /v1/tenants/:org', `/v1/tenants/${b}`, { body: { confirm: b } })).toMatchObject({ status: 200, body: { organizationId: b } })
+
+    const [channel] = await db.select().from(channels).where(eq(channels.id, ids.channel))
+    expect(channel!.status).toBe('active')
+    const [job] = await db.select().from(jobs).where(eq(jobs.id, ids.job))
+    expect(job!.state).toBe('published')
+    expect((await db.select().from(replies).where(eq(replies.requestKey, ids.replyKey)))[0]!.state).toBe('queued')
+    expect((await db.select().from(outgoingMessages).where(eq(outgoingMessages.requestKey, ids.messageKey)))[0]!.state).toBe('queued')
+    expect(await db.select().from(learnedAnswers).where(eq(learnedAnswers.id, ids.learned))).toHaveLength(1)
+    const [webhook] = await db.select().from(webhooks).where(eq(webhooks.id, ids.webhook))
+    expect(webhook!.status).toBe('active')
+    expect(await db.select().from(media).where(eq(media.id, ids.media))).toHaveLength(1)
+    expect(await db.select().from(conversations).where(eq(conversations.id, ids.conversation))).toHaveLength(1)
+
+    // B's pause names A's channel, but a pause applies to the tenant that set it: A's queued job is still claimed.
+    const payload = { content: 'Second post', mediaIds: [], settings: {}, approvedByUserId: 'user-a', approvedAt: now.toISOString() }
+    const [queued] = await db.insert(jobs).values({ organizationId: a, postId: `post-${randomUUID()}`, revision: 1, channelId: ids.channel, payload,
+      payloadHash: hex(), publishAt: now, notBefore: now }).returning()
+    expect(await claimNext(context)).toMatchObject({ jobId: queued!.id, organizationId: a })
+  })
+
+  it('probes every route that is tenant-scoped or names a row', () => {
+    // Routes with no tenant data, or none to leak: why each needs no probe.
+    const exempt: Record<string, string> = {
+      'GET /healthz': 'no token, no data',
+      'GET /readyz': 'engine-wide counts only, no tenant data',
+      'GET /v1/engine/metrics': 'engine-wide gauges with no tenant, name, ID or content in a label',
+      'POST /v1/connect/finish': 'a state is spent only by its own tenant: tests/engine.integration.test.ts "uses each state once, only for its tenant"',
+      'POST /v1/tenants/:org/media': 'stores a new file for the calling tenant only',
+      'POST /v1/meta/notifications': 'IDs only; the engine reads the channels again, nothing from the body is trusted',
+      'POST /v1/whatsapp/notifications': 'stored only for channels whose own app signed the body: tests/whatsapp.integration.test.ts',
+      'PUT /v1/tenants/:org/answering': 'settings keyed by the organization ID; B writing its own is not a probe of A',
+      'GET /v1/drafts/outbox': 'the control plane pulls every tenant\'s drafts; each carries its organizationId',
+      'POST /v1/drafts/outbox/ack': 'acknowledges outbox IDs the control plane was given',
+      'POST /v1/tenants/:org/drafts/revise': 'needs a drafting model; its lookup filters by organization: src/answering/revise.ts',
+      'POST /v1/tenants/:org/whatsapp/links': 'starts a pairing for the calling tenant only',
+      'GET /v1/tenants/:org/whatsapp/links/:link': 'in-memory pairing checked by organization: tests/whatsapp-linked.integration.test.ts',
+      'DELETE /v1/tenants/:org/whatsapp/links/:link': 'same lookup as the GET',
+      'POST /v1/tenants/:org/webhooks': 'creates a webhook for the calling tenant; foreign channelIds are refused: tests/engine.integration.test.ts',
+    }
+    const source = readFileSync(new URL('../src/http/app.ts', import.meta.url), 'utf8')
+    const routes = [...source.matchAll(/router\.(get|post|put|patch|delete)\('([^']+)'/g)].map(match => `${match[1]!.toUpperCase()} ${match[2]}`)
+    expect(routes.length).toBeGreaterThan(50)
+    const missing = routes.filter(route => !probed.has(route) && !(route in exempt))
+    expect(missing).toEqual([])
+    // An exempt route that no longer exists is removed here too.
+    expect(Object.keys(exempt).filter(route => !routes.includes(route))).toEqual([])
+  })
+})
