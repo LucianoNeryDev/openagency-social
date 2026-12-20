@@ -332,10 +332,10 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
     it('reactivates and updates a channel on reconnect', async () => {
       const [channel] = await connect()
       await db.update(channels).set({ status: 'needs_reauth' }).where(eq(channels.id, channel!.id))
-      adapter.accounts = [{ ...adapter.accounts[0]!, name: 'Bottega Digitale', token: 'fresh-token' }]
+      adapter.accounts = [{ ...adapter.accounts[0]!, name: 'Studio Esempio', token: 'fresh-token' }]
       const { state } = await startConnect(context, org, 'meta-agency')
       const [again] = (await finishConnect(context, org, state, 'code')).channels
-      expect(again).toMatchObject({ id: channel!.id, name: 'Bottega Digitale', status: 'active' })
+      expect(again).toMatchObject({ id: channel!.id, name: 'Studio Esempio', status: 'active' })
     })
   })
 
@@ -1393,20 +1393,20 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
   describe('vault', () => {
     it('seals logins to the runner, replaces them in place and lists no secrets', async () => {
       const runner = runnerKeyPair()
-      const input = { organizationId: org, platform: 'tiktok' as const, handle: 'bottega.digitale' }
-      const first = await putBrowserAccount(db, runner.publicKey, input, { username: 'bottega.digitale', password: 'first-password' })
+      const input = { organizationId: org, platform: 'tiktok' as const, handle: 'studio.esempio' }
+      const first = await putBrowserAccount(db, runner.publicKey, input, { username: 'studio.esempio', password: 'first-password' })
       expect(first.created).toBe(true)
       await db.update(browserAccounts).set({ status: 'active' }).where(eq(browserAccounts.id, first.id))
-      const second = await putBrowserAccount(db, runner.publicKey, input, { username: 'bottega.digitale', password: 'second-password', totp: 'JBSWY3DPEHPK3PXP' })
+      const second = await putBrowserAccount(db, runner.publicKey, input, { username: 'studio.esempio', password: 'second-password', totp: 'JBSWY3DPEHPK3PXP' })
       expect(second).toEqual({ id: first.id, created: false })
 
       const [row] = await db.select().from(browserAccounts).where(eq(browserAccounts.id, first.id))
       expect(row!.status).toBe('needs_login')
       expect(row!.ciphertext.includes(Buffer.from('second-password'))).toBe(false)
-      expect(JSON.parse(openSecret(runner.privateKey, first.id, row!))).toEqual({ username: 'bottega.digitale', password: 'second-password', totp: 'JBSWY3DPEHPK3PXP' })
+      expect(JSON.parse(openSecret(runner.privateKey, first.id, row!))).toEqual({ username: 'studio.esempio', password: 'second-password', totp: 'JBSWY3DPEHPK3PXP' })
 
       const listed = await listBrowserAccounts(db, org)
-      expect(listed).toEqual([expect.objectContaining({ id: first.id, platform: 'tiktok', handle: 'bottega.digitale', status: 'needs_login' })])
+      expect(listed).toEqual([expect.objectContaining({ id: first.id, platform: 'tiktok', handle: 'studio.esempio', status: 'needs_login' })])
       expect(Object.keys(listed[0]!)).not.toContain('ciphertext')
       expect(await listBrowserAccounts(db, 'another-org')).toEqual([])
       const kinds = (await db.select({ kind: events.kind }).from(events).where(eq(events.organizationId, org))).map(event => event.kind)
@@ -1419,16 +1419,16 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
     it('links LinkedIn logins to a profile or a Page, and other platforms to the account', async () => {
       const runner = runnerKeyPair()
       const member = await putBrowserAccount(db, runner.publicKey, { organizationId: org, platform: 'linkedin', handle: 'luciano-nery' }, { username: 'u', password: 'p' })
-      const pageLogin = await putBrowserAccount(db, runner.publicKey, { organizationId: org, platform: 'linkedin', handle: 'bottega-digitale' }, { username: 'u', password: 'p' })
-      const reddit = await putBrowserAccount(db, runner.publicKey, { organizationId: org, platform: 'reddit', handle: 'bottegadigitale' }, { username: 'u', password: 'p' })
+      const pageLogin = await putBrowserAccount(db, runner.publicKey, { organizationId: org, platform: 'linkedin', handle: 'studio-esempio' }, { username: 'u', password: 'p' })
+      const reddit = await putBrowserAccount(db, runner.publicKey, { organizationId: org, platform: 'reddit', handle: 'studioesempio' }, { username: 'u', password: 'p' })
       const profile = await linkBrowserChannel(db, org, member.id)
-      const page = await linkBrowserChannel(db, org, pageLogin.id, { page: '12345678', name: 'Bottega Digitale' })
+      const page = await linkBrowserChannel(db, org, pageLogin.id, { page: '12345678', name: 'Studio Esempio' })
       const subreddit = await linkBrowserChannel(db, org, reddit.id)
       const rows = await db.select().from(channels).where(inArray(channels.id, [profile.channelId, page.channelId, subreddit.channelId]))
       expect(rows.map(row => [row.platform, row.kind, row.externalId, row.name]).sort()).toEqual([
-        ['linkedin', 'linkedin_page', '12345678', 'Bottega Digitale'],
+        ['linkedin', 'linkedin_page', '12345678', 'Studio Esempio'],
         ['linkedin', 'linkedin_profile', 'luciano-nery', '@luciano-nery'],
-        ['reddit', 'reddit_account', 'bottegadigitale', '@bottegadigitale'],
+        ['reddit', 'reddit_account', 'studioesempio', '@studioesempio'],
       ])
       await expect(linkBrowserChannel(db, org, reddit.id, { page: '1' })).rejects.toMatchObject({ code: 'unsupported_channel' })
     })
@@ -1438,10 +1438,10 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       const tiktok = new FakeAdapter()
       ;(tiktok as unknown as { platform: string }).platform = 'tiktok'
       context.adapters.set('tiktok', tiktok)
-      const account = await putBrowserAccount(db, runner.publicKey, { organizationId: org, platform: 'tiktok', handle: 'bottega.digitale' }, { username: 'u', password: 'p' })
+      const account = await putBrowserAccount(db, runner.publicKey, { organizationId: org, platform: 'tiktok', handle: 'studio.esempio' }, { username: 'u', password: 'p' })
       const linked = await linkBrowserChannel(db, org, account.id)
       expect(await linkBrowserChannel(db, org, account.id)).toEqual({ channelId: linked.channelId, created: false })
-      expect((await listChannels(context, org)).find(channel => channel.id === linked.channelId)).toMatchObject({ kind: 'tiktok_account', status: 'needs_reauth', name: '@bottega.digitale' })
+      expect((await listChannels(context, org)).find(channel => channel.id === linked.channelId)).toMatchObject({ kind: 'tiktok_account', status: 'needs_reauth', name: '@studio.esempio' })
 
       const loginAction = '0d9c8b7a-6f5e-4d3c-8b2a-1f0e9d8c7b6a'
       context.runner = { get: async () => ({ id: loginAction, actionId: 'login', kind: 'login', accountId: account.id, state: 'succeeded', visible: false }) } as unknown as RunnerClient
@@ -1466,7 +1466,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
         return { kind: 'published' as const, externalId: '7400000000000000000' }
       }
       expect(await runDue()).toMatchObject({ kind: 'published' })
-      expect(tiktok.published[0]).toMatchObject({ token: '', browserAccount: { id: account.id, handle: 'bottega.digitale' } })
+      expect(tiktok.published[0]).toMatchObject({ token: '', browserAccount: { id: account.id, handle: 'studio.esempio' } })
       expect(tiktok.published[0]!.browserAccount!.sealed.ciphertext.length).toBeGreaterThan(16)
       const [attempt] = await db.select().from(attempts)
       expect(attempt!.heartbeatAt).not.toBeNull()
@@ -2159,13 +2159,13 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       // A new name and bio, and an old post that scrolled into view after a deletion: only the profile is news.
       sent = []
       advance(30 * minute)
-      adapter.activityWith = async () => ({ profile: { ...profile, name: 'Bottega Digitale', description: 'Agenzia web', pictureUrl: 'https://cdn.example.com/p/b.jpg' },
+      adapter.activityWith = async () => ({ profile: { ...profile, name: 'Studio Esempio', description: 'Agenzia web', pictureUrl: 'https://cdn.example.com/p/b.jpg' },
         posts: [post('post-1', 31), post('vid-1', 40, 'video'), post('ancient', 5 * 24 * 60)] })
       await collectDueChannelMetrics(context)
       await deliverDueWebhooks(context)
       expect(bodies()).toEqual([{ type: 'channel.profile.changed', timestamp: now.toISOString(), data: { organizationId: org, channelId: channel!.id,
         name: 'Bottega', platform: 'meta', kind: 'facebook_page', changed: ['name', 'description', 'pictureUrl'],
-        profile: { ...profile, name: 'Bottega Digitale', description: 'Agenzia web', pictureUrl: 'https://cdn.example.com/p/b.jpg' },
+        profile: { ...profile, name: 'Studio Esempio', description: 'Agenzia web', pictureUrl: 'https://cdn.example.com/p/b.jpg' },
         previous: { ...profile, pictureUrl: 'https://cdn.example.com/p/a.jpg?oh=2' } } }])
       expect(adapter.activityCalls.at(-1)).toMatchObject({ token: 'token-Bottega-secret', channel: { id: channel!.id } })
     })

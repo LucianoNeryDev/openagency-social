@@ -208,9 +208,9 @@ describe('Instagram login analytics', () => {
 
 describe('Instagram login account activity', () => {
   it('asks only for the profile fields Instagram login gives', async () => {
-    const { adapter, calls } = instagram([json({ username: 'bottega.digitale', name: 'Bottega', profile_picture_url: 'https://cdn/x.jpg' }), json({ data: [] })])
+    const { adapter, calls } = instagram([json({ username: 'studio.esempio', name: 'Bottega', profile_picture_url: 'https://cdn/x.jpg' }), json({ data: [] })])
     expect(await adapter.accountActivity(null, { channel: { id: 'c1', kind: 'instagram_account', externalId: '17841400000000010' }, token: 'IGtoken' })).toEqual({
-      profile: { name: 'Bottega', username: 'bottega.digitale', description: null, website: null, category: null, pictureUrl: 'https://cdn/x.jpg' }, posts: [] })
+      profile: { name: 'Bottega', username: 'studio.esempio', description: null, website: null, category: null, pictureUrl: 'https://cdn/x.jpg' }, posts: [] })
     expect(calls[0]!.url.host).toBe('graph.instagram.com')
     expect(calls[0]!.url.searchParams.get('fields')).toBe('username,name,profile_picture_url')
   })

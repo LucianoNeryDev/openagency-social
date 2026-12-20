@@ -222,12 +222,12 @@ describe('Instagram', () => {
   it('connects the Instagram account linked to a Page with the Page token', async () => {
     const { adapter, calls } = fakeGraph([
       json({ access_token: 'short-user' }), json({ access_token: 'long-user' }),
-      json({ data: [{ id: '1', name: 'Bottega', access_token: 'page-1', tasks: ['CREATE_CONTENT'], instagram_business_account: { id: '178', username: 'bottega.digitale' } }] }),
+      json({ data: [{ id: '1', name: 'Bottega', access_token: 'page-1', tasks: ['CREATE_CONTENT'], instagram_business_account: { id: '178', username: 'studio.esempio' } }] }),
       json({ data: { granular_scopes: [{ scope: 'pages_manage_posts', target_ids: ['1'] }] } }),
     ])
     expect(await adapter.finishConnect(app, 'code')).toEqual([
       { kind: 'facebook_page', externalId: '1', name: 'Bottega', token: 'page-1', tokenExpiresAt: null, access: { expiresAt: null, dataAccessExpiresAt: null } },
-      { kind: 'instagram_account', externalId: '178', name: '@bottega.digitale', token: 'page-1', tokenExpiresAt: null, access: { expiresAt: null, dataAccessExpiresAt: null } },
+      { kind: 'instagram_account', externalId: '178', name: '@studio.esempio', token: 'page-1', tokenExpiresAt: null, access: { expiresAt: null, dataAccessExpiresAt: null } },
     ])
     expect(calls[2]!.url.searchParams.get('fields')).toContain('instagram_business_account{id,username}')
   })
@@ -236,11 +236,11 @@ describe('Instagram', () => {
     const { adapter, calls } = fakeGraph([
       json({ access_token: 'short-user' }), json({ access_token: 'long-user' }), json({ data: [] }),
       json({ data: { granular_scopes: [{ scope: 'pages_show_list', target_ids: ['9'] }, { scope: 'pages_manage_posts', target_ids: ['1288'] }] } }),
-      json({ id: '1288', name: 'Bottega', access_token: 'page-1288', instagram_business_account: { id: '178', username: 'bottega.digitale' } }),
+      json({ id: '1288', name: 'Bottega', access_token: 'page-1288', instagram_business_account: { id: '178', username: 'studio.esempio' } }),
     ])
     expect(await adapter.finishConnect(app, 'code')).toEqual([
       { kind: 'facebook_page', externalId: '1288', name: 'Bottega', token: 'page-1288', tokenExpiresAt: null, access: { expiresAt: null, dataAccessExpiresAt: null } },
-      { kind: 'instagram_account', externalId: '178', name: '@bottega.digitale', token: 'page-1288', tokenExpiresAt: null, access: { expiresAt: null, dataAccessExpiresAt: null } },
+      { kind: 'instagram_account', externalId: '178', name: '@studio.esempio', token: 'page-1288', tokenExpiresAt: null, access: { expiresAt: null, dataAccessExpiresAt: null } },
     ])
     expect(calls[3]!.url.pathname).toBe('/v26.0/debug_token')
     expect(calls[3]!.url.searchParams.get('input_token')).toBe('long-user')
@@ -625,14 +625,14 @@ describe('Meta account activity', () => {
 
   it('reads a Page profile and its newest published posts, in two requests the budget pays for', async () => {
     const { adapter, calls } = fakeGraph([
-      json({ name: 'Bottega Digitale', username: 'bottegadigitale', about: 'Agenzia web', website: 'https://bottega.example', category: 'Web designer',
+      json({ name: 'Studio Esempio', username: 'studioesempio', about: 'Agenzia web', website: 'https://bottega.example', category: 'Web designer',
         picture: { data: { url: 'https://scontent.xx.fbcdn.net/v/t39/pic.jpg?oh=1&oe=2' } } }),
       json({ data: [{ id: '1000000000000101_2', message: 'Nuovo video', created_time: '2030-01-02T09:00:00+0000', permalink_url: 'https://facebook.com/p/2',
         status_type: 'added_video' }, { id: '1000000000000101_1', created_time: '2030-01-01T09:00:00+0000', status_type: 'published_story' }] }),
     ])
     let spent = 0
     expect(await adapter.accountActivity(app, { channel: page, token: 'page-token-abc', spendCall: () => { spent++ } })).toEqual({
-      profile: { name: 'Bottega Digitale', username: 'bottegadigitale', description: 'Agenzia web', website: 'https://bottega.example',
+      profile: { name: 'Studio Esempio', username: 'studioesempio', description: 'Agenzia web', website: 'https://bottega.example',
         category: 'Web designer', pictureUrl: 'https://scontent.xx.fbcdn.net/v/t39/pic.jpg?oh=1&oe=2' },
       posts: [
         { externalId: '1000000000000101_2', type: 'video', text: 'Nuovo video', url: 'https://facebook.com/p/2', publishedAt: new Date('2030-01-02T09:00:00Z') },
@@ -647,12 +647,12 @@ describe('Meta account activity', () => {
 
   it('reads a Page-linked Instagram profile and media, telling reels and carousels apart', async () => {
     const { adapter, calls } = fakeGraph([
-      json({ username: 'bottega.digitale', name: 'Bottega', biography: 'Siti e app', website: 'https://bottega.example', profile_picture_url: 'https://cdn/x.jpg?a=1' }),
+      json({ username: 'studio.esempio', name: 'Bottega', biography: 'Siti e app', website: 'https://bottega.example', profile_picture_url: 'https://cdn/x.jpg?a=1' }),
       json({ data: [{ id: 'm3', media_type: 'VIDEO', media_product_type: 'REELS', caption: 'x'.repeat(900), permalink: 'https://instagram.com/reel/m3', timestamp: '2030-01-02T09:00:00+0000' },
         { id: 'm2', media_type: 'CAROUSEL_ALBUM', media_product_type: 'FEED' }, { id: 'm1', media_type: 'IMAGE' }] }),
     ])
     const result = await adapter.accountActivity(app, { channel: account, token: 'page-token-abc' })
-    expect(result.profile).toEqual({ name: 'Bottega', username: 'bottega.digitale', description: 'Siti e app', website: 'https://bottega.example',
+    expect(result.profile).toEqual({ name: 'Bottega', username: 'studio.esempio', description: 'Siti e app', website: 'https://bottega.example',
       category: null, pictureUrl: 'https://cdn/x.jpg?a=1' })
     expect(result.posts.map(post => [post.externalId, post.type])).toEqual([['m3', 'reel'], ['m2', 'carousel'], ['m1', 'image']])
     expect(result.posts[0]!.text).toHaveLength(500)
