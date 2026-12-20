@@ -5,7 +5,8 @@ import { adapterFor, clock, recordEvent, resolveProviderApp, type EngineContext 
 import { storeCredential } from './credentials.js'
 import { bulkLimits, raiseLimits, type Executor } from './db/client.js'
 import {
-  channelCredentials, channels, conversationChecks, jobs, oauthStates, outgoingMessages, publishingControls, replies, type ChannelKind, type Platform,
+  channelCredentials, channels, conversationChecks, jobs, oauthStates, outgoingMessages, publishingControls, replies, whatsappLinkKeys, type ChannelKind,
+  type Platform,
 } from './db/schema.js'
 import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
@@ -266,6 +267,9 @@ export async function disableChannel(context: EngineContext, organizationId: str
       .where(and(eq(outgoingMessages.channelId, channelId), inArray(outgoingMessages.state, ['queued', 'sending', 'uncertain']))).limit(1)
     if (messaging) throw conflict('channel_busy', 'Cancel or settle the messages on this channel first')
     await transaction.delete(channelCredentials).where(eq(channelCredentials.channelId, channelId))
+    // A linked WhatsApp's sealed session is a login too: it goes with the disable, not only with the unlink after the commit,
+    // which a stopping engine may never run.
+    await transaction.delete(whatsappLinkKeys).where(eq(whatsappLinkKeys.channelId, channelId))
     // Comments and direct messages are third-party personal data; they go with the channel.
     await forgetChannelResponses(transaction, channelId)
     await forgetChannelConversations(transaction, channelId)
