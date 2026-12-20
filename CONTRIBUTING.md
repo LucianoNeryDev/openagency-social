@@ -72,7 +72,9 @@ at one that holds data you care about.
 
 Continuous integration runs the same checks, `pnpm audit --prod
 --audit-level=high`, the integration suites against a PostgreSQL service and a
-secret scan. Add or update tests with your change, and
+secret scan: `.forgejo/workflows/ci.yml` on the canonical repository, and
+`.github/workflows/ci.yml` on the GitHub mirror, read-only and without
+secrets. Change the two together. Add or update tests with your change, and
 update the relevant documentation (`README.md`, `docs/`, `CHANGELOG.md`) when it
 changes documented behavior.
 
