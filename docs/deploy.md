@@ -160,8 +160,10 @@ this process), with `retentionLastSucceededAt`. It changes neither
 `publishing` nor readiness: a monitor that wants it checks for
 `"retention":"ok"`.
 
-Everything of a disabled channel (comments, replies, conversations, drafts,
-learned answers) goes when it is disabled. Everything of a tenant goes when the control plane
+Everything of a disabled channel (its credential, comments, replies,
+conversations, drafts, learned answers, and a linked WhatsApp's sealed
+session) goes when it is disabled; the hourly pass also deletes any session
+a disabled channel still holds. Everything of a tenant goes when the control plane
 erases it (`DELETE /v1/tenants/:org`, [docs/api.md](api.md#erasing-a-tenant)),
 its events through the `erase_tenant_events` database function (migration
 `0028`). The event log is append-only for

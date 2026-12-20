@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Disabling a WhatsApp account linked by QR code now deletes its sealed
+  session in the same transaction as the rest of the channel. Before, the
+  session was deleted only by the unlink after the commit, so an engine that
+  stopped in between kept a disabled channel's login. The hourly retention
+  pass also deletes any session a disabled channel still holds
+  (`whatsappLinkKeys` in its report).
 - Post formats ([docs/api.md](docs/api.md#post-formats)): a channel's
   `settings.format` picks the kind of post, and the channel list gives each
   kind's `formats`. Instagram `feed`, `carousel` (images and videos mixed),
