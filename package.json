@@ -21,6 +21,7 @@
     "db:migrate": "node --env-file-if-exists=.env --import tsx src/cli/migrate.ts",
     "dev": "node --env-file-if-exists=.env --import tsx --watch src/main.ts",
     "lint": "eslint .",
+    "openapi": "node --import tsx src/cli/openapi.ts",
     "provider-app": "node --env-file-if-exists=.env --import tsx src/cli/provider-app.ts",
     "start": "node dist/main.js",
     "test": "vitest run",

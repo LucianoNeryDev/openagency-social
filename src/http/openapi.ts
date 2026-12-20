@@ -1,0 +1,168 @@
+import { z } from 'zod'
+import { answeringPutSchema } from '../answering/settings.js'
+import { reviseSchema } from '../answering/revise.js'
+import { learnedListQuery, learnedScopeQuery, learnedUpdateSchema } from '../answering/learning.js'
+import { resolveJobSchema } from '../jobs/service.js'
+import { messageSubmissionSchema } from '../messages.js'
+import { replySubmissionSchema } from '../replies.js'
+import { webhookCreateSchema, webhookUpdateSchema } from '../webhooks.js'
+import { whatsappConnectSchema } from '../whatsapp.js'
+import { bodies, organizationId, queries, requestKey, submitSchema } from './schemas.js'
+
+// The engine's routes as OpenAPI 3.1, built from the zod schemas the routes
+// parse (src/http/schemas.ts and the feature modules). Request bodies,
+// queries and path parameters are exact; responses name their status codes,
+// and docs/api.md describes their bodies. `pnpm openapi` writes
+// docs/openapi.json; tests/openapi.test.ts fails when the file, or the route
+// list below, differs from what the server serves.
+
+type Schema = z.ZodType
+interface Operation {
+  method: 'get' | 'post' | 'put' | 'patch' | 'delete'
+  path: string
+  tag: string
+  summary: string
+  body?: Schema
+  /** A raw body, not JSON. */
+  rawBody?: { contentType: string, description: string }
+  query?: z.ZodObject
+  /** The success status, 200 when left out; a second one for an idempotent repeat. */
+  status?: number
+  repeat?: number
+  /** Binary or text success body. */
+  produces?: string
+  public?: boolean
+}
+
+export const operations: Operation[] = [
+  { method: 'get', path: '/healthz', tag: 'Health', summary: 'Liveness', public: true },
+  { method: 'get', path: '/readyz', tag: 'Health', summary: 'Readiness: database, publishing, answering and retention health', public: true },
+  { method: 'post', path: '/v1/connect/start', tag: 'Channels', summary: 'Start an OAuth connection through a provider app', body: bodies.connectStart },
+  { method: 'post', path: '/v1/connect/finish', tag: 'Channels', summary: 'Finish an OAuth connection and store its channels', body: bodies.connectFinish },
+  { method: 'delete', path: '/v1/tenants/:org', tag: 'Tenants', summary: 'Erase everything the engine holds for a tenant', body: bodies.eraseTenant },
+  { method: 'get', path: '/v1/tenants/:org/channels', tag: 'Channels', summary: 'List the tenant\'s channels' },
+  { method: 'post', path: '/v1/tenants/:org/channels/:channel/disable', tag: 'Channels', summary: 'Disable a channel and delete its credential and third-party data' },
+  { method: 'get', path: '/v1/tenants/:org/publishing', tag: 'Publishing', summary: 'Read pause, daily limit and time zone' },
+  { method: 'put', path: '/v1/tenants/:org/publishing', tag: 'Publishing', summary: 'Set pause, daily limit and time zone', body: bodies.publishing },
+  { method: 'post', path: '/v1/tenants/:org/media', tag: 'Media', summary: 'Upload a media file', query: queries.mediaUpload, status: 201,
+    rawBody: { contentType: 'application/octet-stream', description: 'The file\'s bytes, with its own Content-Type (image/jpeg, image/png, video/mp4…)' } },
+  { method: 'get', path: '/v1/tenants/:org/media/:media', tag: 'Media', summary: 'Read a media file\'s bytes', produces: 'application/octet-stream' },
+  { method: 'get', path: '/v1/tenants/:org/browser-accounts', tag: 'Browser runner (experimental)', summary: 'List browser accounts, without secrets' },
+  { method: 'post', path: '/v1/tenants/:org/browser-accounts/:account/login', tag: 'Browser runner (experimental)', summary: 'Start a login through the runner' },
+  { method: 'get', path: '/v1/tenants/:org/browser-accounts/:account/login/:action', tag: 'Browser runner (experimental)', summary: 'Check a login\'s progress' },
+  { method: 'post', path: '/v1/jobs', tag: 'Jobs', summary: 'Submit an approved revision: one job per channel', body: submitSchema, status: 201, repeat: 200 },
+  { method: 'post', path: '/v1/jobs/cancel', tag: 'Jobs', summary: 'Cancel a revision\'s queued jobs', body: bodies.revision },
+  { method: 'post', path: '/v1/jobs/restore', tag: 'Jobs', summary: 'Bring back jobs a pause cancelled', body: bodies.revision },
+  { method: 'get', path: '/v1/jobs', tag: 'Jobs', summary: 'List a post\'s jobs', query: queries.jobs },
+  { method: 'get', path: '/v1/engine/metrics', tag: 'Health', summary: 'Prometheus gauges for the queue, channels, replies, messages and webhooks', produces: 'text/plain' },
+  { method: 'get', path: '/v1/tenants/:org/metrics', tag: 'Analytics', summary: 'Latest numbers of published jobs', query: queries.metrics },
+  { method: 'get', path: '/v1/tenants/:org/metrics/history', tag: 'Analytics', summary: 'Metric samples of published jobs, oldest first', query: queries.metricsHistory },
+  { method: 'get', path: '/v1/tenants/:org/channel-metrics', tag: 'Analytics', summary: 'Account numbers and their history', query: queries.channelMetrics },
+  { method: 'get', path: '/v1/tenants/:org/responses', tag: 'Comments', summary: 'Comments on published posts, and how reading them goes', query: queries.responses },
+  { method: 'post', path: '/v1/tenants/:org/responses/watch', tag: 'Comments', summary: 'Read these posts\' comments every 30 seconds for five minutes', body: bodies.watchResponses },
+  { method: 'post', path: '/v1/tenants/:org/replies', tag: 'Comments', summary: 'Submit an approved comment reply', body: replySubmissionSchema, status: 201, repeat: 200 },
+  { method: 'get', path: '/v1/tenants/:org/replies', tag: 'Comments', summary: 'Read replies by request key', query: queries.replies },
+  { method: 'post', path: '/v1/tenants/:org/replies/:key/cancel', tag: 'Comments', summary: 'Cancel a reply, or a submission still on its way' },
+  { method: 'post', path: '/v1/tenants/:org/replies/:key/resolve', tag: 'Comments', summary: 'Settle an uncertain reply', body: bodies.sendOutcome },
+  { method: 'get', path: '/v1/tenants/:org/conversations', tag: 'Direct messages', summary: 'List conversations', query: queries.conversations },
+  { method: 'post', path: '/v1/tenants/:org/conversations/sync', tag: 'Direct messages', summary: 'Ask for a conversation read now', body: bodies.conversationSync },
+  { method: 'get', path: '/v1/tenants/:org/conversations/:conversation', tag: 'Direct messages', summary: 'Read one conversation' },
+  { method: 'get', path: '/v1/tenants/:org/conversations/:conversation/messages', tag: 'Direct messages', summary: 'A conversation\'s messages, newest first',
+    query: queries.conversationMessages },
+  { method: 'post', path: '/v1/meta/notifications', tag: 'Notifications', summary: 'Pages and Instagram objects Meta says changed (IDs only)', body: bodies.metaNotifications },
+  { method: 'post', path: '/v1/whatsapp/notifications', tag: 'Notifications', summary: 'A WhatsApp notification as Meta sent it, with its X-Hub-Signature-256',
+    rawBody: { contentType: 'application/json', description: 'The raw body Meta signed, at most 1.1 MB' } },
+  { method: 'post', path: '/v1/tenants/:org/whatsapp/numbers', tag: 'Direct messages', summary: 'Connect a WhatsApp business number with an operator token',
+    body: whatsappConnectSchema, status: 201 },
+  { method: 'post', path: '/v1/tenants/:org/whatsapp/links', tag: 'Direct messages', summary: 'Start linking a WhatsApp account by QR code (unofficial)', status: 201 },
+  { method: 'get', path: '/v1/tenants/:org/whatsapp/links/:link', tag: 'Direct messages', summary: 'A pairing\'s state and QR code' },
+  { method: 'delete', path: '/v1/tenants/:org/whatsapp/links/:link', tag: 'Direct messages', summary: 'Give up a pairing' },
+  { method: 'get', path: '/v1/tenants/:org/conversations/:conversation/messages/:message/attachments/:index', tag: 'Direct messages',
+    summary: 'A received attachment\'s bytes, read from the platform', produces: 'application/octet-stream' },
+  { method: 'post', path: '/v1/tenants/:org/messages', tag: 'Direct messages', summary: 'Submit an approved direct message', body: messageSubmissionSchema, status: 201, repeat: 200 },
+  { method: 'get', path: '/v1/tenants/:org/messages', tag: 'Direct messages', summary: 'List outgoing messages', query: queries.messages },
+  { method: 'post', path: '/v1/tenants/:org/messages/:key/cancel', tag: 'Direct messages', summary: 'Cancel a message, or a submission still on its way' },
+  { method: 'post', path: '/v1/tenants/:org/messages/:key/resolve', tag: 'Direct messages', summary: 'Settle an uncertain message', body: bodies.sendOutcome },
+  { method: 'get', path: '/v1/tenants/:org/answering', tag: 'AI answers', summary: 'Read the tenant\'s answering settings' },
+  { method: 'put', path: '/v1/tenants/:org/answering', tag: 'AI answers', summary: 'Replace the tenant\'s answering settings', body: answeringPutSchema },
+  { method: 'get', path: '/v1/drafts/outbox', tag: 'AI answers', summary: 'Engine drafts waiting for the control plane, every tenant', query: queries.outbox },
+  { method: 'post', path: '/v1/drafts/outbox/ack', tag: 'AI answers', summary: 'Acknowledge drafts the control plane stored', body: bodies.outboxAck },
+  { method: 'post', path: '/v1/tenants/:org/drafts/revise', tag: 'AI answers', summary: 'Ask the drafting model for a revised draft', body: reviseSchema },
+  { method: 'get', path: '/v1/tenants/:org/learned-answers', tag: 'AI answers', summary: 'List learned answers', query: learnedListQuery },
+  { method: 'delete', path: '/v1/tenants/:org/learned-answers', tag: 'AI answers', summary: 'Delete learned answers in a scope', query: learnedScopeQuery },
+  { method: 'patch', path: '/v1/tenants/:org/learned-answers/:id', tag: 'AI answers', summary: 'Change a learned answer\'s text', body: learnedUpdateSchema },
+  { method: 'delete', path: '/v1/tenants/:org/learned-answers/:id', tag: 'AI answers', summary: 'Delete a learned answer' },
+  { method: 'get', path: '/v1/tenants/:org/webhooks', tag: 'Webhooks', summary: 'List webhooks, without secrets' },
+  { method: 'post', path: '/v1/tenants/:org/webhooks', tag: 'Webhooks', summary: 'Register a webhook; the secret is returned once', body: webhookCreateSchema, status: 201 },
+  { method: 'patch', path: '/v1/tenants/:org/webhooks/:webhook', tag: 'Webhooks', summary: 'Change a webhook', body: webhookUpdateSchema },
+  { method: 'delete', path: '/v1/tenants/:org/webhooks/:webhook', tag: 'Webhooks', summary: 'Delete a webhook and its delivery log' },
+  { method: 'post', path: '/v1/tenants/:org/webhooks/:webhook/rotate-secret', tag: 'Webhooks', summary: 'New secret; the previous one signs for 24 hours' },
+  { method: 'post', path: '/v1/tenants/:org/webhooks/:webhook/test', tag: 'Webhooks', summary: 'Queue a webhook.test event', status: 202 },
+  { method: 'get', path: '/v1/tenants/:org/webhooks/:webhook/deliveries', tag: 'Webhooks', summary: 'The newest deliveries, without bodies', query: queries.deliveries },
+  { method: 'post', path: '/v1/tenants/:org/webhooks/:webhook/deliveries/:delivery/redeliver', tag: 'Webhooks', summary: 'Send a delivery again, same ID and body' },
+  { method: 'post', path: '/v1/jobs/:id/resolve', tag: 'Jobs', summary: 'A person settles an uncertain job', body: resolveJobSchema },
+  { method: 'post', path: '/v1/jobs/:id/reconcile', tag: 'Jobs', summary: 'Read the platform to settle an uncertain job', body: bodies.reconcileJob },
+]
+
+function jsonSchema(schema: Schema) {
+  const generated = z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>
+  delete generated.$schema
+  return generated
+}
+
+function pathParameter(name: string) {
+  const schema = name === 'org' ? organizationId : name === 'key' ? requestKey : name === 'index' ? z.coerce.number().int().min(0).max(19) : z.uuid()
+  return { name, in: 'path', required: true, schema: jsonSchema(schema) }
+}
+
+function queryParameters(query: z.ZodObject) {
+  const schema = jsonSchema(query) as { properties?: Record<string, unknown>, required?: string[] }
+  return Object.entries(schema.properties ?? {}).map(([name, value]) => ({ name, in: 'query', required: (schema.required ?? []).includes(name), schema: value }))
+}
+
+const errorResponse = { description: 'Error', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } }
+
+export function buildOpenApi() {
+  const paths: Record<string, Record<string, unknown>> = {}
+  for (const operation of operations) {
+    const path = operation.path.replace(/:([A-Za-z]+)/g, '{$1}')
+    const parameters = [...[...operation.path.matchAll(/:([A-Za-z]+)/g)].map(match => pathParameter(match[1]!)),
+      ...(operation.query ? queryParameters(operation.query) : [])]
+    const success = operation.produces
+      ? { description: 'OK', content: { [operation.produces]: { schema: { type: 'string', ...(operation.produces === 'text/plain' ? {} : { format: 'binary' }) } } } }
+      : { description: 'OK; docs/api.md describes the body', content: { 'application/json': { schema: { type: 'object' } } } }
+    const responses: Record<string, unknown> = { [String(operation.status ?? 200)]: success }
+    if (operation.repeat) responses[String(operation.repeat)] = { ...success, description: 'The same request again: the stored result' }
+    if (!operation.public) Object.assign(responses, { 400: errorResponse, 401: errorResponse, 404: errorResponse, 409: errorResponse, 429: errorResponse, 503: errorResponse })
+    paths[path] = { ...paths[path], [operation.method]: {
+      operationId: `${operation.method}${operation.path.replace(/[/:-]+([a-z])/g, (_, letter: string) => letter.toUpperCase()).replace(/[^A-Za-z0-9]/g, '')}`,
+      tags: [operation.tag], summary: operation.summary,
+      ...(operation.public ? { security: [] } : {}),
+      ...(parameters.length ? { parameters } : {}),
+      ...(operation.body ? { requestBody: { required: true, content: { 'application/json': { schema: jsonSchema(operation.body) } } } } : {}),
+      ...(operation.rawBody ? { requestBody: { required: true, description: operation.rawBody.description,
+        content: { [operation.rawBody.contentType]: { schema: { type: 'string', format: 'binary' } } } } } : {}),
+      responses,
+    } }
+  }
+  return {
+    openapi: '3.1.0',
+    info: {
+      title: 'OpenAgency Social engine API',
+      version: '0.1.0',
+      description: 'The API a control plane calls to have approved social media work executed. Generated from the request schemas the server validates with '
+        + '(src/http/openapi.ts); docs/api.md describes behaviour and response bodies.',
+      license: { name: 'MIT', identifier: 'MIT' },
+    },
+    servers: [{ url: 'http://127.0.0.1:3410', description: 'The engine binds to loopback' }],
+    security: [{ serviceToken: [] }],
+    paths,
+    components: {
+      securitySchemes: { serviceToken: { type: 'http', scheme: 'bearer', description: 'SERVICE_TOKEN, shared with the control plane' } },
+      schemas: {
+        Error: { type: 'object', required: ['error', 'message'], properties: { error: { type: 'string', description: 'A stable code, such as not_found or revision_conflict' },
+          message: { type: 'string' }, detail: { type: 'object' }, issues: { type: 'array', items: { type: 'object', properties: { path: { type: 'string' }, message: { type: 'string' } } } } } },
+      },
+    },
+  }
+}
