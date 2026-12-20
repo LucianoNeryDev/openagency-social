@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `pnpm keys status` and `pnpm keys reseal`
+  ([docs/deploy.md](docs/deploy.md#rotating-the-token-key)): the number of
+  sealed values each token key holds, and a reseal of every channel token,
+  webhook secret and linked-device session under the active key. Before, a
+  new active key sealed only what was written after it, so a retired key
+  could never be removed while long-lived tokens still used it.
 - Disabling a WhatsApp account linked by QR code now deletes its sealed
   session in the same transaction as the rest of the channel. Before, the
   session was deleted only by the unlink after the commit, so an engine that
