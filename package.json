@@ -22,6 +22,7 @@
     "dev": "node --env-file-if-exists=.env --import tsx --watch src/main.ts",
     "keys": "node --env-file-if-exists=.env --import tsx src/cli/keys.ts",
     "lint": "eslint .",
+    "openapi": "node --import tsx src/cli/openapi.ts",
     "provider-app": "node --env-file-if-exists=.env --import tsx src/cli/provider-app.ts",
     "start": "node dist/main.js",
     "test": "vitest run",

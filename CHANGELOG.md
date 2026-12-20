@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Documentation: [architecture](docs/architecture.md) (components, the job
+  state machine, retries, uncertain outcomes, rate limits),
+  [security model](docs/security.md), [known limitations](docs/limitations.md),
+  and an OpenAPI 3.1 document of every route, [docs/openapi.json](docs/openapi.json),
+  generated from the request schemas the server validates with (`pnpm openapi`;
+  a test fails when it is out of date). The browser runner and QR-linked
+  WhatsApp are labelled experimental and unofficial. `SECURITY.txt` is now
+  `SECURITY.md`.
 - `pnpm keys status` and `pnpm keys reseal`
   ([docs/deploy.md](docs/deploy.md#rotating-the-token-key)): the number of
   sealed values each token key holds, and a reseal of every channel token,
