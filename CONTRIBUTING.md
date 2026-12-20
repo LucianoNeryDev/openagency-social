@@ -3,7 +3,7 @@
 Issues and pull requests are welcome. OpenAgency Social is maintained for our
 own needs, so changes that fit how we run it are the most likely to be merged,
 and there is no support commitment. Report security problems privately, as
-[SECURITY.txt](SECURITY.txt) describes.
+[SECURITY.md](SECURITY.md) describes.
 
 OpenAgency Social executes approved social media actions for many tenants. A
 control plane (a dashboard or app, normally OpenAgency Portal) owns tenants,

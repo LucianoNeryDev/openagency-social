@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Documentation: [architecture](docs/architecture.md) (components, the job
+  state machine, retries, uncertain outcomes, rate limits),
+  [security model](docs/security.md), [known limitations](docs/limitations.md),
+  and an OpenAPI 3.1 document of every route, [docs/openapi.json](docs/openapi.json),
+  generated from the request schemas the server validates with (`pnpm openapi`;
+  a test fails when it is out of date). The browser runner and QR-linked
+  WhatsApp are labelled experimental and unofficial. `SECURITY.txt` is now
+  `SECURITY.md`.
 - Disabling a WhatsApp account linked by QR code now deletes its sealed
   session in the same transaction as the rest of the channel. Before, the
   session was deleted only by the unlink after the commit, so an engine that
