@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `pnpm demo` ([docs/demo.md](docs/demo.md)): a walkthrough with fictional
+  tenants, a simulated platform and a throwaway PostgreSQL database, through
+  the real API, queue, reconcile, webhooks and key rotation. Its output is
+  committed as `docs/demo/transcript.txt` and checked by a database test.
 - `pnpm keys status` and `pnpm keys reseal`
   ([docs/deploy.md](docs/deploy.md#rotating-the-token-key)): the number of
   sealed values each token key holds, and a reseal of every channel token,

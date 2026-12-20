@@ -88,6 +88,9 @@ pnpm db:migrate          # with DATABASE_MIGRATION_URL set
 pnpm dev
 ```
 
+`pnpm demo` runs a walkthrough with fictional tenants and a simulated
+platform on a throwaway database ([docs/demo.md](docs/demo.md)).
+
 [docs/deploy.md](docs/deploy.md) covers the database roles, provider apps,
 the container images and the browser runner. [docs/api.md](docs/api.md) is the
 API your control plane calls.

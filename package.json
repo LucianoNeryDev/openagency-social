@@ -19,6 +19,7 @@
     "channel": "node --env-file-if-exists=.env --import tsx src/cli/channel.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node --env-file-if-exists=.env --import tsx src/cli/migrate.ts",
+    "demo": "node --import tsx demo/run.ts",
     "dev": "node --env-file-if-exists=.env --import tsx --watch src/main.ts",
     "keys": "node --env-file-if-exists=.env --import tsx src/cli/keys.ts",
     "lint": "eslint .",

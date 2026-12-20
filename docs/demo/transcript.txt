@@ -1,0 +1,94 @@
+
+== 1. Two fictional tenants connect a page each (OAuth answered by the simulated platform)
+-> POST /v1/connect/start {"organizationId":"demo-tenant-bakery","providerAppId":"demo-meta-app"}
+<- 200 {"authorizeUrl":"https://platform.invalid/oauth?state=<state>"}
+-> POST /v1/connect/finish {"organizationId":"demo-tenant-bakery","state":"<state>","code":"synthetic-code"}
+<- 200 {"channels":[{"id":"<id-1>","name":"Example Bakery (fictional)","kind":"facebook_page","status":"active"}]}
+-> POST /v1/connect/start {"organizationId":"demo-tenant-cycling-club","providerAppId":"demo-meta-app"}
+<- 200 {"authorizeUrl":"https://platform.invalid/oauth?state=<state>"}
+-> POST /v1/connect/finish {"organizationId":"demo-tenant-cycling-club","state":"<state>","code":"synthetic-code"}
+<- 200 {"channels":[{"id":"<id-2>","name":"Example Cycling Club (fictional)","kind":"facebook_page","status":"active"}]}
+-> GET /v1/tenants/demo-tenant-bakery/channels
+<- 200 ["<id-1>"]
+   The page tokens are sealed with AES-256-GCM; the API never returns them.
+
+== 2. The bakery subscribes a webhook (the secret is returned once)
+-> POST /v1/tenants/demo-tenant-bakery/webhooks {"url":"https://hooks.example.com/bakery","eventTypes":["post.published","post.uncertain","post.failed"]}
+<- 201 {"webhook":{"id":"<id-3>","url":"https://hooks.example.com/bakery","eventTypes":["post.published","post.uncertain","post.failed"]},"secret":"whsec_<not shown>"}
+
+== 3. Submit an approved post, then the same revision again (idempotent)
+-> POST /v1/jobs {"organizationId":"demo-tenant-bakery","postId":"spring-menu","revision":1,"approvedByUserId":"demo-editor","approvedAt":"2030-03-04T08:00:00.000Z","publishAt":"2030-03-04T08:30:00.000Z","content":"Our spring menu starts Monday.","channels":[{"channelId":"<id-1>"}]}
+<- 201 {"created":true,"jobs":[{"id":"<id-4>","state":"queued","publishAt":"2030-03-04T08:30:00.000Z"}]}
+-> POST /v1/jobs {"organizationId":"demo-tenant-bakery","postId":"spring-menu","revision":1,"approvedByUserId":"demo-editor","approvedAt":"2030-03-04T08:00:00.000Z","publishAt":"2030-03-04T08:30:00.000Z","content":"Our spring menu starts Monday.","channels":[{"channelId":"<id-1>"}]}
+<- 200 {"created":false,"jobs":[{"id":"<id-4>","state":"queued","publishAt":"2030-03-04T08:30:00.000Z"}]}
+   Same revision, different text: refused rather than silently replaced.
+-> POST /v1/jobs {"organizationId":"demo-tenant-bakery","postId":"spring-menu","revision":1,"approvedByUserId":"demo-editor","approvedAt":"2030-03-04T08:00:00.000Z","publishAt":"2030-03-04T08:30:00.000Z","content":"Our spring menu starts Tuesday.","channels":[{"channelId":"<id-1>"}]}
+<- 409 {"error":"revision_conflict","message":"This revision was already submitted with different content or channels"}
+
+== 4. The platform rate-limits the first try; the job waits and is retried
+   (clock moves 30 min to 2030-03-04T08:30:00.000Z)
+   worker: claimed job <id-4>, attempt <id-5> -> {"kind":"failed","retryable":true,"code":"rate_limited","detail":"Simulated: the platform asked to wait","retryAt":"2030-03-04T08:32:00.000Z"}
+-> GET /v1/jobs?organizationId=demo-tenant-bakery&postId=spring-menu
+<- 200 [{"id":"<id-4>","state":"queued","attemptCount":1,"receipt":null,"lastError":"rate_limited"}]
+   worker: nothing due
+   (clock moves 2 min to 2030-03-04T08:32:00.000Z)
+   worker: claimed job <id-4>, attempt <id-6> -> {"kind":"published","externalId":"sim-1","url":"https://platform.invalid/posts/sim-1"}
+-> GET /v1/jobs?organizationId=demo-tenant-bakery&postId=spring-menu
+<- 200 [{"id":"<id-4>","state":"published","attemptCount":2,"receipt":{"url":"https://platform.invalid/posts/sim-1","settledBy":"worker","externalId":"sim-1"},"lastError":null}]
+
+== 5. A request that was sent but never answered becomes uncertain, and is never retried by itself
+-> POST /v1/jobs {"organizationId":"demo-tenant-bakery","postId":"opening-hours","revision":1,"approvedByUserId":"demo-editor","approvedAt":"2030-03-04T08:32:00.000Z","publishAt":"2030-03-04T09:02:00.000Z","content":"Open until 19:00 on Saturdays.","channels":[{"channelId":"<id-1>"}]}
+<- 201 {"created":true,"jobs":[{"id":"<id-7>","state":"queued","publishAt":"2030-03-04T09:02:00.000Z"}]}
+   (clock moves 30 min to 2030-03-04T09:02:00.000Z)
+   worker: claimed job <id-7>, attempt <id-8> -> {"kind":"uncertain","code":"timeout","detail":"Simulated: no answer after the request was sent"}
+-> GET /v1/jobs?organizationId=demo-tenant-bakery&postId=opening-hours
+<- 200 [{"id":"<id-7>","state":"uncertain","attemptCount":1,"receipt":null,"lastError":"timeout"}]
+   Reconcile asks the platform whether the post exists. Too early: the platform may not show it yet.
+-> POST /v1/jobs/<id-7>/reconcile {"organizationId":"demo-tenant-bakery"}
+<- 200 {"result":"too_early","detail":"Try again after the propagation window"}
+   (clock moves 16 min to 2030-03-04T09:18:00.000Z)
+-> POST /v1/jobs/<id-7>/reconcile {"organizationId":"demo-tenant-bakery"}
+<- 200 {"result":"published","receipt":{"url":"https://platform.invalid/posts/sim-found-1","settledBy":"reconcile","externalId":"sim-found-1"}}
+
+== 6. When reconcile cannot tell, a person decides
+-> POST /v1/jobs {"organizationId":"demo-tenant-bakery","postId":"new-bread","revision":1,"approvedByUserId":"demo-editor","approvedAt":"2030-03-04T09:18:00.000Z","publishAt":"2030-03-04T09:48:00.000Z","content":"Rye loaves are back.","channels":[{"channelId":"<id-1>"}]}
+<- 201 {"created":true,"jobs":[{"id":"<id-9>","state":"queued","publishAt":"2030-03-04T09:48:00.000Z"}]}
+   (clock moves 30 min to 2030-03-04T09:48:00.000Z)
+   worker: claimed job <id-9>, attempt <id-10> -> {"kind":"uncertain","code":"timeout","detail":"Simulated: no answer after the request was sent"}
+-> GET /v1/jobs?organizationId=demo-tenant-bakery&postId=new-bread
+<- 200 [{"id":"<id-9>","state":"uncertain","attemptCount":1,"receipt":null,"lastError":"timeout"}]
+   (clock moves 16 min to 2030-03-04T10:04:00.000Z)
+-> POST /v1/jobs/<id-9>/reconcile {"organizationId":"demo-tenant-bakery"}
+<- 200 {"result":"ambiguous","detail":"Simulated: two posts share this caption"}
+-> POST /v1/jobs/<id-9>/resolve {"organizationId":"demo-tenant-bakery","outcome":"published","externalId":"sim-checked-by-hand","resolvedByUserId":"demo-editor"}
+<- 200 {"state":"published","receipt":{"settledBy":"operator","externalId":"sim-checked-by-hand"}}
+   The simulated platform received 3 visible requests for 3 posts: none was sent twice.
+
+== 7. The other tenant sees none of it
+-> GET /v1/jobs?organizationId=demo-tenant-cycling-club&postId=spring-menu
+<- 200 []
+-> POST /v1/jobs/<id-7>/reconcile {"organizationId":"demo-tenant-cycling-club"}
+<- 404 {"error":"not_found","message":"Job not found"}
+-> POST /v1/jobs {"organizationId":"demo-tenant-cycling-club","postId":"borrowed-page","revision":1,"approvedByUserId":"demo-editor","approvedAt":"2030-03-04T10:04:00.000Z","publishAt":"2030-03-04T10:34:00.000Z","content":"Hello from another tenant","channels":[{"channelId":"<id-1>"}]}
+<- 404 {"error":"not_found","message":"Channel not found"}
+-> GET /v1/tenants/demo-tenant-cycling-club/webhooks/<id-3>/deliveries
+<- 404 {"error":"not_found","message":"Webhook not found"}
+
+== 8. Webhooks: signed deliveries, checked as a receiver would
+   5 requests to https://hooks.example.com/bakery (none sent to the network):
+   post.published post=spring-menu externalId=sim-1 signature valid: true
+   post.uncertain post=opening-hours code=timeout signature valid: true
+   post.published post=opening-hours externalId=sim-found-1 signature valid: true
+   post.uncertain post=new-bread code=timeout signature valid: true
+   post.published post=new-bread externalId=sim-checked-by-hand signature valid: true
+   The first body with one word changed: signature valid: false
+
+== 9. Key rotation: add a new token key, make it active, reseal, retire the old one
+   before: [{"keyId":"demo-key-1","channelCredentials":2,"webhookSecrets":1,"whatsappLinkKeys":0,"total":3}]
+   reseal: {"activeKeyId":"demo-key-2","resealed":{"channelCredentials":2,"webhookSecrets":1,"whatsappLinkKeys":0},"failed":[]}
+   after:  [{"keyId":"demo-key-2","channelCredentials":2,"webhookSecrets":1,"whatsappLinkKeys":0,"total":3}]
+   With only demo-key-2 left, the engine still publishes with the resealed page token:
+-> POST /v1/jobs {"organizationId":"demo-tenant-bakery","postId":"after-rotation","revision":1,"approvedByUserId":"demo-editor","approvedAt":"2030-03-04T10:04:00.000Z","publishAt":"2030-03-04T10:34:00.000Z","content":"Fresh focaccia at 7.","channels":[{"channelId":"<id-1>"}]}
+<- 201 {"created":true,"jobs":[{"id":"<id-11>","state":"queued","publishAt":"2030-03-04T10:34:00.000Z"}]}
+   (clock moves 30 min to 2030-03-04T10:34:00.000Z)
+   worker: claimed job <id-11>, attempt <id-12> -> {"kind":"published","externalId":"sim-4","url":"https://platform.invalid/posts/sim-4"}
