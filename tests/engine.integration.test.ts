@@ -1560,6 +1560,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
 
       // The next read starts after the last day held, and a day read again replaces its values.
       advance(60 * 60_000)
+      const secondAt = now.toISOString()
       adapter.metricsWith = async () => ({ values: { likes: 4, comments: 1, views: 50 }, unavailable: [], days: [
         { day: nextDay(publishDay), values: { views: 51, likes: 4, comments: 1, shares: 2, watchTimeSeconds: 1250, avgViewDurationSeconds: 61 } },
         { day: nextDay(nextDay(publishDay)), values: { views: 5, likes: 0, comments: 0, shares: 0, watchTimeSeconds: 30, avgViewDurationSeconds: 10 } },
@@ -1572,7 +1573,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       // Four days on, only the days still inside the window are served: `days` 3 is 3 to 5 January.
       advance(4 * 86_400_000)
       expect(await readMetricDays(context, org, [job.id], 3)).toEqual([{ jobId: job.id, days: [
-        { day: nextDay(nextDay(publishDay)), values: expect.objectContaining({ views: 5 }), collectedAt: now.toISOString() },
+        { day: nextDay(nextDay(publishDay)), values: expect.objectContaining({ views: 5 }), collectedAt: secondAt },
       ] }])
     })
   })
