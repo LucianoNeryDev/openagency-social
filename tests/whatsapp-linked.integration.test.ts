@@ -20,6 +20,7 @@ import { messageDigest, messageRequestKey, runMessages, submitMessage, type Mess
 import { WhatsAppAdapter } from '../src/platforms/whatsapp/adapter.js'
 import { linkedMessageId, type LinkAuthStore, type LinkedEvents, type LinkedMessage, type LinkedTransport } from '../src/platforms/whatsapp/linked.js'
 import { WhatsAppLinks } from '../src/whatsapp-links.js'
+import { applyRetention } from '../src/retention.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
 const required = process.env.REQUIRE_DATABASE_TESTS === 'true'
@@ -230,6 +231,25 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect(socket.loggedOut).toBe(true)
     expect(await db.select().from(whatsappLinkKeys)).toEqual([])
     expect((await db.select().from(channels).where(eq(channels.id, pairing.channelId!)))[0]!.status).toBe('disabled')
+  })
+
+  it('deletes the sealed session with the disable, even when the engine stops before the device is logged out', async () => {
+    const { pairing } = await link()
+    // The process ends between the disable's commit and the unlink after it: nothing runs the unlink.
+    context.whatsappLinks = undefined
+    expect(await disableChannel(context, org, pairing.channelId!)).toEqual({ disabled: true })
+    expect(await db.select().from(whatsappLinkKeys)).toEqual([])
+  })
+
+  it('retention deletes a session a disabled channel still holds', async () => {
+    const { pairing } = await link()
+    // A channel disabled by an engine that stopped before its unlink, before the disable deleted the session itself.
+    await db.update(channels).set({ status: 'disabled' }).where(eq(channels.id, pairing.channelId!))
+    await links.stop()
+    const left = (await db.select().from(whatsappLinkKeys)).length
+    expect(left).toBeGreaterThan(0)
+    expect(await applyRetention(context)).toMatchObject({ whatsappLinkKeys: left })
+    expect(await db.select().from(whatsappLinkKeys)).toEqual([])
   })
 
   it('serves the pairing over HTTP', async () => {
