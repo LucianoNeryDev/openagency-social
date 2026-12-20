@@ -38,7 +38,7 @@ export const watchedPostMetricsWindowMs = 2 * dayMs
 export const watchedChannelMetricsIntervalMs = 30 * minuteMs
 
 const defaultSender = createWebhookSender()
-const secretContext = (id: string) => `webhook:${id}`
+export const secretContext = (id: string) => `webhook:${id}`
 
 const webhookUrl = z.string().max(2_000).superRefine((value, context) => {
   const problem = webhookUrlProblem(value)

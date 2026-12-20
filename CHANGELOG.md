@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `pnpm keys status` and `pnpm keys reseal`
+  ([docs/deploy.md](docs/deploy.md#rotating-the-token-key)): the number of
+  sealed values each token key holds, and a reseal of every channel token,
+  webhook secret and linked-device session under the active key. Before, a
+  new active key sealed only what was written after it, so a retired key
+  could never be removed while long-lived tokens still used it.
 - Post formats ([docs/api.md](docs/api.md#post-formats)): a channel's
   `settings.format` picks the kind of post, and the channel list gives each
   kind's `formats`. Instagram `feed`, `carousel` (images and videos mixed),
