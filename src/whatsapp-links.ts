@@ -46,7 +46,7 @@ export interface PairingView {
   expiresAt: string
 }
 
-const keyContext = (channelId: string, name: string) => `whatsapp-link:${channelId}:${name}`
+export const keyContext = (channelId: string, name: string) => `whatsapp-link:${channelId}:${name}`
 
 /**
  * A session's keys: in memory while the QR code waits to be scanned, then
