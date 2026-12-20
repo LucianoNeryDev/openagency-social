@@ -1,12 +1,14 @@
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import { accessUsable } from './access.js'
+import { pacificDay } from './budget.js'
 import { clock, type EngineContext } from './context.js'
-import { channelMetrics, channels, jobs, postMetrics, postMetricSamples, type Platform } from './db/schema.js'
+import { channelMetrics, channels, jobs, postMetrics, postMetricDays, postMetricSamples, type Platform } from './db/schema.js'
+import type { Transaction } from './db/client.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
 import type { CallBudget } from './budget.js'
 import { notPaused, pauseForRateLimit, SlowDown } from './pause.js'
-import { RateLimited, ReauthRequired } from './platforms/types.js'
+import { RateLimited, ReauthRequired, type MetricsResult } from './platforms/types.js'
 import { emitWebhookEvents, metricChanges, watchedPostMetricsIntervalMs, watchedPostMetricsWindowMs, webhookWatches } from './webhooks.js'
 import { markNeedsReauth } from './token-check.js'
 import { formatOf } from './platforms/formats.js'
@@ -37,6 +39,13 @@ export function metricsRetryDelayMs(failureCount: number) {
   return Math.min(hourMs * 2 ** Math.max(0, failureCount - 1), 24 * hourMs)
 }
 
+/** The calendar day after `day` (YYYY-MM-DD). */
+export function nextDay(day: string) {
+  const date = new Date(`${day}T00:00:00Z`)
+  date.setUTCDate(date.getUTCDate() + 1)
+  return date.toISOString().slice(0, 10)
+}
+
 /**
  * Reads the numbers of published posts that are due, one at a time. A
  * failure only delays that post; it never touches the job or the channel.
@@ -47,11 +56,16 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
   const platforms = [...context.adapters].filter(([, adapter]) => adapter.metrics).map(([platform]) => platform) as Platform[]
   if (!platforms.length) return { collected: 0, failed: 0 }
   const now = clock(context)
+  // The last day row each job holds, so the next Analytics read starts after it.
+  const lastDays = context.db.select({ jobId: postMetricDays.jobId,
+    day: sql<string | null>`to_char(max(${postMetricDays.day}), 'YYYY-MM-DD')`.as('day') })
+    .from(postMetricDays).groupBy(postMetricDays.jobId).as('last_days')
   const due = await context.db.select({ job: jobs, channel: channels, failureCount: postMetrics.failureCount, previous: postMetrics.values,
-    previousAt: postMetrics.collectedAt }).from(jobs)
+    previousAt: postMetrics.collectedAt, lastDay: lastDays.day }).from(jobs)
     .innerJoin(channels, eq(channels.id, jobs.channelId))
     .leftJoin(postMetrics, eq(postMetrics.jobId, jobs.id))
     .leftJoin(channelMetrics, eq(channelMetrics.channelId, channels.id))
+    .leftJoin(lastDays, eq(lastDays.jobId, jobs.id))
     .where(and(eq(jobs.state, 'published'), isNotNull(jobs.receipt), gt(jobs.publishAt, new Date(now.getTime() - metricsWindowMs)),
       eq(channels.status, 'active'), inArray(channels.platform, platforms), isNotNull(channels.providerAppId), accessUsable(now),
       or(isNull(postMetrics.jobId), lte(postMetrics.nextCollectAt, now)), notPaused(now)))
@@ -60,7 +74,7 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
 
   let collected = 0
   let failed = 0
-  for (const { job, channel, failureCount, previous, previousAt } of due) {
+  for (const { job, channel, failureCount, previous, previousAt, lastDay } of due) {
     if (budget && !(await budget.allows(channel.platform))) continue
     if (budget && !budget.take()) break
     const base = { jobId: job.id, organizationId: job.organizationId, channelId: channel.id }
@@ -70,6 +84,7 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
       const result = await context.adapters.get(channel.platform)!.metrics!(app, {
         channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token, externalId: job.receipt!.externalId,
         spendCall: () => budget?.spend(), slowDown: slowDown.note, publishedAt: job.publishAt,
+        dayFrom: lastDay ? nextDay(lastDay) : pacificDay(job.publishAt),
         ...(formatOf(job.payload.settings) ? { format: formatOf(job.payload.settings)! } : {}),
       })
       const finished = clock(context)
@@ -78,7 +93,10 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
         const kept = (previousAt ? previous ?? {} : {}) as Record<string, number>
         const values = { values: kept, unavailable: result.unavailable.filter(name => kept[name] === undefined), collectedAt: previousAt ?? finished,
           nextCollectAt: new Date(job.publishAt.getTime() + metricsWindowMs), failureCount: 0, lastError: null, updatedAt: finished }
-        await context.db.insert(postMetrics).values({ ...base, ...values }).onConflictDoUpdate({ target: postMetrics.jobId, set: values })
+        await context.db.transaction(async transaction => {
+          await transaction.insert(postMetrics).values({ ...base, ...values }).onConflictDoUpdate({ target: postMetrics.jobId, set: values })
+          await storeMetricDays(transaction, base, result.days, finished)
+        })
         collected++
         continue
       }
@@ -88,6 +106,7 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
           nextCollectAt: (watched ? nextWatchedCollection : nextCollection)(job.publishAt, finished), failureCount: 0, lastError: null, updatedAt: finished }
         await transaction.insert(postMetrics).values({ ...base, ...values }).onConflictDoUpdate({ target: postMetrics.jobId, set: values })
         await transaction.insert(postMetricSamples).values({ ...base, collectedAt: finished, values: result.values })
+        await storeMetricDays(transaction, base, result.days, finished)
         const before = previousAt ? (previous ?? {}) as Record<string, number> : null
         const { changed, changes } = metricChanges(before, result.values as Record<string, number>)
         if (watched && changed) {
@@ -140,4 +159,29 @@ export async function readMetricHistory(context: EngineContext, organizationId: 
     .orderBy(asc(postMetricSamples.collectedAt), asc(postMetricSamples.id)) : []
   return [...new Set(jobIds)].filter(id => ids.has(id)).map(jobId => ({ jobId,
     samples: samples.filter(sample => sample.jobId === jobId).map(sample => ({ collectedAt: sample.collectedAt.toISOString(), values: sample.values })) }))
+}
+
+/** Stores the platform's day rows of one read; a day read again replaces its values. */
+async function storeMetricDays(transaction: Transaction, base: { jobId: string, organizationId: string, channelId: string },
+  days: MetricsResult['days'], collectedAt: Date) {
+  if (!days?.length) return
+  await transaction.insert(postMetricDays).values(days.map(({ day, values }) => ({ ...base, day, values, collectedAt })))
+    .onConflictDoUpdate({ target: [postMetricDays.jobId, postMetricDays.day],
+      set: { values: sql`excluded.values`, collectedAt: sql`excluded.collected_at` } })
+}
+
+/**
+ * Day rows of the given jobs for the last `days` days (1-90, today
+ * included), oldest first; jobs of other tenants are left out.
+ */
+export async function readMetricDays(context: EngineContext, organizationId: string, jobIds: string[], days: number) {
+  if (!jobIds.length) return []
+  const owned = await context.db.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.organizationId, organizationId), inArray(jobs.id, jobIds)))
+  const ids = new Set(owned.map(job => job.id))
+  const since = pacificDay(new Date(clock(context).getTime() - (days - 1) * 86_400_000))
+  const rows = ids.size ? await context.db.select().from(postMetricDays)
+    .where(and(eq(postMetricDays.organizationId, organizationId), inArray(postMetricDays.jobId, [...ids]), gte(postMetricDays.day, since)))
+    .orderBy(asc(postMetricDays.day)) : []
+  return [...new Set(jobIds)].filter(id => ids.has(id)).map(jobId => ({ jobId,
+    days: rows.filter(row => row.jobId === jobId).map(row => ({ day: row.day, values: row.values, collectedAt: row.collectedAt.toISOString() })) }))
 }

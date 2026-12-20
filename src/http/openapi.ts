@@ -57,6 +57,7 @@ export const operations: Operation[] = [
   { method: 'get', path: '/v1/engine/metrics', tag: 'Health', summary: 'Prometheus gauges for the queue, channels, replies, messages and webhooks', produces: 'text/plain' },
   { method: 'get', path: '/v1/tenants/:org/metrics', tag: 'Analytics', summary: 'Latest numbers of published jobs', query: queries.metrics },
   { method: 'get', path: '/v1/tenants/:org/metrics/history', tag: 'Analytics', summary: 'Metric samples of published jobs, oldest first', query: queries.metricsHistory },
+  { method: 'get', path: '/v1/tenants/:org/metrics/days', tag: 'Analytics', summary: 'Daily numbers of published jobs, oldest first', query: queries.metricsDays },
   { method: 'get', path: '/v1/tenants/:org/channel-metrics', tag: 'Analytics', summary: 'Account numbers and their history', query: queries.channelMetrics },
   { method: 'get', path: '/v1/tenants/:org/responses', tag: 'Comments', summary: 'Comments on published posts, and how reading them goes', query: queries.responses },
   { method: 'post', path: '/v1/tenants/:org/responses/watch', tag: 'Comments', summary: 'Read these posts\' comments every 30 seconds for five minutes', body: bodies.watchResponses },

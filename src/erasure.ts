@@ -6,7 +6,7 @@ import { bulkLimits, raiseLimits, type Executor } from './db/client.js'
 import {
   answeringSettings, attempts, browserAccounts, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
   conversationChecks, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, oauthStates, outgoingMessageCancellations,
-  outgoingMessages, postMetrics, postMetricSamples, postResponses, providerApps, publishingControls, replies, replyCancellations, responseChecks,
+  outgoingMessages, postMetrics, postMetricDays, postMetricSamples, postResponses, providerApps, publishingControls, replies, replyCancellations, responseChecks,
   runnerProfileRemovals, webhookDeliveries, webhooks, whatsappLinkKeys,
 } from './db/schema.js'
 import { conflict } from './errors.js'
@@ -21,7 +21,7 @@ import { RunnerError } from './platforms/browser/runner-client.js'
  */
 export const erasedTables = [
   'webhook_deliveries', 'webhooks', 'inbound_drafts', 'learned_answers', 'outgoing_messages', 'outgoing_message_cancellations', 'direct_messages',
-  'conversations', 'conversation_checks', 'replies', 'reply_cancellations', 'post_responses', 'response_checks', 'post_metric_samples', 'post_metrics',
+  'conversations', 'conversation_checks', 'replies', 'reply_cancellations', 'post_responses', 'response_checks', 'post_metric_days', 'post_metric_samples', 'post_metrics',
   'channel_metric_samples', 'channel_metrics', 'channel_activity', 'attempts', 'jobs', 'media_chunks', 'media', 'channel_credentials', 'whatsapp_link_keys', 'channels',
   'browser_accounts', 'oauth_states', 'provider_apps', 'answering_settings', 'publishing_controls', 'control_events', 'events',
 ] as const
@@ -135,6 +135,7 @@ async function deleteTenantRows(transaction: Executor, organizationId: string) {
     reply_cancellations: () => transaction.delete(replyCancellations).where(ofTenant(replyCancellations.organizationId)),
     post_responses: () => transaction.delete(postResponses).where(ofTenant(postResponses.organizationId)),
     response_checks: () => transaction.delete(responseChecks).where(ofTenant(responseChecks.organizationId)),
+    post_metric_days: () => transaction.delete(postMetricDays).where(ofTenant(postMetricDays.organizationId)),
     post_metric_samples: () => transaction.delete(postMetricSamples).where(ofTenant(postMetricSamples.organizationId)),
     post_metrics: () => transaction.delete(postMetrics).where(ofTenant(postMetrics.organizationId)),
     channel_metric_samples: () => transaction.delete(channelMetricSamples).where(ofTenant(channelMetricSamples.organizationId)),

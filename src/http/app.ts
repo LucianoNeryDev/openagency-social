@@ -21,7 +21,7 @@ import { maxMediaBytes, readMedia, storeMedia } from '../media.js'
 import { RateLimited } from '../platforms/types.js'
 import { retryAfterSeconds } from '../pause.js'
 import { readChannelMetrics } from '../channel-metrics.js'
-import { readMetricHistory, readMetrics } from '../metrics.js'
+import { readMetricDays, readMetricHistory, readMetrics } from '../metrics.js'
 import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
 import { readResponses, watchResponses } from '../responses.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
@@ -140,6 +140,11 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.get('/v1/tenants/:org/metrics/history', authed(async event => {
     const query = queries.metricsHistory.parse(getQuery(event))
     return { history: await readMetricHistory(context, organizationId.parse(getRouterParam(event, 'org')), [...new Set(query.jobIds)]) }
+  }))
+  // The platform's own day rows of published jobs, oldest first.
+  router.get('/v1/tenants/:org/metrics/days', authed(async event => {
+    const query = queries.metricsDays.parse(getQuery(event))
+    return { days: await readMetricDays(context, organizationId.parse(getRouterParam(event, 'org')), [...new Set(query.jobIds)], query.days) }
   }))
   // Account numbers of the tenant's channels, with their history.
   router.get('/v1/tenants/:org/channel-metrics', authed(async event => {

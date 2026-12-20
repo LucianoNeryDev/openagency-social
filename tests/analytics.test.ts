@@ -109,6 +109,9 @@ describe('YouTube daily share', () => {
     // The OAuth token endpoint is outside the Data API quota.
     expect(youtubeCost('POST', new URL('https://oauth2.googleapis.com/token'))).toEqual({ method: 'oauth2.token', bucket: 'none', units: 0 })
     expect(youtubeShareUnits('POST', new URL('https://oauth2.googleapis.com/token'))).toBe(0)
+    // YouTube Analytics has its own quota: no unit of the Data API share.
+    expect(youtubeCost('GET', new URL('https://youtubeanalytics.googleapis.com/v2/reports'))).toEqual({ method: 'youtubeanalytics.reports', bucket: 'none', units: 0 })
+    expect(youtubeShareUnits('GET', new URL('https://youtubeanalytics.googleapis.com/v2/reports'))).toBe(0)
   })
 
   it('gives up on a request well before the day\'s cut-off ends', () => {

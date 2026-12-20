@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { ChannelKind, ChannelMetricName, ChannelMetricValues, MetricName, MetricValues } from '../../db/schema.js'
+import type { ChannelKind, ChannelMetricName, ChannelMetricValues, DayMetricName, DayMetricValues, MetricName, MetricValues } from '../../db/schema.js'
 import { invalid } from '../../errors.js'
 import { checkFormat, formatOf, formatsOf } from '../formats.js'
 import { mediaFileBytes } from '../../media.js'
@@ -11,7 +11,7 @@ import {
   type ResponsesInput, type ResponsesResult,
 } from '../types.js'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
-import { youtubeWriteUnits, type ReserveUnits } from '../../budget.js'
+import { pacificDay, youtubeWriteUnits, type ReserveUnits } from '../../budget.js'
 import { log } from '../../log.js'
 import { GoogleClient, GoogleError, type Stopwatch } from './google.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
@@ -22,6 +22,8 @@ export const youtubeReplyScope = 'https://www.googleapis.com/auth/youtube.force-
 export const defaultYoutubeScopes = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube.readonly', youtubeReplyScope]
 
 const api = 'https://www.googleapis.com/youtube/v3'
+/** YouTube Analytics reports: complete days only, in the Pacific day the quota resets on. */
+const analyticsApi = 'https://youtubeanalytics.googleapis.com/v2/reports'
 const tokenUrl = 'https://oauth2.googleapis.com/token'
 const uploadUrl = 'https://www.googleapis.com/upload/youtube/v3/videos'
 /**
@@ -114,6 +116,17 @@ const repliesSchema = z.object({ nextPageToken: z.string().max(1_000).optional()
 const playlistSchema = z.object({ items: z.array(z.object({ snippet: z.object({
   title: z.string(), publishedAt: z.string().optional(), resourceId: z.object({ videoId: z.string() }),
 }) })).max(50).default([]) })
+const daySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+// Analytics columns are named: the rows are read by header name, never by position. `rows` is absent when there are none.
+const analyticsSchema = z.object({
+  columnHeaders: z.array(z.object({ name: z.string().min(1).max(100) })).max(20),
+  rows: z.array(z.array(z.union([z.string(), z.number(), z.null()]))).max(400).default([]),
+})
+/** The Analytics metric column, the day metric it becomes, and what one unit is worth in seconds (estimatedMinutesWatched is minutes). */
+const analyticsMetrics: Record<string, { metric: DayMetricName, seconds?: number }> = {
+  views: { metric: 'views' }, likes: { metric: 'likes' }, comments: { metric: 'comments' }, shares: { metric: 'shares' },
+  estimatedMinutesWatched: { metric: 'watchTimeSeconds', seconds: 60 }, averageViewDuration: { metric: 'avgViewDurationSeconds' },
+}
 
 /** Refuses a video YouTube would not make a Short: wider than tall, or longer than three minutes. What the file does not say is let through. */
 function checkShort(video: MediaInfo) {
@@ -324,7 +337,7 @@ export class YoutubeAdapter implements PlatformAdapter {
     return { kind: 'ambiguous', detail: `${matches.length} videos match the title` }
   }
 
-  /** View, like and comment counts from the Data API; `youtube.readonly` is enough. */
+  /** View, like and comment counts from the Data API; `youtube.readonly` is enough. The Analytics day rows are read after, and never fail these. */
   async metrics(_app: ResolvedProviderApp | null, input: MetricsInput): Promise<MetricsResult> {
     const { items } = statisticsSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/videos`, { token: input.token,
       query: { part: 'statistics', id: input.externalId } }))).payload)
@@ -336,7 +349,47 @@ export class YoutubeAdapter implements PlatformAdapter {
       if (value === undefined) unavailable.push(name)
       else values[name] = value
     }
-    return { values, unavailable }
+    const days = await this.dayMetrics(input)
+    return days === undefined ? { values, unavailable } : { values, unavailable, days }
+  }
+
+  /**
+   * The video's complete day rows since `input.dayFrom`, up to yesterday
+   * (today's row is partial and is read once the day is over).
+   * `youtube.readonly` grants the non-monetary `reports.query`; a refusal
+   * (400 or 403: insufficientPermissions, accessNotConfigured, its quota)
+   * returns undefined instead of failing the Data API values, and the next
+   * read retries. Google adds a row only for days that had activity, and
+   * the rows are read by header name, never by position.
+   */
+  private async dayMetrics(input: MetricsInput): Promise<Array<{ day: string, values: DayMetricValues }> | undefined> {
+    if (!input.dayFrom) return undefined
+    const today = pacificDay(new Date())
+    try {
+      const { columnHeaders, rows } = analyticsSchema.parse((await this.google.request('GET', analyticsApi, { token: input.token, query: {
+        ids: 'channel==MINE', startDate: input.dayFrom, endDate: today, dimensions: 'day', filters: `video==${input.externalId}`,
+        metrics: 'views,likes,comments,shares,estimatedMinutesWatched,averageViewDuration',
+      } })).payload)
+      const columns = columnHeaders.map(header => header.name)
+      const days: Array<{ day: string, values: DayMetricValues }> = []
+      for (const row of rows) {
+        const day = row[columns.indexOf('day')]
+        if (typeof day !== 'string' || !daySchema.safeParse(day).success || day >= today) continue
+        const values: DayMetricValues = {}
+        for (const [column, { metric, seconds }] of Object.entries(analyticsMetrics)) {
+          const value = row[columns.indexOf(column)]
+          if (typeof value !== 'number' || !Number.isFinite(value)) continue
+          values[metric] = seconds ? value * seconds : value
+        }
+        days.push({ day, values })
+      }
+      return days
+    } catch (error) {
+      log('warn', 'youtube analytics read failed; daily numbers not stored', {
+        videoId: input.externalId, error: error instanceof Error ? error.message : String(error),
+      })
+      return undefined
+    }
   }
 
   /** Subscribers, total views and video count of the channel. A hidden subscriber count is unavailable. */
