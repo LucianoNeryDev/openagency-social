@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `pnpm demo` ([docs/demo.md](docs/demo.md)): a walkthrough with fictional
+  tenants, a simulated platform and a throwaway PostgreSQL database, through
+  the real API, queue, reconcile, webhooks and key rotation. Its output is
+  committed as `docs/demo/transcript.txt` and checked by a database test.
 - Documentation: [architecture](docs/architecture.md) (components, the job
   state machine, retries, uncertain outcomes, rate limits),
   [security model](docs/security.md), [known limitations](docs/limitations.md),

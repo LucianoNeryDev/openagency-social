@@ -95,6 +95,9 @@ pnpm db:migrate          # with DATABASE_MIGRATION_URL set
 pnpm dev
 ```
 
+`pnpm demo` runs a walkthrough with fictional tenants and a simulated
+platform on a throwaway database ([docs/demo.md](docs/demo.md)).
+
 [docs/deploy.md](docs/deploy.md) covers the database roles, provider apps,
 the container images and the browser runner. [docs/api.md](docs/api.md) is the
 API your control plane calls.
@@ -105,6 +108,7 @@ API your control plane calls.
 - [Architecture](docs/architecture.md): components, the job lifecycle, retries, uncertain outcomes and rate limits.
 - [Engine API](docs/api.md), and the generated [OpenAPI document](docs/openapi.json) (`pnpm openapi`).
 - [Security model](docs/security.md) and [known limitations](docs/limitations.md).
+- [Demo](docs/demo.md): a walkthrough with fictional tenants and a simulated platform.
 - [Running it](docs/deploy.md).
 - [Architecture decisions](docs/adr/).
 - [Roadmap](ROADMAP.md) and [changelog](CHANGELOG.md).
