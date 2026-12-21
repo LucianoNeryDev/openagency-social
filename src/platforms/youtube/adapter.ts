@@ -6,7 +6,7 @@ import { mediaFileBytes } from '../../media.js'
 import {
   AttemptClosedError, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
   type PlatformPost, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
-  type FindReplyInput, type FindReplyOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
+  type CommentInput, type CommentOutcome, type FindReplyInput, type FindReplyOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
   type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp,
   type ResponsesInput, type ResponsesResult,
 } from '../types.js'
@@ -497,6 +497,41 @@ export class YoutubeAdapter implements PlatformAdapter {
     return { kind: 'sent', externalId: created.id, url: commentUrl(input.postExternalId, created.id) }
   }
 
+  /**
+   * An approved comment on a video the channel does not own (src/engagement.ts). First `videos.list` (1 unit) reads when the video was
+   * published: gone, private or published before `publishedAfter` sends nothing (`video_gone`, `target_too_old`). Then one write of 50
+   * units, reserved before it is sent like a reply's: `commentThreads.insert` for a new top-level comment, or `comments.insert` under the
+   * comment a link's `lc=` names. Both need `youtube.force-ssl`, the reply permission.
+   */
+  async comment(_app: ResolvedProviderApp | null, input: CommentInput): Promise<CommentOutcome> {
+    let published: z.infer<typeof videoPublishedSchema>
+    try {
+      published = videoPublishedSchema.parse((await this.google.request('GET', `${api}/videos`, { token: input.token,
+        query: { part: 'snippet', id: input.videoExternalId, fields: 'items(id,snippet(publishedAt))' } })).payload)
+    } catch (error) {
+      return readRefusal(error)
+    }
+    const video = published.items.find(item => item.id === input.videoExternalId)
+    if (!video) return { kind: 'failed', retryable: false, code: 'video_gone', detail: 'The video was removed, is private or the channel cannot see it' }
+    const publishedAt = Date.parse(video.snippet.publishedAt)
+    if (Number.isNaN(publishedAt) || publishedAt < input.publishedAfter.getTime()) {
+      return { kind: 'failed', retryable: false, code: 'target_too_old', detail: `The video was published at ${video.snippet.publishedAt}` }
+    }
+    let created: string
+    try {
+      if (input.parentExternalId) {
+        created = commentSchema.parse((await this.google.request('POST', `${api}/comments`, { token: input.token, query: { part: 'snippet' },
+          json: { snippet: { parentId: input.parentExternalId, textOriginal: input.text } } })).payload).id
+      } else {
+        created = createdThreadSchema.parse((await this.google.request('POST', `${api}/commentThreads`, { token: input.token, query: { part: 'snippet' },
+          json: { snippet: { videoId: input.videoExternalId, topLevelComment: { snippet: { textOriginal: input.text } } } } })).payload).snippet.topLevelComment.id
+      }
+    } catch (error) {
+      return classifyComment(error)
+    }
+    return { kind: 'sent', externalId: created, url: commentUrl(input.videoExternalId, created) }
+  }
+
   /** The channel's replies under a comment (`comments.list`, 1 unit a page), for an uncertain send. */
   async findReply(_app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome> {
     const candidates: ReplyCandidate[] = []
@@ -519,6 +554,25 @@ export class YoutubeAdapter implements PlatformAdapter {
 }
 
 const commentUrl = (videoId: string, commentId: string) => `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&lc=${encodeURIComponent(commentId)}`
+
+const videoPublishedSchema = z.object({ items: z.array(z.object({ id: z.string(), snippet: z.object({ publishedAt: z.string().max(40) }) })).max(1).default([]) })
+const createdThreadSchema = z.object({ snippet: z.object({ topLevelComment: z.object({ id: z.string().min(1).max(200) }) }) })
+
+/** A comment on someone else's video: a reply's refusals, with the video's own reasons named apart so a person reads which it was. */
+const commentRefusals: Record<string, string> = { commentsDisabled: 'comments_disabled', videoNotFound: 'video_gone' }
+
+function classifyComment(error: unknown): CommentOutcome {
+  const outcome = classifyReply(error)
+  const reason = error instanceof GoogleError && error.failure.kind === 'http' ? error.failure.reason : undefined
+  const named = reason ? commentRefusals[reason] : undefined
+  return outcome.kind === 'failed' && named ? { ...outcome, code: named } : outcome
+}
+
+/** The read before a comment failed: nothing was written, so it is never uncertain. */
+function readRefusal(error: unknown): CommentOutcome {
+  const outcome = classifyComment(error)
+  return outcome.kind === 'uncertain' ? { kind: 'failed', retryable: true, code: 'platform_error', detail: outcome.detail } : outcome
+}
 
 const replyRefusals: Record<string, string> = {
   parentCommentNotFound: 'comment_gone', commentNotFound: 'comment_gone', videoNotFound: 'comment_gone',

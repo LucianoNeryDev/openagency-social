@@ -25,6 +25,7 @@ import { readMetricDays, readMetricHistory, readMetrics } from '../metrics.js'
 import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
 import { readResponses, watchResponses } from '../responses.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
+import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
 import { cancelMessage, listOutgoingMessages, messageSubmissionSchema, resolveMessage, submitMessage } from '../messages.js'
 import { connectWhatsAppNumber, readAttachment, receiveWhatsAppNotification, whatsappConnectSchema } from '../whatsapp.js'
@@ -182,6 +183,13 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     const key = requestKey.parse(getRouterParam(event, 'key'))
     const body = bodies.sendOutcome.parse(await readJson(event))
     return resolveReply(context, org, key, body.outcome)
+  }))
+  // An approved comment on a video the tenant does not own, sent at once; a known request key returns what became of it.
+  router.post('/v1/tenants/:org/engagement-comments', authed(async event => {
+    const org = organizationId.parse(getRouterParam(event, 'org'))
+    const result = await sendEngagementComment(context, org, engagementCommentSchema.parse(await readJson(event)))
+    setResponseStatus(event, result.created ? 201 : 200)
+    return { comment: result.comment }
   }))
   // Direct messages: conversations read from Messenger and Instagram, and messages sent once, keyed by request key.
   router.get('/v1/tenants/:org/conversations', authed(async event => {
