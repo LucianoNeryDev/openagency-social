@@ -87,13 +87,16 @@ export const stopwatch: Stopwatch = () => {
   const monotonic = performance.now()
   return () => Math.max(Date.now() - wall, performance.now() - monotonic)
 }
-const allowedHosts = new Set(['oauth2.googleapis.com', 'www.googleapis.com', 'youtube.googleapis.com'])
+const allowedHosts = new Set(['oauth2.googleapis.com', 'www.googleapis.com', 'youtube.googleapis.com', 'youtubeanalytics.googleapis.com'])
+/** The YouTube Analytics API: its own quota, never a unit of the Data API's daily read share. */
+const analyticsHost = 'youtubeanalytics.googleapis.com'
 
 /**
- * JSON over HTTPS to Google's OAuth and YouTube Data APIs only. The one place
- * the engine sends a request to Google: each is sent only after `reserve`
- * has committed its units of YouTube's daily read share (src/budget.ts),
- * except the upload-status probe (`probeUpload`, no units).
+ * JSON over HTTPS to Google's OAuth, YouTube Data and YouTube Analytics APIs
+ * only. The one place the engine sends a request to Google: each is sent only
+ * after `reserve` has committed its units of YouTube's daily read share
+ * (src/budget.ts), except Analytics requests and the upload-status probe
+ * (`probeUpload`, no units), which reserve nothing.
  */
 export class GoogleClient {
   private readonly fetcher: typeof fetch
@@ -146,7 +149,8 @@ export class GoogleClient {
     const timeoutMs = units > 0 ? Math.min(call.timeoutMs ?? googleTimeoutMs, googleTimeoutMs) : call.timeoutMs ?? googleTimeoutMs
     // Started before the reservation's statement: the database's clock read its time after this, so the time since is never less than the day has moved on.
     const sinceReserving = this.stopwatch()
-    const reservation = probe && units === 0 ? undefined : await this.reserveFor(method, url, units)
+    // Analytics requests count on Google's Analytics quota, not the Data API share: they reserve nothing.
+    const reservation = (probe && units === 0) || url.hostname === analyticsHost ? undefined : await this.reserveFor(method, url, units)
     // The day the units were counted on must still have more than the cut-off left as the request starts (src/budget.ts),
     // however long this process waited since the reservation committed, and the caller's deadline must not have passed.
     // Both are checked with nothing awaited between them and the send.

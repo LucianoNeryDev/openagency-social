@@ -162,6 +162,7 @@ small batches, the rest in one transaction allowed 5 minutes a statement
 | Published, failed and cancelled jobs, with their attempts and post metrics | 400 days after `publishAt` | `JOBS_RETENTION_DAYS` (400, at least 30) |
 | Engine events (`events`) | 400 days | `EVENTS_RETENTION_DAYS` (400, at least 90) |
 | Post metric samples | 120 days | — |
+| Post metric days (YouTube Analytics) | 400 days | — |
 | Channel metric samples | 400 days | — |
 | Comments and the brand's replies | 180 days after the post's `publishAt` | — |
 | Direct messages and conversations | 180 days after the message (the conversation's last one) | — |

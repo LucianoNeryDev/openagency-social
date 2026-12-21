@@ -39,6 +39,8 @@ export const youtubeWriteUnits = 50
 export function youtubeCost(method: string, url: URL): YoutubeCost {
   const path = url.pathname
   if (url.hostname === 'oauth2.googleapis.com') return { method: 'oauth2.token', bucket: 'none', units: 0 }
+  // YouTube Analytics has its own quota: nothing from the Data API share, and no reservation.
+  if (url.hostname === 'youtubeanalytics.googleapis.com') return { method: 'youtubeanalytics.reports', bucket: 'none', units: 0 }
   if (path === '/upload/youtube/v3/videos') {
     // The POST opens the upload session, which is the insert; the PUTs that carry its bytes and ask its state belong to it.
     return method === 'POST' ? { method: 'videos.insert', bucket: 'upload', units: 1 } : { method: 'videos.insert (session)', bucket: 'upload', units: 0 }
@@ -50,6 +52,13 @@ export function youtubeCost(method: string, url: URL): YoutubeCost {
   if (method === 'POST' && (resource === 'comments' || resource === 'commentThreads')) return { method: `${resource}.insert`, bucket: 'share', units: youtubeWriteUnits }
   // Any other Data API write (none is sent today): Google's usual write cost, so nothing goes uncounted.
   return { method: `${method} ${resource}`, bucket: 'share', units: youtubeWriteUnits }
+}
+
+const pacificDayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' })
+
+/** The Pacific day (YYYY-MM-DD) `at` falls on: the day YouTube counts its quota on and reports Analytics days for. */
+export function pacificDay(at: Date) {
+  return pacificDayFormat.format(at)
 }
 
 /** Units a request to Google takes from the engine's daily share: 1 for each read, 50 for a reply or a thumbnail, 0 for uploads and the token endpoint. */

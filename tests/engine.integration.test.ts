@@ -1,12 +1,12 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, inArray } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { disableChannel, finishConnect, importChannel, listChannels, setPublishing, startConnect } from '../src/channels.js'
 import { channelAccessToken, readCredential, refreshIdleCredentials } from '../src/credentials.js'
 import { resolveProviderApp, type EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
-import { channelActivity, webhookDeliveries, webhooks, type WebhookEventType, attempts, browserAccounts, channelCredentials, channelMetrics, channelMetricSamples, channels, events, jobs, media, postMetrics, postMetricSamples,
+import { channelActivity, webhookDeliveries, webhooks, type WebhookEventType, attempts, browserAccounts, channelCredentials, channelMetrics, channelMetricSamples, channels, events, jobs, media, postMetrics, postMetricDays, postMetricSamples,
   postResponses, providerApps, responseChecks } from '../src/db/schema.js'
 import * as schema from '../src/db/schema.js'
 import { cancelJobs, listJobs, payloadHash, reconcileJob, resolveJob, restoreJobs, submitJobs, type SubmitInput } from '../src/jobs/service.js'
@@ -17,12 +17,12 @@ import { EngineError } from '../src/errors.js'
 import { publishingHealth } from '../src/jobs/health.js'
 import { AttemptClosedError } from '../src/platforms/types.js'
 import { maxImageBytes, mediaChunkBytes, mediaFileBytes, mediaSignature, publicMediaKey, readMedia, storeMedia } from '../src/media.js'
-import { collectDueMetrics, readMetricHistory, readMetrics } from '../src/metrics.js'
+import { collectDueMetrics, nextDay, readMetricDays, readMetricHistory, readMetrics } from '../src/metrics.js'
 import {
   RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelCredential, type ConnectedAccount, type MediaInfo, type MetricsInput,
   type MetricsResult, type PlatformAdapter, type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileOutcome, type ResponsesInput, type ResponsesResult,
 } from '../src/platforms/types.js'
-import { CallBudget, maxShareDeferrals, shareRetryDelayMs } from '../src/budget.js'
+import { CallBudget, maxShareDeferrals, pacificDay, shareRetryDelayMs } from '../src/budget.js'
 import { collectDueChannelMetrics, readChannelMetrics } from '../src/channel-metrics.js'
 import { createEngineApp } from '../src/http/app.js'
 import { collectDueResponses, readResponses, watchResponses } from '../src/responses.js'
@@ -137,7 +137,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
 
   beforeEach(async () => {
     // Every test starts with no jobs, so the clock can restart each time.
-    await fixture.migrator.query('truncate learned_answers, inbound_drafts, control_events, answering_settings, outgoing_message_cancellations, outgoing_messages, direct_messages, conversations, conversation_checks, channel_activity, webhook_deliveries, webhooks, replies, reply_cancellations, post_metric_samples, channel_metric_samples, channel_metrics, post_responses, response_checks, post_metrics, attempts, jobs, events, media_chunks, media, oauth_states, channel_credentials, whatsapp_link_keys, channels, publishing_controls, browser_accounts')
+    await fixture.migrator.query('truncate learned_answers, inbound_drafts, control_events, answering_settings, outgoing_message_cancellations, outgoing_messages, direct_messages, conversations, conversation_checks, channel_activity, webhook_deliveries, webhooks, replies, reply_cancellations, post_metric_days, post_metric_samples, channel_metric_samples, channel_metrics, post_responses, response_checks, post_metrics, attempts, jobs, events, media_chunks, media, oauth_states, channel_credentials, whatsapp_link_keys, channels, publishing_controls, browser_accounts')
     adapter = new FakeAdapter()
     now = new Date('2030-01-01T10:00:00Z')
     org = `org-${randomUUID()}`
@@ -1537,6 +1537,45 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       advance(91 * 86_400_000)
       expect(await collectDueMetrics(context)).toEqual({ collected: 0, failed: 0 })
     })
+
+    it('asks day rows from after the last one held, stores them, and serves the last days per tenant', async () => {
+      const { channel, job } = await published()
+      const publishDay = pacificDay(new Date(job.publishAt))
+      expect(publishDay).toBe('2030-01-01')
+      adapter.metricsWith = async () => ({ values: { likes: 3, comments: 1, views: 40 }, unavailable: [], days: [
+        { day: publishDay, values: { views: 30, likes: 2, comments: 0, shares: 1, watchTimeSeconds: 600, avgViewDurationSeconds: 75 } },
+        { day: nextDay(publishDay), values: { views: 50, likes: 4, comments: 1, shares: 2, watchTimeSeconds: 1200, avgViewDurationSeconds: 60 } },
+      ] })
+      expect(await collectDueMetrics(context)).toEqual({ collected: 1, failed: 0 })
+      expect(adapter.metricsCalls.at(-1)!.dayFrom).toBe(publishDay)
+      expect(await db.select().from(postMetricDays)).toHaveLength(2)
+      expect(await readMetricDays(context, org, [job.id, randomUUID()], 30)).toEqual([{ jobId: job.id, days: [
+        { day: publishDay, values: { views: 30, likes: 2, comments: 0, shares: 1, watchTimeSeconds: 600, avgViewDurationSeconds: 75 }, collectedAt: now.toISOString() },
+        { day: nextDay(publishDay), values: { views: 50, likes: 4, comments: 1, shares: 2, watchTimeSeconds: 1200, avgViewDurationSeconds: 60 }, collectedAt: now.toISOString() },
+      ] }])
+      expect(await readMetricDays(context, 'other-org', [job.id], 30)).toEqual([])
+      // Existing numbers stay as they were.
+      expect(await readMetrics(context, org, [job.id])).toEqual([{ jobId: job.id, channelId: channel.id, values: { likes: 3, comments: 1, views: 40 },
+        unavailable: [], collectedAt: now.toISOString() }])
+
+      // The next read starts after the last day held, and a day read again replaces its values.
+      advance(60 * 60_000)
+      const secondAt = now.toISOString()
+      adapter.metricsWith = async () => ({ values: { likes: 4, comments: 1, views: 50 }, unavailable: [], days: [
+        { day: nextDay(publishDay), values: { views: 51, likes: 4, comments: 1, shares: 2, watchTimeSeconds: 1250, avgViewDurationSeconds: 61 } },
+        { day: nextDay(nextDay(publishDay)), values: { views: 5, likes: 0, comments: 0, shares: 0, watchTimeSeconds: 30, avgViewDurationSeconds: 10 } },
+      ] })
+      expect(await collectDueMetrics(context)).toEqual({ collected: 1, failed: 0 })
+      expect(adapter.metricsCalls.at(-1)!.dayFrom).toBe(nextDay(nextDay(publishDay)))
+      const rows = await db.select().from(postMetricDays).orderBy(asc(postMetricDays.day))
+      expect(rows.map(row => [row.day, row.values.views])).toEqual([[publishDay, 30], [nextDay(publishDay), 51], [nextDay(nextDay(publishDay)), 5]])
+
+      // Four days on, only the days still inside the window are served: `days` 3 is 3 to 5 January.
+      advance(4 * 86_400_000)
+      expect(await readMetricDays(context, org, [job.id], 3)).toEqual([{ jobId: job.id, days: [
+        { day: nextDay(nextDay(publishDay)), values: expect.objectContaining({ views: 5 }), collectedAt: secondAt },
+      ] }])
+    })
   })
 
   describe('analytics and responses', () => {
@@ -1894,15 +1933,20 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       await collectDueMetrics(context)
       await collectDueChannelMetrics(context)
       await db.insert(postMetricSamples).values({ jobId: first!.id, organizationId: org, channelId: one!.id, collectedAt: new Date(now.getTime() - 121 * 86_400_000) })
+      await db.insert(postMetricDays).values([
+        { jobId: first!.id, day: pacificDay(new Date(now.getTime() - 401 * 86_400_000)), organizationId: org, channelId: one!.id, values: { views: 1 }, collectedAt: now },
+        { jobId: first!.id, day: pacificDay(new Date(now.getTime() - 399 * 86_400_000)), organizationId: org, channelId: one!.id, values: { views: 2 }, collectedAt: now },
+      ])
       await db.insert(channelMetricSamples).values([
         { channelId: one!.id, organizationId: org, collectedAt: new Date(now.getTime() - 401 * 86_400_000) },
         { channelId: one!.id, organizationId: org, collectedAt: new Date(now.getTime() - 399 * 86_400_000) },
       ])
       await db.update(jobs).set({ publishAt: new Date(now.getTime() - 181 * 86_400_000) }).where(eq(jobs.id, first!.id))
-      expect(await applyRetention(context)).toEqual({ postMetricSamples: 1, channelMetricSamples: 1, responses: 1, replies: 0,
+      expect(await applyRetention(context)).toEqual({ postMetricSamples: 1, postMetricDays: 1, channelMetricSamples: 1, responses: 1, replies: 0,
         conversations: 0, directMessages: 0, outgoingMessages: 0, webhookDeliveries: 0, drafts: 0, learnedAnswers: 0, whatsappLinkKeys: 0, media: 0, mediaBytes: 0, jobs: 0, events: 0, runnerProfiles: 0 })
       expect((await db.select().from(postResponses)).map(row => row.jobId)).toEqual([second!.id])
       expect(await db.select().from(postMetricSamples)).toHaveLength(2)
+      expect((await db.select().from(postMetricDays)).map(row => row.values)).toEqual([{ views: 2 }])
 
       await disableChannel(context, org, two!.id)
       expect(await db.select().from(postResponses)).toEqual([])
@@ -1912,6 +1956,8 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
     it('serves the contract over HTTP and keeps tenants apart', async () => {
       const { jobs: [job], channels: [channel] } = await published()
       adapter.responsesWith = async () => ({ kind: 'ok', responses: [response('c1')] })
+      adapter.metricsWith = async () => ({ values: { likes: 3, comments: 1, views: 40 }, unavailable: [],
+        days: [{ day: pacificDay(new Date(job!.publishAt)), values: { views: 30, watchTimeSeconds: 60 } }] })
       await collectDueResponses(context)
       await collectDueMetrics(context)
       await collectDueChannelMetrics(context)
@@ -1929,6 +1975,8 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
           samples: [{ collectedAt: now.toISOString(), values: { followers: 120, views: 40 } }] }] } })
         expect(await call(`/v1/tenants/${org}/metrics/history?jobIds=${job!.id}`)).toEqual({ status: 200, body: { history: [{ jobId: job!.id,
           samples: [{ collectedAt: now.toISOString(), values: { likes: 3, comments: 1, views: 40 } }] }] } })
+        expect(await call(`/v1/tenants/${org}/metrics/days?jobIds=${job!.id}&days=30`)).toEqual({ status: 200, body: { days: [{ jobId: job!.id,
+          days: [{ day: pacificDay(new Date(job!.publishAt)), values: { views: 30, watchTimeSeconds: 60 }, collectedAt: now.toISOString() }] }] } })
         const responses = await call(`/v1/tenants/${org}/responses?jobIds=${job!.id}&limit=10`)
         expect(responses.status).toBe(200)
         expect(Object.keys(responses.body).sort()).toEqual(['cursor', 'responses', 'status'])
@@ -1938,6 +1986,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
 
         expect(await call(`/v1/tenants/other-org/channel-metrics?channelIds=${channel!.id}`)).toEqual({ status: 200, body: { channels: [] } })
         expect(await call(`/v1/tenants/other-org/metrics/history?jobIds=${job!.id}`)).toEqual({ status: 200, body: { history: [] } })
+        expect(await call(`/v1/tenants/other-org/metrics/days?jobIds=${job!.id}`)).toEqual({ status: 200, body: { days: [] } })
         expect(await call(`/v1/tenants/other-org/responses`)).toEqual({ status: 200, body: { responses: [], status: [], cursor: null } })
         // Restore answers per job; another tenant's post is not found.
         expect(await call('/v1/jobs/restore', { method: 'POST', body: JSON.stringify({ organizationId: org, postId: job!.postId, revision: 1 }) }))

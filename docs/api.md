@@ -602,6 +602,21 @@ last full day and need the insights permission (`read_insights`,
 `instagram_manage_insights` or `instagram_business_manage_insights`). YouTube
 reports `followers` (unless hidden), `totalViews` and `posts`.
 
+## Daily post metrics
+
+YouTube Analytics gives one row per published job and complete day (the
+Pacific day, `YYYY-MM-DD`): `views`, `likes`, `comments`, `shares`,
+`watchTimeSeconds` (estimated minutes watched x 60) and
+`avgViewDurationSeconds` (seconds, not rounded). The engine reads them with
+the same `youtube.readonly` grant as the post numbers (Google adds a row
+only for a day with activity, and today's partial row is read once the day
+is over). A refused Analytics call leaves the existing numbers and the day
+rows untouched, and the next read retries. Day rows are kept 400 days.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /v1/tenants/:org/metrics/days?jobIds=a,b&days=30` | 1-20 job IDs, `days` 1-90 (today included). `{days: [{jobId, days: [{day, values, collectedAt}]}]}`, oldest first. |
+
 ## Engine metrics
 
 `GET /v1/engine/metrics` (service token) answers the engine as a whole in
