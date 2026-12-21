@@ -6,7 +6,7 @@ OpenAgency Social is the social engine of OpenAgency, a self-hosted suite for
 running a digital agency. It publishes and manages social media for many
 clients at once: it posts, reads statistics and comments, sends approved
 replies and direct messages, and tells your applications what happened through
-signed webhooks.
+signed webhooks. It was formerly named Banditore.
 
 The engine is the execution layer only. A control plane (your dashboard or
 app) owns tenants, drafts, approval and audit, and sends the engine approved
@@ -22,27 +22,33 @@ control plane ── approved revision ──► engine ──► platform APIs 
 
 ## What it does
 
+Official platform APIs (Meta's Graph API and WhatsApp Cloud API, the YouTube
+Data API) are the default and supported path. The browser runner and
+WhatsApp accounts linked by QR code are experimental, unofficial
+integrations: they can break when a site changes and can conflict with a
+platform's terms ([risks](docs/architecture.md#official-apis-and-the-browser-runner)).
+
 | Platform | Publishing | Statistics | Comments and replies | Direct messages |
 | --- | --- | --- | --- | --- |
 | Facebook Pages | Text, image and link posts | Account and posts | Read and reply | Messenger |
 | Instagram (through a Page or Instagram's own login) | Images, carousels, reels | Account and posts | Read and reply | Yes |
 | YouTube | Videos | Channel and videos | Read and reply | — |
 | WhatsApp business numbers (Cloud API) | — | — | — | Yes |
-| WhatsApp accounts linked by QR code (unofficial) | — | — | — | Yes |
-| TikTok, X, LinkedIn (profiles and Pages), Threads, Pinterest, Reddit | Through the browser runner | — | — | — |
+| WhatsApp accounts linked by QR code (experimental, unofficial) | — | — | — | Yes |
+| TikTok, X, LinkedIn (profiles and Pages), Threads, Pinterest, Reddit | Through the browser runner (experimental, unofficial) | — | — | — |
 
 Across all of them:
 
 - **Per-tenant provider apps.** Each channel records the platform app it was
   authorized through. A client can bring its own Meta or Google app, and one
   restricted app does not take every client down.
-- **Exactly-once where it matters.** Submitting the same post revision twice
-  returns the existing jobs. A request that may have reached the platform with
+- **Idempotent submission, at most one post.** Submitting the same post
+  revision twice returns the existing jobs. A request that may have reached the platform with
   no confirmed result is marked `uncertain` and never retried automatically.
 - **Pause, cancel, retries, reconciliation**, token renewal, a warning
   before a channel's access runs out, a per-channel daily limit and
   Instagram's publishing limit.
-- **Browser runner** for platforms without a usable API: one persistent,
+- **Browser runner (experimental)** for platforms without a usable API: one persistent,
   logged-in Chromium profile per account, logins sealed to the runner's key
   (the engine stores them but cannot open them), and a person can take over at
   login checkpoints through noVNC.
@@ -69,8 +75,9 @@ through it.
 
 ## Status
 
-It runs in production for an agency's own channels and its clients' channels.
-See [ROADMAP.md](ROADMAP.md) for what is next and
+Version 0.1.0, with no tagged releases: the API can still change.
+[Known limitations](docs/limitations.md) lists what it does not do,
+[ROADMAP.md](ROADMAP.md) what is next and
 [ADR 0001](docs/adr/0001-own-engine-replaces-postiz.md) for why it exists.
 
 ## Getting started
@@ -88,6 +95,9 @@ pnpm db:migrate          # with DATABASE_MIGRATION_URL set
 pnpm dev
 ```
 
+`pnpm demo` runs a walkthrough with fictional tenants and a simulated
+platform on a throwaway database ([docs/demo.md](docs/demo.md)).
+
 [docs/deploy.md](docs/deploy.md) covers the database roles, provider apps,
 the container images and the browser runner. [docs/api.md](docs/api.md) is the
 API your control plane calls.
@@ -95,7 +105,10 @@ API your control plane calls.
 ## Documentation
 
 - [Domain context](CONTEXT.md): the words this project uses.
-- [Engine API](docs/api.md).
+- [Architecture](docs/architecture.md): components, the job lifecycle, retries, uncertain outcomes and rate limits.
+- [Engine API](docs/api.md), and the generated [OpenAPI document](docs/openapi.json) (`pnpm openapi`).
+- [Security model](docs/security.md) and [known limitations](docs/limitations.md).
+- [Demo](docs/demo.md): a walkthrough with fictional tenants and a simulated platform.
 - [Running it](docs/deploy.md).
 - [Architecture decisions](docs/adr/).
 - [Roadmap](ROADMAP.md) and [changelog](CHANGELOG.md).
@@ -107,7 +120,7 @@ Maintained for our own needs. Issues and pull requests are welcome (see
 [CONTRIBUTING.md](CONTRIBUTING.md)); changes
 that fit how we run it are the most likely to be merged, and there is no
 support commitment. Report security problems privately, as
-[SECURITY.txt](SECURITY.txt) describes.
+[SECURITY.md](SECURITY.md) describes.
 
 ## License and credit
 

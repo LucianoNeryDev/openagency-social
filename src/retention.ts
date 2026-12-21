@@ -6,7 +6,7 @@ import { learnedAnswersRetentionMs } from './answering/learning.js'
 import { removeRunnerProfiles } from './erasure.js'
 import {
   attempts, channelMetricSamples, channels, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, outgoingMessageCancellations, outgoingMessages, postMetricSamples, postResponses, replies,
-  replyCancellations, responseChecks,
+  replyCancellations, responseChecks, whatsappLinkKeys,
 } from './db/schema.js'
 
 const dayMs = 86_400_000
@@ -130,7 +130,7 @@ export async function applyRetention(context: EngineContext) {
   // The unbatched deletes, in one transaction allowed bulk deletes' 5 minutes a statement (a backlog, a shortened
   // period). Its lock waits keep the default 5 s: expired rows are not contended, and the next pass runs within the hour.
   const { postSamples, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, webhookDeliveries, drafts, learned,
-    learnedDisabled } = await context.db.transaction(async transaction => {
+    learnedDisabled, sessionKeys } = await context.db.transaction(async transaction => {
     await raiseLimits(transaction, { statementMs: bulkLimits.statementMs })
     const postSamples = await transaction.delete(postMetricSamples)
       .where(lt(postMetricSamples.collectedAt, new Date(now - postMetricSamplesRetentionMs))).returning({ id: postMetricSamples.id })
@@ -168,7 +168,11 @@ export async function applyRetention(context: EngineContext) {
     // Learned answers keep a redacted inbound text: as long as the item it came from (inboundAt), and not past a disabled channel.
     const learned = await transaction.delete(learnedAnswers).where(lt(learnedAnswers.inboundAt, new Date(now - learnedAnswersRetentionMs))).returning({ id: learnedAnswers.id })
     const learnedDisabled = await transaction.delete(learnedAnswers).where(inArray(learnedAnswers.channelId, disabledChannels)).returning({ id: learnedAnswers.id })
-    return { postSamples, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, webhookDeliveries, drafts, learned, learnedDisabled }
+    // A sealed linked-device session left by a disable whose unlink never ran (the engine stopped after the commit).
+    const sessionKeys = await transaction.delete(whatsappLinkKeys).where(inArray(whatsappLinkKeys.channelId, disabledChannels))
+      .returning({ channelId: whatsappLinkKeys.channelId })
+    return { postSamples, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, webhookDeliveries, drafts, learned, learnedDisabled,
+      sessionKeys }
   })
   const settings = { ...defaultRetention, ...context.retention }
   const mediaExpired = await expireMedia(context, now, settings)
@@ -178,7 +182,7 @@ export async function applyRetention(context: EngineContext) {
   const profiles = await removeRunnerProfiles(context)
   return { postMetricSamples: postSamples.length, channelMetricSamples: channelSamples.length, responses: expired.length + disabled.length,
     replies: expiredReplies.length + disabledReplies.length, ...conversationsExpired, webhookDeliveries, drafts: drafts.length,
-    learnedAnswers: learned.length + learnedDisabled.length, ...mediaExpired, jobs: jobsExpired, events: eventsExpired,
+    learnedAnswers: learned.length + learnedDisabled.length, whatsappLinkKeys: sessionKeys.length, ...mediaExpired, jobs: jobsExpired, events: eventsExpired,
     runnerProfiles: profiles.removed }
 }
 

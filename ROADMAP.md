@@ -4,7 +4,7 @@ Where OpenAgency Social is going. OpenAgency Portal is the control plane it is
 normally used with; items that need a change there say so. Released changes are in
 [CHANGELOG.md](CHANGELOG.md).
 
-Updated 2026-12-14.
+Updated 2026-12-17.
 
 ## Done
 
@@ -206,6 +206,22 @@ Updated 2026-12-14.
 
 ## Next
 
+- Nothing is dropped on intake: every comment and direct message read or
+  received by webhook is stored before drafting; a failed read, model call,
+  guard or send is retried and the item stays visible; reconciliation re-reads
+  the channels to find what was missed; events to Portal are retried from a
+  durable outbox until acknowledged. Portal owns the closing state (answered
+  or explicitly archived).
+- Response deadlines and holding replies for comments and direct messages:
+  Social records when every comment and message arrived and when it was
+  answered (not only the ones it drafted), so Portal can run its
+  working-hours clock, and sends a short holding reply on Portal's
+  instruction when the deadline passes, under the same decision, risk gate,
+  send guards and per-channel limits as other automatic replies, once per
+  conversation and stopped by a person's answer or postponement. Covers
+  Instagram, Facebook Pages and YouTube comments and Messenger and Instagram
+  direct messages. Portal keeps the archive state and returns archived items
+  to the queue when a new message arrives. Needs Portal.
 - WhatsApp numbers in production, once a WhatsApp Business account in good
   standing and a real number are available for a live test. Before that:
   clearer errors from Meta on failed sends, documentation of the token

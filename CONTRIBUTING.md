@@ -3,7 +3,7 @@
 Issues and pull requests are welcome. OpenAgency Social is maintained for our
 own needs, so changes that fit how we run it are the most likely to be merged,
 and there is no support commitment. Report security problems privately, as
-[SECURITY.txt](SECURITY.txt) describes.
+[SECURITY.md](SECURITY.md) describes.
 
 OpenAgency Social executes approved social media actions for many tenants. A
 control plane (a dashboard or app, normally OpenAgency Portal) owns tenants,
@@ -72,7 +72,9 @@ at one that holds data you care about.
 
 Continuous integration runs the same checks, `pnpm audit --prod
 --audit-level=high`, the integration suites against a PostgreSQL service and a
-secret scan. Add or update tests with your change, and
+secret scan: `.forgejo/workflows/ci.yml` on the canonical repository, and
+`.github/workflows/ci.yml` on the GitHub mirror, read-only and without
+secrets. Change the two together. Add or update tests with your change, and
 update the relevant documentation (`README.md`, `docs/`, `CHANGELOG.md`) when it
 changes documented behavior.
 

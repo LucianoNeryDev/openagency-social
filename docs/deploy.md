@@ -60,7 +60,7 @@ database readiness; `/readyz` also reports whether publishing keeps up
 | --- | --- |
 | `DATABASE_URL` | Runtime role |
 | `SERVICE_TOKEN` | At least 32 characters, shared with the control plane |
-| `TOKEN_KEYS`, `TOKEN_KEY_ACTIVE` | Channel token encryption keyring; keep retired keys to read old tokens |
+| `TOKEN_KEYS`, `TOKEN_KEY_ACTIVE` | Encryption keyring for channel tokens, webhook secrets and linked-device sessions ([Rotating the token key](#rotating-the-token-key)) |
 | `PROVIDER_APP_SECRETS` | `{"<secret reference>": "<app secret>"}` |
 | `META_REDIRECT_URI` | The control plane's Meta OAuth callback |
 | `GOOGLE_REDIRECT_URI`, `INSTAGRAM_REDIRECT_URI` | Optional OAuth callbacks; without them those channels can only be imported |
@@ -75,6 +75,28 @@ database readiness; `/readyz` also reports whether publishing keeps up
 | `MEDIA_RETENTION_DAYS`, `MEDIA_UNUSED_RETENTION_HOURS`, `JOBS_RETENTION_DAYS`, `EVENTS_RETENTION_DAYS` | Optional, defaults 30, 168, 400, 400: how long media, settled jobs and events are kept ([Retention](#retention)) |
 | `MEDIA_QUOTA_BYTES` | Optional, default 21474836480 (20 GiB): media one tenant may store; 0 for no quota |
 | `ENGINE_LOCK_WAIT_MS` | Optional, default 120000: how long a starting engine waits for another one on the same database to stop (below) |
+
+### Rotating the token key
+
+Channel tokens, webhook secrets and the sessions of WhatsApp accounts linked
+by QR code are sealed with AES-256-GCM under a key of `TOKEN_KEYS` (a JSON
+object of key ID to base64 of 32 random bytes); each value records the ID of
+the key that sealed it and is bound to its own row. New values are sealed
+with `TOKEN_KEY_ACTIVE`.
+
+1. Add a new key to `TOKEN_KEYS`, make it `TOKEN_KEY_ACTIVE`, and deploy.
+   Old values still open with their old key; new ones use the new key.
+2. Run `pnpm keys reseal` (in the image: `node dist/cli/keys.js reseal`)
+   with the engine's environment. It seals every value under another key
+   again with the active key, one row a transaction, so it can run beside a
+   running engine. It prints the counts per key afterwards and exits 1 when
+   a value could not be opened (its key is missing from `TOKEN_KEYS`, or the
+   value is damaged); those rows are left as they were.
+3. When `pnpm keys status` shows no value under the old key, remove it from
+   `TOKEN_KEYS` and deploy.
+
+A value whose key is gone cannot be recovered: a channel connects again, a
+webhook gets a new secret, a linked account scans a new QR code.
 
 ### Database connections
 
@@ -160,8 +182,10 @@ this process), with `retentionLastSucceededAt`. It changes neither
 `publishing` nor readiness: a monitor that wants it checks for
 `"retention":"ok"`.
 
-Everything of a disabled channel (comments, replies, conversations, drafts,
-learned answers) goes when it is disabled. Everything of a tenant goes when the control plane
+Everything of a disabled channel (its credential, comments, replies,
+conversations, drafts, learned answers, and a linked WhatsApp's sealed
+session) goes when it is disabled; the hourly pass also deletes any session
+a disabled channel still holds. Everything of a tenant goes when the control plane
 erases it (`DELETE /v1/tenants/:org`, [docs/api.md](api.md#erasing-a-tenant)),
 its events through the `erase_tenant_events` database function (migration
 `0028`). The event log is append-only for

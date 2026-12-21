@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- `pnpm demo` ([docs/demo.md](docs/demo.md)): a walkthrough with fictional
+  tenants, a simulated platform and a throwaway PostgreSQL database, through
+  the real API, queue, reconcile, webhooks and key rotation. Its output is
+  committed as `docs/demo/transcript.txt` and checked by a database test.
+- Documentation: [architecture](docs/architecture.md) (components, the job
+  state machine, retries, uncertain outcomes, rate limits),
+  [security model](docs/security.md), [known limitations](docs/limitations.md),
+  and an OpenAPI 3.1 document of every route, [docs/openapi.json](docs/openapi.json),
+  generated from the request schemas the server validates with (`pnpm openapi`;
+  a test fails when it is out of date). The browser runner and QR-linked
+  WhatsApp are labelled experimental and unofficial. `SECURITY.txt` is now
+  `SECURITY.md`.
+- `pnpm keys status` and `pnpm keys reseal`
+  ([docs/deploy.md](docs/deploy.md#rotating-the-token-key)): the number of
+  sealed values each token key holds, and a reseal of every channel token,
+  webhook secret and linked-device session under the active key. Before, a
+  new active key sealed only what was written after it, so a retired key
+  could never be removed while long-lived tokens still used it.
+- Disabling a WhatsApp account linked by QR code now deletes its sealed
+  session in the same transaction as the rest of the channel. Before, the
+  session was deleted only by the unlink after the commit, so an engine that
+  stopped in between kept a disabled channel's login. The hourly retention
+  pass also deletes any session a disabled channel still holds
+  (`whatsappLinkKeys` in its report).
 - Post formats ([docs/api.md](docs/api.md#post-formats)): a channel's
   `settings.format` picks the kind of post, and the channel list gives each
   kind's `formats`. Instagram `feed`, `carousel` (images and videos mixed),
