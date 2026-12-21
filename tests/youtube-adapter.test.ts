@@ -488,6 +488,8 @@ describe('YouTube read share', () => {
     'account activity': () => adapter.accountActivity(app, { channel, token: 'ya29.access' }),
     'comments': () => adapter.responses(app, { channel, token: 'ya29.access', externalId: 'vid00000001' }),
     'reply': () => adapter.reply(app, { channel, token: 'ya29.access', postExternalId: 'vid00000001', targetExternalId: 'Ug1', text: 'Grazie!' }),
+    'engagement comment': () => adapter.comment(app, { channel, token: 'ya29.access', videoExternalId: 'vidOther001', text: 'Bel video!',
+      publishedAfter: new Date('2030-01-01T00:00:00Z') }),
     'reply lookup': () => adapter.findReply(app, { channel, token: 'ya29.access', postExternalId: 'vid00000001', targetExternalId: 'Ug1', text: 'Grazie!',
       since: new Date('2030-01-01T00:00:00Z'), excludeExternalIds: [] }),
   })
@@ -733,5 +735,79 @@ describe('YouTube read share', () => {
       expect(await hanging.adapter.reply(app, replyInput(() => 50))).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
       expect(performance.now() - before).toBeLessThan(5_000)
     }, 10_000)
+  })
+})
+
+describe('YouTube engagement comments', () => {
+  const channel = { id: 'c1', kind: 'youtube_channel' as const, externalId: 'UCexampleChannel0000001a' }
+  const publishedAfter = new Date('2030-01-01T00:00:00Z')
+  const fresh = json({ items: [{ id: 'vidOther001', snippet: { publishedAt: '2030-01-05T12:00:00Z' } }] })
+  const commentInput = (overrides: Partial<Parameters<YoutubeAdapter['comment']>[1]> = {}) => ({ channel, token: 'ya29.access', videoExternalId: 'vidOther001',
+    text: 'Bel video, grazie!', publishedAfter, ...overrides })
+
+  it('reads the video\'s age, then inserts a new top-level comment with commentThreads.insert and no parentId', async () => {
+    const { adapter, calls, reserved } = fakeGoogle([fresh, json({ id: 'UgThread1', snippet: { videoId: 'vidOther001',
+      topLevelComment: { id: 'UgThread1', snippet: { textOriginal: 'Bel video, grazie!', publishedAt: '2030-01-06T10:00:00Z' } } } })])
+    expect(await adapter.comment(app, commentInput()))
+      .toEqual({ kind: 'sent', externalId: 'UgThread1', url: 'https://www.youtube.com/watch?v=vidOther001&lc=UgThread1' })
+    expect(calls.map(call => `${call.method} ${call.url.pathname}`)).toEqual(['GET /youtube/v3/videos', 'POST /youtube/v3/commentThreads'])
+    expect(calls[0]!.url.searchParams.get('id')).toBe('vidOther001')
+    expect(calls[1]!.url.searchParams.get('part')).toBe('snippet')
+    const body = JSON.parse(String(calls[1]!.body)) as { snippet: Record<string, unknown> }
+    expect(body).toEqual({ snippet: { videoId: 'vidOther001', topLevelComment: { snippet: { textOriginal: 'Bel video, grazie!' } } } })
+    expect(body.snippet).not.toHaveProperty('parentId')
+    // One unit for the read, then the same 50-unit reservation as a reply's comments.insert.
+    expect(reserved).toEqual([1, 50])
+  })
+
+  it('answers under the comment a link names (lc=) with comments.insert and its parentId', async () => {
+    const { adapter, calls, reserved } = fakeGoogle([fresh, json({ id: 'UgParent1.r1', snippet: { textOriginal: 'Bel video, grazie!', publishedAt: '2030-01-06T10:00:00Z' } })])
+    expect(await adapter.comment(app, commentInput({ parentExternalId: 'UgParent1' })))
+      .toEqual({ kind: 'sent', externalId: 'UgParent1.r1', url: 'https://www.youtube.com/watch?v=vidOther001&lc=UgParent1.r1' })
+    expect(calls[1]!.method).toBe('POST')
+    expect(calls[1]!.url.href).toBe('https://www.googleapis.com/youtube/v3/comments?part=snippet')
+    expect(JSON.parse(String(calls[1]!.body))).toEqual({ snippet: { parentId: 'UgParent1', textOriginal: 'Bel video, grazie!' } })
+    expect(reserved).toEqual([1, 50])
+  })
+
+  it('sends nothing for a video published before the limit, or one it cannot see', async () => {
+    const old = fakeGoogle([json({ items: [{ id: 'vidOther001', snippet: { publishedAt: '2029-12-31T23:59:59Z' } }] })])
+    expect(await old.adapter.comment(app, commentInput())).toMatchObject({ kind: 'failed', retryable: false, code: 'target_too_old' })
+    expect(old.calls).toHaveLength(1)
+    expect(old.reserved).toEqual([1])
+    const gone = fakeGoogle([json({ items: [] })])
+    expect(await gone.adapter.comment(app, commentInput())).toMatchObject({ kind: 'failed', retryable: false, code: 'video_gone' })
+    expect(gone.calls).toHaveLength(1)
+  })
+
+  it('names the video\'s own refusals and keeps a reply\'s others; a failed read is never uncertain', async () => {
+    const cases: Array<[Reply, Record<string, unknown>]> = [
+      [apiError(403, 'commentsDisabled'), { kind: 'failed', retryable: false, code: 'comments_disabled' }],
+      [apiError(404, 'videoNotFound'), { kind: 'failed', retryable: false, code: 'video_gone' }],
+      [apiError(400, 'commentTextTooLong'), { kind: 'failed', retryable: false, code: 'text_too_long' }],
+      [apiError(403, 'quotaExceeded'), { kind: 'failed', retryable: false, code: 'quota_exceeded' }],
+      [apiError(403, 'forbidden'), { kind: 'failed', retryable: false, code: 'reply_not_allowed' }],
+      [apiError(500, 'backendError'), { kind: 'uncertain', code: 'platform_error' }],
+      [timeout, { kind: 'uncertain', code: 'response_lost' }],
+    ]
+    for (const [reply, expected] of cases) {
+      const { adapter } = fakeGoogle([fresh, reply])
+      expect(await adapter.comment(app, commentInput()), JSON.stringify(expected)).toMatchObject(expected)
+    }
+    const read = fakeGoogle([apiError(500, 'backendError')])
+    expect(await read.adapter.comment(app, commentInput())).toMatchObject({ kind: 'failed', code: 'platform_error' })
+    expect(read.calls).toHaveLength(1)
+  })
+
+  it('sends no write when the share cannot take its 50 units', async () => {
+    let left = 49
+    const reserve: ReserveUnits = async (units, options) => {
+      if (units > left) return { reserved: false, resetsAt: new Date('2030-01-07T08:00:00Z') }
+      if (!options?.check) left -= units
+      return granted()
+    }
+    const { adapter, calls } = fakeGoogle([fresh], { redirectUri, reserve })
+    expect(await adapter.comment(app, commentInput())).toMatchObject({ kind: 'failed', retryable: true, code: 'rate_limited', heldBack: true })
+    expect(calls.map(call => call.method)).toEqual(['GET'])
   })
 })

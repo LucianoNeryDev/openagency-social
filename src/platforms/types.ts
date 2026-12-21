@@ -374,6 +374,25 @@ export type ReplyOutcome =
   /** The request may have reached the platform and no result was confirmed. */
   | { kind: 'uncertain', code: string, detail: string }
 
+/**
+ * An approved comment on a video the channel does not own (src/engagement.ts):
+ * a new top-level comment, or a reply under the comment a link names.
+ */
+export interface CommentInput {
+  channel: ChannelTarget
+  token: string
+  /** The video's ID on the platform. */
+  videoExternalId: string
+  /** The comment it answers under (`lc=` in a YouTube link); absent for a new top-level comment. */
+  parentExternalId?: string
+  text: string
+  /** Refused as `target_too_old`, before anything is sent, when the video was published before this instant. */
+  publishedAfter: Date
+}
+
+/** As a reply's: `sent` with the new comment's ID and link, a definite refusal, or uncertain when it may have been created. */
+export type CommentOutcome = ReplyOutcome
+
 export interface ReplyTargetInput {
   channel: ChannelTarget
   token: string
@@ -555,6 +574,13 @@ export interface PlatformAdapter {
    * comment): a single platform request. Absent where the kind takes none.
    */
   firstComment?(app: ResolvedProviderApp | null, input: FirstCommentInput): Promise<ReplyOutcome>
+  /**
+   * Comments on someone else's video as the account, once a person approved
+   * the exact text (src/engagement.ts): one read of the video's age, then a
+   * single write. Same permission and length as `replyRules`. Absent where
+   * the engine does not comment on others' posts.
+   */
+  comment?(app: ResolvedProviderApp | null, input: CommentInput): Promise<CommentOutcome>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
   findReply?(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome>
   /** Reads up a deep thread to its top-level comment (where `ReplyRules.deepThreads`). Reads only. */
