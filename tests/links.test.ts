@@ -61,6 +61,7 @@ describe('the link guard', () => {
     expect(refused('https://l.facebook.com/l.php?u=https%3A%2F%2Fevil.com%2F')).toEqual(['evil.com'])
     expect(refused('https://l.facebook.com/l.php?u=https%3A%2F%2Fesempio.it%2F%3Futm_source%3Dfacebook.com')).toEqual([])
     expect(refused('https://esempio.it/#ref=evil.net')).toEqual(['evil.net'])
+    expect(refused('https://esempio.it/?ref=https%3A%2F%2Fevil%2Ecom%20%')).toEqual(['evil.com'])
   })
 
   it('allows a mailto: address on a brand domain or named in the context, and a tel: number that is the brand\'s', () => {
