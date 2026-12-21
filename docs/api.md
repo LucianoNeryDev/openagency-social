@@ -842,6 +842,62 @@ reply comes back as a response with `fromChannel` and `replyId`.
 `fromChannel` is `null` when not known yet: responses stored before replies
 existed, until they are read again.
 
+## Engagement comments
+
+A comment the dashboard's owner approved, word for word, on a video the
+organization does **not** own (an *engagement suggestion*). YouTube only;
+other platforms answer `409 not_supported`. The engine sends it at once,
+in the request, and never retries it: there is no queue and no
+reconciliation. The control plane owns the approval, the age and daily
+rules it can check before asking, and the record of what was sent.
+
+| Target link | Request | Permission | Longest text |
+| --- | --- | --- | --- |
+| `watch?v=VIDEO` | `commentThreads.insert` (`snippet.videoId`, `snippet.topLevelComment.snippet.textOriginal`) | `youtube.force-ssl` | 10,000 |
+| `watch?v=VIDEO&lc=COMMENT` | `comments.insert` (`snippet.parentId`, `snippet.textOriginal`) | `youtube.force-ssl` | 10,000 |
+
+Before the write the engine reads the video (`videos.list`, 1 unit):
+removed, private or invisible to the channel is `video_gone`, and a video
+published more than seven days before the request is `target_too_old`;
+neither sends anything. The write takes 50 units of [YouTube's daily read
+share](#youtubes-daily-read-share), reserved before it is sent, like a
+reply's `comments.insert`.
+
+The dashboard computes the digest and the request key, and the engine
+recomputes and checks both:
+
+```text
+digest     = sha256(JSON.stringify(['engagement-comment-v1', videoId, parentCommentId ?? null, text]))
+requestKey = sha256(JSON.stringify(['engagement-comment-send-v1', organizationId, suggestionId, revision, digest]))
+```
+
+| Route | Purpose |
+| --- | --- |
+| `POST /v1/tenants/:org/engagement-comments` | `{requestKey, suggestionId, revision, digest, channelId, videoId, parentCommentId?, text, approvedByUserId, approvedAt}` → `201 {comment}` once sent or refused by the platform. A key the engine already accepted returns what became of it (`200`) and sends nothing; the same key with another suggestion, revision or channel is `409 revision_conflict`. |
+
+Refused before anything is sent: `400 digest_mismatch`,
+`request_key_mismatch`, `text_too_long`; `404 not_found` (a channel of
+another tenant); `409 not_supported`, `channel_inactive`,
+`missing_permission` (`detail.permission`), `paused`.
+
+A comment: `{requestKey, suggestionId, revision, channelId, state,
+errorCode, externalId, url, settledAt}`. `state` is `sent` (with the new
+comment's `externalId` and `url`, `watch?v=VIDEO&lc=COMMENT`), `failed`
+(a definite refusal, nothing was created), `uncertain` (the request may
+have reached YouTube without a readable answer: look on the video before
+doing anything else) or `sending` (a repeated key whose first request has
+not finished, or whose worker stopped). Failure codes: `video_gone`,
+`target_too_old`, `comments_disabled`, `reply_not_allowed`, `comment_gone`
+(the `lc=` comment), `text_too_long`, `quota_exceeded`, `rate_limited`
+(this engine's share held it back, or YouTube rate-limited it),
+`missing_permission`, `channel_inactive`, `token_refresh_failed`,
+`unreachable`, `platform_error`, `rejected`.
+
+The engine keeps a key in its event log (`engagement_comment.accepted`,
+then `.sent`, `.failed` or `.uncertain`, with IDs and codes, never the
+text) for as long as [events are kept](deploy.md#retention), at least 90
+days; the control plane keeps its own record of every send.
+
 ## Direct messages
 
 The engine reads the conversations of Facebook Pages (Messenger) and of

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Engagement comments ([docs/api.md](docs/api.md#engagement-comments)):
+  `POST /v1/tenants/:org/engagement-comments` sends one comment, approved
+  word for word in the control plane, on a YouTube video the tenant does not
+  own: `commentThreads.insert` for a new top-level comment, or
+  `comments.insert` under the comment a link's `lc=` names, with the reply
+  permission (`youtube.force-ssl`) and the same 50-unit reservation of the
+  daily share. It reads the video first (`videos.list`, 1 unit) and sends
+  nothing to a video published more than seven days ago (`target_too_old`)
+  or one it cannot see (`video_gone`). A request key is accepted once and
+  kept in the event log; a repeated key returns what became of it.
 - Instagram post metrics add `totalInteractions` for every post type and, for
   reels, `igReelsAvgWatchTimeMs` and `igReelsVideoViewTotalTimeMs` (watch
   time, assumed in milliseconds: Meta's reference names no unit): `GET /<IG_MEDIA_ID>/insights` asks for
