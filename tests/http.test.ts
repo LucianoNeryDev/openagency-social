@@ -87,6 +87,8 @@ describe('engine API', () => {
     const get = (path: string) => fetch(`${base}/v1/tenants/org${path}`, { headers: { authorization: `Bearer ${token}` } })
     const ids = (count: number) => Array.from({ length: count }, () => crypto.randomUUID()).join(',')
     for (const path of ['/metrics/history', '/metrics/history?jobIds=', `/metrics/history?jobIds=${ids(21)}`, '/metrics/history?jobIds=x',
+      '/metrics/days', '/metrics/days?jobIds=', `/metrics/days?jobIds=${ids(21)}`, '/metrics/days?jobIds=x',
+      `/metrics/days?jobIds=${ids(1)}&days=0`, `/metrics/days?jobIds=${ids(1)}&days=91`, `/metrics/days?jobIds=${ids(1)}&days=1.5`,
       '/channel-metrics?channelIds=nope', '/channel-metrics?days=0', '/channel-metrics?days=401', '/channel-metrics?days=1.5',
       `/responses?jobIds=${ids(51)}`, '/responses?limit=0', '/responses?limit=201', '/responses?after=not%20base64', '/responses?after=bm9wZQ']) {
       expect((await get(path)).status, path).toBe(400)

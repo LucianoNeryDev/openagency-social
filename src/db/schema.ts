@@ -302,6 +302,28 @@ export const postMetricSamples = pgTable('post_metric_samples', {
   index('post_metric_samples_channel').on(table.channelId),
 ])
 
+/** The platform's own day numbers (YouTube Analytics): `watchTimeSeconds` is minutes watched x 60, `avgViewDurationSeconds` stays seconds. */
+export const dayMetricNames = ['views', 'likes', 'comments', 'shares', 'watchTimeSeconds', 'avgViewDurationSeconds'] as const
+export type DayMetricName = typeof dayMetricNames[number]
+export type DayMetricValues = Partial<Record<DayMetricName, number>>
+
+/**
+ * One row per published job and complete day (YYYY-MM-DD, Pacific): the
+ * platform's own day numbers, written by reads that collect them. Kept 400 days.
+ */
+export const postMetricDays = pgTable('post_metric_days', {
+  jobId: uuid('job_id').notNull().references(() => jobs.id, { onDelete: 'cascade' }),
+  day: date('day').notNull(),
+  organizationId: text('organization_id').notNull(),
+  channelId: uuid('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  values: jsonb('values').$type<DayMetricValues>().notNull().default({}),
+  collectedAt: timestamp('collected_at', { withTimezone: true }).notNull(),
+}, table => [
+  primaryKey({ columns: [table.jobId, table.day] }),
+  index('post_metric_days_organization').on(table.organizationId, table.day),
+  index('post_metric_days_channel').on(table.channelId, table.day),
+])
+
 /** Account-level numbers. `views`, `reach` and `profileViews` cover the last full day. */
 export const channelMetricNames = ['followers', 'following', 'posts', 'views', 'reach', 'profileViews', 'totalViews'] as const
 export type ChannelMetricName = typeof channelMetricNames[number]

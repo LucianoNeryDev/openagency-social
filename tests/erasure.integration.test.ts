@@ -9,7 +9,7 @@ import type { Database } from '../src/db/client.js'
 import {
   answeringSettings, attempts, browserAccounts, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
   conversationChecks, conversations, directMessages, events, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, oauthStates,
-  outgoingMessageCancellations, outgoingMessages, postMetrics, postMetricSamples, postResponses, providerApps, publishingControls, replies,
+  outgoingMessageCancellations, outgoingMessages, postMetrics, postMetricDays, postMetricSamples, postResponses, providerApps, publishingControls, replies,
   replyCancellations, responseChecks, runnerProfileRemovals, webhookDeliveries, webhooks, whatsappLinkKeys,
 } from '../src/db/schema.js'
 import { eraseTenant, erasedTables, removeRunnerProfiles } from '../src/erasure.js'
@@ -63,6 +63,7 @@ describe.skipIf(!required)('tenant erasure on PostgreSQL 17', () => {
     const jobId = job!.id
     await db.insert(attempts).values({ jobId, finishedAt: now, outcome: 'succeeded' })
     await db.insert(postMetrics).values({ jobId, organizationId: org, channelId, nextCollectAt: now })
+    await db.insert(postMetricDays).values({ jobId, day: '2030-01-01', organizationId: org, channelId, values: { views: 1 }, collectedAt: now })
     await db.insert(postMetricSamples).values({ jobId, organizationId: org, channelId, collectedAt: now })
     await db.insert(channelMetrics).values({ channelId, organizationId: org, nextCollectAt: now })
     await db.insert(channelMetricSamples).values({ channelId, organizationId: org, collectedAt: now })

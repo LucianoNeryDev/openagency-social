@@ -54,6 +54,7 @@ export const queries = {
   jobs: z.object({ organizationId, postId: identifier }),
   metrics: z.object({ jobIds: z.string().max(4_000) }),
   metricsHistory: z.object({ jobIds: uuidList(20) }),
+  metricsDays: z.object({ jobIds: uuidList(20), days: z.coerce.number().int().min(1).max(90).default(30) }),
   channelMetrics: z.object({ channelIds: uuidList(100).optional(), days: z.coerce.number().int().min(1).max(maxHistoryDays).default(30) }),
   responses: z.object({ jobIds: uuidList(50).optional(), after: cursor.optional(), limit: z.coerce.number().int().min(1).max(200).default(50) }),
   replies: z.object({ requestKeys: requestKeyList(50) }),

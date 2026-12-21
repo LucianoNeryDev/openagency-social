@@ -1,6 +1,6 @@
 import type { LengthUnit } from '../text-length.js'
 import type {
-  AttemptUpload, ChannelKind, ChannelMetricName, ChannelMetricValues, MessageAttachment, MessagingPlatform, MetricName, MetricValues, Platform, ProviderAppSettings,
+  AttemptUpload, ChannelKind, ChannelMetricName, ChannelMetricValues, DayMetricValues, MessageAttachment, MessagingPlatform, MetricName, MetricValues, Platform, ProviderAppSettings,
 } from '../db/schema.js'
 
 /** A provider app with its secret resolved from the environment. */
@@ -196,6 +196,8 @@ export interface MetricsInput {
   format?: string
   /** When the post was due: a story's numbers end 24 hours after it. */
   publishedAt?: Date
+  /** First complete day (YYYY-MM-DD) the platform's day numbers are requested from: the day after the last one held, else the publish day. */
+  dayFrom?: string
 }
 
 export interface MetricsResult {
@@ -207,6 +209,12 @@ export interface MetricsResult {
    * the numbers read so far stay, and the post is not read again.
    */
   final?: boolean
+  /**
+   * The platform's own complete day rows since `dayFrom` (YouTube Analytics).
+   * Absent when the platform keeps no day history or refused the read this
+   * time: the existing values are stored either way, and the next read retries.
+   */
+  days?: Array<{ day: string, values: DayMetricValues }>
 }
 
 export interface AccountMetricsInput {

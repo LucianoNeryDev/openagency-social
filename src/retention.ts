@@ -1,16 +1,18 @@
 import { and, eq, inArray, lt, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import { clock, recordEvent, type EngineContext } from './context.js'
+import { pacificDay } from './budget.js'
 import { bulkLimits, raiseLimits, type Executor } from './db/client.js'
 import { deleteExpiredDeliveries } from './webhooks.js'
 import { learnedAnswersRetentionMs } from './answering/learning.js'
 import { removeRunnerProfiles } from './erasure.js'
 import {
-  attempts, channelMetricSamples, channels, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, outgoingMessageCancellations, outgoingMessages, postMetricSamples, postResponses, replies,
+  attempts, channelMetricSamples, channels, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, outgoingMessageCancellations, outgoingMessages, postMetricDays, postMetricSamples, postResponses, replies,
   replyCancellations, responseChecks, whatsappLinkKeys,
 } from './db/schema.js'
 
 const dayMs = 86_400_000
 export const postMetricSamplesRetentionMs = 120 * dayMs
+export const postMetricDaysRetentionMs = 400 * dayMs
 export const channelMetricSamplesRetentionMs = 400 * dayMs
 /** Comments are third-party personal data: kept 180 days after the post's publishAt. The brand's replies go with them. */
 export const responsesRetentionMs = 180 * dayMs
@@ -129,11 +131,13 @@ export async function applyRetention(context: EngineContext) {
   const now = clock(context).getTime()
   // The unbatched deletes, in one transaction allowed bulk deletes' 5 minutes a statement (a backlog, a shortened
   // period). Its lock waits keep the default 5 s: expired rows are not contended, and the next pass runs within the hour.
-  const { postSamples, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, webhookDeliveries, drafts, learned,
+  const { postSamples, metricDays, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, webhookDeliveries, drafts, learned,
     learnedDisabled, sessionKeys } = await context.db.transaction(async transaction => {
     await raiseLimits(transaction, { statementMs: bulkLimits.statementMs })
     const postSamples = await transaction.delete(postMetricSamples)
       .where(lt(postMetricSamples.collectedAt, new Date(now - postMetricSamplesRetentionMs))).returning({ id: postMetricSamples.id })
+    const metricDays = await transaction.delete(postMetricDays)
+      .where(lt(postMetricDays.day, pacificDay(new Date(now - postMetricDaysRetentionMs)))).returning({ jobId: postMetricDays.jobId, day: postMetricDays.day })
     const channelSamples = await transaction.delete(channelMetricSamples)
       .where(lt(channelMetricSamples.collectedAt, new Date(now - channelMetricSamplesRetentionMs))).returning({ id: channelMetricSamples.id })
     const expiredJobs = transaction.select({ id: jobs.id }).from(jobs).where(lt(jobs.publishAt, new Date(now - responsesRetentionMs)))
@@ -171,7 +175,7 @@ export async function applyRetention(context: EngineContext) {
     // A sealed linked-device session left by a disable whose unlink never ran (the engine stopped after the commit).
     const sessionKeys = await transaction.delete(whatsappLinkKeys).where(inArray(whatsappLinkKeys.channelId, disabledChannels))
       .returning({ channelId: whatsappLinkKeys.channelId })
-    return { postSamples, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, webhookDeliveries, drafts, learned, learnedDisabled,
+    return { postSamples, metricDays, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, webhookDeliveries, drafts, learned, learnedDisabled,
       sessionKeys }
   })
   const settings = { ...defaultRetention, ...context.retention }
@@ -180,7 +184,7 @@ export async function applyRetention(context: EngineContext) {
   const eventsExpired = await expireEvents(context, now, settings)
   // Browser profiles of erased tenants the runner has not confirmed removing yet.
   const profiles = await removeRunnerProfiles(context)
-  return { postMetricSamples: postSamples.length, channelMetricSamples: channelSamples.length, responses: expired.length + disabled.length,
+  return { postMetricSamples: postSamples.length, postMetricDays: metricDays.length, channelMetricSamples: channelSamples.length, responses: expired.length + disabled.length,
     replies: expiredReplies.length + disabledReplies.length, ...conversationsExpired, webhookDeliveries, drafts: drafts.length,
     learnedAnswers: learned.length + learnedDisabled.length, whatsappLinkKeys: sessionKeys.length, ...mediaExpired, jobs: jobsExpired, events: eventsExpired,
     runnerProfiles: profiles.removed }
