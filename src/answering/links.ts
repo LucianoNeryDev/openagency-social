@@ -254,7 +254,10 @@ function decoded(value: string) {
   try {
     return decodeURIComponent(spaced)
   } catch {
-    return spaced
+    // One malformed `%` must not hide the valid escapes around it. Each run of escapes is decoded leniently, as
+    // URLSearchParams does: invalid UTF-8 becomes U+FFFD instead of leaving the whole run encoded.
+    return spaced.replace(/(?:%[0-9A-Fa-f]{2})+/gu, run =>
+      new TextDecoder().decode(Uint8Array.from(run.slice(1).split('%'), hex => Number.parseInt(hex, 16))))
   }
 }
 
@@ -401,10 +404,23 @@ function collect(text: string, allowlist: LinkAllowlist, depth: number, hosts: S
     else if (link.kind === 'tel') {
       if (!allowlist.phones.some(phone => samePhone(phone, link.digits))) hosts.add('tel:')
     } else if (link.kind === 'mailto') {
-      if (!link.addresses.length) hosts.add('mailto:')
+      if (!link.addresses.length) {
+        hosts.add('mailto:')
+        continue
+      }
       for (const item of link.addresses) {
         if (!allowlist.addresses.has(item.address) && !(item.host && hostAllowed(item.host, allowlist))) hosts.add(item.host ?? 'mailto:')
       }
+      if (link.value.length > maxLink) {
+        hosts.add('mailto:')
+        continue
+      }
+      const rest = decoded(link.value.slice('mailto:'.length))
+      const queryAt = rest.search(/[?#]/u)
+      if (queryAt < 0) continue
+      if (depth >= maxDepth) hosts.add(link.addresses[0]!.host ?? 'mailto:')
+      // `rest` is already decoded once, as a mail client decodes a mailto header field once: do not decode it again.
+      else collect(rest.slice(queryAt + 1), allowlist, depth + 1, hosts)
     } else if (!link.host) hosts.add(/^https:/iu.test(link.value) ? 'https:' : 'http:')
     else if (!hostAllowed(link.host, allowlist)) hosts.add(link.host)
     else if (link.query) {
