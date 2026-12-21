@@ -408,10 +408,10 @@ describe('Anthropic drafting model', () => {
     expect(bodies[0]!.body).not.toHaveProperty('fallbacks')
     expect(bodies[0]!.headers).not.toHaveProperty('anthropic-beta')
     await model.draft({ ...draftBase, history: [] }, 'sonnet')
-    expect(bodies[1]!.body).toMatchObject({ model: 'claude-sonnet-5-5', fallbacks: 'default' })
+    expect(bodies[1]!.body).toMatchObject({ model: 'claude-sonnet-5-6', fallbacks: 'default' })
     expect(bodies[1]!.headers['anthropic-beta']).toBe('server-side-fallback-2026-07-01')
     await model.draft({ ...draftBase, history: [] }, 'opus')
-    expect(bodies[2]!.body).toMatchObject({ model: 'claude-opus-5-5', output_config: { effort: 'high' } })
+    expect(bodies[2]!.body).toMatchObject({ model: 'claude-opus-5-6', output_config: { effort: 'high' } })
   })
 
   it('refuses refusals, truncation, non-JSON and off-schema output', async () => {
