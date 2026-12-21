@@ -1140,8 +1140,8 @@ turns automatic sending on. `decisionModel` defaults to `d1.1`,
 `noneThreshold` to 0.8 (0.5 to 1, like `decisionThreshold`), `riskThreshold`
 to 30 (an integer, 0 to 100; settings stored before it existed read as 30),
 `replyModel` to
-`haiku` (`claude-haiku-5-5`; `sonnet` and `opus` are `claude-sonnet-5-5` and
-`claude-opus-5-5`). `delaySeconds` is 60 to 86,400. A case matches when every
+`haiku` (`claude-haiku-5-5`; `sonnet` and `opus` are `claude-sonnet-5-6` and
+`claude-opus-5-6`). `delaySeconds` is 60 to 86,400. A case matches when every
 condition it sets holds: `authors` (a username or name, `@` and case ignored),
 `keywords` (in the text, case and accents ignored), `channelIds` (empty: all).
 `learning` (default `true`) turns [learned answers](#learned-answers) on and

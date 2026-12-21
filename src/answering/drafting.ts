@@ -195,8 +195,8 @@ const outputSchema = {
  */
 export const replyModels: Record<ReplyModelChoice, { id: string, effort: 'medium' | 'high', fallback: boolean }> = {
   haiku: { id: 'claude-haiku-5-5', effort: 'medium', fallback: false },
-  sonnet: { id: 'claude-sonnet-5-5', effort: 'high', fallback: true },
-  opus: { id: 'claude-opus-5-5', effort: 'high', fallback: true },
+  sonnet: { id: 'claude-sonnet-5-6', effort: 'high', fallback: true },
+  opus: { id: 'claude-opus-5-6', effort: 'high', fallback: true },
 }
 
 /** Tokens one drafting call used, over every attempt it made, cached input included. */
