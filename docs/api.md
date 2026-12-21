@@ -478,10 +478,14 @@ never changes the job or the channel. Browser channels have none.
 | --- | --- |
 | `GET /v1/tenants/:org/metrics?jobIds=a,b` | Up to 100 job IDs. Returns `{metrics: [{jobId, channelId, values, unavailable, collectedAt}]}` for the jobs read at least once. |
 
-`values` holds whichever of `views`, `reach`, `likes`, `comments`, `shares`
-and `saves` the platform reports. `unavailable` names the metrics the
-channel's grant may not read, or that the platform does not give for that
-post:
+`values` holds whichever of `views`, `reach`, `likes`, `comments`, `shares`,
+`saves` and `totalInteractions` the platform reports, and for Instagram reels
+the watch time: `igReelsAvgWatchTimeMs` (average watch time) and
+`igReelsVideoViewTotalTimeMs` (total watch time, replays included), assumed
+to be in milliseconds (Meta's reference names no unit; not yet verified on
+live data).
+`unavailable` names the metrics the channel's grant may not read, or that the
+platform does not give for that post:
 
 | Channel | Without extra permission | Needs |
 | --- | --- | --- |
@@ -493,14 +497,17 @@ post:
 A channel connected before its app asked for an insights permission keeps
 reporting those metrics as unavailable until it is connected again.
 
-By format: an Instagram `story` reports views, reach and shares (no likes,
-comments or saves), and only for its first 24 hours, as Instagram keeps them
+By format: an Instagram `story` reports views, reach, shares and
+`total_interactions` (no likes, comments, saves or watch time), and only for
+its first 24 hours, as Instagram keeps them
 ([IG Media insights](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/insights),
 read 2026-12-14). After that day, or once Graph says the story is gone
 (code 100, subcode 33), the read is final: the numbers read last stay, the
 rest are `unavailable`, and the post is not read again. A bare code 100
 within the day is a failed read, counted like any other; without the
-insights permission the numbers are unavailable. A Facebook `video` or
+insights permission the numbers are unavailable. An Instagram `reel` also
+reads `ig_reels_avg_watch_time` and `ig_reels_video_view_total_time`; a
+`feed`, `carousel` or `story` post does not ask for them. A Facebook `video` or
 `reel` reports reactions and comments from the video, and views and reach from `video_insights`
 (`total_video_views` and `total_video_impressions_unique`; a reel's
 `blue_reels_play_count` and `post_impressions_unique`, with `read_insights`);

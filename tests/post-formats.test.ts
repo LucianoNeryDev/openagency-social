@@ -203,10 +203,11 @@ describe('Instagram formats', () => {
 
   it('reads a story\'s numbers for its day, then marks them final', async () => {
     const publishedAt = new Date(Date.now() - 60 * 60_000)
-    const fresh = meta([json({ data: [{ name: 'views', values: [{ value: 40 }] }, { name: 'reach', values: [{ value: 30 }] }, { name: 'shares', values: [{ value: 2 }] }] })])
+    const fresh = meta([json({ data: [{ name: 'views', values: [{ value: 40 }] }, { name: 'reach', values: [{ value: 30 }] }, { name: 'shares', values: [{ value: 2 }] }, { name: 'total_interactions', values: [{ value: 50 }] }] })])
     const read = await fresh.adapter.metrics(app, { channel: igChannel, token: 't', externalId: '18000', format: 'story', publishedAt })
-    expect(read).toEqual({ values: { views: 40, reach: 30, shares: 2 }, unavailable: ['likes', 'comments', 'saves'] })
+    expect(read).toEqual({ values: { views: 40, reach: 30, shares: 2, totalInteractions: 50 }, unavailable: ['likes', 'comments', 'saves'] })
     expect(fresh.calls.map(call => call.url.pathname)).toEqual(['/v26.0/18000/insights'])
+    expect(fresh.calls[0]!.url.searchParams.get('metric')).toBe('views,reach,shares,total_interactions')
 
     const old = meta([])
     const expired = await old.adapter.metrics(app, { channel: igChannel, token: 't', externalId: '18000', format: 'story',
@@ -221,7 +222,7 @@ describe('Instagram formats', () => {
     const refused = meta([graphError(400, 100), graphError(400, 100), graphError(400, 100), graphError(400, 100)])
     await expect(refused.adapter.metrics(app, { channel: igChannel, token: 't', externalId: '18000', format: 'story', publishedAt })).rejects.toThrow()
     expect(await meta([graphError(403, 10)]).adapter.metrics(app, { channel: igChannel, token: 't', externalId: '18000', format: 'story', publishedAt }))
-      .toEqual({ values: {}, unavailable: ['views', 'reach', 'shares', 'likes', 'comments', 'saves'] })
+      .toEqual({ values: {}, unavailable: ['views', 'reach', 'shares', 'likes', 'comments', 'saves', 'totalInteractions'] })
     // Without a known publishing time a bare code 100 is not taken as the end of the day either.
     const unknown = meta([graphError(400, 100), graphError(400, 100), graphError(400, 100), graphError(400, 100)])
     await expect(unknown.adapter.metrics(app, { channel: igChannel, token: 't', externalId: '18000', format: 'story' })).rejects.toThrow()

@@ -428,7 +428,7 @@ export class MetaAdapter implements PlatformAdapter {
     const call = { token: input.token, appSecret: app.secret, ...spendAfterFirst(input.spendCall), ...watchUsage(input.slowDown) }
     if (input.channel.kind === 'instagram_account') {
       if (input.format === 'story') return guardRateLimit(() => instagramStoryMetrics(this.graph, call, input.externalId, input.publishedAt))
-      return guardRateLimit(() => instagramMediaMetrics(this.graph, call, input.externalId))
+      return guardRateLimit(() => instagramMediaMetrics(this.graph, call, input.externalId, input.format))
     }
     if (input.format === 'story') return facebookStoryMetrics()
     if (input.format === 'video' || input.format === 'reel') return guardRateLimit(() => facebookVideoMetrics(this.graph, call, input.externalId, input.format === 'reel'))
