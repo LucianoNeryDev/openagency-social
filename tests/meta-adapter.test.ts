@@ -414,13 +414,40 @@ describe('Meta metrics', () => {
       graphError(400, 100),
       json({ data: [{ name: 'views', values: [{ value: 900 }] }] }),
       json({ data: [{ name: 'reach', values: [{ value: 600 }] }] }),
+      json({ data: [{ name: 'likes', values: [{ value: 41 }] }] }),
+      json({ data: [{ name: 'comments', values: [{ value: 5 }] }] }),
       graphError(400, 100),
       json({ data: [{ name: 'saved', values: [{ value: 7 }] }] }),
+      json({ data: [{ name: 'total_interactions', values: [{ value: 63 }] }] }),
     ])
     expect(await adapter.metrics(app, metricsInput('instagram_account', '1801'))).toEqual({
-      values: { likes: 41, comments: 5, views: 900, reach: 600, saves: 7 }, unavailable: ['shares'],
+      values: { likes: 41, comments: 5, views: 900, reach: 600, saves: 7, totalInteractions: 63 }, unavailable: ['shares'],
     })
-    expect(calls.slice(2).map(call => call.url.searchParams.get('metric'))).toEqual(['views', 'reach', 'shares', 'saved'])
+    expect(calls.slice(2).map(call => call.url.searchParams.get('metric'))).toEqual(['views', 'reach', 'likes', 'comments', 'shares', 'saved', 'total_interactions'])
+  })
+
+  it('asks a reel for its watch time and total interactions, and keeps the values when a name is missing', async () => {
+    const reel = (time: number) => [{ name: 'views', values: [{ value: 900 }] }, { name: 'reach', values: [{ value: 600 }] }, { name: 'likes', values: [{ value: 41 }] },
+      { name: 'comments', values: [{ value: 5 }] }, { name: 'shares', values: [{ value: 2 }] }, { name: 'saved', values: [{ value: 7 }] },
+      ...(time ? [{ name: 'ig_reels_avg_watch_time', values: [{ value: 12_000 }] }, { name: 'ig_reels_video_view_total_time', values: [{ value: 540_000 }] }] : []),
+      { name: 'total_interactions', values: [{ value: 55 }] }]
+    const { adapter, calls } = fakeGraph([json({ like_count: 41, comments_count: 5 }), json({ data: reel(1) })])
+    expect(await adapter.metrics(app, { ...metricsInput('instagram_account', '1801'), format: 'reel' })).toEqual({
+      values: { likes: 41, comments: 5, views: 900, reach: 600, shares: 2, saves: 7, igReelsAvgWatchTimeMs: 12_000, igReelsVideoViewTotalTimeMs: 540_000, totalInteractions: 55 }, unavailable: [],
+    })
+    expect(calls[1]!.url.searchParams.get('metric')).toBe('views,reach,likes,comments,shares,saved,ig_reels_avg_watch_time,ig_reels_video_view_total_time,total_interactions')
+
+    // A feed post asks no watch time, and a missing metric does not take the others down.
+    const feed = fakeGraph([json({ like_count: 41, comments_count: 5 }), graphError(400, 100), ...['views', 'reach', 'likes', 'comments', 'shares', 'saved', 'total_interactions'].map(name => json({ data: [{ name, values: [{ value: 1 }] }] }))])
+    const result = await feed.adapter.metrics(app, { ...metricsInput('instagram_account', '1801'), format: 'feed' })
+    expect(result.values).toMatchObject({ views: 1, reach: 1, likes: 41, comments: 5, shares: 1, saves: 1, totalInteractions: 1 })
+    expect(result.unavailable).toEqual([])
+    expect(feed.calls.slice(2).map(call => call.url.searchParams.get('metric'))).toEqual(['views', 'reach', 'likes', 'comments', 'shares', 'saved', 'total_interactions'])
+
+    const missing = fakeGraph([json({ like_count: 1, comments_count: 0 }), json({ data: [{ name: 'views', values: [{ value: 10 }] }] })])
+    expect(await missing.adapter.metrics(app, { ...metricsInput('instagram_account', '1801'), format: 'reel' })).toMatchObject({
+      values: { likes: 1, comments: 0, views: 10 }, unavailable: ['reach', 'shares', 'saves', 'igReelsAvgWatchTimeMs', 'igReelsVideoViewTotalTimeMs', 'totalInteractions'],
+    })
   })
 
   it('fails the read on errors other than a refused metric', async () => {
@@ -430,11 +457,11 @@ describe('Meta metrics', () => {
 
   it('spends one budget call for each request after the first', async () => {
     const { adapter, calls } = fakeGraph([json({ like_count: 41, comments_count: 5 }), graphError(400, 100),
-      ...['views', 'reach', 'shares', 'saved'].map(name => json({ data: [{ name, values: [{ value: 1 }] }] }))])
+      ...['views', 'reach', 'likes', 'comments', 'shares', 'saved', 'total_interactions'].map(name => json({ data: [{ name, values: [{ value: 1 }] }] }))])
     let spent = 0
     await adapter.metrics(app, { ...metricsInput('instagram_account', '1801'), spendCall: () => { spent++ } })
-    expect(calls).toHaveLength(6)
-    expect(spent).toBe(5)
+    expect(calls).toHaveLength(9)
+    expect(spent).toBe(8)
   })
 })
 

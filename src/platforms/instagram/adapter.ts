@@ -129,7 +129,7 @@ export class InstagramLoginAdapter implements PlatformAdapter {
   async metrics(_app: ResolvedProviderApp | null, input: MetricsInput): Promise<MetricsResult> {
     const call = { token: input.token, ...spendAfterFirst(input.spendCall), ...watchUsage(input.slowDown) }
     if (input.format === 'story') return guardRateLimit(() => instagramStoryMetrics(this.graph, call, input.externalId, input.publishedAt))
-    return guardRateLimit(() => instagramMediaMetrics(this.graph, call, input.externalId))
+    return guardRateLimit(() => instagramMediaMetrics(this.graph, call, input.externalId, input.format))
   }
 
   async accountMetrics(_app: ResolvedProviderApp | null, input: AccountMetricsInput): Promise<AccountMetricsResult> {

@@ -178,11 +178,12 @@ describe('Instagram login metrics', () => {
   it('reads counts and insights from graph.instagram.com with the account token', async () => {
     const { adapter, calls } = instagram([
       json({ like_count: 9, comments_count: 2 }),
-      json({ data: [{ name: 'views', values: [{ value: 120 }] }, { name: 'reach', values: [{ value: 80 }] }, { name: 'shares', values: [{ value: 1 }] }, { name: 'saved', values: [{ value: 0 }] }] }),
+      json({ data: [{ name: 'views', values: [{ value: 120 }] }, { name: 'reach', values: [{ value: 80 }] }, { name: 'shares', values: [{ value: 1 }] }, { name: 'saved', values: [{ value: 0 }] }, { name: 'total_interactions', values: [{ value: 12 }] }] }),
     ])
     expect(await adapter.metrics(null, { channel: { id: 'c1', kind: 'instagram_account', externalId: '17841400000000000' }, token: 'IGtoken', externalId: '18000000000000001' }))
-      .toEqual({ values: { likes: 9, comments: 2, views: 120, reach: 80, shares: 1, saves: 0 }, unavailable: [] })
+      .toEqual({ values: { likes: 9, comments: 2, views: 120, reach: 80, shares: 1, saves: 0, totalInteractions: 12 }, unavailable: [] })
     expect(calls.map(call => call.url.origin + call.url.pathname)).toEqual(['https://graph.instagram.com/v26.0/18000000000000001', 'https://graph.instagram.com/v26.0/18000000000000001/insights'])
+    expect(calls[1]!.url.searchParams.get('metric')).toBe('views,reach,likes,comments,shares,saved,total_interactions')
     expect(calls[0]!.url.searchParams.has('appsecret_proof')).toBe(false)
   })
 })

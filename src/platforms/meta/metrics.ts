@@ -91,15 +91,25 @@ export async function facebookPostMetrics(graph: GraphClient, call: GraphCall, p
  * Like and comment counts come with basic access; views, reach, shares and
  * saves need the insights permission (`instagram_manage_insights`, or
  * `instagram_business_manage_insights` with Instagram's own login).
+ * `total_interactions` keeps the count for every media type. A reel also
+ * reports its watch time and average watch time; Meta's reference names no
+ * unit for them, so the values are assumed to be milliseconds (unverified:
+ * no live Graph call has confirmed the unit yet).
  */
-export async function instagramMediaMetrics(graph: GraphClient, call: GraphCall, mediaId: string): Promise<MetricsResult> {
+export async function instagramMediaMetrics(graph: GraphClient, call: GraphCall, mediaId: string, format?: string): Promise<MetricsResult> {
   const media = instagramMediaSchema.parse(await graph.request('GET', `/${mediaId}`, { ...call, query: { fields: 'like_count,comments_count' } }))
-  const measured = await insights(graph, call, mediaId, { views: 'views', reach: 'reach', shares: 'shares', saved: 'saves' })
+  const names: Record<string, MetricName> = {
+    views: 'views', reach: 'reach', likes: 'likes', comments: 'comments', shares: 'shares', saved: 'saves',
+    ...(format === 'reel' ? { ig_reels_avg_watch_time: 'igReelsAvgWatchTimeMs', ig_reels_video_view_total_time: 'igReelsVideoViewTotalTimeMs' } : {}),
+    total_interactions: 'totalInteractions',
+  }
+  const measured = await insights(graph, call, mediaId, names)
   const values: MetricValues = { ...measured.values }
   // Owners can hide like counts; Meta then omits the field.
   if (media.like_count !== undefined) values.likes = media.like_count
   if (media.comments_count !== undefined) values.comments = media.comments_count
-  const unavailable = [...measured.unavailable, ...(media.like_count === undefined ? ['likes' as const] : [])]
+  // A metric the insights edge omits is not unavailable when the media node gave it.
+  const unavailable = [...measured.unavailable.filter(name => values[name] === undefined), ...(media.like_count === undefined && values.likes === undefined ? ['likes' as const] : [])]
   return { values, unavailable }
 }
 
@@ -108,19 +118,20 @@ export const storyMetricsMs = 24 * 60 * 60_000
 const allMetrics = (names: MetricName[]) => ({ values: {}, unavailable: names, final: true })
 
 /**
- * A story's views, reach and shares, while Instagram keeps them (24 hours,
+ * A story's views, reach, shares and total interactions, while Instagram
+ * keeps them (24 hours,
  * https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/insights,
- * read 2026-12-14). A story has no likes, comments or saves. After the day,
- * or once Graph says the story is gone (code 100, subcode 33), the read is
- * final: the numbers read so far stay. A bare code 100 within the day is a
- * failed read, counted like any other; without the insights permission the
- * numbers are unavailable.
+ * read 2026-12-14). A story has no likes, comments, saves or watch time.
+ * After the day, or once Graph says the story is gone (code 100, subcode
+ * 33), the read is final: the numbers read so far stay. A bare code 100
+ * within the day is a failed read, counted like any other; without the
+ * insights permission the numbers are unavailable.
  */
 export async function instagramStoryMetrics(graph: GraphClient, call: GraphCall, mediaId: string, publishedAt: Date | undefined, now = new Date()): Promise<MetricsResult> {
-  const unread: MetricName[] = ['views', 'reach', 'shares', 'likes', 'comments', 'saves']
+  const unread: MetricName[] = ['views', 'reach', 'shares', 'likes', 'comments', 'saves', 'totalInteractions']
   const pastDay = () => publishedAt !== undefined && now.getTime() - publishedAt.getTime() >= storyMetricsMs
   if (pastDay()) return allMetrics(unread)
-  const names = { views: 'views', reach: 'reach', shares: 'shares' } as const
+  const names = { views: 'views', reach: 'reach', shares: 'shares', total_interactions: 'totalInteractions' } as const
   try {
     // One request, not the per-metric fallback: a story takes all three, and a refusal here is about the story.
     const values = readInsights(await graph.request('GET', `/${mediaId}/insights`, { ...call, query: { metric: Object.keys(names).join(',') } }), names)
