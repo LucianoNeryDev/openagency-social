@@ -17,6 +17,7 @@ import { messageDigest, replyDigest } from '../src/digests.js'
 import { messageRequestKey } from '../src/messages.js'
 import { replyRequestKey } from '../src/replies.js'
 import { createWebhook } from '../src/webhooks.js'
+import { engagementCommentDigest, engagementCommentRequestKey } from '../src/engagement.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
 const required = process.env.REQUIRE_DATABASE_TESTS === 'true'
@@ -151,6 +152,10 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
       sendAt: now.toISOString() } })
     await notFound('POST /v1/tenants/:org/replies/:key/cancel', tenantB(`/replies/${ids.replyKey}/cancel`))
     await notFound('POST /v1/tenants/:org/replies/:key/resolve', tenantB(`/replies/${ids.replyKey}/resolve`), { body: { outcome: 'sent' } })
+    const commentDigestB = engagementCommentDigest({ videoId: 'videoTenantA', text: replyText })
+    await notFound('POST /v1/tenants/:org/engagement-comments', tenantB('/engagement-comments'), { body: {
+      requestKey: engagementCommentRequestKey(b, ids.channel, 1, commentDigestB), suggestionId: ids.channel, revision: 1, digest: commentDigestB,
+      channelId: ids.channel, videoId: 'videoTenantA', text: replyText, approvedByUserId: 'user-b', approvedAt: now.toISOString() } })
     await notFound('POST /v1/tenants/:org/conversations/sync', tenantB('/conversations/sync'), { body: { channelId: ids.channel } })
     await notFound('GET /v1/tenants/:org/conversations/:conversation', tenantB(`/conversations/${ids.conversation}`))
     await notFound('GET /v1/tenants/:org/conversations/:conversation/messages', tenantB(`/conversations/${ids.conversation}/messages`))
