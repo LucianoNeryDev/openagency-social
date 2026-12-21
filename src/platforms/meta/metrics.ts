@@ -92,9 +92,9 @@ export async function facebookPostMetrics(graph: GraphClient, call: GraphCall, p
  * saves need the insights permission (`instagram_manage_insights`, or
  * `instagram_business_manage_insights` with Instagram's own login).
  * `total_interactions` keeps the count for every media type. A reel also
- * reports its watch time and average watch time, which Meta returns in
- * milliseconds though its reference names no unit (checked against known
- * reels: 2-20 s give 2,000-20,000).
+ * reports its watch time and average watch time; Meta's reference names no
+ * unit for them, so the values are assumed to be milliseconds (unverified:
+ * no live Graph call has confirmed the unit yet).
  */
 export async function instagramMediaMetrics(graph: GraphClient, call: GraphCall, mediaId: string, format?: string): Promise<MetricsResult> {
   const media = instagramMediaSchema.parse(await graph.request('GET', `/${mediaId}`, { ...call, query: { fields: 'like_count,comments_count' } }))

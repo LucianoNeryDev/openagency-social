@@ -481,8 +481,9 @@ never changes the job or the channel. Browser channels have none.
 `values` holds whichever of `views`, `reach`, `likes`, `comments`, `shares`,
 `saves` and `totalInteractions` the platform reports, and for Instagram reels
 the watch time: `igReelsAvgWatchTimeMs` (average watch time) and
-`igReelsVideoViewTotalTimeMs` (total watch time, replays included), both in
-milliseconds as Meta returns them though its reference names no unit.
+`igReelsVideoViewTotalTimeMs` (total watch time, replays included), assumed
+to be in milliseconds (Meta's reference names no unit; not yet verified on
+live data).
 `unavailable` names the metrics the channel's grant may not read, or that the
 platform does not give for that post:
 

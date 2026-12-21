@@ -4,7 +4,7 @@
 
 - Instagram post metrics add `totalInteractions` for every post type and, for
   reels, `igReelsAvgWatchTimeMs` and `igReelsVideoViewTotalTimeMs` (watch
-  time in milliseconds): `GET /<IG_MEDIA_ID>/insights` asks for
+  time, assumed in milliseconds: Meta's reference names no unit): `GET /<IG_MEDIA_ID>/insights` asks for
   `total_interactions` and, on reels, `ig_reels_avg_watch_time` and
   `ig_reels_video_view_total_time`. A metric Meta omits is reported
   unavailable without affecting the others.
