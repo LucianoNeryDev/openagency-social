@@ -92,8 +92,6 @@ export async function collectChannelActivity(context: EngineContext, channel: ty
     await slowDown.apply(context.db, channel, finished)
     return 'read' as const
   } catch (error) {
-    // The browser reader decides what a site's refusal costs the account.
-    if (error instanceof BrowserBlocked) throw error
     const finished = clock(context)
     if (error instanceof RateLimited) {
       await pauseForRateLimit(context.db, channel, error, finished)
@@ -102,6 +100,9 @@ export async function collectChannelActivity(context: EngineContext, channel: ty
     if (error instanceof ReauthRequired) await markNeedsReauth(context, channel, 'read_refused')
     const values = { failureCount: (previous?.failureCount ?? 0) + 1, lastError: (error instanceof Error ? error.message : 'Activity read failed').slice(0, 500), updatedAt: finished }
     await context.db.insert(channelActivity).values({ ...base, ...values }).onConflictDoUpdate({ target: channelActivity.channelId, set: values })
+    // The browser reader decides what a site's refusal costs the account. Recorded first: an attempt
+    // left unrecorded stays the oldest thing due, and comments and messages would never get their turn.
+    if (error instanceof BrowserBlocked) throw error
     log('warn', 'channel activity read failed', { channelId: channel.id, failures: values.failureCount, ...errorFields(error) })
     return 'failed' as const
   }

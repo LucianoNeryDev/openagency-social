@@ -61,6 +61,18 @@ describe('a reply through the runner', () => {
     expect(await reddit({}).responses!(null, { channel, token: '', browserAccount, externalId: 'runner:123' })).toMatchObject({ kind: 'unavailable' })
   })
 
+  it('does not take the same words under another pin comment for this reply', async () => {
+    const comment = (id: string, parentId: string | null, text: string, fromAccount = false) => ({ id, parentId, authorName: null, authorHandle: null, text, at: null, likes: null, fromAccount })
+    const look = (comments: ReturnType<typeof comment>[]) => new BrowserAdapter({ find: async () => null,
+      submit: async () => view('succeeded', { kind: 'read_comments', result: { kind: 'comments', comments } }) } as unknown as RunnerClient, browserRules.pinterest, { pollMs: 0 })
+      .findReply!(null, { channel: { ...channel, kind: 'pinterest_account' }, token: '', browserAccount, attemptId: 'r-1', postExternalId: '987', targetExternalId: 'one',
+        text: 'Grazie', since: new Date(), excludeExternalIds: [] })
+    const elsewhere = [comment('one', null, 'Bello'), comment('two', null, 'Utile'), comment('mine', 'two', 'Grazie', true)]
+    expect(await look(elsewhere)).toMatchObject({ kind: 'ambiguous' })
+    expect(await look([comment('one', null, 'Bello'), comment('mine', 'one', 'Grazie', true)])).toMatchObject({ kind: 'found', externalId: 'mine' })
+    expect(await look([comment('one', null, 'Bello')])).toEqual({ kind: 'not_found' })
+  })
+
   it('has only what the site has', () => {
     const x = new BrowserAdapter({} as RunnerClient, browserRules.x)
     expect(x.reply).toBeDefined()

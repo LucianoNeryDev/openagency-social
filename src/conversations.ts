@@ -10,6 +10,7 @@ import {
 import { notFound } from './errors.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
+import { isSyntheticId } from './platforms/browser/protocol.js'
 import { RateLimited, ReauthRequired, type PlatformAdapter, type PlatformConversation, type PlatformMessage } from './platforms/types.js'
 import { decodeCursor, encodeCursor, responseRetryDelayMs } from './responses.js'
 import { messagesRetentionMs } from './retention.js'
@@ -317,6 +318,8 @@ function conversationView(row: typeof conversations.$inferSelect, message: { dir
     participant: { name: row.participantName, username: row.participantUsername, ...(phone ? { phone } : {}) },
     lastMessageAt: row.lastMessageAt.toISOString(), lastInboundAt: row.lastInboundAt?.toISOString() ?? null,
     windowOpenUntil: window ? windowOpenUntil(row.lastInboundAt)?.toISOString() ?? null : null, ...(window ? {} : { window: false as const }),
+    // Known only by a display name (the site gives nothing that identifies the person): read, never answered.
+    ...(isSyntheticId(row.externalId) ? { sendable: false as const } : {}),
     lastMessage: message ? { direction: message.direction, text: message.text, sentAt: message.sentAt.toISOString() } : null }
 }
 

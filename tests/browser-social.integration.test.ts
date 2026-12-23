@@ -13,6 +13,7 @@ import type { RunnerResult } from '../src/platforms/browser/protocol.js'
 import { browserRules } from '../src/platforms/browser/rules.js'
 import type { RunnerAction, RunnerClient } from '../src/platforms/browser/runner-client.js'
 import { replyDigest, replyRequestKey, runReplies, submitReply } from '../src/replies.js'
+import { createWebhook } from '../src/webhooks.js'
 import { accountConnectSchema, browserAccountSlot, checkBrowserLogin, connectBrowserAccount, listBrowserAccounts, startBrowserLogin } from '../src/vault.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
@@ -30,13 +31,15 @@ class FakeRunner {
   results: Partial<Record<string, RunnerResult>> = {}
   /** The outcome of the next actions of a kind, instead of success. */
   failing: Partial<Record<string, { state: 'failed' | 'uncertain', code: string }>> = {}
+  /** Conversations whose page cannot be read. */
+  unreadable = new Set<string>()
 
   async info() { return { publicKey: this.key.publicKey } }
 
   async submit(body: unknown) {
     const action = body as Submitted
     this.submitted.push(action)
-    const failure = this.failing[action.kind]
+    const failure = this.unreadable.has(action.request?.conversationId ?? '') ? { state: 'failed' as const, code: 'layout_changed' } : this.failing[action.kind]
     const stored: RunnerAction = {
       id: randomUUID(), actionId: action.actionId, kind: action.kind, accountId: action.account.id, state: failure?.state ?? 'succeeded',
       visible: action.kind === 'reply_comment' || action.kind === 'send_message',
@@ -68,7 +71,7 @@ describe.runIf(required)('browser accounts: reading and answering', () => {
   afterAll(async () => { await fixture?.cleanup() }, 30_000)
 
   beforeEach(async () => {
-    await fixture.migrator.query('truncate control_events, inbound_drafts, outgoing_messages, direct_messages, conversations, conversation_checks, replies, post_responses, response_checks, attempts, jobs, events, channels, publishing_controls, browser_pacing, browser_accounts cascade')
+    await fixture.migrator.query('truncate webhook_deliveries, webhooks, channel_activity, control_events, inbound_drafts, outgoing_messages, direct_messages, conversations, conversation_checks, replies, post_responses, response_checks, attempts, jobs, events, channels, publishing_controls, browser_pacing, browser_accounts cascade')
     now = new Date('2030-01-01T10:00:00Z')
     org = `org-${randomUUID()}`
     runner = new FakeRunner()
@@ -192,6 +195,67 @@ describe.runIf(required)('browser accounts: reading and answering', () => {
     await checkBrowserLogin(context, org, account.accountId, login.runnerActionId)
     expect(await listBrowserAccounts(db, org)).toMatchObject([{ problem: null, blockedUntil: null }])
     await reply(job.id)
+  })
+
+  it('keeps a rate limit through a new sign-in', async () => {
+    const account = await connect()
+    const job = await publishedPost(account.channelId)
+    runner.results = { read_comments: { kind: 'comments', comments: [comment] }, read_conversations: { kind: 'conversations', conversations: [] } }
+    await readAll()
+    runner.failing = { read_conversations: { state: 'failed', code: 'rate_limited' } }
+    advance(4 * hour)
+    await collectBrowserReads(context)
+    runner.failing = {}
+    const login = await startBrowserLogin(context, org, account.accountId)
+    await checkBrowserLogin(context, org, account.accountId, login.runnerActionId)
+    expect(await listBrowserAccounts(db, org)).toMatchObject([{ problem: 'rate_limited', blockedUntil: expect.any(Date) }])
+    await expect(reply(job.id)).rejects.toMatchObject({ code: 'account_blocked' })
+    // It ends by itself.
+    advance(13 * hour)
+    await reply(job.id)
+  })
+
+  it('reads the other conversations when one cannot be read', async () => {
+    const account = await connect()
+    const second = { ...listed, id: 'room-two', name: 'anna', username: 'anna' }
+    runner.results = { read_conversations: { kind: 'conversations', conversations: [listed, second] },
+      read_messages: { kind: 'messages', messages: [{ id: 'm-first', fromAccount: false, text: 'Siete aperti?', at: null, attachments: [] }] } }
+    runner.unreadable.add(listed.id)
+    await readAll()
+    expect((await db.select().from(conversations)).map(row => row.externalId)).toEqual([second.id])
+    expect((await listBrowserAccounts(db, org))[0]).toMatchObject({ id: account.accountId, problem: null })
+    // The one that failed waits a day instead of taking a read at every sync.
+    advance(4 * hour)
+    await readAll()
+    expect(runner.of('read_messages').filter(action => action.request!.conversationId === listed.id)).toHaveLength(1)
+  })
+
+  it('reads comments although the account\'s page cannot be read', async () => {
+    const account = await connect()
+    await createWebhook(context, org, { url: 'https://hooks.example.com/social', eventTypes: ['channel.post.created'], channelIds: null, description: null })
+    runner.results = { read_activity: { kind: 'activity', profile: { name: 'Bottega', description: null }, posts: [] },
+      read_conversations: { kind: 'conversations', conversations: [] }, read_comments: { kind: 'comments', comments: [comment] } }
+    await readAll()
+    expect(runner.of('read_activity')).toHaveLength(1)
+    runner.failing = { read_activity: { state: 'failed', code: 'layout_changed' } }
+    advance(13 * hour)
+    await publishedPost(account.channelId)
+    await readAll()
+    expect(runner.of('read_activity')).toHaveLength(2)
+    expect(runner.of('read_comments')).toHaveLength(1)
+  })
+
+  it('never sends to a conversation known only by a name', async () => {
+    await connect()
+    const named = { ...listed, id: `h_${'0'.repeat(32)}` }
+    runner.results = { read_conversations: { kind: 'conversations', conversations: [named] },
+      read_messages: { kind: 'messages', messages: [{ id: 'm-first', fromAccount: false, text: 'Siete aperti?', at: null, attachments: [] }] } }
+    await readAll()
+    const [conversation] = (await listConversations(context, org, { limit: 10 })).conversations
+    expect(conversation).toMatchObject({ sendable: false })
+    await expect(message(conversation!.id)).rejects.toMatchObject({ code: 'recipient_unconfirmed' })
+    await runMessages(context, undefined, 'browser')
+    expect(runner.of('send_message')).toHaveLength(0)
   })
 
   it('asks for a new login when the site signed the account out', async () => {

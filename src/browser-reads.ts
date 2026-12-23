@@ -39,6 +39,12 @@ const failedRetryMs = 4 * hourMs
 export const threadsPerSync = 3
 /** Stored messages a page is matched against. */
 const matchedHistory = 60
+/** A conversation the page would not let be read waits this long, so the others get their turn. */
+const unreadableThreadMs = dayMs
+/** What stops the whole account or the runner; anything else is about one conversation. */
+const accountWide = ['challenge', 'signed_out', 'rate_limited', 'runner_outdated', 'runner_unreachable', 'runner_busy', 'runner_lost', 'missing_account']
+// Per process: after a restart each is tried once more.
+const unreadableThreads = new WeakMap<EngineContext, Map<string, number>>()
 /** History the site dates nowhere is filed before the channel was first watched, so nothing answers it. */
 const historyAgeMs = dayMs
 
@@ -155,7 +161,7 @@ async function readComments(context: EngineContext, channel: Channel, job: typeo
   } catch (error) {
     const unreadable = error instanceof BrowserBlocked && ['layout_changed', 'unsupported'].includes(error.code)
     await save({ state: unreadable ? 'unavailable' : 'failing',
-      reason: unreadable ? 'The site\'s page is not the one the engine knows, so its comments cannot be read.' : 'Reading the comments failed; the engine is retrying.',
+      reason: unreadable ? 'No comment could be read and the site does not say there are none: its page is not the one the engine knows.' : 'Reading the comments failed; the engine is retrying.',
       failureCount: (check?.failureCount ?? 0) + 1, lastError: (error instanceof Error ? error.message : 'Reading failed').slice(0, 500),
       nextCheckAt: later(unreadable ? unreadableRetryMs : failedRetryMs) })
     throw error
@@ -186,18 +192,36 @@ async function syncConversations(context: EngineContext, channel: Channel, accou
       const newest = stored.get(conversation.externalId)
       return conversation.unread || newest === undefined || newest === null || !previewMatches(conversation.preview, newest)
     })
-    let pending = changed.length > threadsPerSync
-    for (const conversation of changed.slice(0, threadsPerSync)) {
+    const failed = unreadableThreads.get(context) ?? new Map<string, number>()
+    unreadableThreads.set(context, failed)
+    const key = (externalId: string) => `${channel.id} ${externalId}`
+    const due = changed.filter(conversation => (failed.get(key(conversation.externalId)) ?? 0) <= clock(context).getTime())
+    let pending = due.length > threadsPerSync
+    let read = 0
+    let unread: BrowserBlocked | null = null
+    for (const conversation of due.slice(0, threadsPerSync)) {
       if (!await takeBrowserRead(context, account)) {
         pending = true
         break
       }
-      const page = await adapter.conversationMessages!(app, { ...input, conversationExternalId: conversation.externalId })
+      let page: PlatformMessage[]
+      try {
+        page = await adapter.conversationMessages!(app, { ...input, conversationExternalId: conversation.externalId })
+      } catch (error) {
+        if (!(error instanceof BrowserBlocked) || accountWide.includes(error.code)) throw error
+        unread = error
+        failed.set(key(conversation.externalId), clock(context).getTime() + unreadableThreadMs)
+        log('warn', 'conversation read failed', { channelId: channel.id, ...errorFields(error) })
+        continue
+      }
+      read++
       // The first sync of a channel is its history: nothing in it is news.
       await storeBrowserThread(context, channel, rules.platform, conversation, page, check, check.checkedAt === null)
     }
+    // None could be read: that is the site's page, not one conversation.
+    if (unread && !read) throw unread
     const now = clock(context)
-    await save({ checkedAt: now, failureCount: 0, rateLimitCount: 0, backoffUntil: null, lastError: null,
+    await save({ checkedAt: now, failureCount: 0, rateLimitCount: 0, backoffUntil: null, lastError: unread ? unread.message.slice(0, 500) : null,
       nextCheckAt: new Date(now.getTime() + jittered(pending ? 30 * minuteMs : browserConversationsIntervalMs)) })
   } catch (error) {
     const unreadable = error instanceof BrowserBlocked && ['layout_changed', 'unsupported'].includes(error.code)

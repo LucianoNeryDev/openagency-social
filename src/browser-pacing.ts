@@ -81,8 +81,11 @@ export async function recordBrowserProblem(context: EngineContext, channel: { id
   await context.db.transaction(async transaction => {
     const [row] = await transaction.select().from(browserPacing).where(eq(browserPacing.browserAccountId, accountId)).for('update').limit(1)
     const count = (row?.blockedCount ?? 0) + (escalates ? 1 : 0)
-    const until = new Date(now.getTime() + Math.min(base * 2 ** Math.max(0, escalates ? count - 1 : 0), maxBrowserBlockMs))
-    const values = { blockedUntil: until, blockedCount: count, problem, problemAt: now, updatedAt: now }
+    let until = new Date(now.getTime() + Math.min(base * 2 ** Math.max(0, escalates ? count - 1 : 0), maxBrowserBlockMs))
+    // A rate limit still running stays one, whatever else the site says meanwhile: signing in must not end it.
+    const limited = row?.problem === 'rate_limited' && row.blockedUntil && row.blockedUntil > now ? row.blockedUntil : null
+    if (limited && limited > until) until = limited
+    const values = { blockedUntil: until, blockedCount: count, problem: limited ? 'rate_limited' as const : problem, problemAt: now, updatedAt: now }
     await transaction.insert(browserPacing).values({ browserAccountId: accountId, organizationId: channel.organizationId, day: day(now), ...values })
       .onConflictDoUpdate({ target: browserPacing.browserAccountId, set: values })
     if (problem === 'signed_out') {
@@ -97,8 +100,12 @@ export async function recordBrowserProblem(context: EngineContext, channel: { id
   log('warn', 'browser account left alone', { channelId: channel.id, problem })
 }
 
-/** A sign-in that worked: whatever the site asked for has been answered. */
+/**
+ * A sign-in that worked: whatever the site asked for has been answered. A rate
+ * limit asks for time, not for a person, so it runs its course.
+ */
 export async function clearBrowserProblem(executor: Executor, accountId: string, now: Date) {
   await executor.update(browserPacing).set({ blockedUntil: null, blockedCount: 0, problem: null, problemAt: null, nextReadAt: null, updatedAt: now })
-    .where(eq(browserPacing.browserAccountId, accountId))
+    .where(and(eq(browserPacing.browserAccountId, accountId),
+      or(isNull(browserPacing.problem), ne(browserPacing.problem, 'rate_limited'), lte(browserPacing.blockedUntil, now))))
 }

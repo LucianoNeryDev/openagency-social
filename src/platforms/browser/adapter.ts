@@ -27,7 +27,7 @@ type SocialKind = 'read_comments' | 'read_conversations' | 'read_messages' | 're
 type Target = { channel: ChannelTarget, browserAccount?: BrowserAccountTarget }
 
 /** Where a reply's parent is on the page: the others show replies to a comment only on the comment's own page. */
-const nestedOnThePost: readonly BrowserPlatform[] = ['tiktok', 'reddit', 'linkedin']
+const nestedOnThePost: readonly BrowserPlatform[] = ['tiktok', 'reddit', 'linkedin', 'pinterest']
 const commentHasPage: readonly BrowserPlatform[] = ['x', 'threads']
 
 /**
@@ -328,9 +328,16 @@ export class BrowserAdapter implements PlatformAdapter {
     const under = (comment: RunnerComment) => !nestedOnThePost.includes(this.platform) || comment.parentId === target
       // LinkedIn has two levels: an answer to a reply lands beside it.
       || (this.platform === 'linkedin' && Boolean(parent) && comment.parentId === parent)
-    return pickOwnReply(comments.filter(comment => comment.id !== target).map(comment => ({
-      id: comment.id, text: comment.text, createdAt: comment.at ? Date.parse(comment.at) : null, own: comment.fromAccount && under(comment),
+    const others = comments.filter(comment => comment.id !== target)
+    const pick = (mine: (comment: RunnerComment) => boolean) => pickOwnReply(others.map(comment => ({
+      id: comment.id, text: comment.text, createdAt: comment.at ? Date.parse(comment.at) : null, own: comment.fromAccount && mine(comment),
     })), input)
+    const found = pick(under)
+    // Pinterest's page may show replies flat: the same words elsewhere prove neither that it was sent nor that it was not.
+    if (this.platform === 'pinterest' && found.kind === 'not_found' && pick(() => true).kind !== 'not_found') {
+      return { kind: 'ambiguous', detail: 'The account wrote these words on the post, not visibly under this comment' }
+    }
+    return found
   }
 
   private async lookForMessage(input: FindMessageInput): Promise<FindReplyOutcome> {

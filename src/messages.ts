@@ -15,6 +15,7 @@ import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { advisoryLock, dashboardIdentifier, hex64, isUniqueViolation, sendRetryDelayMs, sha256Json } from './exactly-once.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
+import { isSyntheticId } from './platforms/browser/protocol.js'
 import { normalizeReplyText } from './platforms/reply-match.js'
 import { BrowserBlocked, RateLimited, type FindReplyOutcome, type MessageRules, type SendMessageOutcome } from './platforms/types.js'
 import { messageAvailability, permissionName } from './reply-availability.js'
@@ -259,6 +260,9 @@ export async function submitMessage(context: EngineContext, organizationId: stri
       throw new EngineError(400, 'text_too_long', `Messages on this channel are at most ${rules.maxLength} ${rules.unit}`, { maxLength: rules.maxLength, unit: rules.unit })
     }
     if (!conversation.participantExternalId) throw conflict('recipient_unknown', 'The platform did not say who is in this conversation')
+    if (isSyntheticId(conversation.externalId)) {
+      throw conflict('recipient_unconfirmed', 'The site gives nothing that identifies this person, so nothing is sent to them; answer on the site')
+    }
     await lockControls(transaction, organizationId)
     const controls = await readPublishing(transaction, organizationId)
     if (controls.paused || controls.pausedChannelIds.includes(channel.id)) throw conflict('paused', 'Publishing is paused')
