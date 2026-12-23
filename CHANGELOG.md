@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Browser runner: action kinds that read comments, direct message
+  conversations and the account's own page, and that send one approved answer
+  to a comment or a message, on TikTok, X (comments only), LinkedIn, Threads,
+  Pinterest and Reddit. Publishing goes before them; a check, a CAPTCHA or a
+  lost session stops them. A login may now be stored without a username and
+  password, for a person to sign in on noVNC. The runner answers
+  `GET /v1/info` with the public key logins are sealed to. The page rules are
+  tested against local imitations of the sites and are **unproven on the live
+  sites** ([docs/deploy.md](docs/deploy.md#browser-runner)).
+- Browser runner publishing: a pop-up covering the TikTok caption or post
+  button, or the post button of another site, now waits for a person instead
+  of failing as `script_error`.
 - Engagement comments ([docs/api.md](docs/api.md#engagement-comments)):
   `POST /v1/tenants/:org/engagement-comments` sends one comment, approved
   word for word in the control plane, on a YouTube video the tenant does not

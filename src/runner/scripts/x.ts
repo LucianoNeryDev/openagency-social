@@ -1,7 +1,7 @@
 import type { Page } from 'playwright-core'
 import type { Profiles } from '../browser.js'
 import type { Script, ScriptContext } from '../executor.js'
-import { answerTotp, codeInput, ensureLogin, findOwnPost, hasCookie, linkMatching, need, open, postParts, typeInto, waitPressable } from './common.js'
+import { answerTotp, clickable, codeInput, ensureLogin, findOwnPost, hasCookie, linkMatching, need, open, postParts, typeInto, waitPressable } from './common.js'
 
 // X's web app, driven like a person would, without the API. Selectors follow
 // x.com as of 2026-10 (its data-testid attributes are stable across
@@ -12,7 +12,7 @@ const signedIn = (page: Page) => hasCookie(page, site, ['auth_token'])
 async function login(page: Page, context: ScriptContext) {
   await ensureLogin(page, context, 'https://x.com/i/flow/login', () => signedIn(page), async () => {
     // Since 2026 one page asks for both; the older flow asks for the password after Enter.
-    await page.locator('input[name="username_or_email"], input[autocomplete^="username"]').first().fill(context.secret.username, { timeout: 15_000 })
+    await page.locator('input[name="username_or_email"], input[autocomplete^="username"]').first().fill(context.secret.username!, { timeout: 15_000 })
     const password = page.locator('input[name="password"]')
     if (!await password.isVisible({ timeout: 3_000 }).catch(() => false)) {
       await page.keyboard.press('Enter')
@@ -23,7 +23,7 @@ async function login(page: Page, context: ScriptContext) {
         await page.keyboard.press('Enter')
       }
     }
-    await password.fill(context.secret.password, { timeout: 15_000 })
+    await password.fill(context.secret.password!, { timeout: 15_000 })
     await page.keyboard.press('Enter')
     await answerTotp(page, context, page.locator(`input[data-testid="ocfEnterTextTextInput"], ${codeInput}`))
   })
@@ -62,6 +62,7 @@ export function xScripts(profiles: Profiles): Record<'login' | 'publish_post', S
       const post = dialog.locator('[data-testid="tweetButton"]')
       await waitPressable(page, context, post, 'post button stays disabled (upload or length)')
 
+      await clickable(context, post, 'something covers the post button')
       context.visible()
       await post.first().click()
       // The toast's "View" link carries the new post's ID; for a thread it may name a later post, so the profile is read instead.

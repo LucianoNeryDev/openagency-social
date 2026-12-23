@@ -237,5 +237,15 @@ WhatsApp accounts linked by QR code ([ADR 0007](adr/0007-whatsapp-linked-devices
 are unofficial in the same way: they use the multi-device protocol of
 WhatsApp Web through the Baileys library, not the Cloud API.
 
+The runner does one thing at a time, in this order: publishing, a person
+signing in, approved answers, reads. An answer or a read never waits for a
+person and never types a password: a sign-in page, a check or a CAPTCHA stops
+it (`signed_out`, `challenge`, `rate_limited`), and nothing tries to get past
+any of them. An answer is typed only into the conversation or under the
+comment it names, compared with the approved text before the send button is
+pressed, and `uncertain` once it has been pressed without the site showing
+it. A LinkedIn Page is answered for only when the reply box shows the Page.
+X direct messages are not opened: they are encrypted behind a passcode.
+
 The engine runs without the runner: leave `RUNNER_URL` unset and browser
 platforms are simply not offered.

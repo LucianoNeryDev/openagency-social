@@ -1,4 +1,5 @@
 import { openSecret } from '../crypto/sealed.js'
+import { readKinds, sendKinds, type RunnerResult } from '../platforms/browser/protocol.js'
 import { errorFields, log } from '../log.js'
 import { accountSecretSchema, type AccountSecret } from '../vault.js'
 import type { Action, ActionStore } from './actions.js'
@@ -28,16 +29,22 @@ export interface ScriptContext {
   needHuman(reason: string, done: () => Promise<boolean>): Promise<void>
 }
 
-export type Script = (context: ScriptContext) => Promise<{ externalId: string, url?: string } | void>
+export type ScriptOutcome = { externalId: string, url?: string } | { result: RunnerResult } | void
+export type Script = (context: ScriptContext) => Promise<ScriptOutcome>
+export type PlatformScripts = Partial<Record<Action['kind'], Script>>
 
 export interface ExecutorOptions {
   store: ActionStore
   runnerPrivateKey: string
-  scripts: Record<string, Partial<Record<Action['kind'], Script>>>
+  scripts: Record<string, PlatformScripts>
   download(action: Action): Promise<{ files: string[], cleanup(): Promise<void> }>
   notify(message: string): Promise<void>
   takeoverMs?: number
   pollMs?: number
+  /** A read or an answer still running after this long has its browser closed, so it cannot hold publishing back. */
+  socialTimeoutMs?: number
+  /** Closes the browser. */
+  interrupt?: () => Promise<void>
 }
 
 /** Runs queued actions one at a time: one display, one person at the keyboard. */
@@ -61,11 +68,17 @@ export class Executor {
   private async run(action: Action) {
     const { store } = this.options
     const script = this.options.scripts[action.account.platform]?.[action.kind]
+    const social = (readKinds as readonly string[]).includes(action.kind) || (sendKinds as readonly string[]).includes(action.kind)
+    if (social && expired(action)) {
+      store.update(action.id, { state: 'failed', error: { code: 'too_late', detail: 'The deadline passed before the runner started' } })
+      return
+    }
     if (!script) {
       store.update(action.id, { state: 'failed', error: { code: 'unsupported', detail: `No ${action.kind} script for ${action.account.platform}` } })
       return
     }
     store.update(action.id, { state: 'running' })
+    const watchdog = social ? setTimeout(() => void this.options.interrupt?.().catch(() => undefined), this.options.socialTimeoutMs ?? 5 * 60_000) : undefined
     let downloaded: Awaited<ReturnType<ExecutorOptions['download']>> | undefined
     try {
       const sealed = { ephemeralPublicKey: Buffer.from(action.account.sealed.ephemeralPublicKey, 'base64'),
@@ -77,19 +90,34 @@ export class Executor {
         // Nothing was opened on the platform yet: the engine may try the action again later.
         throw new ScriptError('media_download_failed', error instanceof Error ? error.message : 'Media download failed')
       }
-      const receipt = await script({
+      const outcome = await script({
         action, secret, files: downloaded.files,
-        visible: () => { store.update(action.id, { visibleAt: new Date().toISOString() }) },
-        needHuman: (reason, done) => this.waitForHuman(action, reason, done),
+        visible: () => {
+          const current = store.get(action.id)!
+          if (current.abandoned) throw new ScriptError('abandoned', 'The engine stopped waiting before the visible step')
+          if (social && expired(current)) throw new ScriptError('too_late', 'The deadline passed before the visible step')
+          store.update(action.id, { visibleAt: new Date().toISOString() })
+        },
+        // A read or an answer never holds the runner for a person: it stops, and the engine says what is needed.
+        needHuman: (reason, done) => {
+          if (social) throw new ScriptError('challenge', reason)
+          return this.waitForHuman(action, reason, done)
+        },
       })
-      store.update(action.id, { state: 'succeeded', ...(receipt ? { receipt } : {}) })
+      store.update(action.id, { state: 'succeeded', ...(!outcome ? {} : 'result' in outcome ? { result: outcome.result } : { receipt: outcome }) })
     } catch (error) {
       const current = store.get(action.id)!
       const code = error instanceof ScriptError ? error.code : 'script_error'
       const detail = (error instanceof Error ? error.message : 'Script failed').slice(0, 500)
       log('warn', 'runner action failed', { actionId: action.id, code, visible: Boolean(current.visibleAt), ...errorFields(error) })
       store.update(action.id, { state: current.visibleAt ? 'uncertain' : 'failed', error: { code, detail } })
+      // A site asking for a check is for a person to see, whatever the action was.
+      if (social && (code === 'challenge' || code === 'signed_out')) {
+        await this.options.notify(`Browser runner: ${action.account.platform} @${action.account.handle} ${code === 'challenge' ? 'was asked for a check' : 'is signed out'}. Sign it in again from the dashboard.`)
+          .catch(failed => log('warn', 'runner notify failed', errorFields(failed)))
+      }
     } finally {
+      clearTimeout(watchdog)
       await downloaded?.cleanup().catch(() => undefined)
     }
   }
@@ -109,4 +137,9 @@ export class Executor {
     }
     throw new ScriptError('takeover_timeout', `Nobody resolved: ${reason}`)
   }
+}
+
+function expired(action: Action) {
+  const notAfter = action.request?.notAfter
+  return notAfter !== undefined && Date.now() > Date.parse(notAfter)
 }

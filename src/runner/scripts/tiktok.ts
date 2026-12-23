@@ -2,7 +2,7 @@ import type { Page } from 'playwright-core'
 import type { Profiles } from '../browser.js'
 import { ScriptError, type Script, type ScriptContext } from '../executor.js'
 import { totp } from '../totp.js'
-import { clickIfVisible } from './common.js'
+import { clickable, clickIfVisible } from './common.js'
 
 // TikTok's web UI, driven like a person would. Selectors follow TikTok Studio
 // as of 2026-10; when they drift the script stops for a person (needs_human)
@@ -20,8 +20,10 @@ async function login(page: Page, context: ScriptContext) {
   if (await signedIn(page)) return
   await page.goto(loginUrl, { waitUntil: 'domcontentloaded' })
   try {
+    // Connected without a password: straight to the person (TikTok's QR code is the reliable way).
+    if (!context.secret.username) throw new Error('No password stored')
     await page.locator('input[name="username"]').fill(context.secret.username, { timeout: 15_000 })
-    await page.locator('input[type="password"]').fill(context.secret.password)
+    await page.locator('input[type="password"]').fill(context.secret.password!)
     await page.locator('button[data-e2e="login-button"]').click()
     const code = page.locator('input[placeholder*="code" i], input[autocomplete="one-time-code"]')
     if (context.secret.totp && await code.first().isVisible({ timeout: 8_000 }).catch(() => false)) {
@@ -48,7 +50,8 @@ async function closeModals(page: Page) {
     const dismiss = page.locator('[data-floating-ui-portal]').getByRole('button', { name: /^(annulla|cancel|non ora|not now|ok|chiudi|close|ho capito|got it|attiva|turn on)$/i })
       .or(page.locator('.react-joyride__tooltip [data-action="skip"], .react-joyride__tooltip [data-action="close"]'))
       .or(page.locator('.react-joyride__tooltip [data-action="primary"]'))
-    if (await dismiss.first().isVisible().catch(() => false)) await dismiss.first().click()
+    // A button that moves or detaches while pressed must not end the whole post: the next round looks again.
+    if (await dismiss.first().isVisible().catch(() => false)) await dismiss.first().click({ timeout: 5_000 }).catch(() => undefined)
     else await page.keyboard.press('Escape')
     await page.waitForTimeout(500)
     // A tour step without buttons closes on a click on its overlay.
@@ -90,12 +93,15 @@ export function tiktokScripts(profiles: Profiles): Record<'login' | 'publish_pos
 
       await closeModals(page)
       const caption = page.locator('[contenteditable="true"]').first()
+      // A new kind of pop-up over the caption goes to a person; before, the click timed out and the post failed as `script_error`.
+      await clickable(context, caption, 'a pop-up covers the caption', () => closeModals(page))
       await caption.click()
       await page.keyboard.press('ControlOrMeta+A')
       await page.keyboard.press('Delete')
       await page.keyboard.insertText(action.content)
 
       await closeModals(page)
+      await clickable(context, post, 'a pop-up covers the post button', () => closeModals(page))
       context.visible()
       await post.click()
       // TikTok may ask to confirm before posting while its content check runs.
