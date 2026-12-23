@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Comments and direct messages of browser accounts
+  ([docs/api.md](docs/api.md#comments-and-direct-messages-of-browser-accounts)):
+  the engine reads and answers them on TikTok, X (comments only), LinkedIn,
+  Threads, Pinterest and Reddit, through the same routes, approval and
+  at-most-once contract as the API platforms. Reads are paced per account
+  (`BROWSER_DAILY_READS`), a site that pushes back is left alone, and nothing
+  is sent automatically. Conversations gain `window: false` and five
+  platforms. Accounts can be added through the API with a login sealed by the
+  caller (`GET /v1/browser-runner`,
+  `GET /v1/tenants/:org/browser-accounts/slot`,
+  `POST /v1/tenants/:org/browser-accounts`). Migration `0040_browser_reading`.
+  Release the runner and the control plane first. **Unproven on the live
+  sites.**
 - Browser runner: action kinds that read comments, direct message
   conversations and the account's own page, and that send one approved answer
   to a comment or a message, on TikTok, X (comments only), LinkedIn, Threads,

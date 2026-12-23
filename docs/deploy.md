@@ -69,6 +69,7 @@ database readiness; `/readyz` also reports whether publishing keeps up
 | `ANTHROPIC_API_KEY`, `LIQUID_API_KEY` | Optional AI answers: drafting (Anthropic) and the decision (Liquid AI); redacted from logs |
 | `CONTROL_PLANE_EVENTS_URL` | Optional: the control plane's events route, `https:` or `http:` on loopback ([docs/api.md](api.md)) |
 | `WORKER_CONCURRENCY`, `WORKER_VIDEO_SLOTS`, `WORKER_BROWSER_SLOTS` | Optional, defaults 2, 1, 1: jobs at once for standard posts, video posts and browser jobs. Each lane has its own slots, so a few reels or a browser session cannot hold other posts past the one-hour lateness limit |
+| `BROWSER_DAILY_READS` | Optional, default 30, 0 to 200: reads of comments, messages and account pages per browser account per day. 0 turns reading off; approved answers still go out |
 | `SHUTDOWN_GRACE_MS` | Optional, default 25000: how long a stopping engine lets publishes finish (below) |
 | `DATABASE_POOL_MAX` | Optional, default 10: runtime connections in the pool (below) |
 | `DATABASE_STATEMENT_TIMEOUT_MS`, `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` | Optional: limits the pool sends over the database's for the runtime role (30 s and 60 s, [below](#database-timeouts)); 0 turns one off |
@@ -369,6 +370,11 @@ own (`read_comments`, `read_conversations`, `read_messages`,
 a `request` field. An older runner refuses both, so nothing is read or sent
 until the runner is released.
 
+Release order for comments and direct messages: the runner, then a control
+plane that knows the new platforms and `window: false` on conversations, then
+the engine. A control plane that does not would fail to read the conversation
+list of an organization that has a browser conversation.
+
 Logins are sealed to the runner's public key and stored by the engine, which
 cannot open them:
 
@@ -386,5 +392,6 @@ queue until it is released.
 
 `login.json` is `{"username"?, "password"?, "totp"?}`. Without a username and
 password (given together or not at all), the login waits for a person to sign
-in on noVNC, and only the browser profile keeps the session. The login itself starts
+in on noVNC, and only the browser profile keeps the session. The control plane can
+do the same through the API, sealing the login where it is typed. The login itself starts
 from the API ([docs/api.md](api.md), browser accounts).

@@ -21,6 +21,8 @@ export interface EngineContext {
   publicMedia?: PublicMedia
   /** The browser runner, when configured. */
   runner?: RunnerClient
+  /** Reads a day per browser account (src/browser-pacing.ts); the default where absent, 0 for none. */
+  browserDailyReads?: number
   /** Sends webhook requests; the public-HTTPS-only sender when absent. */
   webhookSender?: WebhookSender
   /** The decision model (Liquid AI); without it every decision is `skipped`. */

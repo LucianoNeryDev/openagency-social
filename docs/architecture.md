@@ -226,10 +226,11 @@ logged-in browser. Know what that means before enabling it:
   banned. You decide which accounts go through it.
 - **Fragility.** A change to a site's pages, a new check or a CAPTCHA stops
   it without notice. Login checkpoints need a person, through noVNC.
-- **Less information.** Browser channels publish only: no metrics,
-  comments or profile reads. Reconcile reads the runner's own record of the
-  action, not the platform, so a post the runner lost track of is settled
-  by a person.
+- **Less information.** Browser channels have no metrics. Comments,
+  conversations and the account's page are read slowly and only as far as the
+  page shows them ([api.md](api.md#comments-and-direct-messages-of-browser-accounts)).
+  Publishing reconciles from the runner's own record of the action, not the
+  platform, so a post the runner lost track of is settled by a person.
 - **Unproven parts.** Thread and photo-mode posting have not been proven on
   the live sites ([CHANGELOG.md](../CHANGELOG.md)).
 
@@ -246,6 +247,12 @@ comment it names, compared with the approved text before the send button is
 pressed, and `uncertain` once it has been pressed without the site showing
 it. A LinkedIn Page is answered for only when the reply box shows the Page.
 X direct messages are not opened: they are encrypted behind a passcode.
+
+In the engine, `browser-reads.ts` stores what the runner read and holds no
+sending code; approved answers go through `replies.ts` and `messages.ts`, the
+same leases, deadlines and `uncertain` rules as the API platforms, in a pass of
+their own. `browser-pacing.ts` keeps each account's daily budget, spacing and
+the wait after a site pushed back.
 
 The engine runs without the runner: leave `RUNNER_URL` unset and browser
 platforms are simply not offered.

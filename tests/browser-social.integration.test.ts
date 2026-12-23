@@ -1,0 +1,223 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { eq } from 'drizzle-orm'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { collectBrowserReads } from '../src/browser-reads.js'
+import type { EngineContext } from '../src/context.js'
+import { listConversations } from '../src/conversations.js'
+import { runnerKeyPair, sealSecret } from '../src/crypto/sealed.js'
+import type { Database } from '../src/db/client.js'
+import { browserPacing, channels, conversations, directMessages, jobs, postResponses, replies } from '../src/db/schema.js'
+import { messageDigest, messageRequestKey, runMessages, submitMessage } from '../src/messages.js'
+import { BrowserAdapter } from '../src/platforms/browser/adapter.js'
+import type { RunnerResult } from '../src/platforms/browser/protocol.js'
+import { browserRules } from '../src/platforms/browser/rules.js'
+import type { RunnerAction, RunnerClient } from '../src/platforms/browser/runner-client.js'
+import { replyDigest, replyRequestKey, runReplies, submitReply } from '../src/replies.js'
+import { accountConnectSchema, browserAccountSlot, checkBrowserLogin, connectBrowserAccount, listBrowserAccounts, startBrowserLogin } from '../src/vault.js'
+import { postgresFixture } from './fixtures/postgres.js'
+
+const required = process.env.REQUIRE_DATABASE_TESTS === 'true'
+const minute = 60_000
+const hour = 60 * minute
+
+interface Submitted { actionId: string, kind: string, content: string, request?: Record<string, string>, account: { id: string } }
+
+/** A runner that answers each action at once, and keeps what it was asked. */
+class FakeRunner {
+  readonly key = runnerKeyPair()
+  submitted: Submitted[] = []
+  private readonly actions = new Map<string, RunnerAction>()
+  results: Partial<Record<string, RunnerResult>> = {}
+  /** The outcome of the next actions of a kind, instead of success. */
+  failing: Partial<Record<string, { state: 'failed' | 'uncertain', code: string }>> = {}
+
+  async info() { return { publicKey: this.key.publicKey } }
+
+  async submit(body: unknown) {
+    const action = body as Submitted
+    this.submitted.push(action)
+    const failure = this.failing[action.kind]
+    const stored: RunnerAction = {
+      id: randomUUID(), actionId: action.actionId, kind: action.kind, accountId: action.account.id, state: failure?.state ?? 'succeeded',
+      visible: action.kind === 'reply_comment' || action.kind === 'send_message',
+      ...(failure ? { error: { code: failure.code, detail: 'as the test asked' } } : {}),
+      ...(!failure && this.results[action.kind] ? { result: this.results[action.kind] } : {}),
+    }
+    this.actions.set(stored.id, stored)
+    return stored
+  }
+
+  async get(id: string) { return this.actions.get(id)! }
+  async cancel(id: string) { return this.actions.get(id)! }
+  async find(actionId: string) { return [...this.actions.values()].find(action => action.actionId === actionId) ?? null }
+  of(kind: string) { return this.submitted.filter(action => action.kind === kind) }
+}
+
+describe.runIf(required)('browser accounts: reading and answering', () => {
+  let fixture: Awaited<ReturnType<typeof postgresFixture>>
+  let db: Database
+  let context: EngineContext
+  let runner: FakeRunner
+  let now: Date
+  let org: string
+
+  beforeAll(async () => {
+    fixture = await postgresFixture()
+    db = fixture.db
+  }, 120_000)
+  afterAll(async () => { await fixture?.cleanup() }, 30_000)
+
+  beforeEach(async () => {
+    await fixture.migrator.query('truncate control_events, inbound_drafts, outgoing_messages, direct_messages, conversations, conversation_checks, replies, post_responses, response_checks, attempts, jobs, events, channels, publishing_controls, browser_pacing, browser_accounts cascade')
+    now = new Date('2030-01-01T10:00:00Z')
+    org = `org-${randomUUID()}`
+    runner = new FakeRunner()
+    const client = runner as unknown as RunnerClient
+    context = { db, adapters: new Map([['reddit', new BrowserAdapter(client, browserRules.reddit, { pollMs: 0 })]]), runner: client,
+      keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) }, providerSecrets: new Map(), now: () => now }
+  })
+
+  const advance = (ms: number) => { now = new Date(now.getTime() + ms) }
+
+  /** Added as the control plane adds it: the login sealed to the runner's key, then signed in. */
+  async function connect() {
+    const slot = await browserAccountSlot(context, org, { platform: 'reddit', handle: 'bottega' })
+    const sealed = sealSecret(slot.publicKey, slot.accountId, JSON.stringify({ username: 'bottega', password: 'fictional' }))
+    const body = { accountId: slot.accountId, platform: 'reddit', handle: 'bottega', sealed: {
+      ephemeralPublicKey: sealed.ephemeralPublicKey.toString('base64'), nonce: sealed.nonce.toString('base64'), ciphertext: sealed.ciphertext.toString('base64') } }
+    const account = await connectBrowserAccount(context, org, accountConnectSchema.parse(body))
+    const login = await startBrowserLogin(context, org, account.accountId)
+    await checkBrowserLogin(context, org, account.accountId, login.runnerActionId)
+    return account
+  }
+
+  async function publishedPost(channelId: string) {
+    const payload = { content: 'Fresh bread today', mediaIds: [], settings: {}, approvedByUserId: 'u1', approvedAt: now.toISOString() }
+    const [job] = await db.insert(jobs).values({ organizationId: org, postId: `post-${randomUUID()}`, revision: 1, channelId, payload,
+      payloadHash: 'a'.repeat(64), publishAt: now, notBefore: now, state: 'published', lane: 'browser',
+      receipt: { externalId: 't3_abc', settledBy: 'worker' } }).returning()
+    return job!
+  }
+
+  /** One read per pass: passes far enough apart for the account's pacing, until nothing is left. */
+  async function readAll() {
+    for (let pass = 0; pass < 6; pass++) {
+      await collectBrowserReads(context)
+      advance(25 * minute)
+    }
+  }
+
+  const comment = { id: 't1_one', parentId: null, authorName: 'mario', authorHandle: 'mario', text: 'Siete aperti domenica?', at: null, likes: 2, fromAccount: false }
+  const listed = { id: 'h_room', name: 'mario', username: 'mario', preview: 'Siete aperti?', at: null, unread: true }
+
+  async function reply(jobId: string, text = 'Sì, fino alle 13.') {
+    const digest = replyDigest({ jobId, parentExternalId: comment.id, text })
+    return submitReply(context, org, { requestKey: replyRequestKey(org, 'reply-1', 1, digest), replyId: 'reply-1', revision: 1, digest, jobId,
+      parentExternalId: comment.id, text, approvedByUserId: 'u1', approvedAt: now.toISOString(), sendAt: now.toISOString() })
+  }
+
+  async function message(conversationId: string, text = 'Sì, fino alle 13.') {
+    const digest = messageDigest({ conversationId, text })
+    return submitMessage(context, org, { requestKey: messageRequestKey(org, 'message-1', 1, digest), messageId: 'message-1', revision: 1, digest,
+      conversationId, text, approvedByUserId: 'u1', approvedAt: now.toISOString(), sendAt: now.toISOString() })
+  }
+
+  it('reads comments and conversations, and sends an approved reply and message once', async () => {
+    const account = await connect()
+    const job = await publishedPost(account.channelId)
+    runner.results = {
+      read_comments: { kind: 'comments', comments: [comment] },
+      read_conversations: { kind: 'conversations', conversations: [listed] },
+      read_messages: { kind: 'messages', messages: [{ id: 'h_first', fromAccount: false, text: 'Siete aperti?', at: null, attachments: [] }] },
+    }
+    await readAll()
+    expect((await db.select().from(postResponses)).map(row => row.externalId)).toEqual([comment.id])
+    // Read once each: nothing is due again for hours.
+    expect(runner.of('read_comments')).toHaveLength(1)
+    expect(runner.of('read_conversations')).toHaveLength(1)
+    expect(runner.of('read_messages')).toHaveLength(1)
+
+    await reply(job.id)
+    await runReplies(context, undefined, 'api')
+    expect(runner.of('reply_comment')).toHaveLength(0)
+    await runReplies(context, undefined, 'browser')
+    await runReplies(context, undefined, 'browser')
+    expect(runner.of('reply_comment')).toMatchObject([{ content: 'Sì, fino alle 13.', request: { postId: 't3_abc', commentId: comment.id } }])
+    expect((await db.select().from(replies))[0]!.state).toBe('sent')
+
+    const [conversation] = (await listConversations(context, org, { limit: 10 })).conversations
+    expect(conversation).toMatchObject({ platform: 'reddit', window: false, windowOpenUntil: null })
+    // Two days later the thread is still open to answer: these sites have no 24-hour window.
+    advance(48 * hour)
+    await message(conversation!.id)
+    await runMessages(context, undefined, 'browser')
+    await runMessages(context, undefined, 'browser')
+    expect(runner.of('send_message')).toMatchObject([{ content: 'Sì, fino alle 13.', request: { conversationId: 'h_room' } }])
+    expect((await db.select().from(directMessages)).map(row => row.direction).sort()).toEqual(['in', 'out'])
+    expect(await db.select().from(conversations)).toHaveLength(1)
+  })
+
+  it('never sends an unconfirmed reply a second time', async () => {
+    const account = await connect()
+    const job = await publishedPost(account.channelId)
+    runner.results = { read_comments: { kind: 'comments', comments: [comment] } }
+    await readAll()
+    runner.failing = { reply_comment: { state: 'uncertain', code: 'not_confirmed' } }
+    await reply(job.id)
+    await runReplies(context, undefined, 'browser')
+    for (let look = 0; look < 10; look++) {
+      advance(3 * hour)
+      await runReplies(context, undefined, 'browser')
+    }
+    expect(runner.of('reply_comment')).toHaveLength(1)
+    expect((await db.select().from(replies))[0]!.state).toBe('uncertain')
+  })
+
+  it('leaves an account alone after a challenge, until it is signed in again', async () => {
+    const account = await connect()
+    const job = await publishedPost(account.channelId)
+    runner.results = { read_comments: { kind: 'comments', comments: [comment] } }
+    await readAll()
+    runner.failing = { read_conversations: { state: 'failed', code: 'challenge' } }
+    advance(4 * hour)
+    await collectBrowserReads(context)
+    await readAll()
+    const reads = runner.submitted.length
+    await readAll()
+    expect(runner.submitted).toHaveLength(reads)
+    await expect(reply(job.id)).rejects.toMatchObject({ code: 'account_blocked' })
+    expect(await listBrowserAccounts(db, org)).toMatchObject([{ problem: 'challenge' }])
+
+    const login = await startBrowserLogin(context, org, account.accountId)
+    await checkBrowserLogin(context, org, account.accountId, login.runnerActionId)
+    expect(await listBrowserAccounts(db, org)).toMatchObject([{ problem: null, blockedUntil: null }])
+    await reply(job.id)
+  })
+
+  it('asks for a new login when the site signed the account out', async () => {
+    const account = await connect()
+    await publishedPost(account.channelId)
+    runner.failing = { read_conversations: { state: 'failed', code: 'signed_out' }, read_comments: { state: 'failed', code: 'signed_out' } }
+    await collectBrowserReads(context)
+    expect(await listBrowserAccounts(db, org)).toMatchObject([{ status: 'needs_login', problem: 'signed_out' }])
+    const [channel] = await db.select().from(channels).where(eq(channels.id, account.channelId))
+    expect(channel!.status).toBe('needs_reauth')
+  })
+
+  it('stops at the account\'s daily reads', async () => {
+    context.browserDailyReads = 1
+    const account = await connect()
+    await publishedPost(account.channelId)
+    runner.results = { read_comments: { kind: 'comments', comments: [] }, read_conversations: { kind: 'conversations', conversations: [] } }
+    await readAll()
+    expect(runner.submitted.filter(action => action.kind.startsWith('read_'))).toHaveLength(1)
+    expect((await db.select().from(browserPacing))[0]!.reads).toBe(1)
+  })
+
+  it('reads nothing while a browser post is due', async () => {
+    const account = await connect()
+    const job = await publishedPost(account.channelId)
+    await db.update(jobs).set({ state: 'queued' }).where(eq(jobs.id, job.id))
+    expect(await collectBrowserReads(context)).toEqual({ read: 0 })
+  })
+})

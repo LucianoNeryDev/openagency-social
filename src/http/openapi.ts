@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { accountConnectSchema, accountSlotSchema } from '../vault.js'
 import { answeringPutSchema } from '../answering/settings.js'
 import { reviseSchema } from '../answering/revise.js'
 import { learnedListQuery, learnedScopeQuery, learnedUpdateSchema } from '../answering/learning.js'
@@ -48,7 +49,12 @@ export const operations: Operation[] = [
   { method: 'post', path: '/v1/tenants/:org/media', tag: 'Media', summary: 'Upload a media file', query: queries.mediaUpload, status: 201,
     rawBody: { contentType: 'application/octet-stream', description: 'The file\'s bytes, with its own Content-Type (image/jpeg, image/png, video/mp4…)' } },
   { method: 'get', path: '/v1/tenants/:org/media/:media', tag: 'Media', summary: 'Read a media file\'s bytes', produces: 'application/octet-stream' },
+  { method: 'get', path: '/v1/browser-runner', tag: 'Browser runner (experimental)', summary: 'The runner\'s public key and takeover address' },
   { method: 'get', path: '/v1/tenants/:org/browser-accounts', tag: 'Browser runner (experimental)', summary: 'List browser accounts, without secrets' },
+  { method: 'get', path: '/v1/tenants/:org/browser-accounts/slot', tag: 'Browser runner (experimental)', summary: 'The account ID and key to seal a login with',
+    query: accountSlotSchema },
+  { method: 'post', path: '/v1/tenants/:org/browser-accounts', tag: 'Browser runner (experimental)', summary: 'Add a browser account and its channel, the login sealed',
+    body: accountConnectSchema, status: 201, repeat: 200 },
   { method: 'post', path: '/v1/tenants/:org/browser-accounts/:account/login', tag: 'Browser runner (experimental)', summary: 'Start a login through the runner' },
   { method: 'get', path: '/v1/tenants/:org/browser-accounts/:account/login/:action', tag: 'Browser runner (experimental)', summary: 'Check a login\'s progress' },
   { method: 'post', path: '/v1/jobs', tag: 'Jobs', summary: 'Submit an approved revision: one job per channel', body: submitSchema, status: 201, repeat: 200 },

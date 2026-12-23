@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
 import {
-  answeringSettings, attempts, browserAccounts, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
+  answeringSettings, attempts, browserAccounts, browserPacing, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
   conversationChecks, conversations, directMessages, events, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, oauthStates,
   outgoingMessageCancellations, outgoingMessages, postMetrics, postMetricDays, postMetricSamples, postResponses, providerApps, publishingControls, replies,
   replyCancellations, responseChecks, runnerProfileRemovals, webhookDeliveries, webhooks, whatsappLinkKeys,
@@ -46,6 +46,7 @@ describe.skipIf(!required)('tenant erasure on PostgreSQL 17', () => {
     await db.insert(providerApps).values({ id: appId, platform: 'meta', externalAppId: `ext-${org}`, ownerKind: 'tenant', ownerOrganizationId: org, secretRef: appId })
     const [account] = await db.insert(browserAccounts).values({ organizationId: org, platform: 'tiktok', handle: 'bottega',
       ephemeralPublicKey: bytes(), nonce: bytes(), ciphertext: bytes() }).returning()
+    await db.insert(browserPacing).values({ browserAccountId: account!.id, organizationId: org, day: '2030-01-01', reads: 1 })
     const [apiChannel] = await db.insert(channels).values({ organizationId: org, providerAppId: appId, platform: 'meta', kind: 'facebook_page',
       externalId: `page-${org}`, name: 'Bottega' }).returning()
     await db.insert(channels).values({ organizationId: org, browserAccountId: account!.id, platform: 'tiktok', kind: 'tiktok_account', externalId: 'bottega', name: '@bottega' })

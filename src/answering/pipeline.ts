@@ -230,6 +230,9 @@ async function decideAndDraft(context: EngineContext, candidate: Candidate): Pro
   let decision = await decide({ settings, context: entries, item, flagged: item.attachments.length > 0, model: context.decisionModel,
     learned: learned && { id: learned.candidate.id, similarity: learned.similarity }, onCall: call => { measured.decisionCall = call } })
   const { decisionCall } = measured
+  // A browser account is never answered without a person: its reads give little to check an automatic answer against, and a site that
+  // sees answers leave by themselves restricts the account.
+  if (decision.outcome === 'auto' && candidate.channel.browserAccountId) decision = { ...decision, outcome: 'review', reason: 'automation_off' }
   if (decision.outcome === 'none') return { decision, draft: null, flags: [], draftErrorCode: null, decisionCall }
   const match = learned && decision.learnedAnswerId === learned.candidate.id ? learned : null
   const reused = match && learnedDraft(match)
