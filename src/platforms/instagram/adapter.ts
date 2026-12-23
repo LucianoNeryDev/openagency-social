@@ -19,7 +19,7 @@ import {
 } from '../types.js'
 
 export const defaultInstagramScopes = ['instagram_business_basic', 'instagram_business_content_publish', 'instagram_business_manage_insights',
-  'instagram_business_manage_comments']
+  'instagram_business_manage_comments', 'instagram_business_manage_messages']
 
 /** Granted permissions: a comma-separated string in the reference, an array in some answers. */
 const permissionsSchema = z.union([z.string().max(2_000).transform(value => value.split(',').map(scope => scope.trim()).filter(Boolean)),

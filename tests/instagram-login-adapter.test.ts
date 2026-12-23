@@ -44,7 +44,7 @@ describe('Instagram login connect', () => {
   it('builds the Instagram authorization URL', () => {
     const url = new URL(instagram([]).adapter.authorizeUrl(app, 'state-value'))
     expect(url.origin + url.pathname).toBe('https://www.instagram.com/oauth/authorize')
-    expect(url.searchParams.get('scope')).toBe('instagram_business_basic,instagram_business_content_publish,instagram_business_manage_insights,instagram_business_manage_comments')
+    expect(url.searchParams.get('scope')).toBe('instagram_business_basic,instagram_business_content_publish,instagram_business_manage_insights,instagram_business_manage_comments,instagram_business_manage_messages')
     expect(url.searchParams.get('client_id')).toBe(app.externalAppId)
     expect(() => instagram([], {}).adapter.authorizeUrl(app, 'state-value')).toThrow('not configured')
   })

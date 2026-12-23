@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Instagram's own login now asks for `instagram_business_manage_messages` by
+  default, so direct messages can be read and sent. Accounts connected before
+  this must be reconnected to grant it.
 - Engagement comments ([docs/api.md](docs/api.md#engagement-comments)):
   `POST /v1/tenants/:org/engagement-comments` sends one comment, approved
   word for word in the control plane, on a YouTube video the tenant does not

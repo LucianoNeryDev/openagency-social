@@ -312,8 +312,9 @@ node dist/cli/provider-app.js scopes --id youtube-agency --default          # un
   `youtube.readonly` on the OAuth consent screen. It is a sensitive scope, so
   an app in production shows the unverified-app warning until Google verifies
   it.
-- Instagram login: `instagram_business_manage_comments`, which must be
-  approved on the app.
+- Instagram login: `instagram_business_manage_comments` (comments) and
+  `instagram_business_manage_messages` (direct messages), which must be added to
+  the app. The account's own "Allow access to messages" setting must be on too.
 
 ## Importing channels
 
