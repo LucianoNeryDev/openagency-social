@@ -10,7 +10,7 @@ import { visit, type SignedIn } from '../session.js'
 // linkedin.com, for a member's profile or a Page they administer. A Page is
 // never answered for as the person: the reply box must show the Page.
 
-export const linkedinSignedIn: SignedIn = { urls: ['https://www.linkedin.com'], cookie: 'li_at' }
+export const linkedinSession: SignedIn = { urls: ['https://www.linkedin.com'], cookie: 'li_at' }
 
 const companyId = (target?: { kind: string, externalId: string }) => {
   if (target?.kind !== 'linkedin_page') return null

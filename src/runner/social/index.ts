@@ -7,7 +7,7 @@ import { assertUsable } from './checks.js'
 import { readComments, replyComment, type CommentSite } from './comments.js'
 import { readConversations, readMessages, sendMessage, type MessageSite } from './messages.js'
 import { siteSession, type SignedIn } from './session.js'
-import { linkedinActivity, linkedinComments, linkedinMessages, linkedinSignedIn } from './sites/linkedin.js'
+import { linkedinActivity, linkedinComments, linkedinMessages, linkedinSession } from './sites/linkedin.js'
 import { pinterestActivity, pinterestComments, pinterestMessages, pinterestSignedIn } from './sites/pinterest.js'
 import { redditActivity, redditComments, redditMessages, redditSignedIn } from './sites/reddit.js'
 import { threadsActivity, threadsComments, threadsMessages, threadsSignedIn } from './sites/threads.js'
@@ -25,7 +25,7 @@ interface Site {
 export const sites: Record<BrowserPlatform, Site> = {
   tiktok: { home: 'https://www.tiktok.com/', signedIn: tiktokSignedIn, comments: tiktokComments, messages: tiktokMessages, activity: tiktokActivity },
   x: { home: 'https://x.com/home', signedIn: xSignedIn, comments: xComments, activity: xActivity },
-  linkedin: { home: 'https://www.linkedin.com/feed/', signedIn: linkedinSignedIn, comments: linkedinComments, messages: linkedinMessages, activity: linkedinActivity },
+  linkedin: { home: 'https://www.linkedin.com/feed/', signedIn: linkedinSession, comments: linkedinComments, messages: linkedinMessages, activity: linkedinActivity },
   threads: { home: 'https://www.threads.com/', signedIn: threadsSignedIn, comments: threadsComments, messages: threadsMessages, activity: threadsActivity },
   pinterest: { home: 'https://www.pinterest.com/', signedIn: pinterestSignedIn, comments: pinterestComments, messages: pinterestMessages, activity: pinterestActivity },
   reddit: { home: 'https://www.reddit.com/', signedIn: redditSignedIn, comments: redditComments, messages: redditMessages, activity: redditActivity },
