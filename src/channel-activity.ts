@@ -5,7 +5,7 @@ import { channelActivity, jobs, type channels } from './db/schema.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
 import { pauseForRateLimit, SlowDown } from './pause.js'
-import { RateLimited, ReauthRequired, type ChannelProfile, type PlatformPost } from './platforms/types.js'
+import { BrowserBlocked, RateLimited, ReauthRequired, type ChannelProfile, type PlatformPost } from './platforms/types.js'
 import { emitWebhookEvents } from './webhooks.js'
 import { markNeedsReauth } from './token-check.js'
 
@@ -55,14 +55,14 @@ export function newPosts(seen: string[] | null, posts: PlatformPost[], previousC
 export async function collectChannelActivity(context: EngineContext, channel: typeof channels.$inferSelect,
   watched: { profile: boolean, posts: boolean }, budget?: CallBudget) {
   const adapter = context.adapters.get(channel.platform)
-  if (!adapter?.accountActivity || !channel.providerAppId) return 'skipped' as const
+  if (!adapter?.accountActivity || (!channel.providerAppId && !channel.browserAccountId)) return 'skipped' as const
   if (budget && (!(await budget.allows(channel.platform)) || !budget.take())) return 'skipped' as const
   const [previous] = await context.db.select().from(channelActivity).where(eq(channelActivity.channelId, channel.id)).limit(1)
   const base = { channelId: channel.id, organizationId: channel.organizationId }
   try {
-    const { app, token } = await channelDriver(context, context.db, channel)
+    const { app, token, browserAccount } = await channelDriver(context, context.db, channel)
     const slowDown = new SlowDown()
-    const result = await adapter.accountActivity(app, { channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token,
+    const result = await adapter.accountActivity(app, { channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token, ...(browserAccount ? { browserAccount } : {}),
       spendCall: () => budget?.spend(), slowDown: slowDown.note })
     const finished = clock(context)
     const profile: Record<string, string | null> = { ...result.profile }
@@ -92,6 +92,8 @@ export async function collectChannelActivity(context: EngineContext, channel: ty
     await slowDown.apply(context.db, channel, finished)
     return 'read' as const
   } catch (error) {
+    // The browser reader decides what a site's refusal costs the account.
+    if (error instanceof BrowserBlocked) throw error
     const finished = clock(context)
     if (error instanceof RateLimited) {
       await pauseForRateLimit(context.db, channel, error, finished)

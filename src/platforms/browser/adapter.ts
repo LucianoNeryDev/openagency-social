@@ -1,10 +1,34 @@
-import type { ChannelKind } from '../../db/schema.js'
+import { randomUUID } from 'node:crypto'
+import type { BrowserPlatform, ChannelKind, MessagingPlatform } from '../../db/schema.js'
 import { invalid } from '../../errors.js'
 import { textLength } from '../../text-length.js'
 import { checkFormat, formatOf, formatsOf, runnerFormats, splitThread, threadParts } from '../formats.js'
-import type { ChannelLimits, MediaInfo, PlatformAdapter, PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome } from '../types.js'
+import { pickOwnReply, normalizeReplyText } from '../reply-match.js'
+import {
+  BrowserBlocked, type AccountActivityInput, type AccountActivityResult, type BrowserAccountTarget, type ChannelLimits, type ChannelTarget,
+  type ConversationMessagesInput, type ConversationsInput, type ConversationsResult, type FindMessageInput, type FindReplyInput, type FindReplyOutcome,
+  type MediaInfo, type MessageRules, type PlatformAdapter, type PlatformMessage, type PublishInput, type PublishOutcome, type ReconcileInput,
+  type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ReplyRules, type ResponsesInput, type ResponsesResult, type SendMessageInput,
+  type SendMessageOutcome,
+} from '../types.js'
+import { browserFeatures } from './features.js'
+import type { RunnerComment, RunnerMessage, RunnerResult, SocialRequest } from './protocol.js'
 import type { BrowserRules } from './rules.js'
 import { RunnerError, type RunnerAction, type RunnerClient } from './runner-client.js'
+
+/** The name a browser channel's replies and messages hold where an OAuth grant would name a permission: nothing grants or refuses it. */
+export const browserPermission = 'browser'
+/** A read still waiting or running after this long is given up. */
+const readWaitMs = 8 * 60_000
+/** A send still waiting for the runner after this long is withdrawn, and tried again later. */
+const sendWaitMs = 10 * 60_000
+
+type SocialKind = 'read_comments' | 'read_conversations' | 'read_messages' | 'read_activity' | 'reply_comment' | 'send_message'
+type Target = { channel: ChannelTarget, browserAccount?: BrowserAccountTarget }
+
+/** Where a reply's parent is on the page: the others show replies to a comment only on the comment's own page. */
+const nestedOnThePost: readonly BrowserPlatform[] = ['tiktok', 'reddit', 'linkedin']
+const commentHasPage: readonly BrowserPlatform[] = ['x', 'threads']
 
 /**
  * A platform driven through the browser runner. The runner marks
@@ -14,9 +38,41 @@ import { RunnerError, type RunnerAction, type RunnerClient } from './runner-clie
  */
 export class BrowserAdapter implements PlatformAdapter {
   readonly platform: BrowserRules['platform']
+  // Present where the site has the feature (./features.ts), as the engine asks an adapter.
+  readonly accountActivity?: PlatformAdapter['accountActivity']
+  readonly responses?: PlatformAdapter['responses']
+  readonly replyRules?: PlatformAdapter['replyRules']
+  readonly reply?: PlatformAdapter['reply']
+  readonly findReply?: PlatformAdapter['findReply']
+  readonly messageRules?: PlatformAdapter['messageRules']
+  readonly conversations?: PlatformAdapter['conversations']
+  readonly conversationMessages?: PlatformAdapter['conversationMessages']
+  readonly sendMessage?: PlatformAdapter['sendMessage']
+  readonly findMessage?: PlatformAdapter['findMessage']
 
-  constructor(private readonly runner: RunnerClient, private readonly rules: BrowserRules, private readonly options: { pollMs?: number, maxWaitMs?: number } = {}) {
+  constructor(private readonly runner: RunnerClient, private readonly rules: BrowserRules,
+    private readonly options: { pollMs?: number, maxWaitMs?: number, readWaitMs?: number, sendWaitMs?: number } = {}) {
     this.platform = rules.platform
+    const features = browserFeatures[rules.platform]
+    const has = (kind: ChannelKind) => rules.kinds.includes(kind)
+    this.accountActivity = (_app, input) => this.readActivity(input)
+    if (features.comments) {
+      const reply: ReplyRules = { permission: browserPermission, maxLength: features.comments.maxLength, exactTarget: true,
+        ...(rules.limits.lengthUnit ? { lengthUnit: rules.limits.lengthUnit } : {}) }
+      this.responses = (_app, input) => this.readComments(input)
+      this.replyRules = kind => has(kind) ? reply : null
+      this.reply = (_app, input) => this.sendReply(input)
+      this.findReply = (_app, input) => this.lookForReply(input)
+    }
+    if (features.messages) {
+      const message: MessageRules = { platform: rules.platform as MessagingPlatform, permission: browserPermission, maxLength: features.messages.maxLength,
+        unit: 'characters', inbound: 'browser', window: false }
+      this.messageRules = kind => has(kind) ? message : null
+      this.conversations = (_app, input) => this.readConversations(input)
+      this.conversationMessages = (_app, input) => this.readMessages(input)
+      this.sendMessage = (_app, input) => this.send(input)
+      this.findMessage = (_app, input) => this.lookForMessage(input)
+    }
   }
 
   authorizeUrl(): string {
@@ -117,7 +173,183 @@ export class BrowserAdapter implements PlatformAdapter {
     if (settled.kind === 'failed') return { kind: 'not_found' }
     return { kind: 'ambiguous', detail: `Runner action ${action.id} is ${action.state}${action.error ? ` (${action.error.code})` : ''}` }
   }
+
+  private action(input: Target, account: BrowserAccountTarget, actionId: string, kind: SocialKind, request: SocialRequest, content = '') {
+    return { actionId, kind, content, media: [], request, target: { kind: input.channel.kind, externalId: input.channel.externalId },
+      account: { id: account.id, platform: this.platform, handle: account.handle, sealed: {
+        ephemeralPublicKey: account.sealed.ephemeralPublicKey.toString('base64'),
+        nonce: account.sealed.nonce.toString('base64'), ciphertext: account.sealed.ciphertext.toString('base64') } } }
+  }
+
+  private pause() {
+    return new Promise(resolve => setTimeout(resolve, this.options.pollMs ?? 2_000))
+  }
+
+  /** One read on the runner: its result, or `BrowserBlocked` with why not. */
+  private async read<Kind extends RunnerResult['kind']>(input: Target, kind: SocialKind, expected: Kind, request: SocialRequest = {}):
+  Promise<Extract<RunnerResult, { kind: Kind }>> {
+    const account = input.browserAccount
+    if (!account) throw new BrowserBlocked('missing_account', 'No browser account on this channel')
+    const wait = this.options.readWaitMs ?? readWaitMs
+    let action: RunnerAction
+    try {
+      action = await this.runner.submit(this.action(input, account, `read-${randomUUID()}`, kind,
+        { ...request, notAfter: new Date(Date.now() + wait).toISOString() }))
+    } catch (error) {
+      if (!(error instanceof RunnerError)) throw error
+      // A runner older than these actions refuses them.
+      throw new BrowserBlocked(error.kind === 'rejected' ? 'runner_outdated' : 'runner_unreachable', error.message)
+    }
+    const deadline = Date.now() + wait
+    while (!finished(action)) {
+      if (Date.now() > deadline) {
+        await this.runner.cancel(action.id).catch(() => undefined)
+        throw new BrowserBlocked('runner_busy', `Runner action ${action.id} still ${action.state}`)
+      }
+      await this.pause()
+      action = await this.runner.get(action.id).catch(() => action)
+    }
+    if (action.state !== 'succeeded') throw new BrowserBlocked(action.error?.code ?? action.state, action.error?.detail ?? action.state)
+    if (action.result?.kind !== expected) throw new BrowserBlocked('runner_lost', 'The runner no longer holds what it read')
+    return action.result as Extract<RunnerResult, { kind: Kind }>
+  }
+
+  private async readComments(input: ResponsesInput): Promise<ResponsesResult> {
+    if (input.externalId.startsWith('runner:')) return { kind: 'unavailable', reason: 'The post\'s address on the site is not known.' }
+    const { comments } = await this.read(input, 'read_comments', 'comments', { postId: input.externalId })
+    const now = new Date()
+    return { kind: 'ok', responses: comments.map(comment => ({
+      externalId: comment.id, parentExternalId: comment.parentId, authorName: comment.authorName, authorHandle: comment.authorHandle, text: comment.text,
+      likeCount: comment.likes, replyCount: null, publishedAt: comment.at ? new Date(comment.at) : now, url: null, fromChannel: comment.fromAccount,
+    })) }
+  }
+
+  private async readActivity(input: AccountActivityInput): Promise<AccountActivityResult> {
+    const { profile, posts } = await this.read(input, 'read_activity', 'activity')
+    return {
+      profile: { name: profile.name, username: input.browserAccount!.handle, description: profile.description, website: null, category: null, pictureUrl: null },
+      posts: posts.map(post => ({ externalId: post.id, type: 'other', text: post.text, url: post.url, publishedAt: post.at ? new Date(post.at) : null })),
+    }
+  }
+
+  private async readConversations(input: ConversationsInput): Promise<ConversationsResult> {
+    const { conversations } = await this.read(input, 'read_conversations', 'conversations')
+    return { kind: 'ok', conversations: conversations.map(conversation => ({
+      externalId: conversation.id, updatedAt: new Date(conversation.at ?? 0),
+      participant: { externalId: conversation.id, name: conversation.name, username: conversation.username },
+      preview: conversation.preview, unread: conversation.unread,
+    })) }
+  }
+
+  /** Newest first, as the other adapters give them. A message the site shows without an ID has an empty one. */
+  private async readMessages(input: ConversationMessagesInput): Promise<PlatformMessage[]> {
+    const { messages } = await this.read(input, 'read_messages', 'messages', { conversationId: input.conversationExternalId })
+    const now = new Date()
+    return messages.map(message => ({
+      externalId: message.id ?? '', fromChannel: message.fromAccount, text: message.text, attachments: message.attachments,
+      sentAt: message.at ? new Date(message.at) : now, ...(message.at ? {} : { untimed: true }),
+    })).reverse()
+  }
+
+  private sendReply(input: ReplyInput): Promise<ReplyOutcome> {
+    return this.sendOnce(input, `reply-${input.attemptId}`, 'reply_comment', { postId: input.postExternalId, commentId: input.targetExternalId })
+  }
+
+  private send(input: SendMessageInput): Promise<SendMessageOutcome> {
+    return this.sendOnce(input, `message-${input.attemptId}`, 'send_message', { conversationId: input.conversationExternalId! })
+  }
+
+  /**
+   * One approved answer: the runner types it at most once (it deduplicates on
+   * the try's ID). `failed` only when the runner says nothing was made visible;
+   * anything it cannot say is `uncertain`, and never sent again.
+   */
+  private async sendOnce(input: (ReplyInput | SendMessageInput) & Target, actionId: string, kind: 'reply_comment' | 'send_message', request: SocialRequest): Promise<ReplyOutcome> {
+    const account = input.browserAccount
+    if (!account || !input.attemptId) return { kind: 'failed', retryable: false, code: 'missing_account', detail: 'No browser account on this channel' }
+    const left = input.deadlineInMs?.() ?? sendWaitMs
+    if (left <= 0) return { kind: 'failed', retryable: false, code: 'too_late', detail: 'The deadline passed before the send' }
+    let action: RunnerAction
+    try {
+      action = await this.runner.submit(this.action(input, account, actionId, kind, { ...request, notAfter: new Date(Date.now() + left).toISOString() }, input.text))
+    } catch (error) {
+      if (!(error instanceof RunnerError)) throw error
+      if (error.kind === 'unreachable') return { kind: 'failed', retryable: true, code: 'runner_unreachable', detail: error.message }
+      if (error.kind === 'rejected') return { kind: 'failed', retryable: false, code: 'runner_outdated', detail: error.message }
+      return { kind: 'uncertain', code: 'runner_lost', detail: error.message }
+    }
+    const patience = Date.now() + Math.min(this.options.sendWaitMs ?? sendWaitMs, left)
+    let withdrawn = false
+    while (!finished(action)) {
+      if (Date.now() > patience && !action.visible && !withdrawn) {
+        // Once the runner confirms it is not visible, it can no longer become so.
+        const cancelled = await this.runner.cancel(action.id).catch(() => null)
+        withdrawn = true
+        if (!cancelled) continue
+        action = cancelled
+        if (!finished(action) && !action.visible) return { kind: 'failed', retryable: true, code: 'runner_busy', detail: 'The runner did not get to it in time' }
+        continue
+      }
+      // Well past any script: the outcome is the reconciliation's to find.
+      if (Date.now() > patience + 2 * sendWaitMs) return { kind: 'uncertain', code: 'runner_timeout', detail: `Runner action ${action.id} still ${action.state}` }
+      await input.heartbeat?.()
+      await this.pause()
+      action = await this.runner.get(action.id).catch(() => action)
+    }
+    if (action.state === 'succeeded') {
+      return { kind: 'sent', externalId: action.receipt?.externalId ?? `sent:${actionId}`, ...(action.receipt?.url ? { url: action.receipt.url } : {}) }
+    }
+    const code = action.state === 'cancelled' ? 'runner_busy' : action.error?.code ?? action.state
+    const detail = `${code}: ${action.error?.detail ?? ''}`.slice(0, 500)
+    if (action.state === 'uncertain') return { kind: 'uncertain', code, detail }
+    return { kind: 'failed', retryable: ['runner_busy', 'runner_restarted'].includes(code), code, detail }
+  }
+
+  /** What the runner's own record says of the last try; null when only the site can tell. */
+  private async record(actionId: string, exclude: string[]): Promise<FindReplyOutcome | null> {
+    let action = await this.runner.find(actionId)
+    if (!action) return null
+    if (action.state === 'queued') action = await this.runner.cancel(action.id)
+    if (!finished(action)) throw new BrowserBlocked('runner_busy', `Runner action ${action.id} is still ${action.state}`)
+    if (action.state === 'failed' || action.state === 'cancelled') return { kind: 'not_found' }
+    const id = action.receipt?.externalId
+    if (action.state === 'succeeded' && id && !exclude.includes(id)) return { kind: 'found', externalId: id, ...(action.receipt?.url ? { url: action.receipt.url } : {}) }
+    return null
+  }
+
+  private async lookForReply(input: FindReplyInput): Promise<FindReplyOutcome> {
+    const known = input.attemptId ? await this.record(`reply-${input.attemptId}`, input.excludeExternalIds) : null
+    if (known) return known
+    const target = input.targetExternalId
+    // X and Threads show a comment's replies on the comment's own page; a made-up ID has none.
+    const ownPage = commentHasPage.includes(this.platform) && !target.startsWith('h_')
+    const { comments } = await this.read(input, 'read_comments', 'comments', { postId: ownPage ? target : input.postExternalId })
+    const parent = comments.find(comment => comment.id === target)?.parentId
+    const under = (comment: RunnerComment) => !nestedOnThePost.includes(this.platform) || comment.parentId === target
+      // LinkedIn has two levels: an answer to a reply lands beside it.
+      || (this.platform === 'linkedin' && Boolean(parent) && comment.parentId === parent)
+    return pickOwnReply(comments.filter(comment => comment.id !== target).map(comment => ({
+      id: comment.id, text: comment.text, createdAt: comment.at ? Date.parse(comment.at) : null, own: comment.fromAccount && under(comment),
+    })), input)
+  }
+
+  private async lookForMessage(input: FindMessageInput): Promise<FindReplyOutcome> {
+    const known = input.attemptId ? await this.record(`message-${input.attemptId}`, input.excludeExternalIds) : null
+    if (known) return known
+    const { messages } = await this.read(input, 'read_messages', 'messages', { conversationId: input.conversationExternalId })
+    const text = normalizeReplyText(input.text)
+    const same = messages.filter((message: RunnerMessage) => message.fromAccount && normalizeReplyText(message.text) === text
+      && !(message.id && input.excludeExternalIds.includes(message.id)))
+    const dated = same.filter(message => message.id && message.at && Date.parse(message.at) >= input.since.getTime())
+    if (dated.length === 1 && same.every(message => message.at)) return { kind: 'found', externalId: dated[0]!.id! }
+    if (same.some(message => !message.at || !message.id) || dated.length > 1) {
+      return { kind: 'ambiguous', detail: 'The conversation shows the text, without saying enough to tell whether it is this send' }
+    }
+    return { kind: 'not_found' }
+  }
 }
+
+const finished = (action: RunnerAction) => ['succeeded', 'failed', 'uncertain', 'cancelled'].includes(action.state)
 
 function outcome(action: RunnerAction): PublishOutcome {
   if (action.state === 'succeeded') {

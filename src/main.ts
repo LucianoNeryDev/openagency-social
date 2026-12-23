@@ -45,6 +45,7 @@ const runner = config.runner ? new RunnerClient(config.runner) : undefined
 const context: EngineContext = {
   db,
   ...(runner ? { runner } : {}),
+  browserDailyReads: config.browserDailyReads,
   keyring: config.keyring,
   retention: config.retention,
   mediaQuotaBytes: config.mediaQuotaBytes,

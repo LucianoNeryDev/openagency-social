@@ -75,7 +75,7 @@ const clip = (value: string | null, length: number) => value === null ? null : A
  * Inserts new responses and refreshes changed ones. A response missing from
  * the page is never deleted: the read covers only the newest few hundred.
  */
-async function storeResponses(context: EngineContext, job: { id: string, organizationId: string, postId: string, channelId: string, platform: Platform },
+export async function storeResponses(context: EngineContext, job: { id: string, organizationId: string, postId: string, channelId: string, platform: Platform },
   responses: PlatformResponse[], now: Date) {
   const unique = new Map(responses.map(response => [response.externalId, response]))
   if (!unique.size) return
@@ -308,7 +308,7 @@ async function responseStatus(context: EngineContext, organizationId: string, jo
   // Only the columns the status needs: the job payload can be large, and this runs on every dashboard poll.
   const rows = await context.db.select({
     id: jobs.id, state: jobs.state, publishAt: jobs.publishAt, platform: channels.platform, providerAppId: channels.providerAppId,
-    channelStatus: channels.status, checkState: responseChecks.state, reason: responseChecks.reason, checkedAt: responseChecks.checkedAt,
+    browserAccountId: channels.browserAccountId, channelStatus: channels.status, checkState: responseChecks.state, reason: responseChecks.reason, checkedAt: responseChecks.checkedAt,
     nextCheckAt: responseChecks.nextCheckAt,
   }).from(jobs)
     .innerJoin(channels, eq(channels.id, jobs.channelId))
@@ -319,7 +319,7 @@ async function responseStatus(context: EngineContext, organizationId: string, jo
   return [...new Set(jobIds)].flatMap(jobId => {
     const row = byId.get(jobId)
     if (!row) return []
-    if (!supported.has(row.platform) || row.providerAppId === null) {
+    if (!supported.has(row.platform) || (row.providerAppId === null && row.browserAccountId === null)) {
       return [{ jobId, state: 'not_supported' as ResponseCheckState, reason: 'Comments are not read on this platform.', checkedAt: null, nextCheckAt: null }]
     }
     if (row.state !== 'published') {

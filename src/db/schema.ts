@@ -571,6 +571,33 @@ export const browserAccounts = pgTable('browser_accounts', {
   unique('browser_accounts_organization_platform_handle').on(table.organizationId, table.platform, table.handle),
 ])
 
+export const browserProblems = ['challenge', 'signed_out', 'rate_limited', 'layout_changed', 'runner_outdated'] as const
+export type BrowserProblem = typeof browserProblems[number]
+
+/**
+ * How gently a browser account is read (src/browser-pacing.ts): the reads of
+ * the day, when the next one may start, and, after a site's check, sign-out or
+ * rate limit, how long the account is left alone.
+ */
+export const browserPacing = pgTable('browser_pacing', {
+  browserAccountId: uuid('browser_account_id').primaryKey().references(() => browserAccounts.id, { onDelete: 'cascade' }),
+  organizationId: text('organization_id').notNull(),
+  // The UTC day `reads` counts.
+  day: date('day').notNull(),
+  reads: integer('reads').notNull().default(0),
+  nextReadAt: timestamp('next_read_at', { withTimezone: true }),
+  blockedUntil: timestamp('blocked_until', { withTimezone: true }),
+  // In a row, for the backoff; a successful sign-in clears it.
+  blockedCount: integer('blocked_count').notNull().default(0),
+  problem: text('problem').$type<BrowserProblem>(),
+  problemAt: timestamp('problem_at', { withTimezone: true }),
+  updatedAt: updatedAt(),
+}, table => [
+  check('browser_pacing_problem', oneOf('problem', browserProblems)),
+  check('browser_pacing_counts', sql`reads >= 0 and blocked_count >= 0`),
+  index('browser_pacing_organization').on(table.organizationId),
+])
+
 /**
  * When a channel's conversations are read next: every 30 minutes,
  * sooner when a Meta notification or the dashboard asks, at most once a
@@ -596,7 +623,8 @@ export const conversationChecks = pgTable('conversation_checks', {
   index('conversation_checks_organization').on(table.organizationId),
 ])
 
-export const messagingPlatforms = ['messenger', 'instagram', 'whatsapp'] as const
+// The browser platforms name their conversations after themselves; X has none the runner can open.
+export const messagingPlatforms = ['messenger', 'instagram', 'whatsapp', 'tiktok', 'linkedin', 'threads', 'pinterest', 'reddit'] as const
 export type MessagingPlatform = typeof messagingPlatforms[number]
 
 /**

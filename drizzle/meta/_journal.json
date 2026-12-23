@@ -281,6 +281,13 @@
       "when": 1797802868961,
       "tag": "0039_post_metric_days",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1798050590382,
+      "tag": "0040_browser_reading",
+      "breakpoints": true
     }
   ]
 }

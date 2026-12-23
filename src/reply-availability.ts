@@ -2,7 +2,7 @@ import type { EngineContext } from './context.js'
 import type { channels } from './db/schema.js'
 
 type Channel = typeof channels.$inferSelect
-type AvailabilityChannel = Pick<Channel, 'platform' | 'kind' | 'status' | 'providerAppId' | 'grantedScopes' | 'refusedScopes'>
+type AvailabilityChannel = Pick<Channel, 'platform' | 'kind' | 'status' | 'providerAppId' | 'browserAccountId' | 'grantedScopes' | 'refusedScopes'>
 
 /** Google scopes are URLs; people know them by their last part. */
 export const permissionName = (scope: string) => scope.replace(/^https:\/\/www\.googleapis\.com\/auth\//, '')
@@ -34,7 +34,7 @@ function availability(channel: AvailabilityChannel, rules: { permission: string,
 /** Whether people can reply to comments on a channel. */
 export function replyAvailability(context: EngineContext, channel: AvailabilityChannel): ReplyAvailability {
   const adapter = context.adapters.get(channel.platform)
-  const rules = channel.providerAppId && adapter?.reply ? adapter.replyRules?.(channel.kind) ?? null : null
+  const rules = (channel.providerAppId || channel.browserAccountId) && adapter?.reply ? adapter.replyRules?.(channel.kind) ?? null : null
   return availability(channel, rules, adapter?.messageRules?.(channel.kind)?.permission)
 }
 
@@ -42,7 +42,7 @@ export function replyAvailability(context: EngineContext, channel: AvailabilityC
 export function messageAvailability(context: EngineContext, channel: AvailabilityChannel): MessageAvailability {
   const adapter = context.adapters.get(channel.platform)
   // A linked WhatsApp account has no provider app.
-  const connected = channel.providerAppId || channel.kind === 'whatsapp_linked'
+  const connected = channel.providerAppId || channel.browserAccountId || channel.kind === 'whatsapp_linked'
   const rules = connected && adapter?.sendMessage ? adapter.messageRules?.(channel.kind) ?? null : null
   return availability(channel, rules, adapter?.replyRules?.(channel.kind)?.permission)
 }

@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
+import type { RunnerClient } from '../src/platforms/browser/runner-client.js'
 import type { AddressInfo } from 'node:net'
 import { eq } from 'drizzle-orm'
 import { toNodeListener } from 'h3'
@@ -48,7 +49,8 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     fixture = await postgresFixture()
     db = fixture.db
     context = { db, adapters: new Map(), keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) },
-      providerSecrets: new Map([['tenant-a-app', 'fictional-secret'], ['tenant-a-wa', 'fictional-secret']]), now: () => now }
+      providerSecrets: new Map([['tenant-a-app', 'fictional-secret'], ['tenant-a-wa', 'fictional-secret']]), now: () => now,
+      runner: { info: async () => ({ publicKey: randomBytes(32).toString('base64url') }) } as unknown as RunnerClient }
     await db.insert(providerApps).values([
       { id: 'tenant-a-app', platform: 'meta', externalAppId: '901', ownerKind: 'tenant', ownerOrganizationId: a, secretRef: 'tenant-a-app' },
       { id: 'tenant-a-wa', platform: 'whatsapp', externalAppId: '902', ownerKind: 'tenant', ownerOrganizationId: a, secretRef: 'tenant-a-wa' },
@@ -179,6 +181,17 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     await notFound('DELETE /v1/tenants/:org/webhooks/:webhook', tenantB(`/webhooks/${ids.webhook}`))
   })
 
+  it('gives tenant B no way to tenant A\'s browser account', async () => {
+    const slot = await call('GET /v1/tenants/:org/browser-accounts/slot', tenantB('/browser-accounts/slot?platform=tiktok&handle=fictional.bakery'))
+    expect(slot).toMatchObject({ status: 200, body: { exists: false } })
+    expect(slot.body.accountId).not.toBe(ids.browserAccount)
+    // A's account ID under B is refused: a login is sealed to one account.
+    expect(await call('POST /v1/tenants/:org/browser-accounts', tenantB('/browser-accounts'),
+      { body: { accountId: ids.browserAccount, platform: 'tiktok', handle: 'fictional.bakery' } })).toMatchObject({ status: 409, body: { error: 'account_changed' } })
+    const [account] = await db.select().from(browserAccounts).where(eq(browserAccounts.id, ids.browserAccount))
+    expect(account!.organizationId).toBe(a)
+  })
+
   it('binds a request key to its tenant, so B cannot submit under A\'s key', async () => {
     const result = await call('POST /v1/tenants/:org/replies', tenantB('/replies'), { body: { requestKey: ids.replyKey, replyId: 'reply-a', revision: 1,
       digest: replyDigest({ jobId: ids.job, parentExternalId: 'c-1', text: 'Yes, until noon.' }), jobId: ids.job, parentExternalId: 'c-1', text: 'Yes, until noon.',
@@ -218,6 +231,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     const exempt: Record<string, string> = {
       'GET /healthz': 'no token, no data',
       'GET /readyz': 'engine-wide counts only, no tenant data',
+      'GET /v1/browser-runner': 'the runner\'s public key and screen address, the same for every tenant',
       'GET /v1/engine/metrics': 'engine-wide gauges with no tenant, name, ID or content in a label',
       'POST /v1/connect/finish': 'a state is spent only by its own tenant: tests/engine.integration.test.ts "uses each state once, only for its tenant"',
       'POST /v1/tenants/:org/media': 'stores a new file for the calling tenant only',
