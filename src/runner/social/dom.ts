@@ -14,6 +14,8 @@ export interface Field {
   pattern?: RegExp
   /** Of several matches, the one with the longest text. */
   longest?: boolean
+  /** No value unless exactly one element matches: an identity is never picked from several. */
+  only?: boolean
   /** `right` or `left`: which side of the item's middle the element sits on. */
   side?: boolean
 }
@@ -23,6 +25,24 @@ export type Row<Key extends string> = Record<Key, string | null> & {
   index: number
   /** The nearest item this one is nested in. */
   parentIndex: number | null
+  /** Marked as there before the send (`data-oa-seen`). */
+  seen: boolean
+  /** Its `data-oa-target` mark: the item being answered. */
+  mark: string | null
+  /** Where it sits relative to the marked item; null without one. */
+  place: 'self' | 'inside' | 'after' | 'before' | null
+  /** Inside the element that held the reply box (`data-oa-region`). */
+  inRegion: boolean
+  /** A section boundary (recommendations) comes before it. */
+  cut: boolean
+  /** Sits in something to be left out (a paid post). */
+  skipped: boolean
+}
+
+export interface ExtractOptions {
+  /** The heading that ends the section: items after it are not part of it. */
+  boundary?: { selector: string, text: RegExp }
+  skip?: string
 }
 
 // The browser's types are not in this project's `lib`: only what the reading uses.
@@ -36,12 +56,25 @@ interface PageNode {
   textContent: string | null
   getAttribute(name: string): string | null
   getBoundingClientRect(): { left: number, width: number }
+  compareDocumentPosition(other: PageNode): number
 }
 
-export async function extract<Key extends string>(page: Page, item: string, fields: Record<Key, Field | Field[]>): Promise<Row<Key>[]> {
+export async function extract<Key extends string>(page: Page, item: string, fields: Record<Key, Field | Field[]>,
+  options: ExtractOptions = {}): Promise<Row<Key>[]> {
   const rules = Object.entries(fields as Record<string, Field | Field[]>).map(([name, field]) => [name,
     [field].flat().map(one => ({ ...one, pattern: one.pattern?.source, flags: one.pattern?.flags }))] as const)
-  return await page.locator(item).evaluateAll((elements, { item, rules }) => {
+  const boundaries = options.boundary ? await page.locator(options.boundary.selector).filter({ hasText: options.boundary.text }).elementHandles() : []
+  // The first such heading that is not part of an item (a comment may hold the same words).
+  for (const handle of boundaries) {
+    const found = await handle.evaluate((element, item) => {
+      const node = element as unknown as { closest(selector: string): unknown, setAttribute(name: string, value: string): void }
+      if (node.closest(item)) return false
+      node.setAttribute('data-oa-boundary', '1')
+      return true
+    }, item)
+    if (found) break
+  }
+  return await page.locator(item).evaluateAll((elements, { item, rules, skip }) => {
     const nodes = elements as unknown as PageNode[]
     const parentOf = (node: PageNode): PageNode | null => node.parentElement ?? (node.getRootNode() as { host?: PageNode }).host ?? null
     const owner = (node: PageNode) => {
@@ -64,8 +97,22 @@ export async function extract<Key extends string>(page: Page, item: string, fiel
       return found
     }
     const textOf = (element: PageNode) => (element.innerText || element.shadowRoot?.textContent || element.textContent || '').trim()
+    const ancestor = (node: PageNode, selector: string) => {
+      let current: PageNode | null = node
+      while (current && !current.matches(selector)) current = parentOf(current)
+      return current
+    }
+    const target = nodes.find(node => node.getAttribute('data-oa-target') !== null)
+    const boundary = (globalThis as unknown as { document: { querySelector(selector: string): PageNode | null } }).document.querySelector('[data-oa-boundary]')
+    // Node.DOCUMENT_POSITION_FOLLOWING
+    const follows = (first: PageNode, second: PageNode) => Boolean(first.compareDocumentPosition(second) & 4)
     return nodes.map((node, index) => {
-      const row: Record<string, unknown> = { index, parentIndex: null }
+      let inside: PageNode | null = node
+      while (inside && inside !== target) inside = parentOf(inside)
+      const row: Record<string, unknown> = { index, parentIndex: null, seen: node.getAttribute('data-oa-seen') !== null,
+        mark: node.getAttribute('data-oa-target'), inRegion: Boolean(ancestor(node, '[data-oa-region]')),
+        place: !target ? null : node === target ? 'self' : inside ? 'inside' : follows(target, node) ? 'after' : 'before',
+        cut: boundary ? follows(boundary, node) : false, skipped: Boolean(skip && ancestor(node, skip)) }
       for (let parent = parentOf(node); parent; parent = parentOf(parent)) {
         if (!parent.matches(item)) continue
         row.parentIndex = nodes.indexOf(parent)
@@ -75,6 +122,7 @@ export async function extract<Key extends string>(page: Page, item: string, fiel
         row[name] = null
         for (const rule of alternatives) {
           const matches = rule.selector ? within(node, rule.selector) : [node]
+          if (rule.only && matches.length !== 1) continue
           if (rule.longest) matches.sort((a, b) => textOf(b).length - textOf(a).length)
           let value: string | null = null
           for (const element of matches) {
@@ -96,7 +144,14 @@ export async function extract<Key extends string>(page: Page, item: string, fiel
       }
       return row
     })
-  }, { item, rules }) as Row<Key>[]
+  }, { item, rules, skip: options.skip }) as Row<Key>[]
+}
+
+/** Marks every match as there before what comes next. */
+export async function markSeen(page: Page, selector: string, attribute = 'data-oa-seen') {
+  await page.locator(selector).evaluateAll((elements, attribute) => {
+    for (const element of elements as unknown as Array<{ setAttribute(name: string, value: string): void }>) element.setAttribute(attribute, '1')
+  }, attribute)
 }
 
 /** An ID for what the page gives none: stable for the same content, never a platform's own. */
@@ -144,9 +199,12 @@ export async function expand(page: Page, more: Locator, times = 3) {
   }
 }
 
-/** A record without the position it had on the page. */
-export function unindexed<T extends { index: number }>(entry: T): Omit<T, 'index'> {
+/** A record without what only the runner uses to find it on the page. */
+export function unindexed<T extends { index: number, seen?: boolean, place?: unknown, inRegion?: boolean }>(entry: T): Omit<T, 'index' | 'seen' | 'place' | 'inRegion'> {
   const copy: Partial<T> = { ...entry }
   delete copy.index
-  return copy as Omit<T, 'index'>
+  delete copy.seen
+  delete copy.place
+  delete copy.inRegion
+  return copy as Omit<T, 'index' | 'seen' | 'place' | 'inRegion'>
 }

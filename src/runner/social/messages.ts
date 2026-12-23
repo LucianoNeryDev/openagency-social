@@ -1,10 +1,11 @@
-import type { Page } from 'playwright-core'
-import { maxConversations, maxMessages, type RunnerConversation, type RunnerMessage } from '../../platforms/browser/protocol.js'
+import type { Locator, Page } from 'playwright-core'
+import { isSyntheticId, maxConversations, maxMessages, type RunnerConversation, type RunnerMessage } from '../../platforms/browser/protocol.js'
 import { ScriptError, type Script, type ScriptContext } from '../executor.js'
 import { pressable, typeInto } from '../scripts/common.js'
 import { assertUsable } from './checks.js'
-import { unindexed, clip, extract, parseWhen, safeId, squash, syntheticId, type Field } from './dom.js'
+import { unindexed, clip, extract, markSeen, parseWhen, safeId, squash, syntheticId, type Field } from './dom.js'
 import { visit, type SiteSession } from './session.js'
+import { unconfirmed, visibleOnes } from './target.js'
 
 export interface InboxTarget {
   handle: string
@@ -17,15 +18,23 @@ export interface MessageSite {
   path?(inbox: InboxTarget): string
   /** Presses into the inbox where it has no address of its own. */
   openInbox?(page: Page): Promise<void>
-  /** Proves the inbox is there, also when empty. */
+  /** Proves the inbox is there with conversations in it; an empty one says so (`noMessages`). */
   inbox: string
-  /** A conversation in the list. `id` comes from a link or attribute where the site has one. */
-  conversation: { item: string, fields: { id?: Field | Field[], name: Field | Field[], username?: Field, preview?: Field, at?: Field | Field[], unread?: Field } }
-  /** A conversation's own address, where it has one. */
-  threadUrl?(id: string, inbox: InboxTarget): string
+  /**
+   * A conversation in the list. `id` is the site's own, from a link or
+   * attribute that names the conversation or the person: without one the
+   * conversation can be read and never answered.
+   */
+  conversation: { item: string, fields: { id?: Field, name: Field | Field[], username?: Field, preview?: Field, at?: Field | Field[], unread?: Field },
+    /** The site's ID in the characters an ID may hold, where that is not lossy. */
+    encodeId?(id: string): string }
+  /** Conversations with an address of their own: it, and which conversation an address names. */
+  address?: { url(id: string, inbox: InboxTarget): string, id(url: URL): string | null }
+  /** The others: what in the open conversation's header links to the person. */
+  header?: { selector: string, pattern: RegExp }
   /** Proves a conversation is open. */
   thread: string
-  /** The open conversation's title, to check it is the one asked for. */
+  /** The open conversation's title, to check a conversation read by name is the one asked for. */
   title?: string
   message: {
     item: string
@@ -39,21 +48,32 @@ export interface MessageSite {
   send: string
 }
 
+const noMessages = /^\s*(you have )?(no (messages|conversations|chats)( yet)?|your inbox is empty|nessun messaggio|nessuna conversazione|non hai (ancora )?messaggi|la tua casella( di posta)? è vuota)\b/i
+/** How long before the send a message's time may say it was written: clocks differ, and sites round. */
+const clockSlackMs = 5 * 60_000
+
 function inboxTarget(context: ScriptContext): InboxTarget {
   return { handle: context.action.account.handle, ...(context.action.target ? { target: context.action.target } : {}) }
 }
 
-async function openInbox(page: Page, site: MessageSite, inbox: InboxTarget) {
-  await visit(page, site.inboxUrl(inbox), site.openInbox ? 'body' : site.inbox)
-  if (site.openInbox) {
-    await site.openInbox(page)
-    if (!await page.locator(site.inbox).first().waitFor({ timeout: 20_000 }).then(() => true, () => false)) {
-      await assertUsable(page)
-      throw new ScriptError('layout_changed', 'The inbox did not open (or this account has no messages)')
-    }
-  }
+const saysEmpty = (page: Page) => page.getByText(noMessages).first().isVisible().catch(() => false)
+
+function onInbox(page: Page, site: MessageSite, inbox: InboxTarget) {
   const path = site.path?.(inbox)
   if (path && !new URL(page.url()).pathname.startsWith(path)) throw new ScriptError('unsupported', 'This account has no inbox there')
+}
+
+async function openInbox(page: Page, site: MessageSite, inbox: InboxTarget) {
+  await visit(page, site.inboxUrl(inbox), 'body')
+  // A page without the inbox may be the site's own check, said in a heading.
+  if (!await page.locator(site.inbox).count()) await assertUsable(page, null, { headings: true })
+  await site.openInbox?.(page)
+  if (!await page.locator(site.inbox).or(page.getByText(noMessages)).first().waitFor({ timeout: 20_000 }).then(() => true, () => false)) {
+    await assertUsable(page, null, { headings: true })
+    onInbox(page, site, inbox)
+    throw new ScriptError('layout_changed', 'The inbox did not open (or this account has no messages)')
+  }
+  onInbox(page, site, inbox)
 }
 
 interface ListedConversation extends RunnerConversation {
@@ -61,54 +81,112 @@ interface ListedConversation extends RunnerConversation {
 }
 
 async function conversations(page: Page, site: MessageSite, now = new Date()): Promise<ListedConversation[]> {
-  const { item, fields } = site.conversation
+  const { item, fields, encodeId } = site.conversation
   // The list fills after the inbox shows.
   await page.locator(item).first().waitFor({ timeout: 8_000 }).catch(() => undefined)
   const rows = await extract(page, item, fields as Record<string, Field | Field[]>)
   const listed = rows.slice(0, maxConversations).flatMap(row => {
     const name = clip(row.name ?? null, 200)
     const username = row.username ?? null
-    const id = row.id ? safeId(row.id) : username || name ? syntheticId('conversation', username ?? name) : null
+    const id = row.id ? safeId(encodeId?.(row.id) ?? row.id) : username || name ? syntheticId('conversation', username ?? name) : null
     if (!id) return []
     return [{ id, name, username, preview: clip(row.preview ?? null, 500), at: parseWhen(row.at ?? null, now), unread: Boolean(row.unread), index: row.index }]
   })
+  // Nothing read is believed only when the site says there is nothing: a selector it no longer matches also reads as nothing.
+  if (!listed.length && (rows.length || !await saysEmpty(page))) {
+    throw new ScriptError('layout_changed', 'No conversation was read, and the page does not say there are none')
+  }
   // Two conversations that cannot be told apart are left out: answering one could reach the other person.
   return listed.filter(conversation => listed.filter(other => other.id === conversation.id).length === 1)
 }
 
-async function openConversation(page: Page, site: MessageSite, inbox: InboxTarget, id: string) {
-  if (site.threadUrl && !id.startsWith('h_')) {
-    await visit(page, site.threadUrl(id, inbox), site.thread)
-    if (!decodeURIComponent(page.url()).includes(id)) throw new ScriptError('conversation_not_found', 'The site did not open that conversation')
-    return
-  }
-  await openInbox(page, site, inbox)
-  const found = (await conversations(page, site)).find(conversation => conversation.id === id)
-  if (!found) throw new ScriptError('conversation_not_found', 'The conversation is not among the newest ones')
-  await page.locator(site.conversation.item).nth(found.index).click()
-  if (!await page.locator(site.thread).first().waitFor({ timeout: 20_000 }).then(() => true, () => false)) {
-    await assertUsable(page)
-    throw new ScriptError('layout_changed', 'The conversation did not open')
-  }
-  if (site.title && found.name) {
-    const title = page.locator(site.title).filter({ hasText: found.name }).first()
-    if (!await title.waitFor({ timeout: 10_000 }).then(() => true, () => false)) {
-      throw new ScriptError('conversation_not_found', 'The open conversation is not the one asked for')
-    }
-  }
+/** Whether an answer can be sure of reaching the person this ID stands for. */
+const answerable = (site: MessageSite, id: string) => !isSyntheticId(id) && Boolean(site.address || site.header)
+
+/** Every profile the open conversation's header links to. */
+async function headerIds(page: Page, header: NonNullable<MessageSite['header']>) {
+  const links = await page.locator(header.selector).evaluateAll(elements => elements.map(element =>
+    (element as unknown as { getAttribute(name: string): string | null }).getAttribute('href') ?? ''))
+  return [...new Set(links.map(link => link.match(header.pattern)?.[1] ?? '').filter(Boolean))]
 }
 
-async function messages(page: Page, site: MessageSite, inbox: InboxTarget, now = new Date()): Promise<RunnerMessage[]> {
+/**
+ * Stops unless what is open is the conversation asked for, and the only one:
+ * by its address or the person its header links to, never by a name alone
+ * when something is to be sent.
+ */
+async function confirmOpen(page: Page, site: MessageSite, inbox: InboxTarget, id: string, name: string | null) {
+  // A chat bubble over the page has a box of its own, and its messages look the same.
+  if ((await visibleOnes(page.locator(site.composer))).length > 1) throw unconfirmed('More than one conversation is open on the page')
+  if (answerable(site, id)) {
+    if (site.address) {
+      onInbox(page, site, inbox)
+      if (site.address.id(new URL(page.url())) !== id) throw new ScriptError('conversation_not_found', 'The site did not open that conversation')
+      return
+    }
+    for (let waited = 0; waited < 10_000; waited += 500) {
+      const ids = await headerIds(page, site.header!)
+      if (ids.length === 1 && safeId(site.conversation.encodeId?.(ids[0]!) ?? ids[0]!) === id) return
+      await page.waitForTimeout(500)
+    }
+    throw unconfirmed('The open conversation\'s header does not name the person asked for')
+  }
+  // Read by name only: the header must be exactly it.
+  if (!name || !site.title) throw unconfirmed('Nothing says whose conversation is open')
+  const titles = page.locator(site.title)
+  await titles.first().waitFor({ timeout: 10_000 }).catch(() => undefined)
+  const shown = await titles.allInnerTexts()
+  if (!shown.some(title => squash(title) === squash(name))) throw unconfirmed('The open conversation is not the one asked for')
+}
+
+/** Opens a conversation and returns the check that it is still the one. */
+async function openConversation(page: Page, site: MessageSite, inbox: InboxTarget, id: string) {
+  let name: string | null = null
+  if (site.address && !isSyntheticId(id)) {
+    await visit(page, site.address.url(id, inbox), site.thread)
+  } else {
+    await openInbox(page, site, inbox)
+    const found = (await conversations(page, site)).find(conversation => conversation.id === id)
+    if (!found) throw new ScriptError('conversation_not_found', 'The conversation is not among the newest ones')
+    name = found.name
+    // Pinned before the click: a new message moves rows.
+    const row = page.locator(site.conversation.item).nth(found.index)
+    await row.evaluate(element => (element as unknown as { setAttribute(name: string, value: string): void }).setAttribute('data-oa-row', '1'))
+    if ((await conversations(page, site)).find(conversation => conversation.id === id)?.index !== found.index) {
+      throw unconfirmed('The list moved while the conversation was picked')
+    }
+    await page.locator('[data-oa-row]').click()
+    if (!await page.locator(site.thread).first().waitFor({ timeout: 20_000 }).then(() => true, () => false)) {
+      await assertUsable(page, null, { headings: true })
+      throw new ScriptError('layout_changed', 'The conversation did not open')
+    }
+  }
+  const confirm = () => confirmOpen(page, site, inbox, id, name)
+  await confirm()
+  return confirm
+}
+
+type PageMessage = RunnerMessage & { seen: boolean }
+
+async function messages(page: Page, site: MessageSite, inbox: InboxTarget, now = new Date()): Promise<PageMessage[]> {
   const { item, fields, ownWhen, grouped } = site.message
   await page.locator(item).first().waitFor({ timeout: 8_000 }).catch(() => undefined)
   const rows = await extract(page, item, fields as Record<string, Field | Field[]>)
   if (grouped) for (const [index, row] of rows.entries()) row.own ??= rows[index - 1]?.own ?? null
-  return rows.flatMap(row => {
+  const read = rows.flatMap(row => {
     const text = clip(row.text ?? '', 5_000)!
     const attachments: RunnerMessage['attachments'] = [...(row.image ? [{ type: 'image' as const }] : []), ...(row.video ? [{ type: 'video' as const }] : [])]
     if (!text && !attachments.length) return []
-    return [{ id: row.id ? safeId(row.id) : null, fromAccount: row.own ? ownWhen?.(row.own, inbox) ?? true : false, text, at: parseWhen(row.at ?? null, now), attachments }]
+    return [{ id: row.id ? safeId(row.id) : null, fromAccount: row.own ? ownWhen?.(row.own, inbox) ?? true : false, text, at: parseWhen(row.at ?? null, now), attachments, seen: row.seen }]
   }).slice(-maxMessages)
+  // A conversation in the list has a message in it.
+  if (!read.length) throw new ScriptError('layout_changed', 'No message was read in the conversation')
+  return read
+}
+
+const withoutMarks = ({ seen, ...message }: PageMessage): RunnerMessage => {
+  void seen
+  return message
 }
 
 export function readConversations(session: SiteSession, site: MessageSite): Script {
@@ -133,42 +211,71 @@ export function readMessages(session: SiteSession, site: MessageSite): Script {
     const page = await session.page(context)
     await openConversation(page, site, inboxTarget(context), id)
     await assertUsable(page)
-    return { result: { kind: 'messages', messages: await messages(page, site, inboxTarget(context)) } }
+    return { result: { kind: 'messages', messages: (await messages(page, site, inboxTarget(context))).map(withoutMarks) } }
   }
 }
+
+/** The one box or button on the screen: with two, it could be another conversation's. */
+async function onlyOne(page: Page, locator: Locator, what: string) {
+  for (let waited = 0; waited <= 15_000; waited += 500) {
+    const shown = await visibleOnes(locator)
+    if (shown.length === 1) return shown[0]!
+    if (shown.length > 1) throw unconfirmed(`More than one ${what} on the page`)
+    await page.waitForTimeout(500)
+  }
+  return null
+}
+
+const signature = (message: RunnerMessage) => message.id ?? `${message.fromAccount}:${message.text}`
 
 export function sendMessage(session: SiteSession, site: MessageSite): Script {
   return async (context) => {
     const text = context.action.content
     if (!text.trim()) throw new ScriptError('invalid_request', 'Nothing to send')
     const id = conversationId(context)
+    // A conversation known by a name alone could be another person's of the same name.
+    if (!answerable(site, id)) throw unconfirmed('The site gives nothing that identifies this person, so nothing is sent to them')
+    const inbox = inboxTarget(context)
     const page = await session.page(context)
-    await openConversation(page, site, inboxTarget(context), id)
+    const confirm = await openConversation(page, site, inbox, id)
     await assertUsable(page)
-    const composer = page.locator(site.composer).first()
-    if (!await composer.waitFor({ timeout: 15_000 }).then(() => true, () => false)) {
+    if (!await onlyOne(page, page.locator(site.composer), 'message box')) {
       // A message request not accepted yet, a locked chat or a new layout: nothing to type into.
       throw new ScriptError('unsupported', 'This conversation takes no message from the site')
     }
-    const sent = async () => (await messages(page, site, inboxTarget(context))).filter(message => message.fromAccount && squash(message.text).endsWith(squash(text)))
-    const before = await sent()
+    const composer = page.locator(site.composer).locator('visible=true')
     // In a chat a plain Enter sends what is typed so far.
     await typeInto(page, composer, text, 'Shift+Enter')
-    if (squash(await composer.inputValue().catch(() => composer.innerText())) !== squash(text)) {
-      throw new ScriptError('text_mismatch', 'The message box does not hold exactly the approved text')
-    }
-    const send = page.locator(site.send).first()
+    const held = async () => squash(await composer.inputValue({ timeout: 2_000 }).catch(() => composer.innerText({ timeout: 2_000 })))
+    if (await held() !== squash(text)) throw new ScriptError('text_mismatch', 'The message box does not hold exactly the approved text')
+    const send = page.locator(site.send).locator('visible=true')
     for (let waited = 0; !await pressable(send) && waited < 10_000; waited += 500) await page.waitForTimeout(500)
-    if (!await pressable(send) || !await send.click({ trial: true, timeout: 10_000 }).then(() => true, () => false)) {
+    if (!await onlyOne(page, send, 'send button') || !await pressable(send) || !await send.click({ trial: true, timeout: 10_000 }).then(() => true, () => false)) {
       throw new ScriptError('layout_changed', 'The send button cannot be pressed')
     }
+
+    // What is in the thread now: the send is proven only by a new message after all of it.
+    await markSeen(page, site.message.item)
+    const before = await messages(page, site, inbox)
+    const known = new Set(before.flatMap(message => message.id ?? []))
+    const tail = before.slice(-3).map(signature)
+    await confirm()
+    const started = Date.now()
 
     context.visible()
     await send.click()
     for (let waited = 0; waited < 30_000; waited += 1_000) {
       await page.waitForTimeout(1_000)
-      const after = await sent().catch(() => [])
-      if (after.length > before.length) return { externalId: after.at(-1)!.id ?? `sent:${context.action.actionId}`.slice(0, 200) }
+      // A box still holding the text has not sent it.
+      if (await held().catch(() => null) !== '') continue
+      const after = await messages(page, site, inbox).catch((): PageMessage[] => [])
+      const last = after.at(-1)
+      // Older history loading late adds at the top: only the end of the thread counts, and what was there must lead to it.
+      if (!last || last.seen || !last.fromAccount || squash(last.text) !== squash(text)) continue
+      if (last.id && known.has(last.id)) continue
+      if (last.at && Date.parse(last.at) < started - clockSlackMs) continue
+      if (after.slice(-tail.length - 1, -1).map(signature).join('\n') !== tail.join('\n')) continue
+      return { externalId: last.id ?? `sent:${context.action.actionId}`.slice(0, 200) }
     }
     await assertUsable(page)
     throw new ScriptError('no_confirmation', 'The message did not show up after sending')

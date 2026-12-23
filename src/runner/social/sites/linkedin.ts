@@ -1,7 +1,7 @@
 import type { Page } from 'playwright-core'
 import type { ActivitySite } from '../activity.js'
 import { assertUsable } from '../checks.js'
-import { domComments, type CommentSite, type PostContext } from '../comments.js'
+import { domComments, shownCount, type CommentSite, type PostContext } from '../comments.js'
 import { ScriptError } from '../../executor.js'
 import { expand } from '../dom.js'
 import type { InboxTarget, MessageSite } from '../messages.js'
@@ -58,6 +58,7 @@ export const linkedinComments: CommentSite = {
       },
       id: value => `urn:li:comment:${value.replace(',', ':')}`,
       own: company ? (handle, name) => handle === company || name === pageNames.get(company) : undefined,
+      count: () => shownCount(page, '.social-details-social-counts__comments'),
     })
   },
   async load(page) {
@@ -68,16 +69,18 @@ export const linkedinComments: CommentSite = {
     }
     await expand(page, page.getByRole('button', { name: /(load|see) (more|previous) (comments|replies)|(carica|mostra) (altri commenti|altre risposte|commenti precedenti|risposte precedenti)/i }))
   },
-  replyButton: item => item.locator('button.comments-comment-social-bar__reply-action-button, button.comments-comment-social-bar__reply-action-button--cr, button[aria-label^="Reply" i], button[aria-label^="Rispondi" i]'),
-  // The reply box opens below the comment, after the post's own box at the top.
-  editor: page => page.locator(commentBox).locator('[contenteditable="true"]').last(),
-  submit: page => page.locator(commentBox).filter({ has: page.locator('[contenteditable="true"]') }).last()
-    .locator('button.comments-comment-box__submit-button, button.comments-comment-box__submit-button--cr, button[class*="submit-button"]'),
-  async identity(page, _item, post) {
+  item: comment,
+  replyButton: { selector: 'button.comments-comment-social-bar__reply-action-button, button.comments-comment-social-bar__reply-action-button--cr, button[aria-label^="Reply" i], button[aria-label^="Rispondi" i]' },
+  // The post's own box matches too: the runner takes only the one that opens on the comment.
+  editor: commentBox.split(', ').map(box => `${box} [contenteditable="true"]`).join(', '),
+  submit: { selector: 'button.comments-comment-box__submit-button, button.comments-comment-box__submit-button--cr, button[class*="submit-button"]' },
+  twoLevels: true,
+  async identity(_page, editor, post) {
     const company = companyId(post.target)
     if (!company) return
     const name = pageNames.get(company)!.replace(/["\\]/g, '\\$&')
-    const box = page.locator(commentBox).filter({ has: page.locator('[contenteditable="true"]') }).last()
+    const whole = commentBox.split(', ').map(box => `contains(concat(" ", normalize-space(@class), " "), " ${box.slice(1)} ")`).join(' or ')
+    const box = editor.locator(`xpath=ancestor::*[${whole}][1]`)
     if (!await box.locator(`img[alt*="${name}" i], [aria-label*="${name}" i]`).first().isVisible().catch(() => false)) {
       throw new ScriptError('identity_unconfirmed', 'The reply box does not show the Page as the author')
     }
@@ -96,14 +99,19 @@ export const linkedinMessages: MessageSite = {
   conversation: {
     item: 'li.msg-conversation-listitem',
     fields: {
-      id: { selector: 'a[href*="/thread/"]', attr: 'href', pattern: /\/thread\/([^/?]+)/ },
+      id: { selector: 'a[href*="/thread/"]', attr: 'href', pattern: /\/thread\/([^/?]+)/, only: true },
       name: [{ selector: '.msg-conversation-listitem__participant-names' }, { selector: 'h3' }],
       preview: { selector: '.msg-conversation-card__message-snippet' },
       at: { selector: 'time' },
       unread: { selector: '.msg-conversation-card__unread-count, .notification-badge__count' },
     },
+    // Thread IDs end in base64 padding, which an ID may not hold.
+    encodeId: id => id.replace(/=/g, ':'),
   },
-  threadUrl: (id, inbox) => `https://www.linkedin.com${inboxPath(inbox)}/thread/${id}/`,
+  address: {
+    url: (id, inbox) => `https://www.linkedin.com${inboxPath(inbox)}/thread/${id.replace(/:/g, '=')}/`,
+    id: url => decodeURIComponent(url.pathname).match(/\/thread\/([^/]+)\/?$/)?.[1]?.replace(/=/g, ':') ?? null,
+  },
   thread: '.msg-s-message-list, .msg-s-message-list-content',
   title: '.msg-entity-lockup__entity-title, .msg-thread h2',
   message: {

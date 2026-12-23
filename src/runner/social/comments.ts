@@ -1,14 +1,21 @@
+import { randomUUID } from 'node:crypto'
 import type { Locator, Page } from 'playwright-core'
 import { maxComments, type RunnerComment } from '../../platforms/browser/protocol.js'
 import { ScriptError, type Script, type ScriptContext } from '../executor.js'
 import { pressable, typeInto } from '../scripts/common.js'
 import { assertUsable } from './checks.js'
-import { unindexed, clip, extract, parseWhen, safeId, squash, syntheticId, type Field } from './dom.js'
+import { unindexed, clip, extract, markSeen, parseWhen, safeId, squash, syntheticId, type ExtractOptions, type Field, type Row } from './dom.js'
 import { visit, type SiteSession } from './session.js'
+import { boxSubmit, dialogBox, inlineBox, marked, ownButton, unconfirmed, type Control } from './target.js'
 
 export interface SiteComment extends RunnerComment {
   /** Position among the site's comment elements. */
   index: number
+  /** How its element sits, during a send (./dom.ts). */
+  seen?: boolean
+  place?: 'self' | 'inside' | 'after' | 'before' | null
+  inRegion?: boolean
+  mark?: string | null
 }
 
 export interface PostContext {
@@ -19,10 +26,16 @@ export interface PostContext {
 }
 
 export interface CommentReader {
-  /** The comments the page shows (or loaded), oldest first where the site orders them so. */
+  /** The comments the page shows (or loaded), oldest first where the site orders them so. May repeat an ID. */
   read(): Promise<SiteComment[]>
-  /** The element of one of them, to answer under it. */
-  element(comment: SiteComment): Locator
+  /** Marks the element of exactly this comment; stops when the page does not single one out. */
+  pin(comment: SiteComment, nonce: string): Promise<void>
+  /** Whether the marked element still holds this comment. */
+  verify(comment: SiteComment, nonce: string): Promise<boolean>
+  /** How many comments the site itself says the post has; null when it does not say. */
+  count?(): Promise<number | null>
+  /** Set where only the site's own answer to the send proves it: the new reply's ID, once it says so. */
+  receipt?(target: SiteComment, text: string): Promise<string | null>
   /** Stops listening. */
   done?(): void
 }
@@ -37,17 +50,30 @@ export interface CommentSite {
   open(page: Page, post: PostContext): CommentReader
   /** Opens the comments and loads more, a bounded number of times. */
   load?(page: Page): Promise<void>
-  replyButton(item: Locator, page: Page): Locator
-  /** The box the reply is typed in, once the reply button was pressed. */
-  editor(page: Page, item: Locator): Locator
-  submit(page: Page, item: Locator): Locator
+  /** What one comment is on the page. */
+  item: string
+  replyButton: Control
+  /** The boxes a reply is typed in. */
+  editor: string
+  submit: Control
+  /**
+   * Set for sites that reply in a dialog: whether the open dialog says it
+   * answers this comment. Elsewhere the box must open on the comment itself.
+   */
+  dialog?(dialog: Locator, target: SiteComment): Promise<boolean>
   /** The new reply's ID where the site announces it (a toast). */
   receipt?(page: Page): Promise<string | null>
   /** A receipt's address. */
   replyUrl?(post: PostContext, commentId: string): string
+  /** Whether a reply to a reply lands beside it, under the same comment. */
+  twoLevels?: boolean
   /** Stops unless the reply would be written by the right account (a LinkedIn Page, not the person who administers it). */
-  identity?(page: Page, item: Locator, post: PostContext): Promise<void>
+  identity?(page: Page, box: Locator, post: PostContext): Promise<void>
 }
+
+const noComments = /^\s*(there are )?(no comments( yet)?|no replies( yet)?|be the first to (comment|reply)|(ancora )?nessun commento|non ci sono (ancora )?commenti|nessuna risposta|commenta per prim[oa])\b/i
+/** How long before the send a reply's time may say it was written: clocks differ, and sites round. */
+const clockSlackMs = 5 * 60_000
 
 function postContext(context: ScriptContext): PostContext {
   const { action } = context
@@ -72,11 +98,24 @@ async function openPost(session: SiteSession, site: CommentSite, context: Script
   return { page, post, reader }
 }
 
+const unique = <T extends { id: string }>(comments: T[]) => comments.filter((comment, index) => comments.findIndex(other => other.id === comment.id) === index)
+
 export function readComments(session: SiteSession, site: CommentSite): Script {
   return async (context) => {
-    const { reader } = await openPost(session, site, context)
+    const { page, reader } = await openPost(session, site, context)
     try {
-      const comments = (await reader.read()).slice(-maxComments).map(unindexed)
+      const comments = unique(await reader.read()).slice(-maxComments).map(comment => {
+        const { mark, ...rest } = unindexed(comment)
+        void mark
+        return rest
+      })
+      // Nothing read is believed only when the page agrees: a selector the site no longer matches also reads as nothing.
+      if (!comments.length) {
+        const count = await reader.count?.() ?? null
+        if (count !== 0 && !(count === null && await page.getByText(noComments).first().isVisible().catch(() => false))) {
+          throw new ScriptError('layout_changed', 'No comment was read, and the page does not say there are none')
+        }
+      }
       return { result: { kind: 'comments', comments } }
     } finally {
       reader.done?.()
@@ -98,41 +137,117 @@ export function replyComment(session: SiteSession, site: CommentSite): Script {
 }
 
 async function reply(context: ScriptContext, site: CommentSite, { page, post, reader }: Awaited<ReturnType<typeof openPost>>, text: string) {
-  const before = await reader.read()
-  const target = before.find(comment => comment.id === context.action.request?.commentId)
+  const matches = (await reader.read()).filter(comment => comment.id === context.action.request?.commentId)
+  const target = matches[0]
   if (!target) throw new ScriptError('comment_not_found', 'The comment is not on the page (removed, or further down than the runner reads)')
+  if (matches.length > 1) throw unconfirmed('Two comments on the page cannot be told apart')
 
-  const item = reader.element(target)
-  const button = site.replyButton(item, page).first()
-  if (!await button.isVisible({ timeout: 10_000 }).catch(() => false)) throw new ScriptError('layout_changed', 'No reply button under the comment')
-  await button.click()
-  const editor = site.editor(page, item).first()
-  if (!await editor.waitFor({ timeout: 15_000 }).then(() => true, () => false)) throw new ScriptError('layout_changed', 'The reply box did not open')
+  const nonce = randomUUID()
+  await reader.pin(target, nonce)
+  const still = async () => {
+    if (!await reader.verify(target, nonce)) throw unconfirmed('The page moved: the element no longer holds the comment')
+  }
+  const button = await ownButton(page, nonce, site.item, site.replyButton)
+  await markSeen(page, site.editor, 'data-oa-old')
+  await still()
+  await button.click({ timeout: 10_000 })
+
+  let editor: Locator
+  if (site.dialog) {
+    editor = await dialogBox(page, nonce, site.editor)
+    if (!await site.dialog(page.locator(marked('region', nonce)), target)) throw unconfirmed('The reply dialog does not say it answers this comment')
+  } else {
+    editor = await inlineBox(page, nonce, site.item, site.editor)
+  }
   // Typing replaces whatever the site put there (a mention of the author): only the approved text is sent.
   // In comment and message boxes a plain Enter often sends what is typed so far.
   await typeInto(page, editor, text, 'Shift+Enter')
-  if (squash(await editor.inputValue().catch(() => editor.innerText())) !== squash(text)) {
-    throw new ScriptError('text_mismatch', 'The reply box does not hold exactly the approved text')
-  }
-  await site.identity?.(page, item, post)
-  const submit = site.submit(page, item).first()
+  const held = async () => squash(await editor.inputValue({ timeout: 2_000 }).catch(() => editor.innerText({ timeout: 2_000 })))
+  if (await held() !== squash(text)) throw new ScriptError('text_mismatch', 'The reply box does not hold exactly the approved text')
+  await site.identity?.(page, editor, post)
+  const submit = await boxSubmit(page, nonce, site.editor, site.submit)
   for (let waited = 0; !await pressable(submit) && waited < 10_000; waited += 500) await page.waitForTimeout(500)
   if (!await pressable(submit) || !await submit.click({ trial: true, timeout: 10_000 }).then(() => true, () => false)) {
     throw new ScriptError('layout_changed', 'The send button cannot be pressed')
   }
   await assertUsable(page)
+  if (!site.dialog) await still()
+
+  // What is on the page now: a reply that shows up later without being new is history loading, not this send.
+  const known = new Set((await reader.read()).map(comment => comment.id))
+  await markSeen(page, site.item)
+  const stale = await site.receipt?.(page).catch(() => null) ?? null
+  const started = Date.now()
 
   context.visible()
   await submit.click()
-  const known = new Set(before.map(comment => comment.id))
+  const wanted = squash(text)
+  const addressed = (value: string) => value === wanted
+    || Boolean(target.authorHandle) && value === `@${target.authorHandle} ${wanted}`
+  const under = (comment: SiteComment) => comment.parentId === target.id || comment.place === 'inside' || comment.inRegion === true
+    || Boolean(site.twoLevels && target.parentId && comment.parentId === target.parentId)
+    // A dialog's reply lands in the flat list, after what it answers.
+    || Boolean(site.dialog && comment.place === 'after')
+  const closed = async () => !await editor.isVisible().catch(() => false) || await held().catch(() => null) === ''
   for (let waited = 0; waited < 30_000; waited += 1_000) {
     await page.waitForTimeout(1_000)
-    const mine = await site.receipt?.(page).catch(() => null)
-      ?? (await reader.read().catch(() => [])).find(comment => !known.has(comment.id) && comment.fromAccount && squash(comment.text).endsWith(squash(text)))?.id
+    let mine: string | null = null
+    if (reader.receipt) mine = await reader.receipt(target, text).catch(() => null)
+    else {
+      const announced = await site.receipt?.(page).catch(() => null) ?? null
+      if (announced && announced !== stale) mine = announced
+      // A box still holding the text has not sent it.
+      else if (await closed()) {
+        mine = (await reader.read().catch((): SiteComment[] => [])).find(comment => comment.fromAccount && !comment.seen && !known.has(comment.id)
+          && addressed(squash(comment.text)) && under(comment)
+          && (!comment.at || Date.parse(comment.at) >= started - clockSlackMs))?.id ?? null
+      }
+    }
     if (mine) return { externalId: mine, ...(site.replyUrl ? { url: site.replyUrl(post, mine) } : {}) }
   }
   await assertUsable(page)
   throw new ScriptError('no_confirmation', 'The reply did not show up after sending')
+}
+
+/** A site's flat conversation under one post, where recommendations and ads share the page's shape. */
+export interface Section {
+  /** The heading after which the page shows other things. */
+  boundary: NonNullable<ExtractOptions['boundary']>
+  /** Elements around an item that mark it as paid. */
+  skip?: string
+  /** A line saying the item is paid. */
+  paid: RegExp
+  /** The words that introduce whom a post answers; the names follow them. */
+  answering: RegExp
+}
+
+const named = (segment: string, handle: string) => new RegExp(`(^|[^A-Za-z0-9_.])@?${handle.replace(/[.]/g, '\\.')}(?![A-Za-z0-9_]|\\.[A-Za-z0-9_])`, 'i').test(segment)
+
+/**
+ * Keeps what answers the post or its author: after the post on the page,
+ * before the recommendations, not paid, and saying whom it answers. A site
+ * that says that nowhere reads as nothing, never as strangers' posts.
+ */
+function conversation(rows: Array<Row<string>>, rules: Section, post: PostContext, own: (handle: string | null, name: string | null) => boolean) {
+  const focal = rows.findIndex(row => row.id === post.postId)
+  if (focal < 0) {
+    if (rows.length) throw new ScriptError('layout_changed', 'The post itself is not where the runner reads it')
+    return []
+  }
+  const author = rows[focal]!.handle ?? null
+  return rows.slice(focal + 1).filter(row => {
+    if (row.cut || row.skipped) return false
+    const all = row.all ?? ''
+    const body = row.text ?? ''
+    const at = body ? all.indexOf(body) : -1
+    if (at < 0 || rules.paid.test(all.replace(body, ''))) return false
+    // Read above the text only: the text itself may say anything.
+    const header = squash(all.slice(0, at))
+    const label = header.match(rules.answering)
+    if (!label) return false
+    const names = header.slice(label.index! + label[0].length)
+    return own(row.handle ?? null, row.name ?? null) || [post.handle, author].some(handle => handle !== null && named(names, handle))
+  })
 }
 
 /** Comments read from the page itself, one element each. */
@@ -143,29 +258,56 @@ export function domComments(page: Page, post: PostContext, options: {
   id?: (value: string) => string | null
   /** Whether the account wrote it; by default, its handle. */
   own?: (handle: string | null, name: string | null) => boolean
+  section?: Section
+  count?: () => Promise<number | null>
 }): CommentReader {
   const own = options.own ?? (handle => handle !== null && handle.toLowerCase() === post.handle.toLowerCase())
-  return {
-    async read() {
-      const rows = await extract(page, options.item, options.fields as Record<string, Field | Field[]>)
-      const ids: Array<string | null> = []
-      const comments: SiteComment[] = []
-      for (const row of rows) {
-        const text = clip(row.text ?? '', 5_000)!
-        const handle = clip(row.handle ?? null, 200)
-        const name = clip(row.name ?? null, 200)
-        const parentId = row.parentIndex === null ? null : ids[row.parentIndex] ?? null
-        const known = row.id ? options.id ? options.id(row.id) : row.id : null
-        const id = known ? safeId(known) : text ? syntheticId('comment', post.postId, parentId, handle ?? name, squash(text)) : null
-        ids[row.index] = id
-        // The post itself is often the first element of the same shape.
-        if (!id || !text || id === post.postId) continue
-        const likes = row.likes && /^-?\d+$/.test(row.likes) ? Math.max(0, Number(row.likes)) : null
-        comments.push({ id, parentId: parentId === post.postId ? null : parentId, authorName: name, authorHandle: handle, text, likes,
-          at: parseWhen(row.at ?? null, post.now), fromAccount: own(handle, name), index: row.index })
-      }
-      return comments.filter((comment, index) => comments.findIndex(other => other.id === comment.id) === index)
-    },
-    element: comment => page.locator(options.item).nth(comment.index),
+  const item = options.item
+  async function read() {
+    const fields = { ...options.fields, ...(options.section ? { all: {} } : {}) } as Record<string, Field | Field[]>
+    let rows = await extract(page, item, fields, options.section ? { boundary: options.section.boundary, skip: options.section.skip } : {})
+    if (options.section) rows = conversation(rows, options.section, post, own)
+    const ids: Array<string | null> = []
+    const comments: SiteComment[] = []
+    for (const row of rows) {
+      const text = clip(row.text ?? '', 5_000)!
+      const handle = clip(row.handle ?? null, 200)
+      const name = clip(row.name ?? null, 200)
+      const parentId = row.parentIndex === null ? null : ids[row.parentIndex] ?? null
+      const known = row.id ? options.id ? options.id(row.id) : row.id : null
+      const id = known ? safeId(known) : text ? syntheticId('comment', post.postId, parentId, handle ?? name, squash(text)) : null
+      ids[row.index] = id
+      // The post itself is often the first element of the same shape.
+      if (!id || !text || id === post.postId) continue
+      const likes = row.likes && /^-?\d+$/.test(row.likes) ? Math.max(0, Number(row.likes)) : null
+      comments.push({ id, parentId: parentId === post.postId ? null : parentId, authorName: name, authorHandle: handle, text, likes,
+        at: parseWhen(row.at ?? null, post.now), fromAccount: own(handle, name), index: row.index,
+        seen: row.seen, place: row.place, inRegion: row.inRegion, mark: row.mark })
+    }
+    return comments
   }
+  const same = (one: SiteComment, other: SiteComment) => one.id === other.id && one.text === other.text && one.authorHandle === other.authorHandle
+    && one.authorName === other.authorName
+  return {
+    read,
+    async pin(comment, nonce) {
+      await page.locator(item).nth(comment.index).evaluate((element, nonce) =>
+        (element as unknown as { setAttribute(name: string, value: string): void }).setAttribute('data-oa-target', nonce), nonce)
+      if (!await this.verify(comment, nonce)) throw unconfirmed('The page moved while the comment was picked')
+    },
+    async verify(comment, nonce) {
+      const found = (await read()).filter(one => one.mark === nonce)
+      return found.length === 1 && same(found[0]!, comment)
+    },
+    ...(options.count ? { count: options.count } : {}),
+  }
+}
+
+/** A number the page shows about its comments, from an element's text or attribute. */
+export async function shownCount(page: Page, selector: string, pattern = /^\s*(\d[\d.,]*)/, attr?: string) {
+  const element = page.locator(selector).first()
+  if (!await element.count()) return null
+  const value = attr ? await element.getAttribute(attr, { timeout: 1_000 }).catch(() => null) : await element.innerText({ timeout: 1_000 }).catch(() => null)
+  const found = value?.match(pattern)?.[1]
+  return found === undefined ? null : Number(found.replace(/[.,]/g, ''))
 }

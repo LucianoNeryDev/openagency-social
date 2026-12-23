@@ -10,8 +10,24 @@ const checkText = /unusual (activity|traffic)|attivit[aà] (insolita|sospetta)|v
 const limitText = /too many (requests|attempts)|troppe (richieste|tentativi)|rate limit|you('| a)re doing that too much|try again later|riprova pi[uù] tardi|temporarily (restricted|limited)|temporaneamente (limitato|bloccato)/i
 const captcha = 'iframe[src*="captcha" i], iframe[src*="arkoselabs" i], iframe[title*="captcha" i], iframe[title*="challenge" i], #captcha-internal, [id^="captcha" i], .captcha_verify_container, [data-e2e*="captcha" i]'
 
-/** Throws `signed_out`, `challenge` or `rate_limited` when the page is one of those. */
-export async function assertUsable(page: Page, response?: Response | null) {
+// Where a heading is something a person posted, not the site speaking.
+const content = 'article, li, shreddit-post, shreddit-comment, [data-pressable-container], [data-e2e*="comment"], [data-e2e*="video"], '
+  + '[data-test-id*="pin"], [data-test-id*="closeup"], [data-test-id*="comment"], .feed-shared-update-v2, [data-urn], [role="feed"]'
+
+/** The page's own headings that say something of this kind. */
+async function headingSays(page: Page, pattern: RegExp) {
+  return await page.locator('h1').filter({ hasText: pattern }).evaluateAll((elements, content) =>
+    (elements as unknown as Array<{ closest(selector: string): unknown, getClientRects(): { length: number } }>)
+      .some(element => element.getClientRects().length > 0 && !element.closest(content)), content).catch(() => false)
+}
+
+/**
+ * Throws `signed_out`, `challenge` or `rate_limited` when the page is one of
+ * those. Only the site's notices count: alerts and dialogs, and, on a page
+ * that is not the expected one (`headings`), its own headings. A post titled
+ * "Security check" is not a check.
+ */
+export async function assertUsable(page: Page, response?: Response | null, { headings = false }: { headings?: boolean } = {}) {
   if (response?.status() === 429) throw new ScriptError('rate_limited', 'The site answered 429 (too many requests)')
   const path = new URL(page.url()).pathname
   if (signInPath.test(path)) throw new ScriptError('signed_out', 'The site asks to sign in')
@@ -22,8 +38,9 @@ export async function assertUsable(page: Page, response?: Response | null) {
     const box = await frames.nth(index).boundingBox().catch(() => null)
     if (box && box.width > 150 && box.height > 100 && await frames.nth(index).isVisible()) throw new ScriptError('challenge', 'The site shows a CAPTCHA')
   }
-  // Only dialogs, alerts and headings: a comment saying "try again later" is not the site saying it.
-  const notices = page.locator('[role="alert"], [role="alertdialog"], [role="dialog"] h1, [role="dialog"] h2, main h1, body > h1, h1')
-  if (await notices.filter({ hasText: checkText }).first().isVisible().catch(() => false)) throw new ScriptError('challenge', 'The site asks for a check')
-  if (await notices.filter({ hasText: limitText }).first().isVisible().catch(() => false)) throw new ScriptError('rate_limited', 'The site asks to slow down')
+  const notices = page.locator('[role="alert"], [role="alertdialog"], [role="dialog"] h1, [role="dialog"] h2')
+  const says = async (pattern: RegExp) => await notices.filter({ hasText: pattern }).first().isVisible().catch(() => false)
+    || (headings && await headingSays(page, pattern))
+  if (await says(checkText)) throw new ScriptError('challenge', 'The site asks for a check')
+  if (await says(limitText)) throw new ScriptError('rate_limited', 'The site asks to slow down')
 }

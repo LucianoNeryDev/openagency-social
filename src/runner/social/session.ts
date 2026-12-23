@@ -34,8 +34,9 @@ export function siteSession(profiles: Profiles, signedIn: SignedIn): SiteSession
 export async function visit(page: Page, url: string, ready: string) {
   const response = await page.goto(url, { waitUntil: 'domcontentloaded' })
   await assertUsable(page, response)
+  if (!await page.locator(ready).count()) await assertUsable(page, null, { headings: true })
   if (!await page.locator(ready).first().waitFor({ state: 'attached', timeout: 30_000 }).then(() => true, () => false)) {
-    await assertUsable(page)
+    await assertUsable(page, null, { headings: true })
     throw new ScriptError('layout_changed', `${new URL(url).host}${new URL(url).pathname} is not the page the runner knows`)
   }
   // A human glance before doing anything.

@@ -9,7 +9,10 @@
   conversations and the account's own page, and that send one approved answer
   to a comment or a message, on TikTok, X (comments only), LinkedIn, Threads,
   Pinterest and Reddit. Publishing goes before them; a check, a CAPTCHA or a
-  lost session stops them. A login may now be stored without a username and
+  lost session stops them. An answer is sent only where the page proves its
+  target: a reply box opened on that comment, or a conversation the site
+  identifies; a message is never sent to someone known by a display name
+  alone. A login may now be stored without a username and
   password, for a person to sign in on noVNC. The runner answers
   `GET /v1/info` with the public key logins are sealed to. The page rules are
   tested against local imitations of the sites and are **unproven on the live

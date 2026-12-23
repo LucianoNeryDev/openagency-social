@@ -247,5 +247,25 @@ pressed, and `uncertain` once it has been pressed without the site showing
 it. A LinkedIn Page is answered for only when the reply box shows the Page.
 X direct messages are not opened: they are encrypted behind a passcode.
 
+The runner sends only where the page proves the target, and refuses
+otherwise (`target_unconfirmed`, nothing typed or pressed):
+
+- A reply goes into a box that opened on the comment (inside it, or right
+  after it), never the post's own box, and is pressed with that box's button.
+  X and Threads reply in a dialog, which must name the comment's author. The
+  comment is checked again just before each click.
+- A message goes only to a conversation the site identifies: by its address
+  (LinkedIn thread links, Threads, Reddit), or by a profile link in the list
+  that the open header repeats (TikTok, Pinterest). A conversation known by a
+  display name alone is read and never answered. A second conversation open
+  on the page stops the send.
+- A send is confirmed only by something new under the target or at the end of
+  the thread, with the box emptied; history loading late does not count.
+- X and Threads pages also show strangers' posts: a comment is one that
+  follows the post, before any recommendations, is not paid, and says it
+  replies to the account or the post's author.
+- Nothing read counts as "none" only when the page says so (a count of zero or
+  an empty-state line); otherwise the read is `layout_changed`.
+
 The engine runs without the runner: leave `RUNNER_URL` unset and browser
 platforms are simply not offered.

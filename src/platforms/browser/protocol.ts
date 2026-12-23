@@ -14,6 +14,13 @@ export type SendKind = typeof sendKinds[number]
 /** Platform IDs as the engine and the control plane accept them. */
 export const platformId = z.string().min(1).max(200).regex(/^[A-Za-z0-9._:-]+$/)
 
+/**
+ * An ID the runner made up because the page gives none. It names a display
+ * name and text, never a person or a comment the site knows: nothing is sent
+ * to a conversation known only by one.
+ */
+export const isSyntheticId = (id: string) => /^h_[0-9a-f]{32}$/.test(id)
+
 export const socialRequestSchema = z.strictObject({
   /** The post whose comments are read or answered: its ID from the publish receipt. */
   postId: platformId.optional(),

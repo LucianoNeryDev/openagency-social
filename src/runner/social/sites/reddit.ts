@@ -1,5 +1,5 @@
 import type { ActivitySite } from '../activity.js'
-import { domComments, type CommentSite } from '../comments.js'
+import { domComments, shownCount, type CommentSite } from '../comments.js'
 import { expand } from '../dom.js'
 import type { MessageSite } from '../messages.js'
 import type { SignedIn } from '../session.js'
@@ -24,12 +24,13 @@ export const redditComments: CommentSite = {
       at: [{ selector: 'faceplate-timeago', attr: 'ts' }, { selector: 'time', attr: 'datetime' }],
       likes: { attr: 'score' },
     },
+    count: () => shownCount(page, 'shreddit-post', /^\s*(\d+)/, 'comment-count'),
   }),
   load: page => expand(page, page.getByRole('button', { name: /more repl|more comments|altre risposte|altri commenti/i })),
-  // The comment's own action row comes before its replies.
-  replyButton: item => item.getByRole('button', { name: /^(reply|rispondi)$/i }),
-  editor: (_page, item) => item.locator('[contenteditable="true"]').first(),
-  submit: (_page, item) => item.locator('button[slot="submit-button"]').or(item.getByRole('button', { name: /^(comment|commenta)$/i })),
+  item: 'shreddit-comment',
+  replyButton: { selector: 'button', text: /^\s*(reply|rispondi)\s*$/i },
+  editor: '[contenteditable="true"]',
+  submit: { selector: 'button', text: /^\s*(comment|commenta)\s*$/i },
   replyUrl: (post, id) => `https://www.reddit.com/comments/${bare(post.postId)}/comment/${id.replace(/^t1_/, '')}/`,
 }
 
@@ -45,7 +46,10 @@ export const redditMessages: MessageSite = {
       unread: { selector: '.unread, [data-testid="unread"]', attr: 'class' },
     },
   },
-  threadUrl: id => `https://chat.reddit.com/room/!${id}`,
+  address: {
+    url: id => `https://chat.reddit.com/room/!${id}`,
+    id: url => decodeURIComponent(url.pathname).match(/^\/room\/!?([^/]+)\/?$/)?.[1] ?? null,
+  },
   thread: 'rs-message-composer',
   message: {
     item: 'rs-timeline-event',

@@ -39,8 +39,8 @@ function withCheckpoint(login: Script, profiles: Profiles, home: string): Script
   return async (context) => {
     await login(context)
     const page = await profiles.page(context.action.account.id)
-    const clear = async () => assertUsable(page).then(() => true, () => false)
-    await assertUsable(page, await page.goto(home, { waitUntil: 'domcontentloaded' }))
+    const clear = async () => assertUsable(page, null, { headings: true }).then(() => true, () => false)
+    await assertUsable(page, await page.goto(home, { waitUntil: 'domcontentloaded' }), { headings: true })
       .catch(async () => context.needHuman('the site asks for a check', clear))
   }
 }

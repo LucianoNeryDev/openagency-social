@@ -347,14 +347,15 @@ checks).
 | `RUNNER_HOST`, `RUNNER_PORT` | Listen address, default `127.0.0.1:3430`; expose it only to the engine's host |
 | `RUNNER_TOKEN` | At least 32 characters; the engine's `RUNNER_TOKEN` |
 | `RUNNER_PRIVATE_KEY` | From `vault keygen`; opens the sealed logins |
-| `RUNNER_VNC_PASSWORD` | Required; VNC on loopback `RUNNER_VNC_PORT` (5930), noVNC on `RUNNER_NOVNC_PORT` (6080) |
+| `RUNNER_VNC_PASSWORD` | Required; VNC on loopback `RUNNER_VNC_PORT` (5930), noVNC on `RUNNER_NOVNC_PORT` (the image's default is 6080; a deployment may set another, the reference job sets 6081) |
 | `RUNNER_DATA_DIR` | Persistent volume for browser profiles and `actions.json`; default `/var/lib/openagency-social-runner` |
 | `RUNNER_NTFY_URL` | Optional ntfy topic told when an account needs a person |
 | `RUNNER_TAKEOVER_URL` | Optional address of the noVNC screen as a person reaches it, shown by the control plane; the runner serves nothing there |
 | `RUNNER_DISPLAY` | X display, default `:47`; with host networking it must not collide with a host display |
 
-Reach noVNC through an SSH forward (`ssh -L 6080:127.0.0.1:6080 <host>`, then
-`http://127.0.0.1:6080/vnc.html`). Release the runner before the engine when
+Reach noVNC through an SSH forward to the port the runner was given in
+`RUNNER_NOVNC_PORT` (with 6081: `ssh -L 6081:127.0.0.1:6081 <host>`, then
+`http://127.0.0.1:6081/vnc.html`). Release the runner before the engine when
 the action request changes: the runner rejects fields it does not know.
 
 Post formats changed the action request: the engine sends an X or Threads

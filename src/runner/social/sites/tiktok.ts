@@ -1,12 +1,13 @@
-import type { Response } from 'playwright-core'
+import type { Page, Response } from 'playwright-core'
 import { z } from 'zod'
 import type { ActivitySite } from '../activity.js'
 import { assertUsable } from '../checks.js'
-import type { CommentSite, SiteComment } from '../comments.js'
+import { shownCount, type CommentSite, type SiteComment } from '../comments.js'
 import { ScriptError } from '../../executor.js'
-import { clip, expand, safeId } from '../dom.js'
+import { clip, expand, safeId, squash } from '../dom.js'
 import type { MessageSite } from '../messages.js'
 import type { SignedIn } from '../session.js'
+import { marked, unconfirmed } from '../target.js'
 
 // tiktok.com. The page shows comments without IDs or dates, so they are taken
 // from the data the page itself loads to show them (nothing is requested
@@ -23,18 +24,63 @@ const wireComment = z.object({
 type Wire = z.infer<typeof wireComment>
 
 const textElements = '[data-e2e="comment-level-1"], [data-e2e="comment-level-2"]'
+const replyControl = '[data-e2e^="comment-reply-"]'
+
+// The browser's types are not in this project's `lib`.
+interface PageElement {
+  parentElement: PageElement | null
+  innerText: string
+  querySelector(selector: string): unknown
+  querySelectorAll(selector: string): Iterable<PageElement>
+  contains(other: unknown): boolean
+  getAttribute(name: string): string | null
+  setAttribute(name: string, value: string): void
+}
+
+/**
+ * Marks the blocks that are this comment: its whole text, its author's link
+ * outside the text, its own reply control and no other comment. How many.
+ */
+async function blocksOf(page: Page, comment: SiteComment, nonce: string) {
+  return page.locator(textElements).evaluateAll((elements, { text, handle, nonce, textElements, replyControl }) => {
+    const flat = (value: string) => value.normalize('NFC').replace(/\s+/g, ' ').trim()
+    let found = 0
+    for (const element of elements as unknown as PageElement[]) {
+      if (flat(element.innerText) !== text) continue
+      let block: PageElement | null = element.parentElement
+      while (block && !block.querySelector(replyControl)) block = block.parentElement
+      if (!block || [...block.querySelectorAll(textElements)].length !== 1) continue
+      const author = [...block.querySelectorAll('a[href]')].some(link => !element.contains(link)
+        && (link.getAttribute('href') ?? '').replace(/^https:\/\/www\.tiktok\.com/, '').split('?')[0] === `/@${handle}`)
+      if (!author) continue
+      block.setAttribute('data-oa-target', nonce)
+      found++
+    }
+    return found
+  }, { text: squash(comment.text), handle: comment.authorHandle, nonce, textElements, replyControl })
+}
 
 export const tiktokComments: CommentSite = {
   url: post => `https://www.tiktok.com/@${post.handle}/video/${post.postId}`,
   ready: '[data-e2e="comment-icon"], [data-e2e="comment-input"]',
   open(page, post) {
     const found = new Map<string, Wire>()
+    // What the site answered to a send: the only proof a reply went where it was meant to.
+    const published = new Map<string, Wire>()
+    let none = false
     const pending: Array<Promise<void>> = []
     let lists = 0
     const listen = (response: Response) => {
       if (!commentData.test(response.url())) return
       pending.push(response.json().then((body: { comments?: unknown, comment?: unknown }) => {
-        if (/\/list\//.test(response.url()) && response.ok()) lists++
+        if (/\/list\//.test(response.url()) && response.ok()) {
+          lists++
+          if ((body as { total?: unknown }).total === 0) none = true
+        }
+        if (/\/publish\//.test(response.url()) && response.ok()) {
+          const parsed = wireComment.safeParse(body.comment)
+          if (parsed.success) published.set(parsed.data.cid, parsed.data)
+        }
         for (const entry of [...(Array.isArray(body.comments) ? body.comments : []), ...(body.comment ? [body.comment] : [])]) {
           const parsed = wireComment.safeParse(entry)
           if (parsed.success) found.set(parsed.data.cid, parsed.data)
@@ -56,12 +102,25 @@ export const tiktokComments: CommentSite = {
         }).filter(comment => comment.text)
         return comments.sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''))
       },
-      // The comment's text element whose block also names its author and offers to reply.
-      element(comment) {
-        let text = page.locator(textElements).filter({ hasText: comment.text })
-          .locator('xpath=ancestor::*[.//*[starts-with(@data-e2e,"comment-reply-")]][1]')
-        if (comment.authorHandle) text = text.filter({ has: page.locator(`a[href$="/@${comment.authorHandle}"]`) })
-        return text.first()
+      async pin(comment, nonce) {
+        if (!comment.authorHandle) throw unconfirmed('The comment names no author')
+        const alike = [...found.values()].filter(wire => wire.user?.unique_id === comment.authorHandle && squash(wire.text) === squash(comment.text))
+        if (alike.length !== 1 || await blocksOf(page, comment, nonce) !== 1) throw unconfirmed('The page does not single out the comment')
+      },
+      async verify(comment, nonce) {
+        const block = page.locator(marked('target', nonce))
+        if (await block.count() !== 1) return false
+        await block.evaluate(element => (element as unknown as { removeAttribute(name: string): void }).removeAttribute('data-oa-target'))
+        return await blocksOf(page, comment, nonce) === 1
+      },
+      async count() {
+        return none ? 0 : shownCount(page, '[data-e2e="comment-count"], [data-e2e="browse-comment-count"]')
+      },
+      async receipt(target, text) {
+        await Promise.all(pending)
+        const mine = [...published.values()].find(wire => [wire.reply_to_reply_id, wire.reply_id].find(id => id && id !== '0') === target.id
+          && squash(wire.text) === squash(text))
+        return mine ? safeId(mine.cid) : null
       },
       done: () => { page.off('response', listen) },
     }
@@ -75,10 +134,13 @@ export const tiktokComments: CommentSite = {
     }
     await expand(page, page.locator('[data-e2e^="view-more"], [data-e2e="view-reply"], p[class*="ViewRepl"]'))
   },
-  replyButton: item => item.locator('[data-e2e^="comment-reply-"]'),
-  editor: page => page.locator('[data-e2e="comment-input"] [contenteditable="true"]').last(),
-  submit: page => page.locator('[data-e2e="comment-post"]').last(),
+  item: textElements,
+  replyButton: { selector: replyControl },
+  editor: '[data-e2e="comment-input"] [contenteditable="true"]',
+  submit: { selector: '[data-e2e="comment-post"]' },
 }
+
+const profile = /^\/@([^/?]+)/
 
 export const tiktokMessages: MessageSite = {
   inboxUrl: () => 'https://www.tiktok.com/messages',
@@ -87,12 +149,15 @@ export const tiktokMessages: MessageSite = {
   conversation: {
     item: '[data-e2e="chat-list-item"]',
     fields: {
+      // Only a row that links to the person's profile says who it is with.
+      id: { selector: 'a[href^="/@"]', attr: 'href', pattern: profile, only: true },
       name: [{ selector: '[data-e2e="chat-list-item-nickname"]' }, { selector: '[class*="Nickname"]' }],
       preview: { selector: '[data-e2e="chat-list-item-content"], [class*="SpanNewestMessage"]' },
       at: { selector: '[class*="SpanMessageTime"], [data-e2e="chat-list-item-time"]' },
       unread: { selector: '[data-e2e="chat-list-item-unread"], [class*="SpanNewMessage"]' },
     },
   },
+  header: { selector: '[data-e2e="chat-header"] a[href^="/@"], [data-e2e="chat-nickname"] a[href^="/@"], [class*="DivChatHeader"] a[href^="/@"]', pattern: profile },
   thread: '[data-e2e="message-input-area"]',
   title: '[data-e2e="chat-nickname"], [class*="DivChatHeader"] p',
   message: {
