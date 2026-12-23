@@ -31,7 +31,8 @@ export interface MessageSite {
     /**
      * Set for sites whose list says only a display name: how many of the
      * newest conversations are opened, one by one, to read from the header
-     * who they are with. The others can be read and never answered.
+     * who they are with. The older ones, and any that does not open, are left
+     * out: under an ID made from the name they would be taken for new ones.
      */
     openToIdentify?: number
     /** The site's ID in the characters an ID may hold, where that is not lossy. */
@@ -165,21 +166,22 @@ async function pressRow(page: Page, site: MessageSite, found: ListedConversation
 /**
  * Opens a conversation the list knows by name only, and returns the ID of the
  * person its header links to. The title must be that name first: until then
- * the header is still the previous conversation's. Null: a group, or a chat
- * that does not open.
+ * the header is still the previous conversation's. Null: a group, which links
+ * to nobody. Undefined: the chat did not open, or its header names several.
  */
 async function identify(page: Page, site: MessageSite, listed: ListedConversation) {
   const found = (await conversations(page, site)).find(conversation => conversation.id === listed.id)
-  if (!found?.name || !site.title || !site.header) return null
+  if (!found?.name || !site.title || !site.header) return undefined
   await pressRow(page, site, found)
   for (let waited = 0; waited < 8_000; waited += 400) {
     await page.waitForTimeout(400)
     if (!(await page.locator(site.title).allInnerTexts()).some(title => squash(title) === squash(found.name!))) continue
     const ids = await headerIds(page, site.header)
-    return ids.length === 1 ? { id: safeId(site.conversation.encodeId?.(ids[0]!) ?? ids[0]!), username: ids[0]! } : null
+    if (!ids.length) return null
+    return ids.length === 1 ? { id: safeId(site.conversation.encodeId?.(ids[0]!) ?? ids[0]!), username: ids[0]! } : undefined
   }
   await assertUsable(page, null, { headings: true })
-  return null
+  return undefined
 }
 
 /** Names learned by opening conversations, so the right one is opened first next time. */
@@ -256,12 +258,17 @@ export function readConversations(session: SiteSession, site: MessageSite): Scri
     const page = await session.page(context)
     await openInbox(page, site, inboxTarget(context))
     await assertUsable(page)
-    const listed = await conversations(page, site)
-    for (const conversation of listed.slice(0, site.conversation.openToIdentify ?? 0)) {
-      const person = await identify(page, site, conversation)
-      if (!person) continue
-      if (conversation.name) namesOf(page).set(person.id, conversation.name)
-      Object.assign(conversation, person)
+    let listed = await conversations(page, site)
+    if (site.conversation.openToIdentify) {
+      const newest = listed.slice(0, site.conversation.openToIdentify)
+      listed = []
+      for (const conversation of newest) {
+        const person = await identify(page, site, conversation)
+        if (person === undefined) continue
+        if (person && conversation.name) namesOf(page).set(person.id, conversation.name)
+        listed.push({ ...conversation, ...person })
+      }
+      if (newest.length && !listed.length) throw new ScriptError('layout_changed', 'No conversation could be opened to learn who it is with')
     }
     return { result: { kind: 'conversations', conversations: listed.map(unindexed) } }
   }

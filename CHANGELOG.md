@@ -20,7 +20,7 @@
   would land anywhere but under the approved comment is stopped in the
   browser. TikTok's inbox names people only by display name, so the ten
   newest conversations are opened to learn who they are with, which marks
-  them as read. The rules for TikTok, Threads and Pinterest follow those
+  them as read, and older ones are not listed. The rules for TikTok, Threads and Pinterest follow those
   sites' public pages and code as of 2026-12-23; signed in, all six are still
   **unproven on the live sites**
   ([docs/deploy.md](docs/deploy.md#browser-runner)).

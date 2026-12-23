@@ -118,7 +118,7 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
   const onTikTok = { ...answer, request: { postId: '7560000000000000001', commentId: '7001' } }
 
   // TikTok's messages: the list says display names only, and the open chat's header, drawn a moment later, links to the person.
-  const tiktokInbox = (people: Array<{ name: string, handle?: string }>, { swallow = '', extra = '' } = {}): Record<string, Fake> => ({
+  const tiktokInbox = (people: Array<{ name: string, handle?: string | undefined }>, { swallow = '', extra = '' } = {}): Record<string, Fake> => ({
     'https://www.tiktok.com/messages': page(`<div data-e2e="dm-new-conversation-list">${people.map(({ name }, index) => `<div data-e2e="dm-new-conversation-item" data-index="${index}"><div data-e2e="dm-new-conversation-avatar"><img alt=""></div>
         <div><p data-e2e="dm-new-conversation-nickname">${name}</p><div><span>Siete aperti?</span><span>3h</span></div></div>${index ? '' : '<span data-e2e="dm-new-conversation-unread">1</span>'}</div>`).join('')}</div><div id="chat"></div>`, `
       const people = ${JSON.stringify(people)}
@@ -269,6 +269,14 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
       const done = await run('tiktok', inbox, 'send_message', { ...answer, request: { conversationId: 'anna.b' } })
       await sent(done, { externalId: 'sent:attempt-1' })
       expect(await done.read('to')).toBe('anna.b')
+    })
+
+    it('leaves out conversations it does not open rather than give them another ID', { timeout: 90_000 }, async () => {
+      const many = tiktokInbox(Array.from({ length: 11 }, (_, index) => ({ name: `Cliente ${index}`, handle: index === 1 ? undefined : `cliente${index}` })))
+      const ids = await listedIds('tiktok', many)
+      expect(ids).toHaveLength(10)
+      expect(ids.filter(id => id.startsWith('h_'))).toHaveLength(1)
+      expect(ids).not.toContain('cliente10')
     })
 
     it('sends nothing to a conversation it cannot find', async () => {
