@@ -104,6 +104,11 @@ export async function typeInto(page: Page, editor: Locator, text: string, lineBr
   await editor.click()
   await page.keyboard.press('ControlOrMeta+A')
   await page.keyboard.press('Delete')
+  // A textarea takes line breaks as text: pressed as a key, some sites send with any Enter (Pinterest's chat).
+  if (await editor.evaluate(element => (element as unknown as { tagName: string }).tagName === 'TEXTAREA').catch(() => false)) {
+    await page.keyboard.insertText(text)
+    return
+  }
   for (const [index, line] of text.split('\n').entries()) {
     if (index) await page.keyboard.press(lineBreak)
     if (line) await page.keyboard.insertText(line)

@@ -4,12 +4,15 @@ import type { Action } from '../src/runner/actions.js'
 import type { Profiles } from '../src/runner/browser.js'
 import type { PlatformScripts, Script, ScriptContext } from '../src/runner/executor.js'
 import { withSocial } from '../src/runner/social/index.js'
+import { mediaNumber } from '../src/runner/social/sites/threads.js'
 import { runnerResultSchema } from '../src/platforms/browser/protocol.js'
 import type { BrowserPlatform } from '../src/db/schema.js'
 
 // Reading and answering comments and messages against imitations of each
-// site's pages, written from the runner's own selectors: they check the flows
-// and their guards, and cannot prove the live selectors. Needs a Chromium:
+// site's pages. TikTok's, Threads' and Pinterest's follow the markup and data
+// of the live sites as read on 2026-12-23; X's follows its known data, and
+// LinkedIn's and Reddit's the runner's own selectors. They check the flows and
+// their guards, and cannot prove the live sites. Needs a Chromium:
 // RUNNER_TEST_CHROMIUM=<path>.
 const executablePath = process.env.RUNNER_TEST_CHROMIUM
 
@@ -30,7 +33,8 @@ const unused = async () => {}
 describe.skipIf(!executablePath)('runner comments and messages against fake pages', () => {
   let browser: Browser
   beforeAll(async () => {
-    browser = await chromium.launch({ executablePath: executablePath!, headless: true })
+    // No name resolves: what the fakes do not answer must never reach a real site.
+    browser = await chromium.launch({ executablePath: executablePath!, headless: true, args: ['--host-resolver-rules=MAP * ~NOTFOUND'] })
   })
   const opened: BrowserContext[] = []
   afterEach(async () => {
@@ -45,7 +49,8 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
     opened.push(context)
     if (signedIn) await context.addCookies([{ ...cookies[platform], value: 'session' }])
     await context.route('**/*', route => {
-      const fake = fakes[route.request().url()]
+      const url = route.request().url()
+      const fake = fakes[url] ?? fakes[url.split('?')[0]!]
       if (!fake) return route.fulfill({ status: 404, body: '' })
       if ('json' in fake) return route.fulfill({ contentType: 'application/json', body: JSON.stringify(fake.json) })
       return route.fulfill({ status: 'status' in fake ? fake.status : 200, contentType: 'text/html', body: fake.html ?? '' })
@@ -81,83 +86,189 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
     expect(String(await done.read('sent')).replace(/\n+/g, '\n')).toBe(reply)
   }
 
-  describe('TikTok', () => {
-    const video = 'https://www.tiktok.com/@bottega/video/7560000000000000001'
-    const wire = { cid: '7001', text: 'Quanto costa?', create_time: 1_766_000_000, digg_count: 2, reply_id: '0', user: { unique_id: 'mario', nickname: 'Mario' } }
-    // `opens` false: the reply control opens nothing, and only the post's own box is on the page.
-    // `parent`: what the site says the sent reply sits under.
-    const videoPage = ({ opens = true, parent = '7001' } = {}): Record<string, Fake> => ({
-      [video]: page(`<span data-e2e="comment-icon"><strong data-e2e="comment-count">1</strong></span><div id="list"></div>`, `
-        const send = async box => {
-          window.sent = box.querySelector('[contenteditable]').innerText
-          await fetch('/api/comment/publish/', { method: 'POST' })
-          box.querySelector('[contenteditable]').innerText = ''
+  // TikTok's comments: the post's own box, and under a comment its own reply box with names of its own.
+  // `opens` false: the reply control opens nothing. `filed`: what the page sends the reply under. `parent`: what the site answers.
+  const tiktokVideo = 'https://www.tiktok.com/@bottega/video/7560000000000000001'
+  const tiktokComment = (cid: string, text: string, handle = 'mario') => ({ cid, text, create_time: 1_766_000_000, digg_count: 2, reply_id: '0', user: { unique_id: handle, nickname: 'Mario' } })
+  const tiktokPage = ({ comments = [tiktokComment('7001', 'Quanto costa?')], opens = true, filed = '7001', parent = '7001' } = {}): Record<string, Fake> => ({
+    [tiktokVideo]: page('<span data-e2e="comment-icon"><strong data-e2e="comment-count">1</strong></span><div id="list"></div>', `
+      const send = async (box, query) => {
+        const editor = box.querySelector('[contenteditable]')
+        window.sent = editor.innerText
+        try { await fetch('/api/comment/publish/?' + query, { method: 'POST' }); editor.innerText = '' } catch { window.failed = true }
+      }
+      document.querySelector('[data-e2e=comment-icon]').onclick = async () => {
+        const data = await (await fetch('/api/comment/list/?aweme_id=1')).json()
+        document.querySelector('#list').innerHTML = data.comments.map(c => '<div class="object"><div class="row"><a href="/@' + c.user.unique_id + '"><p data-e2e="comment-username-1">' + c.user.nickname + '</p></a><span data-e2e="comment-level-1"><p>' + c.text + '</p></span><span data-e2e="comment-reply-1" role="button">Rispondi</span></div><div class="replies"></div></div>').join('')
+          + '<div class="own"><div data-e2e="comment-input"><div data-e2e="comment-text"><div contenteditable="true"></div></div></div><div data-e2e="comment-post" role="button">Pubblica</div></div>'
+        const own = document.querySelector('.own')
+        own.querySelector('[data-e2e=comment-post]').onclick = () => { window.topLevel = true; send(own, 'text=x') }
+        for (const row of document.querySelectorAll('.row')) row.querySelector('[data-e2e=comment-reply-1]').onclick = () => {
+          window.under = row.querySelector('[data-e2e=comment-level-1]').innerText
+          if (!${opens}) return
+          row.insertAdjacentHTML('afterend', '<div class="box"><div data-e2e="comment-reply-input"><div data-e2e="comment-reply-text"><div contenteditable="true"></div></div></div><div data-e2e="comment-reply-post" role="button">Pubblica</div></div>')
+          const box = row.nextElementSibling
+          box.querySelector('[data-e2e=comment-reply-post]').onclick = () => send(box, 'reply_id=${filed}&reply_to_reply_id=0&text=x')
+          ${sendOnEnter}
         }
-        const boxHtml = '<div class="box"><div data-e2e="comment-input"><div contenteditable="true"></div></div><button data-e2e="comment-post">Pubblica</button></div>'
-        document.querySelector('[data-e2e=comment-icon]').onclick = async () => {
-          const data = await (await fetch('/api/comment/list/?aweme_id=1')).json()
-          document.querySelector('#list').innerHTML = data.comments.map(c => '<div class="row"><a href="/@' + c.user.unique_id + '">' + c.user.nickname + '</a><p data-e2e="comment-level-1">' + c.text + '</p><span data-e2e="comment-reply-1">Rispondi</span></div>').join('') + boxHtml
-          const own = document.querySelector('.box')
-          own.querySelector('button').onclick = () => send(own)
-          for (const row of document.querySelectorAll('.row')) row.querySelector('[data-e2e^=comment-reply]').onclick = () => {
-            window.under = row.querySelector('p').innerText
-            if (${opens}) {
-              row.insertAdjacentHTML('afterend', boxHtml)
-              const box = row.nextElementSibling
-              box.querySelector('button').onclick = () => send(box)
-              ${sendOnEnter}
-            }
-          }
-        }`),
-      'https://www.tiktok.com/api/comment/list/?aweme_id=1': { json: { comments: [wire] } },
-      'https://www.tiktok.com/api/comment/publish/': { json: { comment: { cid: '7002', text: reply, reply_id: parent, user: { unique_id: 'bottega' } } } },
-    })
-    const fakes = videoPage()
+      }`),
+    'https://www.tiktok.com/api/comment/list/': { json: { comments, total: comments.length } },
+    'https://www.tiktok.com/api/comment/publish/': { json: { comment: { cid: '7002', text: reply, reply_id: parent, user: { unique_id: 'bottega' } } } },
+  })
+  const onTikTok = { ...answer, request: { postId: '7560000000000000001', commentId: '7001' } }
 
+  // TikTok's messages: the list says display names only, and the open chat's header, drawn a moment later, links to the person.
+  const tiktokInbox = (people: Array<{ name: string, handle?: string }>, { swallow = '', extra = '' } = {}): Record<string, Fake> => ({
+    'https://www.tiktok.com/messages': page(`<div data-e2e="dm-new-conversation-list">${people.map(({ name }, index) => `<div data-e2e="dm-new-conversation-item" data-index="${index}"><div data-e2e="dm-new-conversation-avatar"><img alt=""></div>
+        <div><p data-e2e="dm-new-conversation-nickname">${name}</p><div><span>Siete aperti?</span><span>3h</span></div></div>${index ? '' : '<span data-e2e="dm-new-conversation-unread">1</span>'}</div>`).join('')}</div><div id="chat"></div>`, `
+      const people = ${JSON.stringify(people)}
+      const bubble = (text, mine) => '<div data-e2e="dm-new-chat-item" style="display:flex;width:600px;justify-content:' + (mine ? 'flex-end' : 'flex-start') + '"><div data-e2e="dm-new-message-text" style="white-space:pre-wrap">' + text + '</div></div>'
+      for (const row of document.querySelectorAll('[data-e2e=dm-new-conversation-item]')) row.onclick = () => setTimeout(() => {
+        const { name, handle } = people[row.dataset.index]
+        window.opened = (window.opened ?? '') + name + ';'
+        const title = '<div><p data-e2e="dm-new-chat-nickname">' + name + '</p>' + (handle ? '<p>@' + handle + '</p>' : '') + '</div>'
+        document.querySelector('#chat').innerHTML = '<div data-e2e="dm-new-chatbox"><div>' + (handle ? '<a href="/@' + handle + '"><img alt=""></a><a href="/@' + handle + '">' + title + '</a>' : title) + '</div><div data-e2e="dm-new-message-list">' + bubble('Siete aperti?') + bubble('Sì, fino alle 19.', true) + '</div>'
+          + '<div data-e2e="dm-new-input-editor"><div contenteditable="true"></div></div></div>${extra}'
+        ${sendOnEnter}
+        // The send button is there only while there is something to send.
+        const editor = document.querySelector('[data-e2e=dm-new-input-editor] [contenteditable]')
+        editor.oninput = () => {
+          document.querySelector('[data-e2e=dm-new-send-btn]')?.remove()
+          if (!editor.innerText.trim()) return
+          editor.parentElement.insertAdjacentHTML('afterend', '<div data-e2e="dm-new-send-btn" role="button">Invia</div>')
+          document.querySelector('[data-e2e=dm-new-send-btn]').onclick = () => {
+            window.sent = editor.innerText; window.to = handle
+            const list = document.querySelector('[data-e2e=dm-new-message-list]')
+            ${swallow || `list.insertAdjacentHTML('beforeend', bubble('', true)); list.lastElementChild.firstElementChild.innerText = editor.innerText`}
+            editor.innerText = ''
+          }
+        }
+      }, 700)`),
+  })
+  const listedIds = async (platform: BrowserPlatform, fakes: Record<string, Fake>) =>
+    ((await run(platform, fakes, 'read_conversations', { request: {} })).outcome as { result: { conversations: Array<{ id: string }> } }).result.conversations.map(one => one.id)
+
+  // X: the page draws posts, and its data says which answers which.
+  const xPost = 'https://x.com/bottega/status/1850000000000000001'
+  const tweet = (handle: string, id: string, text: string) => `<article data-testid="tweet"><div data-testid="User-Name"><a href="/${handle}"><span>${handle}</span></a></div>
+    <a href="/${handle}/status/${id}"><time datetime="2026-12-01T10:00:00.000Z">1 dic</time></a><div data-testid="tweetText">${text}</div><button data-testid="reply">r</button></article>`
+  const xData = (handle: string, id: string, text: string, to: string | null, replies = 0) => ({ tweet_results: { result: { rest_id: id,
+    core: { user_results: { result: { core: { screen_name: handle, name: handle } } } },
+    legacy: { full_text: to ? `@bottega ${text}` : text, display_text_range: [to ? 9 : 0, Array.from(text).length + (to ? 9 : 0)], created_at: 'Tue Dec 01 10:00:00 +0000 2026',
+      favorite_count: 3, reply_count: replies, ...(to ? { in_reply_to_status_id_str: to } : {}) } } } })
+  const xFocal = (replies = 1) => ({ entryId: 'tweet-1850000000000000001', content: { itemContent: xData('bottega', '1850000000000000001', 'Siamo aperti', null, replies) } })
+  const xThread = (...items: unknown[]) => ({ entryId: 'conversationthread-1', content: { items: items.map(itemContent => ({ item: { itemContent } })) } })
+  const xDetail = (...entries: unknown[]): Fake => ({ json: { data: { threaded_conversation_with_injections_v2: { instructions: [{ type: 'TimelineAddEntries', entries }] } } } })
+  const xMario = xThread(xData('mario', '1850000000000000005', 'Anche domenica?', '1850000000000000001'))
+  const xLoad = "fetch('/i/api/graphql/q1/TweetDetail?variables=x');"
+  // `addressee`: whom the dialog says it answers. `filed`: what the page sends the reply under.
+  const xDialog = (addressee = 'mario', filed = '1850000000000000005') => `${xLoad} document.addEventListener('click', e => {
+      const b = e.target.closest('[data-testid=reply]')
+      if (!b) return
+      window.under = b.closest('article').querySelector('[data-testid=tweetText]').innerText
+      document.body.insertAdjacentHTML('beforeend', '<div role="dialog"><div>Replying to <a>@${addressee}</a></div><div data-testid="tweetTextarea_0" contenteditable="true"></div><button data-testid="tweetButton">Rispondi</button></div>')
+      ${sendOnEnter}
+      document.querySelector('[data-testid=tweetButton]').onclick = async () => { window.sent = document.querySelector('[contenteditable]').innerText
+        try { await fetch('/i/api/graphql/q2/CreateTweet', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ variables: { tweet_text: window.sent, reply: { in_reply_to_tweet_id: '${filed}', exclude_reply_user_ids: [] } } }) }) }
+        catch { window.failed = true; return }
+        document.querySelector('[role=dialog]').remove()
+        document.body.insertAdjacentHTML('beforeend', '<div data-testid="toast"><a href="/bottega/status/1850000000000000008">Vedi</a></div>') } })`
+  const xPage = (script = xDialog(), extra = ''): Record<string, Fake> => ({
+    [xPost]: page(tweet('bottega', '1850000000000000001', 'Siamo aperti') + tweet('mario', '1850000000000000005', 'Anche domenica?') + extra, script),
+    'https://x.com/i/api/graphql/q1/TweetDetail': xDetail(xFocal(), xMario),
+    'https://x.com/i/api/graphql/q2/CreateTweet': { json: { data: { create_tweet: { tweet_results: xData('bottega', '1850000000000000008', reply, '1850000000000000005').tweet_results } } } },
+  })
+  const toMario = { ...answer, request: { postId: '1850000000000000001', commentId: '1850000000000000005' } }
+
+  // Threads: replies in the page's data under the post's number; on the screen a related thread looks the same.
+  const threadBlock = (handle: string, code: string, text: string) => `<div data-pressable-container="true"><a href="/@${handle}">${handle}</a><a href="/@${handle}/post/${code}"><time datetime="2026-12-01T10:00:00.000Z">1 g</time></a>
+    <div><span dir="auto">${text}</span></div><div role="button" tabindex="0" class="like"><svg title="Mi piace" width="16" height="16"></svg></div><div role="button" tabindex="0" class="reply"><svg title="Commenta" width="16" height="16"></svg></div></div>`
+  const threadNode = (handle: string, code: string, text: string) => ({ node: { code, pk: mediaNumber(code), id: `${mediaNumber(code)}_1`, user: { username: handle, full_name: handle }, caption: { text }, taken_at: 1_766_000_000, like_count: 1,
+    text_post_app_info: { is_reply: true, direct_reply_count: 0 } } })
+  const threadsUrl = 'https://www.threads.com/@bottega/post/DQpost'
+  const threadsData = (replies: unknown[][], count = replies.length) => `<script type="application/json" data-sjs>${JSON.stringify({ require: [['x', { result: { data: { media: { id: `${mediaNumber('DQpost')}_1`, pk: mediaNumber('DQpost'), code: 'DQpost',
+    text_post_app_info: { direct_reply_count: count, direct_replies: { edges: replies.map(edges => ({ node: { posts: { edges } } })) } } }, related: { edges: [threadNode('eve', 'DQeve', 'Altro thread')] } } } }]] })}</script>`
+  const threadsPage = ({ filed = 'DQmario' } = {}): Record<string, Fake> => ({
+    [threadsUrl]: page(threadBlock('bottega', 'DQpost', 'Siamo aperti') + threadBlock('mario', 'DQmario', 'A che ora chiudete?') + threadBlock('carlo', 'DQcarlo', 'Alle 19') + '<h2>Thread correlati</h2>' + threadBlock('eve', 'DQeve', 'Altro thread')
+      + threadsData([[threadNode('mario', 'DQmario', 'A che ora chiudete?'), threadNode('carlo', 'DQcarlo', 'Alle 19')]]), `
+      for (const b of document.querySelectorAll('.reply')) b.onclick = () => {
+        const block = b.closest('[data-pressable-container]')
+        window.under = block.querySelector('span[dir=auto]').innerText
+        document.body.insertAdjacentHTML('beforeend', '<div role="dialog"><a href="/@mario">mario</a><span>' + window.under + '</span><div contenteditable="true"></div><div role="button" id="post">Pubblica</div></div>')
+        ${sendOnEnter}
+        document.querySelector('#post').onclick = async () => { window.sent = document.querySelector('[contenteditable]').innerText
+          try { await fetch('/api/v1/media/configure_text_only_post/', { method: 'POST', body: new URLSearchParams({ caption: window.sent, text_post_app_info: JSON.stringify({ reply_id: '${mediaNumber(filed)}_1' }) }) }) }
+          catch { window.failed = true; return }
+          document.querySelector('[role=dialog]').remove() }
+      }`),
+    'https://www.threads.com/api/v1/media/configure_text_only_post/': { json: { media: threadNode('bottega', 'DQmine', reply).node, status: 'ok' } },
+  })
+  const onThreads = { ...answer, request: { postId: 'DQpost', commentId: 'DQmario' } }
+
+  // Pinterest: comments without an ID on the page, replies nested in the comment they answer.
+  // `box`: a box opens under the comment, or the one box of the Pin says whom it answers, or nothing happens.
+  const pinUrl = 'https://www.pinterest.com/pin/987654321/'
+  const pinComment = (id: string, username: string, text: string) => ({ type: 'aggregatedcomment', id, text, created_at: 'Tue, 01 Dec 2026 10:00:00 +0000', user: { id: '1', username, first_name: 'Mario', full_name: 'Mario Rossi' }, comment_count: 0, reaction_counts: { 1: 2 } })
+  const pinComposer = (label: string) => `<div data-test-id="inline-comment-composer-container"><div data-test-id="comment-editor-container"><div data-test-id="editor-with-mentions"><div contenteditable="true" role="textbox" aria-label="${label}"></div></div></div><button data-test-id="comment-composer-post-button">✓</button></div>`
+  const pinPage = ({ comments = [pinComment('5001', 'mario_r', 'Bellissimo, dove si compra?')], box = 'inline' as 'inline' | 'single' | 'none', filed = '5001' } = {}): Record<string, Fake> => ({
+    [pinUrl]: page(`<div data-test-id="closeup-body"><div data-test-id="aggregated-comment-list"></div><div id="pin">${pinComposer('Aggiungi un commento')}</div></div>`, `
+      const wire = () => { for (const box of document.querySelectorAll('[data-test-id=inline-comment-composer-container]')) box.querySelector('button').onclick = async () => {
+        window.sent = box.querySelector('[contenteditable]').innerText
+        const reply = window.answering
+        try { await fetch('/resource/AggregatedComment' + (reply ? 'Reply' : '') + 'Resource/create/', { method: 'POST', body: new URLSearchParams({ source_url: '/pin/987654321/', data: JSON.stringify({ options: { objectId: reply ? '${filed}' : '987654321', pinId: '987654321', text: window.sent }, context: {} }) }) }) }
+        catch { window.failed = true; return }
+        box.querySelector('[contenteditable]').innerText = '' }
+        ${sendOnEnter} }
+      wire()
+      fetch('/resource/UnifiedCommentsResource/get/?data=' + encodeURIComponent('{"options":{"aggregated_pin_id":"1"}}')).then(r => r.json()).then(body => {
+        document.querySelector('[data-test-id=aggregated-comment-list]').innerHTML = body.resource_response.data.map(c => '<div data-test-id="commentThread-comment" role="group"><div data-test-id="comment-avatar-container"><a href="/' + c.user.username + '/">M</a></div><div><span><a href="/' + c.user.username + '/">' + c.user.username + '</a> <span>' + c.text + '</span></span></div><div data-test-id="comment-reply-button-container"><button>Rispondi</button></div></div>').join('')
+        for (const comment of document.querySelectorAll('[data-test-id=commentThread-comment]')) comment.querySelector('[data-test-id=comment-reply-button-container] button').onclick = () => {
+          if ('${box}' === 'none') return
+          window.answering = true
+          if ('${box}' === 'single') { document.querySelector('#pin [contenteditable]').setAttribute('aria-label', 'Rispondi a ' + comment.querySelector('a').getAttribute('href').replaceAll('/', '')); return }
+          comment.insertAdjacentHTML('beforeend', ${JSON.stringify(pinComposer('Rispondi'))}); wire()
+        }
+      })`),
+    'https://www.pinterest.com/resource/UnifiedCommentsResource/get/': { json: { resource_response: { data: comments } } },
+    'https://www.pinterest.com/resource/AggregatedCommentReplyResource/create/': { json: { resource_response: { data: pinComment('5002', 'bottega', reply) } } },
+    'https://www.pinterest.com/resource/AggregatedCommentResource/create/': { json: { resource_response: { data: pinComment('5002', 'bottega', reply) } } },
+  })
+  const onPin = { ...answer, request: { postId: '987654321', commentId: '5001' } }
+
+  describe('TikTok', () => {
     it('reads comments from the data the page loads', async () => {
-      const done = await run('tiktok', fakes, 'read_comments', { request: { postId: '7560000000000000001' } })
+      const done = await run('tiktok', tiktokPage(), 'read_comments', { request: { postId: '7560000000000000001' } })
       expect(done.outcome).toEqual({ result: { kind: 'comments', comments: [{ id: '7001', parentId: null, authorName: 'Mario', authorHandle: 'mario', text: 'Quanto costa?',
         at: new Date(1_766_000_000_000).toISOString(), likes: 2, fromAccount: false }] } })
     })
 
-    it('answers under the comment', async () => {
-      const done = await run('tiktok', fakes, 'reply_comment', { ...answer, request: { postId: '7560000000000000001', commentId: '7001' } })
+    it('answers under the comment, in the comment\'s own box', async () => {
+      const done = await run('tiktok', tiktokPage(), 'reply_comment', onTikTok)
       await sent(done, { externalId: '7002' })
+      expect(await done.read('topLevel')).toBeUndefined()
     })
 
     it('does not send when the comment is gone', async () => {
-      const done = await run('tiktok', fakes, 'reply_comment', { ...answer, request: { postId: '7560000000000000001', commentId: '6999' } })
+      const done = await run('tiktok', tiktokPage(), 'reply_comment', { ...answer, request: { postId: '7560000000000000001', commentId: '6999' } })
       expect(done).toMatchObject({ code: 'comment_not_found', visible: false })
     })
 
-    const inbox: Record<string, Fake> = {
-      'https://www.tiktok.com/messages': page(`<div data-e2e="chat-list">
-          <div data-e2e="chat-list-item"><a href="/@mario">a</a><p data-e2e="chat-list-item-nickname">Mario</p><span data-e2e="chat-list-item-content">Siete aperti?</span><span data-e2e="chat-list-item-unread">1</span></div>
-        </div><div id="chat"></div>`, `
-        document.querySelector('[data-e2e=chat-list-item]').onclick = () => {
-          document.querySelector('#chat').innerHTML = '<div data-e2e="chat-header"><a href="/@mario">Mario</a></div>'
-            + '<div data-e2e="chat-item"><a href="/@mario">a</a><p>Siete aperti?</p></div><div data-e2e="chat-item"><a href="/@bottega">a</a><p>Sì, fino alle 19.</p></div>'
-            + '<div data-e2e="message-input-area"><div contenteditable="true"></div></div><span data-e2e="message-send">Invia</span>'
-          ${sendOnEnter}
-          document.querySelector('[data-e2e=message-send]').onclick = () => {
-            const box = document.querySelector('[contenteditable]'); window.sent = box.innerText
-            const item = document.createElement('div'); item.dataset.e2e = 'chat-item'; item.innerHTML = '<a href="/@bottega">a</a><p></p>'; item.querySelector('p').innerText = box.innerText
-            document.querySelector('[data-e2e=message-input-area]').before(item); box.innerText = ''
-          }
-        }`),
-    }
+    const inbox = tiktokInbox([{ name: 'Mario', handle: 'mario' }, { name: 'Gruppo' }, { name: 'Anna', handle: 'anna.b' }])
 
-    it('lists conversations, reads one and answers it', async () => {
+    it('lists conversations by the person their header links to, reads one and answers it', { timeout: 60_000 }, async () => {
       const listed = await run('tiktok', inbox, 'read_conversations', { request: {} })
-      expect(listed.outcome).toMatchObject({ result: { kind: 'conversations', conversations: [{ name: 'Mario', preview: 'Siete aperti?', unread: true }] } })
-      const id = (listed.outcome as { result: { conversations: Array<{ id: string }> } }).result.conversations[0]!.id
-      const read = await run('tiktok', inbox, 'read_messages', { request: { conversationId: id } })
+      // The group links to nobody: it is listed, and never answered.
+      expect(listed.outcome).toMatchObject({ result: { kind: 'conversations', conversations: [
+        { id: 'mario', name: 'Mario', username: 'mario', preview: 'Siete aperti?', unread: true },
+        { id: expect.stringMatching(/^h_/), name: 'Gruppo', username: null }, { id: 'anna.b', name: 'Anna', username: 'anna.b', unread: false }] } })
+      const read = await run('tiktok', inbox, 'read_messages', { request: { conversationId: 'mario' } })
       expect(read.outcome).toEqual({ result: { kind: 'messages', messages: [
         { id: null, fromAccount: false, text: 'Siete aperti?', at: null, attachments: [] },
         { id: null, fromAccount: true, text: 'Sì, fino alle 19.', at: null, attachments: [] },
       ] } })
-      const done = await run('tiktok', inbox, 'send_message', { ...answer, request: { conversationId: id } })
+      const done = await run('tiktok', inbox, 'send_message', { ...answer, request: { conversationId: 'anna.b' } })
       await sent(done, { externalId: 'sent:attempt-1' })
+      expect(await done.read('to')).toBe('anna.b')
     })
 
     it('sends nothing to a conversation it cannot find', async () => {
@@ -168,7 +279,7 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
     it('leaves a check to a person and a lost session to a sign-in', async () => {
       const checked = await run('tiktok', { 'https://www.tiktok.com/messages': page('<h1>Security verification</h1>') }, 'read_conversations', { request: {} })
       expect(checked).toMatchObject({ code: 'challenge', visible: false })
-      const out = await run('tiktok', inbox, 'send_message', { ...answer, request: { conversationId: 'h_1' } }, false)
+      const out = await run('tiktok', inbox, 'send_message', { ...answer, request: { conversationId: 'mario' } }, false)
       expect(out).toMatchObject({ code: 'signed_out', visible: false })
       const limited = await run('tiktok', { 'https://www.tiktok.com/messages': { status: 429, html: 'slow down' } }, 'read_conversations', { request: {} })
       expect(limited).toMatchObject({ code: 'rate_limited' })
@@ -176,31 +287,14 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
   })
 
   describe('X', () => {
-    const post = 'https://x.com/bottega/status/1850000000000000001'
-    const tweet = (handle: string, id: string, text: string, to = '', label = 'r') => `<article data-testid="tweet"><div data-testid="User-Name"><a href="/${handle}"><span>${handle}</span></a></div>
-      <a href="/${handle}/status/${id}"><time datetime="2026-12-01T10:00:00.000Z">1 dic</time></a>${to ? `<div>Replying to <a href="/${to}">@${to}</a></div>` : ''}<div data-testid="tweetText">${text}</div><button data-testid="reply" aria-label="${label}">r</button></article>`
-    const focal = tweet('bottega', '1850000000000000001', 'Siamo aperti', '', '1 Replies. Reply')
-    const mario = tweet('mario', '1850000000000000005', 'Anche domenica?', 'bottega')
-    const dialogScript = (addressee: string) => `
-      document.addEventListener('click', e => {
-        const b = e.target.closest('[data-testid=reply]')
-        if (!b) return
-        window.under = b.closest('article').querySelector('[data-testid=tweetText]').innerText
-        document.body.insertAdjacentHTML('beforeend', '<div role="dialog"><div>Replying to <a>@${addressee}</a></div><div data-testid="tweetTextarea_0" contenteditable="true"></div><button data-testid="tweetButton">Rispondi</button></div>')
-        ${sendOnEnter}
-        document.querySelector('[data-testid=tweetButton]').onclick = () => { window.sent = document.querySelector('[contenteditable]').innerText; document.querySelector('[role=dialog]').remove()
-          document.body.insertAdjacentHTML('beforeend', '<div data-testid="toast"><a href="/bottega/status/1850000000000000008">Vedi</a></div>') }
-      })`
-    const fakes: Record<string, Fake> = { [post]: page(focal + mario, dialogScript('mario')) }
-
     it('reads replies to the post, not the post', async () => {
-      const done = await run('x', fakes, 'read_comments', { request: { postId: '1850000000000000001' } })
-      expect(done.outcome).toEqual({ result: { kind: 'comments', comments: [{ id: '1850000000000000005', parentId: null, authorName: 'mario', authorHandle: 'mario',
-        text: 'Anche domenica?', at: '2026-12-01T10:00:00.000Z', likes: null, fromAccount: false }] } })
+      const done = await run('x', xPage(), 'read_comments', { request: { postId: '1850000000000000001' } })
+      expect(done.outcome).toEqual({ result: { kind: 'comments', comments: [{ id: '1850000000000000005', parentId: null, authorName: 'mario', authorHandle: 'mario', text: 'Anche domenica?',
+        at: '2026-12-01T10:00:00.000Z', likes: 3, fromAccount: false }] } })
     })
 
-    it('answers the reply and takes the new ID from the toast', async () => {
-      const done = await run('x', fakes, 'reply_comment', { ...answer, request: { postId: '1850000000000000001', commentId: '1850000000000000005' } })
+    it('answers the reply and takes the new ID from the site\'s answer', async () => {
+      const done = await run('x', xPage(), 'reply_comment', toMario)
       await sent(done, { externalId: '1850000000000000008', url: 'https://x.com/bottega/status/1850000000000000008' })
       expect(await done.read('under')).toBe('Anche domenica?')
     })
@@ -281,16 +375,7 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
   })
 
   describe('Threads', () => {
-    const container = (handle: string, code: string, text: string, to = '') => `<div data-pressable-container="true"><a href="/@${handle}">${handle}</a><a href="/@${handle}/post/${code}"><time>1 g</time></a>
-      ${to ? `<span dir="auto">Replying to <a href="/@${to}">${to}</a></span>` : ''}<div><span dir="auto">${text}</span></div><div role="button"><svg aria-label="Rispondi" width="16" height="16"></svg></div></div>`
     const fakes: Record<string, Fake> = {
-      'https://www.threads.com/@bottega/post/DQpost': page(container('bottega', 'DQpost', 'Siamo aperti') + container('mario', 'DQmario', 'A che ora chiudete?', 'bottega'), `
-        for (const b of document.querySelectorAll('[data-pressable-container] [role=button]')) b.onclick = () => {
-          document.body.insertAdjacentHTML('beforeend', '<div role="dialog"><a href="/@mario">mario</a><span>A che ora chiudete?</span><div contenteditable="true"></div><div role="button" id="post">Pubblica</div></div>')
-          ${sendOnEnter}
-          document.querySelector('#post').onclick = () => { window.sent = document.querySelector('[contenteditable]').innerText; document.querySelector('[role=dialog]').remove()
-            document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(container('bottega', 'DQmine', '', 'mario'))}); document.querySelector('[data-pressable-container]:last-of-type div > span[dir=auto]').innerText = window.sent }
-        }`),
       'https://www.threads.com/messages': page('<a href="/messages/t/555"><span dir="auto">Mario</span><time datetime="2026-12-01T10:00:00.000Z">1 g</time></a>'),
       'https://www.threads.com/messages/t/555': page(`<div role="row" style="display:flex;width:600px"><div dir="auto">Ciao!</div></div>
         <div role="row" style="display:flex;width:600px;justify-content:flex-end"><div dir="auto">Eccoci</div></div>
@@ -300,11 +385,14 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
           row.firstChild.innerText = box.innerText; box.before(row); box.innerText = '' }`),
     }
 
-    it('reads and answers a reply', async () => {
-      const read = await run('threads', fakes, 'read_comments', { request: { postId: 'DQpost' } })
-      expect(read.outcome).toMatchObject({ result: { comments: [{ id: 'DQmario', authorHandle: 'mario', text: 'A che ora chiudete?', fromAccount: false }] } })
-      const done = await run('threads', fakes, 'reply_comment', { ...answer, request: { postId: 'DQpost', commentId: 'DQmario' } })
+    it('reads replies and the answers under them, and answers one', async () => {
+      const read = await run('threads', threadsPage(), 'read_comments', { request: { postId: 'DQpost' } })
+      expect((read.outcome as { result: { comments: unknown[] } }).result.comments).toEqual([
+        { id: 'DQmario', parentId: null, authorHandle: 'mario', authorName: 'mario', text: 'A che ora chiudete?', at: new Date(1_766_000_000_000).toISOString(), likes: 1, fromAccount: false },
+        { id: 'DQcarlo', parentId: 'DQmario', authorHandle: 'carlo', authorName: 'carlo', text: 'Alle 19', at: new Date(1_766_000_000_000).toISOString(), likes: 1, fromAccount: false }])
+      const done = await run('threads', threadsPage(), 'reply_comment', onThreads)
       await sent(done, { externalId: 'DQmine', url: 'https://www.threads.com/t/DQmine' })
+      expect(await done.read('under')).toBe('A che ora chiudete?')
     })
 
     it('tells the two sides of a chat apart and answers it', async () => {
@@ -315,44 +403,37 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
   })
 
   describe('Pinterest', () => {
-    const fakes: Record<string, Fake> = {
-      'https://www.pinterest.com/pin/987654321/': page(`<div data-test-id="closeup-body"><div data-test-id="comment-item"><a href="/mario_r/">m</a><span data-test-id="comment-author">Mario</span>
-        <span data-test-id="comment-text">Bellissimo, dove si compra?</span><button data-test-id="comment-reply-button">Rispondi</button></div></div>`, `
-        document.querySelector('[data-test-id=comment-reply-button]').onclick = () => {
-          const comment = document.querySelector('[data-test-id=comment-item]')
-          comment.insertAdjacentHTML('afterend', '<div><div data-test-id="comment-editor"><div contenteditable="true"></div></div><button aria-label="Pubblica">✓</button></div>')
-          ${sendOnEnter}
-          const region = comment.nextElementSibling
-          region.querySelector('button').onclick = () => { window.sent = region.querySelector('[contenteditable]').innerText
-            region.innerHTML = '<div data-test-id="comment-item"><a href="/bottega/">b</a><span data-test-id="comment-text"></span></div>'
-            region.querySelector('[data-test-id=comment-text]').innerText = window.sent }
-        }`),
-      'https://www.pinterest.com/': page('<div data-test-id="nav-messages">M</div>', `
-        document.querySelector('[data-test-id=nav-messages]').onclick = () => {
-          document.body.insertAdjacentHTML('beforeend', '<div data-test-id="inbox"><div data-test-id="conversation-item"><a href="/mario_r/">m</a><p data-test-id="conversation-name">Mario</p></div></div>')
-          document.querySelector('[data-test-id=conversation-item]').onclick = () => {
-            document.body.insertAdjacentHTML('beforeend', '<div data-test-id="conversation-header"><a href="/mario_r/">Mario</a></div><div data-test-id="message-list"><div data-test-id="message-item" style="display:flex;width:400px"><span data-test-id="message-text">Ciao</span></div></div><textarea name="message"></textarea><button aria-label="Invia">→</button>')
-            ${sendOnEnter}
-            document.querySelector('[aria-label=Invia]').onclick = () => { const box = document.querySelector('textarea'); window.sent = box.value
-              const row = document.createElement('div'); row.dataset.testId = 'message-item'; row.style.cssText = 'display:flex;width:400px;justify-content:flex-end'; row.innerHTML = '<span data-test-id="message-text" style="white-space:pre-wrap"></span>'
-              row.firstChild.innerText = box.value; document.querySelector('[data-test-id=message-list]').append(row); box.value = '' }
-          }
-        }`),
-    }
-
-    it('reads a comment that has no ID and answers it', async () => {
-      const read = await run('pinterest', fakes, 'read_comments', { request: { postId: '987654321' } })
-      const [comment] = (read.outcome as { result: { comments: Array<{ id: string, fromAccount: boolean }> } }).result.comments
-      expect(comment!.id).toMatch(/^h_[0-9a-f]{32}$/)
-      const done = await run('pinterest', fakes, 'reply_comment', { ...answer, request: { postId: '987654321', commentId: comment!.id } })
-      expect(done.code).toBeUndefined()
-      expect(done.outcome).toMatchObject({ externalId: expect.stringMatching(/^h_/) })
+    it('reads comments from the data the page loads and answers one', async () => {
+      const read = await run('pinterest', pinPage(), 'read_comments', { request: { postId: '987654321' } })
+      expect(read.outcome).toEqual({ result: { kind: 'comments', comments: [{ id: '5001', parentId: null, authorName: 'Mario Rossi', authorHandle: 'mario_r', text: 'Bellissimo, dove si compra?',
+        at: '2026-12-01T10:00:00.000Z', likes: 2, fromAccount: false }] } })
+      await sent(await run('pinterest', pinPage(), 'reply_comment', onPin), { externalId: '5002' })
+      expect((await run('pinterest', pinPage({ comments: [] }), 'read_comments', { request: { postId: '987654321' } })).outcome).toEqual({ result: { kind: 'comments', comments: [] } })
     })
 
-    it('opens the messages panel, reads and answers', async () => {
+    it('answers in the Pin\'s one box once it names the author', async () => {
+      await sent(await run('pinterest', pinPage({ box: 'single' }), 'reply_comment', onPin), { externalId: '5002' })
+    })
+
+    it('reads conversations by their address and answers one, where any Enter sends', async () => {
+      const row = (id: string, name: string, preview: string) => `<a href="/conversation/${id}/"><div data-test-id="conversation-list-item"><div><svg width="10" height="10"></svg></div><div><div><div><div>${name}</div></div><div><div>3h</div></div></div><div><div>${preview}</div></div></div></div></a>`
+      const fakes: Record<string, Fake> = {
+        'https://www.pinterest.com/inbox/messages/': page(row('4001', 'Mario', 'Ciao') + row('4002', 'Anna', 'Grazie')),
+        'https://www.pinterest.com/conversation/4001/': page(`<div data-test-id="messages-container">
+          <div data-test-id="message-item-container" style="display:flex;width:500px"><div style="display:flex"><div><img src="https://i.pinimg.com/75x75_RS/a.jpg" alt=""></div><div><div><div>Ciao</div></div></div></div></div></div>
+          <div id="keys"><textarea id="messageDraft"></textarea></div><button data-test-id="send-message-to-conversation">↑</button>`, `
+          document.querySelector('#keys').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); window.sentEarly = true } }
+          document.querySelector('button').onclick = () => { const box = document.querySelector('textarea'); window.sent = box.value
+            document.querySelector('[data-test-id=messages-container]').insertAdjacentHTML('beforeend', '<div data-test-id="message-item-container" style="display:flex;width:500px"><div style="flex-grow:1"></div><div><div><div style="white-space:pre-wrap"></div></div></div></div>')
+            document.querySelector('[data-test-id=message-item-container]:last-child > div:last-child > div > div').innerText = box.value; box.value = '' }`),
+      }
       const listed = await run('pinterest', fakes, 'read_conversations', { request: {} })
-      const [conversation] = (listed.outcome as { result: { conversations: Array<{ id: string }> } }).result.conversations
-      await sent(await run('pinterest', fakes, 'send_message', { ...answer, request: { conversationId: conversation!.id } }), { externalId: 'sent:attempt-1' })
+      expect(listed.outcome).toMatchObject({ result: { conversations: [{ id: '4001', name: 'Mario', preview: 'Ciao' }, { id: '4002', name: 'Anna', preview: 'Grazie' }] } })
+      const read = await run('pinterest', fakes, 'read_messages', { request: { conversationId: '4001' } })
+      expect(read.outcome).toEqual({ result: { kind: 'messages', messages: [{ id: null, fromAccount: false, text: 'Ciao', at: null, attachments: [] }] } })
+      await sent(await run('pinterest', fakes, 'send_message', { ...answer, request: { conversationId: '4001' } }), { externalId: 'sent:attempt-1' })
+      expect((await run('pinterest', { 'https://www.pinterest.com/inbox/messages/': page('<h2>Avvia una conversazione</h2>') }, 'read_conversations', { request: {} })).outcome)
+        .toEqual({ result: { kind: 'conversations', conversations: [] } })
     })
   })
 
@@ -420,45 +501,38 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
       expect(await done.read('sent')).toBeUndefined()
     }
 
-    const video = 'https://www.tiktok.com/@bottega/video/7560000000000000001'
-    const wire = (cid: string, text: string, handle = 'mario') => ({ cid, text, create_time: 1_766_000_000, reply_id: '0', user: { unique_id: handle, nickname: handle } })
-    // As the site: a box for the post itself, and, when `opens`, one under the comment answered.
-    const tiktok = ({ comments = [wire('7001', 'Quanto costa?')], opens = true, parent = '7001' } = {}): Record<string, Fake> => ({
-      [video]: page(`<span data-e2e="comment-icon">c</span><div id="list"></div>`, `
-        const boxHtml = '<div class="box"><div data-e2e="comment-input"><div contenteditable="true"></div></div><button data-e2e="comment-post">Pubblica</button></div>'
-        const send = async box => { window.sent = box.querySelector('[contenteditable]').innerText; await fetch('/api/comment/publish/', { method: 'POST' }); box.querySelector('[contenteditable]').innerText = '' }
-        document.querySelector('[data-e2e=comment-icon]').onclick = async () => {
-          const data = await (await fetch('/api/comment/list/?aweme_id=1')).json()
-          document.querySelector('#list').innerHTML = data.comments.map(c => '<div class="row"><a href="/@' + c.user.unique_id + '">' + c.user.nickname + '</a><p data-e2e="comment-level-1">' + c.text + '</p><span data-e2e="comment-reply-1">Rispondi</span></div>').join('') + boxHtml
-          const own = document.querySelector('.box')
-          own.querySelector('button').onclick = () => { window.topLevel = true; send(own) }
-          for (const row of document.querySelectorAll('.row')) row.querySelector('[data-e2e^=comment-reply]').onclick = () => {
-            window.under = row.querySelector('p').innerText
-            if (!${opens}) return
-            row.insertAdjacentHTML('afterend', boxHtml)
-            row.nextElementSibling.querySelector('button').onclick = () => send(row.nextElementSibling)
-          }
-        }`),
-      'https://www.tiktok.com/api/comment/list/?aweme_id=1': { json: { comments, total: comments.length } },
-      'https://www.tiktok.com/api/comment/publish/': { json: { comment: { cid: '7009', text: reply, reply_id: parent, user: { unique_id: 'bottega' } } } },
-    })
-    const onTikTok = { ...answer, request: { postId: '7560000000000000001', commentId: '7001' } }
-
     it('never types a TikTok reply into the post\'s own box', slow, async () => {
-      await nothingSent(await run('tiktok', tiktok({ opens: false }), 'reply_comment', onTikTok), 'target_unconfirmed')
+      await nothingSent(await run('tiktok', tiktokPage({ opens: false }), 'reply_comment', onTikTok), 'target_unconfirmed')
     })
 
     it('does not report a TikTok reply that the site filed as a comment of its own', slow, async () => {
-      const done = await run('tiktok', tiktok({ parent: '0' }), 'reply_comment', onTikTok)
+      const done = await run('tiktok', tiktokPage({ parent: '0' }), 'reply_comment', onTikTok)
       expect(done).toMatchObject({ code: 'no_confirmation', visible: true })
     })
 
     it('takes the TikTok comment by its whole text, and none when two are alike', slow, async () => {
-      const longer = wire('7000', 'Prezzo e orari?')
-      const done = await run('tiktok', tiktok({ comments: [longer, wire('7001', 'Prezzo')] }), 'reply_comment', onTikTok)
-      expect(done.outcome).toEqual({ externalId: '7009' })
+      const longer = tiktokComment('7000', 'Prezzo e orari?')
+      const done = await run('tiktok', tiktokPage({ comments: [longer, tiktokComment('7001', 'Prezzo')] }), 'reply_comment', onTikTok)
+      expect(done.outcome).toEqual({ externalId: '7002' })
       expect(await done.read('under')).toBe('Prezzo')
-      await nothingSent(await run('tiktok', tiktok({ comments: [wire('7001', 'Prezzo'), wire('7005', 'Prezzo')] }), 'reply_comment', onTikTok), 'target_unconfirmed')
+      await nothingSent(await run('tiktok', tiktokPage({ comments: [tiktokComment('7001', 'Prezzo'), tiktokComment('7005', 'Prezzo')] }), 'reply_comment', onTikTok), 'target_unconfirmed')
+    })
+
+    it('stops a reply the page is about to file under anything else', slow, async () => {
+      // The page looks right in every way: only the request it makes says where the reply would go.
+      const reached: string[] = []
+      const watched = (fakes: Record<string, Fake>, url: string) => ({ ...fakes, get [url]() { reached.push(url); return { json: {} } } })
+      for (const [platform, fakes, url, action] of [
+        ['tiktok', tiktokPage({ filed: '0' }), 'https://www.tiktok.com/api/comment/publish/', onTikTok],
+        ['tiktok', tiktokPage({ filed: '7009' }), 'https://www.tiktok.com/api/comment/publish/', onTikTok],
+        ['x', xPage(xDialog('mario', '1850000000000000001')), 'https://x.com/i/api/graphql/q2/CreateTweet', toMario],
+        ['threads', threadsPage({ filed: 'DQpost' }), 'https://www.threads.com/api/v1/media/configure_text_only_post/', onThreads],
+        ['pinterest', pinPage({ filed: '5009' }), 'https://www.pinterest.com/resource/AggregatedCommentReplyResource/create/', onPin],
+      ] as const) {
+        const done = await run(platform, watched(fakes, url), 'reply_comment', action)
+        expect(done, platform).toMatchObject({ code: 'target_unconfirmed', visible: true })
+      }
+      expect(reached).toEqual([])
     })
 
     const urn = 'urn:li:activity:7390000000000000000'
@@ -479,12 +553,7 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
     })
 
     it('never types a Pinterest reply into the pin\'s own box', slow, async () => {
-      const pin = { 'https://www.pinterest.com/pin/987654321/': page(`<div data-test-id="closeup-body"><div data-test-id="comment-item"><a href="/mario_r/">m</a><span data-test-id="comment-text">Dove si compra?</span><button data-test-id="comment-reply-button">Rispondi</button></div></div>
-        <div data-test-id="comment-editor"><div contenteditable="true"></div></div><button aria-label="Pubblica">✓</button>`, `
-        document.querySelector('[aria-label=Pubblica]').onclick = () => { window.sent = document.querySelector('[contenteditable]').innerText }`) }
-      const read = await run('pinterest', pin, 'read_comments', { request: { postId: '987654321' } })
-      const id = (read.outcome as { result: { comments: Array<{ id: string }> } }).result.comments[0]!.id
-      await nothingSent(await run('pinterest', pin, 'reply_comment', { ...answer, request: { postId: '987654321', commentId: id } }), 'target_unconfirmed')
+      await nothingSent(await run('pinterest', pinPage({ box: 'none' }), 'reply_comment', onPin), 'target_unconfirmed')
     })
 
     it('does not take an older reply that loads late for the one just sent', slow, async () => {
@@ -498,53 +567,28 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
       expect(done).toMatchObject({ code: 'no_confirmation', visible: true })
     })
 
-    const xPost = 'https://x.com/bottega/status/1850000000000000001'
-    const tweet = (handle: string, id: string, text: string, { to = 'bottega', label = 'r' } = {}) => `<article data-testid="tweet"><div data-testid="User-Name"><a href="/${handle}"><span>${handle}</span></a></div>
-      <a href="/${handle}/status/${id}"><time datetime="2026-12-01T10:00:00.000Z">1 dic</time></a>${to ? `<div>Replying to <a href="/${to}">@${to}</a></div>` : ''}<div data-testid="tweetText">${text}</div><button data-testid="reply" aria-label="${label}">r</button></article>`
-    const focal = (label = '1 Replies. Reply') => tweet('bottega', '1850000000000000001', 'Siamo aperti', { to: '', label })
-    const xDialog = (addressee: string) => `document.addEventListener('click', e => {
-      const b = e.target.closest('[data-testid=reply]')
-      if (!b) return
-      window.under = b.closest('article').querySelector('[data-testid=tweetText]').innerText
-      document.body.insertAdjacentHTML('beforeend', '<div role="dialog"><div>Replying to <a>@${addressee}</a></div><div data-testid="tweetTextarea_0" contenteditable="true"></div><button data-testid="tweetButton">Rispondi</button></div>')
-      document.querySelector('[data-testid=tweetButton]').onclick = () => { window.sent = document.querySelector('[contenteditable]').innerText; document.querySelector('[role=dialog]').remove()
-        document.body.insertAdjacentHTML('beforeend', '<div data-testid="toast"><a href="/bottega/status/1850000000000000008">Vedi</a></div>') } })`
-    const toMario = { ...answer, request: { postId: '1850000000000000001', commentId: '1850000000000000005' } }
-    const mario = tweet('mario', '1850000000000000005', 'Anche domenica?')
-
     it('presses no one else\'s reply button when the timeline shifts', slow, async () => {
-      // A post slides in above the comment right after the runner has read the timeline.
-      const shifting = { [xPost]: page(focal() + mario, `${xDialog('carlo')}
-        const text = document.querySelectorAll('[data-testid=tweetText]')[1]
-        let shifted = false
-        Object.defineProperty(text, 'innerText', { get() {
-          if (!shifted) { shifted = true; setTimeout(() => document.querySelectorAll('article')[0].insertAdjacentHTML('afterend', ${JSON.stringify(tweet('carlo', '1850000000000000006', 'Comprate da me'))})) }
-          return text.textContent } })`) }
+      // The article is redrawn as someone else's right after the runner has picked it.
+      const shifting = xPage(`${xDialog('carlo')}
+        const picked = document.querySelectorAll('article')[1]
+        new MutationObserver(() => { if (picked.dataset.oaTarget) picked.querySelector('a:has(time)').setAttribute('href', '/carlo/status/1850000000000000006') }).observe(picked, { attributes: true })`)
       const done = await run('x', shifting, 'reply_comment', toMario)
       await nothingSent(done, 'target_unconfirmed')
       expect(await done.read('under')).toBeUndefined()
     })
 
     it('sends nothing from a dialog that answers someone else', slow, async () => {
-      await nothingSent(await run('x', { [xPost]: page(focal() + mario, xDialog('carlo')) }, 'reply_comment', toMario), 'target_unconfirmed')
+      await nothingSent(await run('x', xPage(xDialog('carlo')), 'reply_comment', toMario), 'target_unconfirmed')
     })
 
-    it('reads only what answers the post on X: no recommendation, no ad', async () => {
-      const done = await run('x', { [xPost]: page(focal() + mario
-        + tweet('spam', '1850000000000000011', 'Guardate qui', { to: 'altri' })
-        + `<div data-testid="placementTracking">${tweet('ads', '1850000000000000012', 'Offerta')}</div>`
-        + tweet('promo', '1850000000000000013', 'Offerta 2') .replace('<button', '<span>Ad</span><br><button')
-        + '<h2>Discover more</h2>' + tweet('eve', '1850000000000000014', 'Altro post')) }, 'read_comments', { request: { postId: '1850000000000000001' } })
-      expect((done.outcome as { result: { comments: Array<{ authorHandle: string }> } }).result.comments.map(comment => comment.authorHandle)).toEqual(['mario'])
-    })
-
-    it('reads only what answers the post on Threads', async () => {
-      const thread = (handle: string, code: string, text: string, to = '') => `<div data-pressable-container="true"><a href="/@${handle}">${handle}</a><a href="/@${handle}/post/${code}"><time>1 g</time></a>
-        ${to ? `<span dir="auto">Replying to <a href="/@${to}">${to}</a></span>` : ''}<div><span dir="auto">${text}</span></div></div>`
-      const done = await run('threads', { 'https://www.threads.com/@bottega/post/DQpost': page(thread('bottega', 'DQpost', 'Siamo aperti') + thread('mario', 'DQmario', 'Sì', 'bottega')
-        + thread('spam', 'DQspam', 'Guardate qui') + '<h2>Related threads</h2>' + thread('eve', 'DQeve', 'Altro thread', 'bottega')) }, 'read_comments', { request: { postId: 'DQpost' } })
-      expect(done.outcome).toMatchObject({ result: { comments: [{ id: 'DQmario', text: 'Sì' }] } })
-      expect((done.outcome as { result: { comments: unknown[] } }).result.comments).toHaveLength(1)
+    it('reads only what answers the post on X: no recommendation, no ad, and answers to answers', async () => {
+      const done = await run('x', { ...xPage(xLoad), 'https://x.com/i/api/graphql/q1/TweetDetail': xDetail(xFocal(),
+        xThread(xData('mario', '1850000000000000005', 'Anche domenica?', '1850000000000000001'), xData('bottega', '1850000000000000007', 'Sì', '1850000000000000005')),
+        xThread(xData('spam', '1850000000000000011', 'Guardate qui', '1700000000000000000')),
+        xThread({ ...xData('ads', '1850000000000000012', 'Offerta', '1850000000000000001'), promotedMetadata: {} }),
+        { entryId: 'tweetdetailrelatedtweets-1', content: { items: [{ item: { itemContent: xData('eve', '1850000000000000014', 'Altro post', '1850000000000000001') } }] } }) }, 'read_comments', { request: { postId: '1850000000000000001' } })
+      expect(done.outcome).toMatchObject({ result: { comments: [{ authorHandle: 'mario', parentId: null }, { authorHandle: 'bottega', parentId: '1850000000000000005', fromAccount: true }] } })
+      expect((done.outcome as { result: { comments: unknown[] } }).result.comments).toHaveLength(2)
     })
 
     it('never takes a page it no longer reads for one with no comments', slow, async () => {
@@ -554,9 +598,14 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
       expect(await read('')).toMatchObject({ code: 'layout_changed' })
       expect((await read('comment-count="0"')).outcome).toEqual({ result: { kind: 'comments', comments: [] } })
       expect((await read('', '<p>No comments yet</p>')).outcome).toEqual({ result: { kind: 'comments', comments: [] } })
-      // X says how many replies there are; a reply it no longer labels is not "none".
-      expect(await run('x', { [xPost]: page(focal() + tweet('mario', '1850000000000000005', 'Anche domenica?', { to: '' })) }, 'read_comments', { request: { postId: '1850000000000000001' } }))
-        .toMatchObject({ code: 'layout_changed' })
+      // X and Threads say how many replies there are: replies the data no longer brings are not "none".
+      const x = (replies: number) => run('x', { [xPost]: page(tweet('bottega', '1850000000000000001', 'Siamo aperti'), xLoad), 'https://x.com/i/api/graphql/q1/TweetDetail': xDetail(xFocal(replies)) }, 'read_comments', { request: { postId: '1850000000000000001' } })
+      expect(await x(2)).toMatchObject({ code: 'layout_changed' })
+      expect((await x(0)).outcome).toEqual({ result: { kind: 'comments', comments: [] } })
+      const threads = (count: number) => run('threads', { [threadsUrl]: page(threadBlock('bottega', 'DQpost', 'Siamo aperti') + threadsData([], count)) }, 'read_comments', { request: { postId: 'DQpost' } })
+      expect(await threads(2)).toMatchObject({ code: 'layout_changed' })
+      expect((await threads(0)).outcome).toEqual({ result: { kind: 'comments', comments: [] } })
+      expect(await run('pinterest', { [pinUrl]: page('<div data-test-id="closeup-body"><div data-test-id="commentThread-comment">Ciao</div></div>') }, 'read_comments', { request: { postId: '987654321' } })).toMatchObject({ code: 'layout_changed' })
     })
 
     it('never takes an inbox or a thread it no longer reads for an empty one', slow, async () => {
@@ -577,50 +626,36 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
       expect(done.outcome).toEqual({ result: { kind: 'comments', comments: [] } })
     })
 
-    // A chat whose header links to `who`, and whose list row links to `row` (or to nothing).
-    const chat = (row: string, who: string, name = 'Ann', script = ''): Record<string, Fake> => ({
-      'https://www.tiktok.com/messages': page(`<div data-e2e="chat-list"><div data-e2e="chat-list-item">${row ? `<a href="/@${row}">a</a>` : ''}<p data-e2e="chat-list-item-nickname">${name}</p></div></div><div id="chat"></div>`, `
-        document.querySelector('[data-e2e=chat-list-item]').onclick = () => {
-          document.querySelector('#chat').innerHTML = '<div data-e2e="chat-header"><p data-e2e="chat-nickname">${who === 'anna' ? 'Anna' : name}</p>${who ? `<a href="/@${who}">p</a>` : ''}</div>'
-            + '<div data-e2e="chat-item"><a href="/@${who}">a</a><p>Ciao</p></div><div data-e2e="message-input-area"><div contenteditable="true"></div></div><span data-e2e="message-send">Invia</span>'
-          document.querySelector('[data-e2e=message-send]').onclick = () => { window.sent = document.querySelector('[contenteditable]').innerText; document.querySelector('[contenteditable]').innerText = '' }
-          ${script}
-        }`),
-    })
-    const firstId = async (platform: BrowserPlatform, fakes: Record<string, Fake>) =>
-      ((await run(platform, fakes, 'read_conversations', { request: {} })).outcome as { result: { conversations: Array<{ id: string }> } }).result.conversations[0]!.id
-
     it('sends nothing to a conversation that only a display name identifies', slow, async () => {
-      const unnamed = chat('', 'anna')
-      await nothingSent(await run('tiktok', unnamed, 'send_message', { ...answer, request: { conversationId: await firstId('tiktok', unnamed) } }), 'target_unconfirmed')
+      const unnamed = tiktokInbox([{ name: 'Ann' }])
+      await nothingSent(await run('tiktok', unnamed, 'send_message', { ...answer, request: { conversationId: (await listedIds('tiktok', unnamed))[0]! } }), 'target_unconfirmed')
       const thread = 'https://www.linkedin.com/messaging/'
       const list = { [thread]: page(`<div class="msg-conversations-container"><ul><li class="msg-conversation-listitem"><h3>Mario</h3></li></ul></div><div id="chat"></div>`, `
         document.querySelector('li').onclick = () => { document.querySelector('#chat').innerHTML = '<div class="msg-thread"><h2>Mario</h2></div><ul class="msg-s-message-list"><li class="msg-s-message-list__event"><div class="msg-s-event-listitem msg-s-event-listitem--other"><p class="msg-s-event-listitem__body">Ciao</p></div></li></ul><div class="msg-form__contenteditable" contenteditable="true"></div><button class="msg-form__send-button">Invia</button>'
           document.querySelector('button').onclick = () => { window.sent = 'x' } }`) }
-      const id = await firstId('linkedin', list)
+      const id = (await listedIds('linkedin', list))[0]!
       expect((await run('linkedin', list, 'read_messages', { request: { conversationId: id } })).code).toBeUndefined()
       await nothingSent(await run('linkedin', list, 'send_message', { ...answer, request: { conversationId: id } }), 'target_unconfirmed')
     })
 
     it('sends nothing when the open header names someone else, or the address is not the one asked for', slow, async () => {
-      const other = chat('ann', 'anna')
-      await nothingSent(await run('tiktok', other, 'send_message', { ...answer, request: { conversationId: await firstId('tiktok', other) } }), 'target_unconfirmed')
+      // Listed as `ann`; now the chat of that name is with `anna`.
+      const other = tiktokInbox([{ name: 'Ann', handle: 'anna' }, { name: 'Bea', handle: 'bea' }])
+      await nothingSent(await run('tiktok', other, 'send_message', { ...answer, request: { conversationId: 'ann' } }), 'conversation_not_found')
       await nothingSent(await run('linkedin', { 'https://www.linkedin.com/messaging/thread/2-abc/': page(`<ul class="msg-s-message-list"><li class="msg-s-message-list__event"><div class="msg-s-event-listitem msg-s-event-listitem--other"><p class="msg-s-event-listitem__body">Ciao</p></div></li></ul>
         <div class="msg-form__contenteditable" contenteditable="true"></div><button class="msg-form__send-button">Invia</button>`, `history.replaceState(null, '', '/messaging/thread/2-abcd/')
         document.querySelector('button').onclick = () => { window.sent = 'x' }`) }, 'send_message', { ...answer, request: { conversationId: '2-abc' } }), 'conversation_not_found')
     })
 
     it('sends nothing while a second conversation is open over the page', slow, async () => {
-      const bubble = chat('ann', 'ann', 'Ann', `document.body.insertAdjacentHTML('beforeend', '<div data-e2e="message-input-area"><div contenteditable="true"></div></div>')`)
-      await nothingSent(await run('tiktok', bubble, 'send_message', { ...answer, request: { conversationId: await firstId('tiktok', bubble) } }), 'target_unconfirmed')
+      const bubble = tiktokInbox([{ name: 'Ann', handle: 'ann' }], { extra: '<div data-e2e="message-input-area"><div contenteditable="true">x</div></div>' })
+      await nothingSent(await run('tiktok', bubble, 'send_message', { ...answer, request: { conversationId: 'ann' } }), 'target_unconfirmed')
     })
 
     it('does not take older history loading late for the message just sent', slow, async () => {
       // The message is swallowed, and an old one with the same words loads at the top.
-      const late = chat('ann', 'ann', 'Ann', `document.querySelector('[data-e2e=message-send]').onclick = () => { const box = document.querySelector('[contenteditable]'); window.sent = box.innerText
-        const old = document.createElement('div'); old.dataset.e2e = 'chat-item'; old.innerHTML = '<a href="/@bottega">a</a><p></p>'; old.querySelector('p').innerText = box.innerText
-        document.querySelector('[data-e2e=chat-item]').before(old); box.innerText = '' }`)
-      const done = await run('tiktok', late, 'send_message', { ...answer, request: { conversationId: await firstId('tiktok', late) } })
+      const late = tiktokInbox([{ name: 'Ann', handle: 'ann' }], { swallow: `list.insertAdjacentHTML('afterbegin', bubble('', true)); list.firstElementChild.firstElementChild.innerText = editor.innerText` })
+      const done = await run('tiktok', late, 'send_message', { ...answer, request: { conversationId: 'ann' } })
       expect(done).toMatchObject({ code: 'no_confirmation', visible: true })
     })
   })

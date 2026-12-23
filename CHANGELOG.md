@@ -14,9 +14,16 @@
   identifies; a message is never sent to someone known by a display name
   alone. A login may now be stored without a username and
   password, for a person to sign in on noVNC. The runner answers
-  `GET /v1/info` with the public key logins are sealed to. The page rules are
-  tested against local imitations of the sites and are **unproven on the live
-  sites** ([docs/deploy.md](docs/deploy.md#browser-runner)).
+  `GET /v1/info` with the public key logins are sealed to. On X, Threads,
+  TikTok and Pinterest comments and what they answer come from the data the
+  page loads, and the request a reply leaves with is read first: one that
+  would land anywhere but under the approved comment is stopped in the
+  browser. TikTok's inbox names people only by display name, so the ten
+  newest conversations are opened to learn who they are with, which marks
+  them as read. The rules for TikTok, Threads and Pinterest follow those
+  sites' public pages and code as of 2026-12-23; signed in, all six are still
+  **unproven on the live sites**
+  ([docs/deploy.md](docs/deploy.md#browser-runner)).
 - Browser runner publishing: a pop-up covering the TikTok caption or post
   button, or the post button of another site, now waits for a person instead
   of failing as `script_error`.

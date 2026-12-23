@@ -8,6 +8,7 @@ import { clip, expand, safeId, squash } from '../dom.js'
 import type { MessageSite } from '../messages.js'
 import type { SignedIn } from '../session.js'
 import { marked, unconfirmed } from '../target.js'
+import { at, string } from '../wire.js'
 
 // tiktok.com. The page shows comments without IDs or dates, so they are taken
 // from the data the page itself loads to show them (nothing is requested
@@ -24,7 +25,8 @@ const wireComment = z.object({
 type Wire = z.infer<typeof wireComment>
 
 const textElements = '[data-e2e="comment-level-1"], [data-e2e="comment-level-2"]'
-const replyControl = '[data-e2e^="comment-reply-"]'
+// By name: the reply box's own parts are called `comment-reply-input`, `-text` and `-post`.
+const replyControl = '[data-e2e="comment-reply-1"], [data-e2e="comment-reply-2"]'
 
 // The browser's types are not in this project's `lib`.
 interface PageElement {
@@ -136,42 +138,53 @@ export const tiktokComments: CommentSite = {
   },
   item: textElements,
   replyButton: { selector: replyControl },
-  editor: '[data-e2e="comment-input"] [contenteditable="true"]',
-  submit: { selector: '[data-e2e="comment-post"]' },
+  // Never `comment-input` and `comment-post`: those are the box for a comment on the video itself.
+  editor: '[data-e2e="comment-reply-input"] [contenteditable="true"], [data-e2e="comment-reply-text"] [contenteditable="true"]',
+  submit: { selector: '[data-e2e="comment-reply-post"]' },
+  // The site sends a comment's parent in the address: `reply_id` is the top comment, `reply_to_reply_id` the reply answered under it.
+  outgoing({ url, body }) {
+    if (!/\/api\/comment\/publish\//.test(url)) return undefined
+    const query = new URL(url).searchParams
+    const parent = ['reply_to_reply_id', 'reply_id'].map(name => query.get(name) ?? string(at(body, name))).find(id => id && id !== '0')
+    return parent ? [parent] : []
+  },
 }
 
-const profile = /^\/@([^/?]+)/
+const profile = /^(?:https:\/\/www\.tiktok\.com)?\/@([^/?]+)/
 
+// The site has two versions of its messages, both read from its own code on
+// 2026-12-23. In neither does the list say more than a display name: only the
+// open conversation links to the person.
 export const tiktokMessages: MessageSite = {
   inboxUrl: () => 'https://www.tiktok.com/messages',
   path: () => '/messages',
-  inbox: '[data-e2e="chat-list-item"], [data-e2e="chat-list"], [class*="DivConversationListContainer"]',
+  inbox: '[data-e2e="dm-new-conversation-item"], [data-e2e="chat-list-item"]',
   conversation: {
-    item: '[data-e2e="chat-list-item"]',
+    item: '[data-e2e="dm-new-conversation-item"], [data-e2e="chat-list-item"]',
+    openToIdentify: 10,
     fields: {
-      // Only a row that links to the person's profile says who it is with.
-      id: { selector: 'a[href^="/@"]', attr: 'href', pattern: profile, only: true },
-      name: [{ selector: '[data-e2e="chat-list-item-nickname"]' }, { selector: '[class*="Nickname"]' }],
-      preview: { selector: '[data-e2e="chat-list-item-content"], [class*="SpanNewestMessage"]' },
-      at: { selector: '[class*="SpanMessageTime"], [data-e2e="chat-list-item-time"]' },
-      unread: { selector: '[data-e2e="chat-list-item-unread"], [class*="SpanNewMessage"]' },
+      name: [{ selector: '[data-e2e="dm-new-conversation-nickname"]' }, { selector: '[class*="PInfoNickname"]' }, { selector: '[class*="Nickname"]' }],
+      preview: { selector: '[data-e2e="dm-new-conversation-nickname"] + div > :first-child, [class*="SpanInfoExtract"], [class*="SpanNewestMessage"]' },
+      at: { selector: '[data-e2e="dm-new-conversation-nickname"] + div > :last-child, [class*="SpanInfoTime"], [class*="SpanMessageTime"]' },
+      unread: { selector: '[data-e2e="dm-new-conversation-unread"], [class*="SpanNewMessage"]' },
     },
   },
-  header: { selector: '[data-e2e="chat-header"] a[href^="/@"], [data-e2e="chat-nickname"] a[href^="/@"], [class*="DivChatHeader"] a[href^="/@"]', pattern: profile },
-  thread: '[data-e2e="message-input-area"]',
-  title: '[data-e2e="chat-nickname"], [class*="DivChatHeader"] p',
+  header: { selector: 'a[href*="/@"]:has([data-e2e="dm-new-chat-nickname"]), a[href*="/@"]:has([data-e2e="chat-nickname"]), a[href*="/@"]:has([data-e2e="chat-uniqueid"])', pattern: profile },
+  thread: '[data-e2e="dm-new-message-list"], [data-e2e="message-input-area"]',
+  title: '[data-e2e="dm-new-chat-nickname"], [data-e2e="chat-nickname"]',
   message: {
-    item: '[data-e2e="chat-item"]',
+    item: '[data-e2e="dm-new-chat-item"], [data-e2e="chat-item"]',
     fields: {
-      text: [{ selector: '[data-e2e="chat-item-content"]' }, { selector: 'p' }],
-      // Each message carries its author's avatar, linked to their profile.
-      own: { selector: 'a[href^="/@"]', attr: 'href', pattern: /^\/@([^/?]+)/ },
-      image: { selector: 'img[class*="ImgPicture"], [data-e2e="chat-item-image"]', attr: 'src' },
+      text: [{ selector: '[data-e2e="dm-new-message-text"]' }, { selector: 'p' }],
+      // Only the side tells who wrote: the account's own messages are on the right.
+      own: [{ selector: '[data-e2e="dm-new-message-text"], [data-e2e="dm-new-image-card"], [data-e2e="dm-new-shared-video"]', side: true }, { selector: 'p', side: true }],
+      image: { selector: '[data-e2e="dm-new-image-card"] img', attr: 'src' },
+      video: { selector: '[data-e2e="dm-new-shared-video"] img', attr: 'src' },
     },
-    ownWhen: (author, inbox) => author.toLowerCase() === inbox.handle.toLowerCase(),
+    ownWhen: side => side === 'right',
   },
-  composer: '[data-e2e="message-input-area"] [contenteditable="true"]',
-  send: '[data-e2e="message-send"]',
+  composer: '[data-e2e="dm-new-input-editor"] [contenteditable="true"], [data-e2e="message-input-area"] [contenteditable="true"]',
+  send: '[data-e2e="dm-new-send-btn"], [data-e2e="message-send"]',
 }
 
 export const tiktokActivity: ActivitySite = {
