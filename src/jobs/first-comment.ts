@@ -1,10 +1,10 @@
-import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, lte, or, sql } from 'drizzle-orm'
 import { accessState } from '../access.js'
 import { readPublishing } from '../channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from '../context.js'
 import { queueControlEvent } from '../control-events.js'
 import type { Executor } from '../db/client.js'
-import { channels, jobs, media, type FirstCommentReceipt, type JobPayload } from '../db/schema.js'
+import { channels, jobs, media, publishingControls, type FirstCommentReceipt, type JobPayload } from '../db/schema.js'
 import { sendRetryDelayMs } from '../exactly-once.js'
 import { errorFields, log } from '../log.js'
 import { formatOf } from '../platforms/formats.js'
@@ -99,15 +99,38 @@ export async function postFirstComments(context: EngineContext): Promise<FirstCo
   const result: FirstCommentsResult = { posted: 0, failed: 0, retried: 0 }
   const now = clock(context)
   const recent = and(eq(jobs.state, 'published'), gt(jobs.publishAt, new Date(now.getTime() - lookBackMs)))
+  const staleBefore = new Date(now.getTime() - firstCommentStaleMs).toISOString()
   const stale = await context.db.select({ id: jobs.id }).from(jobs)
-    .where(and(recent, sql`${commentState} = 'sending'`, sql`${commentUpdatedAt} < ${new Date(now.getTime() - firstCommentStaleMs).toISOString()}::timestamptz`))
+    .where(and(recent, sql`${commentState} = 'sending'`, sql`${commentUpdatedAt} < ${staleBefore}::timestamptz`))
     .limit(batchSize)
   for (const row of stale) {
     // It may have reached the platform: never sent again.
     if (await settle(context, row.id, 'sending', comment => ({ ...comment, state: 'failed', code: 'uncertain' }))) result.failed++
   }
-  const due = await context.db.select({ job: jobs, channel: channels }).from(jobs).innerJoin(channels, eq(channels.id, jobs.channelId))
-    .where(and(recent, sql`${commentState} = 'pending'`, sql`${commentNotBefore} <= ${now.toISOString()}::timestamptz`))
+  // A first comment past the week's lookback is never picked by the queries above: a
+  // pause or an outage held it back, so it is given up `too_late` (a dead claim
+  // `uncertain`) instead of staying pending or sending forever.
+  const old = and(eq(jobs.state, 'published'), lte(jobs.publishAt, new Date(now.getTime() - lookBackMs)))
+  const abandoned = await context.db.select({ id: jobs.id, state: commentState }).from(jobs)
+    .where(and(old, or(sql`${commentState} = 'pending'`,
+      and(sql`${commentState} = 'sending'`, sql`${commentUpdatedAt} < ${staleBefore}::timestamptz`))))
+    .orderBy(asc(jobs.publishAt)).limit(batchSize)
+  for (const row of abandoned) {
+    const from = row.state === 'sending' ? 'sending' : 'pending'
+    const code = from === 'sending' ? 'uncertain' : 'too_late'
+    if (await settle(context, row.id, from, comment => ({ ...comment, state: 'failed', code }))) result.failed++
+  }
+  // A paused tenant or channel holds its comments back, so they must not take a
+  // batch slot: only comments past the day's window are still looked at (to settle
+  // them `too_late`). A tenant with no controls row is not paused.
+  const dueCutoff = new Date(now.getTime() - firstCommentWindowMs)
+  const running = sql`coalesce(${publishingControls.paused}, false) = false
+    and not (${channels.id}::text = any(coalesce(${publishingControls.pausedChannelIds}, '{}'::text[])))`
+  const due = await context.db.select({ job: jobs, channel: channels }).from(jobs)
+    .innerJoin(channels, eq(channels.id, jobs.channelId))
+    .leftJoin(publishingControls, eq(publishingControls.organizationId, jobs.organizationId))
+    .where(and(recent, sql`${commentState} = 'pending'`, sql`${commentNotBefore} <= ${now.toISOString()}::timestamptz`,
+      or(lte(jobs.publishAt, dueCutoff), running)))
     .orderBy(asc(jobs.publishAt)).limit(batchSize)
   for (const { job, channel } of due) {
     try {

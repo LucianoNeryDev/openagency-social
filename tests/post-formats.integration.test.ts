@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { and, eq } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { finishConnect, startConnect } from '../src/channels.js'
+import { finishConnect, setPublishing, startConnect } from '../src/channels.js'
 import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
 import { channels, events, jobs, postMetrics, providerApps } from '../src/db/schema.js'
@@ -192,6 +192,45 @@ describe.skipIf(!required)('post formats on PostgreSQL 17', () => {
     advance(25 * 60 * 60_000)
     await postFirstComments(context)
     expect((await read(id)).receipt!.firstComment).toMatchObject({ state: 'failed', code: 'too_late' })
+    expect(adapter.comments).toHaveLength(0)
+  })
+
+  it('keeps a paused channel\'s due comments out of the batch, so an active one is posted', async () => {
+    const paused = await connect()
+    await setPublishing(context, org, false, [], 100)
+    const pausedIds: string[] = []
+    for (let i = 0; i < 10; i++) {
+      const [job] = (await submitJobs(context, submission(paused.id, { firstComment: 'Primo commento' }))).jobs
+      pausedIds.push(job!.id)
+    }
+    advance(60 * 60_000)
+    for (let i = 0; i < 10; i++) await executeClaimed(context, (await claimNext(context))!)
+    await setPublishing(context, org, false, [paused.id], 100)
+    const activeId = await published()
+    expect(adapter.comments).toHaveLength(0)
+    expect(await postFirstComments(context)).toMatchObject({ posted: 1 })
+    expect(adapter.comments).toHaveLength(1)
+    expect((await read(activeId)).receipt!.firstComment!.state).toBe('posted')
+    for (const id of pausedIds) expect((await read(id)).receipt!.firstComment!.state).toBe('pending')
+  })
+
+  it('gives up a first comment held past the week\'s lookback', async () => {
+    const id = await published()
+    await setPublishing(context, org, true, [])
+    advance(8 * 24 * 60 * 60_000)
+    expect(await postFirstComments(context)).toMatchObject({ posted: 0, failed: 1 })
+    expect((await read(id)).receipt!.firstComment).toMatchObject({ state: 'failed', code: 'too_late' })
+    expect(adapter.comments).toHaveLength(0)
+  })
+
+  it('settles a stale sending claim past the week\'s lookback as uncertain', async () => {
+    const id = await published()
+    const job = await read(id)
+    const old = new Date(now.getTime() - 8 * 24 * 60 * 60_000)
+    await db.update(jobs).set({ publishAt: old,
+      receipt: { ...job.receipt!, firstComment: { state: 'sending', tries: 1, updatedAt: old.toISOString() } } }).where(eq(jobs.id, id))
+    expect(await postFirstComments(context)).toMatchObject({ posted: 0, failed: 1 })
+    expect((await read(id)).receipt!.firstComment).toMatchObject({ state: 'failed', code: 'uncertain' })
     expect(adapter.comments).toHaveLength(0)
   })
 
