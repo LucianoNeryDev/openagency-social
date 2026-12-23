@@ -266,13 +266,15 @@ function percentDecoded(value: string) {
 
 /** One whole address: a dot-atom or a quoted local part (RFC 5321), `@`, then a host-like run, and nothing else. */
 const wholeAddress = /^(?:([\p{L}\p{M}\p{N}._%+'!#$&*=?^\x60{|}~/-]+)|"((?:[^"\\]|\\.)*)")@([\p{L}\p{M}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)$/u
-/** The items of an address list: split at `,` and `;`, except inside a quoted string. */
-const listItem = /(?:"(?:[^"\\]|\\.)*"|[^,;])+/gu
+/** An RFC 2047 encoded-word, which some mail clients (Thunderbird) decode a second time in a recipient. */
+const encodedWord = /=\?[^?\s]+\?[bqBQ]\?[^?\s]*\?=/u
 
 /**
  * The addresses of a `mailto:` link (recipients, and every header field in its query), each with its domain as compared.
- * Read as a mail client does (RFC 6068): fields are split first, then decoded each on its own, `+` as itself. A recipient
- * that is not exactly one address has no address and no host, so the link is refused.
+ * Read as a mail client does (RFC 6068): fields are split first, then decoded each on its own, `+` as itself. `#` is
+ * not a separator: Thunderbird reads the fields after it. A recipient list is split at every `,` and `;`, quoted or
+ * not. A recipient that is not exactly one readable address has no address and no host, so the link is refused; a
+ * quoted local part may carry no list or address syntax, and a recipient a client may decode again is refused too.
  */
 function mailtoAddresses(value: string) {
   const compared = (local: string, domain: string) => {
@@ -280,25 +282,34 @@ function mailtoAddresses(value: string) {
     const host = parsed && !parsed.query ? parsed.host : null
     return { address: `${local.toLowerCase()}@${host ?? domain.toLowerCase()}`, host }
   }
-  const [, to, query] = /^([^?#]*)\??([^#]*)/u.exec(value.slice('mailto:'.length))!
-  const fields = [['to', to!], ...query!.split('&').map((field) => {
+  const loose = (part: string) => [...part.matchAll(email)].map(match => compared(match[1]!, match[2]!))
+  const rest = value.slice('mailto:'.length)
+  const queryAt = rest.indexOf('?')
+  const to = queryAt < 0 ? rest : rest.slice(0, queryAt)
+  const query = queryAt < 0 ? '' : rest.slice(queryAt + 1)
+  const fields = [['to', to], ...query.split('&').map((field) => {
     const at = field.indexOf('=')
     return at < 0 ? [field, ''] : [field.slice(0, at), field.slice(at + 1)]
   })]
   const addresses: Array<{ address: string | null, host: string | null }> = []
   for (const [name, raw] of fields) {
+    const decodedName = fold(percentDecoded(name!))
+    // A field name may carry an address itself (`?cc%3Dx@evil.com`).
+    for (const part of decodedName.split(/[?&=,;\s]+/u)) addresses.push(...loose(part))
     const text = fold(percentDecoded(raw!))
-    const loose = (part: string) => [...part.matchAll(email)].map(match => compared(match[1]!, match[2]!))
-    if (!['to', 'cc', 'bcc'].includes(fold(percentDecoded(name!)).trim().toLowerCase())) {
+    if (!['to', 'cc', 'bcc'].includes(decodedName.trim().toLowerCase())) {
       for (const part of text.split(/[?&=,;\s]+/u)) addresses.push(...loose(part))
       continue
     }
-    for (const [item] of text.matchAll(listItem)) {
-      if (!item.trim()) continue
-      const whole = wholeAddress.exec(item.trim())
-      if (whole) addresses.push(compared(whole[1] ?? whole[2]!, whole[3]!))
+    for (const item of text.split(/[,;]/u)) {
+      const trimmed = item.trim()
+      if (!trimmed) continue
+      const whole = wholeAddress.exec(trimmed)
+      const readable = whole && (whole[1] !== undefined || !/[<>,;]/u.test(whole[2]!))
+        && percentDecoded(trimmed) === trimmed && !encodedWord.test(trimmed)
+      if (readable) addresses.push(compared(whole[1] ?? whole[2]!, whole[3]!))
       // The addresses inside are kept only to name their hosts; the link is refused whatever they are.
-      else addresses.push(...loose(item), { address: null, host: null })
+      else addresses.push(...loose(trimmed), { address: null, host: null })
     }
   }
   return addresses
@@ -339,9 +350,12 @@ function find(input: string) {
   const withoutUrls = blank(text, urls)
   const schemes: Array<[number, number]> = []
   let schemeEnd = 0
-  for (const match of withoutUrls.matchAll(otherScheme)) {
+  // Schemes are searched in the text with its URLs, so a URL right after `mailto:` does not hide the link;
+  // a scheme inside a URL is left to that URL's query.
+  for (const match of text.matchAll(otherScheme)) {
     const scheme = match[1]!.toLowerCase()
     if (scheme === 'http' || scheme === 'https' || match.index < schemeEnd) continue
+    if (urls.some(([start, length]) => match.index >= start && match.index < start + length)) continue
     const after = match.index + match[0].length
     if (!clickableSchemes.has(scheme) && !withoutUrls.startsWith('//', after)) continue
     let value: string
