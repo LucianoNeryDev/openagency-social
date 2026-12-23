@@ -305,7 +305,7 @@ function mailtoAddresses(value: string) {
       const trimmed = item.trim()
       if (!trimmed) continue
       const whole = wholeAddress.exec(trimmed)
-      const readable = whole && (whole[1] !== undefined || !/[<>,;]/u.test(whole[2]!))
+      const readable = whole && (whole[1] !== undefined || /^[\p{L}\p{M}\p{N}._%+'!#$&*=?^\x60{|}~\/@-]*$/u.test(whole[2]!))
         && percentDecoded(trimmed) === trimmed && !encodedWord.test(trimmed)
       if (readable) addresses.push(compared(whole[1] ?? whole[2]!, whole[3]!))
       // The addresses inside are kept only to name their hosts; the link is refused whatever they are.

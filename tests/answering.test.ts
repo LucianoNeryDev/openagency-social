@@ -602,5 +602,11 @@ describe('mailto links in the link guard', () => {
     // A recipient a client may decode again (Thunderbird does) is refused.
     expect(refused('mailto:x%2540evil.com%252Cb@esempio.it?subject=a')).toEqual(['mailto:'])
     expect(refused('mailto:info@esempio.it?cc==?utf-8?q?x=40evil.com=2C?=b@esempio.it')).toEqual(['mailto:'])
+    // Full-width quote, backslash and percent are folded to ASCII before the check, so a quoted name that
+    // hides a foreign address after a real closing quote is refused.
+    expect(refused('mailto:%EF%BC%82x@evil.com(%EF%BC%82@esempio.it')).toEqual(['evil.com', 'mailto:'])
+    expect(refused('mailto:％22x@evil.com(％22@esempio.it')).toEqual(['evil.com', 'mailto:'])
+    expect(refused('mailto:%22a%EF%BC%BC%22x@evil.com(%22@esempio.it')).toEqual(['evil.com', 'mailto:'])
+    expect(refused('mailto:info@esempio.it?cc=%EF%BC%82x@evil.com(%EF%BC%82@esempio.it')).toEqual(['evil.com', 'mailto:'])
   })
 })
