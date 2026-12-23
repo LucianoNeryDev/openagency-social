@@ -33,16 +33,6 @@ export type Row<Key extends string> = Record<Key, string | null> & {
   place: 'self' | 'inside' | 'after' | 'before' | null
   /** Inside the element that held the reply box (`data-oa-region`). */
   inRegion: boolean
-  /** A section boundary (recommendations) comes before it. */
-  cut: boolean
-  /** Sits in something to be left out (a paid post). */
-  skipped: boolean
-}
-
-export interface ExtractOptions {
-  /** The heading that ends the section: items after it are not part of it. */
-  boundary?: { selector: string, text: RegExp }
-  skip?: string
 }
 
 // The browser's types are not in this project's `lib`: only what the reading uses.
@@ -59,22 +49,10 @@ interface PageNode {
   compareDocumentPosition(other: PageNode): number
 }
 
-export async function extract<Key extends string>(page: Page, item: string, fields: Record<Key, Field | Field[]>,
-  options: ExtractOptions = {}): Promise<Row<Key>[]> {
+export async function extract<Key extends string>(page: Page, item: string, fields: Record<Key, Field | Field[]>): Promise<Row<Key>[]> {
   const rules = Object.entries(fields as Record<string, Field | Field[]>).map(([name, field]) => [name,
     [field].flat().map(one => ({ ...one, pattern: one.pattern?.source, flags: one.pattern?.flags }))] as const)
-  const boundaries = options.boundary ? await page.locator(options.boundary.selector).filter({ hasText: options.boundary.text }).elementHandles() : []
-  // The first such heading that is not part of an item (a comment may hold the same words).
-  for (const handle of boundaries) {
-    const found = await handle.evaluate((element, item) => {
-      const node = element as unknown as { closest(selector: string): unknown, setAttribute(name: string, value: string): void }
-      if (node.closest(item)) return false
-      node.setAttribute('data-oa-boundary', '1')
-      return true
-    }, item)
-    if (found) break
-  }
-  return await page.locator(item).evaluateAll((elements, { item, rules, skip }) => {
+  return await page.locator(item).evaluateAll((elements, { item, rules }) => {
     const nodes = elements as unknown as PageNode[]
     const parentOf = (node: PageNode): PageNode | null => node.parentElement ?? (node.getRootNode() as { host?: PageNode }).host ?? null
     const owner = (node: PageNode) => {
@@ -103,7 +81,6 @@ export async function extract<Key extends string>(page: Page, item: string, fiel
       return current
     }
     const target = nodes.find(node => node.getAttribute('data-oa-target') !== null)
-    const boundary = (globalThis as unknown as { document: { querySelector(selector: string): PageNode | null } }).document.querySelector('[data-oa-boundary]')
     // Node.DOCUMENT_POSITION_FOLLOWING
     const follows = (first: PageNode, second: PageNode) => Boolean(first.compareDocumentPosition(second) & 4)
     return nodes.map((node, index) => {
@@ -111,8 +88,7 @@ export async function extract<Key extends string>(page: Page, item: string, fiel
       while (inside && inside !== target) inside = parentOf(inside)
       const row: Record<string, unknown> = { index, parentIndex: null, seen: node.getAttribute('data-oa-seen') !== null,
         mark: node.getAttribute('data-oa-target'), inRegion: Boolean(ancestor(node, '[data-oa-region]')),
-        place: !target ? null : node === target ? 'self' : inside ? 'inside' : follows(target, node) ? 'after' : 'before',
-        cut: boundary ? follows(boundary, node) : false, skipped: Boolean(skip && ancestor(node, skip)) }
+        place: !target ? null : node === target ? 'self' : inside ? 'inside' : follows(target, node) ? 'after' : 'before' }
       for (let parent = parentOf(node); parent; parent = parentOf(parent)) {
         if (!parent.matches(item)) continue
         row.parentIndex = nodes.indexOf(parent)
@@ -144,7 +120,7 @@ export async function extract<Key extends string>(page: Page, item: string, fiel
       }
       return row
     })
-  }, { item, rules, skip: options.skip }) as Row<Key>[]
+  }, { item, rules }) as Row<Key>[]
 }
 
 /** Marks every match as there before what comes next. */

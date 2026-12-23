@@ -20,12 +20,21 @@ export interface MessageSite {
   openInbox?(page: Page): Promise<void>
   /** Proves the inbox is there with conversations in it; an empty one says so (`noMessages`). */
   inbox: string
+  /** What an empty inbox says, where it is not the usual "no messages". */
+  empty?: RegExp
   /**
    * A conversation in the list. `id` is the site's own, from a link or
    * attribute that names the conversation or the person: without one the
    * conversation can be read and never answered.
    */
   conversation: { item: string, fields: { id?: Field, name: Field | Field[], username?: Field, preview?: Field, at?: Field | Field[], unread?: Field },
+    /**
+     * Set for sites whose list says only a display name: how many of the
+     * newest conversations are opened, one by one, to read from the header
+     * who they are with. The older ones, and any that does not open, are left
+     * out: under an ID made from the name they would be taken for new ones.
+     */
+    openToIdentify?: number
     /** The site's ID in the characters an ID may hold, where that is not lossy. */
     encodeId?(id: string): string }
   /** Conversations with an address of their own: it, and which conversation an address names. */
@@ -48,7 +57,7 @@ export interface MessageSite {
   send: string
 }
 
-const noMessages = /^\s*(you have )?(no (messages|conversations|chats)( yet)?|your inbox is empty|nessun messaggio|nessuna conversazione|non hai (ancora )?messaggi|la tua casella( di posta)? è vuota)\b/i
+const noMessages = /^\s*(you have )?(no (messages|conversations|chats)( yet)?|your inbox is empty|(ancora )?nessun messaggio|nessuna conversazione|non hai (ancora )?messaggi|la tua casella( di posta)? è vuota)\b/i
 /** How long before the send a message's time may say it was written: clocks differ, and sites round. */
 const clockSlackMs = 5 * 60_000
 
@@ -56,7 +65,9 @@ function inboxTarget(context: ScriptContext): InboxTarget {
   return { handle: context.action.account.handle, ...(context.action.target ? { target: context.action.target } : {}) }
 }
 
-const saysEmpty = (page: Page) => page.getByText(noMessages).first().isVisible().catch(() => false)
+/** What the page says when the inbox is empty. */
+const emptyText = (page: Page, site: MessageSite) => site.empty ? page.getByText(noMessages).or(page.getByText(site.empty)) : page.getByText(noMessages)
+const saysEmpty = (page: Page, site: MessageSite) => emptyText(page, site).first().isVisible().catch(() => false)
 
 function onInbox(page: Page, site: MessageSite, inbox: InboxTarget) {
   const path = site.path?.(inbox)
@@ -68,7 +79,7 @@ async function openInbox(page: Page, site: MessageSite, inbox: InboxTarget) {
   // A page without the inbox may be the site's own check, said in a heading.
   if (!await page.locator(site.inbox).count()) await assertUsable(page, null, { headings: true })
   await site.openInbox?.(page)
-  if (!await page.locator(site.inbox).or(page.getByText(noMessages)).first().waitFor({ timeout: 20_000 }).then(() => true, () => false)) {
+  if (!await page.locator(site.inbox).or(emptyText(page, site)).first().waitFor({ timeout: 20_000 }).then(() => true, () => false)) {
     await assertUsable(page, null, { headings: true })
     onInbox(page, site, inbox)
     throw new ScriptError('layout_changed', 'The inbox did not open (or this account has no messages)')
@@ -93,7 +104,7 @@ async function conversations(page: Page, site: MessageSite, now = new Date()): P
     return [{ id, name, username, preview: clip(row.preview ?? null, 500), at: parseWhen(row.at ?? null, now), unread: Boolean(row.unread), index: row.index }]
   })
   // Nothing read is believed only when the site says there is nothing: a selector it no longer matches also reads as nothing.
-  if (!listed.length && (rows.length || !await saysEmpty(page))) {
+  if (!listed.length && (rows.length || !await saysEmpty(page, site))) {
     throw new ScriptError('layout_changed', 'No conversation was read, and the page does not say there are none')
   }
   // Two conversations that cannot be told apart are left out: answering one could reach the other person.
@@ -139,6 +150,62 @@ async function confirmOpen(page: Page, site: MessageSite, inbox: InboxTarget, id
   if (!shown.some(title => squash(title) === squash(name))) throw unconfirmed('The open conversation is not the one asked for')
 }
 
+/** Presses a conversation in the list: pinned before the click, because a new message moves rows. */
+async function pressRow(page: Page, site: MessageSite, found: ListedConversation) {
+  await page.locator('[data-oa-row]').evaluateAll(elements => {
+    for (const element of elements as unknown as Array<{ removeAttribute(name: string): void }>) element.removeAttribute('data-oa-row')
+  })
+  const row = page.locator(site.conversation.item).nth(found.index)
+  await row.evaluate(element => (element as unknown as { setAttribute(name: string, value: string): void }).setAttribute('data-oa-row', '1'))
+  if ((await conversations(page, site)).find(conversation => conversation.id === found.id)?.index !== found.index) {
+    throw unconfirmed('The list moved while the conversation was picked')
+  }
+  await page.locator('[data-oa-row]').click()
+}
+
+/**
+ * Opens a conversation the list knows by name only, and returns the ID of the
+ * person its header links to. The title must be that name first: until then
+ * the header is still the previous conversation's. Null: a group, which links
+ * to nobody. Undefined: the chat did not open, or its header names several.
+ */
+async function identify(page: Page, site: MessageSite, listed: ListedConversation) {
+  const found = (await conversations(page, site)).find(conversation => conversation.id === listed.id)
+  if (!found?.name || !site.title || !site.header) return undefined
+  await pressRow(page, site, found)
+  for (let waited = 0; waited < 8_000; waited += 400) {
+    await page.waitForTimeout(400)
+    if (!(await page.locator(site.title).allInnerTexts()).some(title => squash(title) === squash(found.name!))) continue
+    const ids = await headerIds(page, site.header)
+    if (!ids.length) return null
+    return ids.length === 1 ? { id: safeId(site.conversation.encodeId?.(ids[0]!) ?? ids[0]!), username: ids[0]! } : undefined
+  }
+  await assertUsable(page, null, { headings: true })
+  return undefined
+}
+
+/** Names learned by opening conversations, so the right one is opened first next time. */
+const identified = new WeakMap<object, Map<string, string>>()
+
+function namesOf(page: Page) {
+  const names = identified.get(page.context()) ?? new Map<string, string>()
+  identified.set(page.context(), names)
+  return names
+}
+
+/** Opens the newest conversations until one is with the person asked for. */
+async function openIdentified(page: Page, site: MessageSite, id: string) {
+  const names = namesOf(page)
+  const likely = names.get(id)
+  const newest = (await conversations(page, site)).slice(0, site.conversation.openToIdentify)
+  for (const conversation of [...newest.filter(one => one.name === likely), ...newest.filter(one => one.name !== likely)]) {
+    if ((await identify(page, site, conversation))?.id !== id) continue
+    names.set(id, conversation.name!)
+    return conversation.name
+  }
+  throw new ScriptError('conversation_not_found', 'The conversation is not among the newest ones')
+}
+
 /** Opens a conversation and returns the check that it is still the one. */
 async function openConversation(page: Page, site: MessageSite, inbox: InboxTarget, id: string) {
   let name: string | null = null
@@ -146,16 +213,13 @@ async function openConversation(page: Page, site: MessageSite, inbox: InboxTarge
     await visit(page, site.address.url(id, inbox), site.thread)
   } else {
     await openInbox(page, site, inbox)
-    const found = (await conversations(page, site)).find(conversation => conversation.id === id)
-    if (!found) throw new ScriptError('conversation_not_found', 'The conversation is not among the newest ones')
-    name = found.name
-    // Pinned before the click: a new message moves rows.
-    const row = page.locator(site.conversation.item).nth(found.index)
-    await row.evaluate(element => (element as unknown as { setAttribute(name: string, value: string): void }).setAttribute('data-oa-row', '1'))
-    if ((await conversations(page, site)).find(conversation => conversation.id === id)?.index !== found.index) {
-      throw unconfirmed('The list moved while the conversation was picked')
+    if (site.conversation.openToIdentify && !isSyntheticId(id)) name = await openIdentified(page, site, id)
+    else {
+      const found = (await conversations(page, site)).find(conversation => conversation.id === id)
+      if (!found) throw new ScriptError('conversation_not_found', 'The conversation is not among the newest ones')
+      name = found.name
+      await pressRow(page, site, found)
     }
-    await page.locator('[data-oa-row]').click()
     if (!await page.locator(site.thread).first().waitFor({ timeout: 20_000 }).then(() => true, () => false)) {
       await assertUsable(page, null, { headings: true })
       throw new ScriptError('layout_changed', 'The conversation did not open')
@@ -194,8 +258,19 @@ export function readConversations(session: SiteSession, site: MessageSite): Scri
     const page = await session.page(context)
     await openInbox(page, site, inboxTarget(context))
     await assertUsable(page)
-    const listed = (await conversations(page, site)).map(unindexed)
-    return { result: { kind: 'conversations', conversations: listed } }
+    let listed = await conversations(page, site)
+    if (site.conversation.openToIdentify) {
+      const newest = listed.slice(0, site.conversation.openToIdentify)
+      listed = []
+      for (const conversation of newest) {
+        const person = await identify(page, site, conversation)
+        if (person === undefined) continue
+        if (person && conversation.name) namesOf(page).set(person.id, conversation.name)
+        listed.push({ ...conversation, ...person })
+      }
+      if (newest.length && !listed.length) throw new ScriptError('layout_changed', 'No conversation could be opened to learn who it is with')
+    }
+    return { result: { kind: 'conversations', conversations: listed.map(unindexed) } }
   }
 }
 

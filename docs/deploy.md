@@ -377,6 +377,24 @@ plane that knows the new platforms and `window: false` on conversations, then
 the engine. A control plane that does not would fail to read the conversation
 list of an organization that has a browser conversation.
 
+| Site | Comments | Direct messages |
+| --- | --- | --- |
+| TikTok | read, answer | read, answer; opening a conversation to read it marks it as read, and the ten newest are opened on every reading of the inbox |
+| X | read, answer | none: X's chat is encrypted behind a passcode |
+| LinkedIn | read, answer | read, answer |
+| Threads | read, answer | read, answer, on accounts that have messages on the web |
+| Pinterest | read, answer | read, answer |
+| Reddit | read, answer | read, answer (chat) |
+
+A comment is answered only when the page singles it out by its ID, or by its
+author and whole text; two that look alike are left to a person. On TikTok,
+X, Threads and Pinterest the runner also reads the request the page is about
+to send, and stops it when it names another comment or none
+(`target_unconfirmed`, and the job is `uncertain` like any failure after the
+visible step). When a site changes, actions fail as `layout_changed` or
+`target_unconfirmed` with nothing sent: the rules are one file a site, in
+`src/runner/social/sites/`.
+
 Logins are sealed to the runner's public key and stored by the engine, which
 cannot open them:
 

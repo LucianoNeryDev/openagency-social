@@ -23,6 +23,8 @@ interface PageElement {
   getRootNode(): unknown
   matches(selector: string): boolean
   querySelector(selector: string): unknown
+  querySelectorAll(selector: string): Iterable<unknown>
+  closest(selector: string): PageElement | null
   getAttribute(name: string): string | null
   setAttribute(name: string, value: string): void
   getClientRects(): { length: number }
@@ -31,6 +33,22 @@ interface PageElement {
 function controls(scope: Page | Locator, control: Control) {
   const found = scope.locator(control.selector)
   return control.text ? found.filter({ hasText: control.text }) : found
+}
+
+/**
+ * Marks the items that are this comment and returns how many there are: in
+ * each, the first element matching every `mark` has the value it must end with.
+ */
+export async function markOne(page: Page, item: string, nonce: string, marks: Array<{ selector: string, attr: string, ends: string }>) {
+  return page.locator(item).evaluateAll((elements, { nonce, marks }) => {
+    let found = 0
+    for (const element of elements as unknown as PageElement[]) {
+      if (!marks.every(mark => ((element.querySelector(mark.selector) as PageElement | null)?.getAttribute(mark.attr) ?? '').split(/[?#]/)[0]!.replace(/\/$/, '').endsWith(mark.ends))) continue
+      element.setAttribute('data-oa-target', nonce)
+      found++
+    }
+    return found
+  }, { nonce, marks })
 }
 
 export async function visibleOnes(locator: Locator) {
@@ -67,16 +85,22 @@ export async function ownButton(page: Page, nonce: string, comment: string, cont
  * The reply box that opened for the marked comment: new since the click, and
  * inside the comment (not inside a reply nested in it) or in the element right
  * after it that holds no other comment. A post's own comment box never is.
+ *
+ * `beside`, only for sites whose outgoing reply is checked too
+ * (`CommentSite.outgoing`), also takes the element right after one that holds
+ * this comment and no other: some sites put the box next to a wrapper.
  */
-export async function inlineBox(page: Page, nonce: string, comment: string, editor: string) {
+export async function inlineBox(page: Page, nonce: string, comment: string, editor: string, { beside = false, named }: { beside?: boolean, named?: string | null } = {}) {
   for (let waited = 0; waited <= 15_000; waited += 500) {
-    const tied = await page.locator(editor).evaluateAll((elements, { comment, nonce }) => {
+    const tied = await page.locator(editor).evaluateAll((elements, { comment, nonce, beside, named }) => {
       const up = (node: PageElement) => node.parentElement ?? (node.getRootNode() as { host?: PageElement }).host ?? null
       const regionOf = (node: PageElement) => {
         let inItem = false
         for (let current: PageElement | null = node; current; current = up(current)) {
           if (current.getAttribute('data-oa-target') === nonce) return inItem ? null : current
-          if (current.previousElementSibling?.getAttribute('data-oa-target') === nonce && !current.matches(comment) && !current.querySelector(comment)) return current
+          const before = current.previousElementSibling
+          if (before && !current.matches(comment) && !current.querySelector(comment) && (before.getAttribute('data-oa-target') === nonce
+            || (beside && before.querySelector(`[data-oa-target="${nonce}"]`) && [...before.querySelectorAll(comment)].length <= 1))) return current
           if (current.matches(comment)) inItem = true
         }
         return null
@@ -86,11 +110,17 @@ export async function inlineBox(page: Page, nonce: string, comment: string, edit
         const region = regionOf(node)
         return region ? [{ node, region }] : []
       })
+      // One box for every reply, elsewhere on the page, that names whom it now answers.
+      if (!fresh.length && named) {
+        const says = (elements as unknown as PageElement[]).filter(node => node.getClientRects().length
+          && new RegExp(`(^|[^\\p{L}\\p{N}_.])${named.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\p{L}\\p{N}_]|$)`, 'iu').test(node.getAttribute('aria-label') ?? node.getAttribute('aria-placeholder') ?? ''))
+        if (says.length === 1) fresh.push({ node: says[0]!, region: says[0]!.closest('[data-test-id="inline-comment-composer-container"]') ?? says[0]! })
+      }
       if (fresh.length !== 1) return fresh.length
       fresh[0]!.node.setAttribute('data-oa-editor', nonce)
       fresh[0]!.region.setAttribute('data-oa-region', nonce)
       return 1
-    }, { comment, nonce })
+    }, { comment, nonce, beside, named: named ?? null })
     if (tied === 1) return page.locator(marked('editor', nonce))
     await page.waitForTimeout(500)
   }

@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import type { Locator, Page } from 'playwright-core'
+import type { Locator, Page, Route } from 'playwright-core'
 import { maxComments, type RunnerComment } from '../../platforms/browser/protocol.js'
 import { ScriptError, type Script, type ScriptContext } from '../executor.js'
 import { pressable, typeInto } from '../scripts/common.js'
 import { assertUsable } from './checks.js'
-import { unindexed, clip, extract, markSeen, parseWhen, safeId, squash, syntheticId, type ExtractOptions, type Field, type Row } from './dom.js'
+import { unindexed, clip, extract, markSeen, parseWhen, safeId, squash, syntheticId, type Field } from './dom.js'
 import { visit, type SiteSession } from './session.js'
 import { boxSubmit, dialogBox, inlineBox, marked, ownButton, unconfirmed, type Control } from './target.js'
 
@@ -40,6 +40,12 @@ export interface CommentReader {
   done?(): void
 }
 
+/** A request the page is about to make; `body` is its JSON or form fields. */
+export interface OutgoingRequest {
+  url: string
+  body: unknown
+}
+
 export interface CommentSite {
   url(post: PostContext): string
   /** Proves the page is the post's: missing means the layout changed, or the post is gone. */
@@ -61,6 +67,15 @@ export interface CommentSite {
    * answers this comment. Elsewhere the box must open on the comment itself.
    */
   dialog?(dialog: Locator, target: SiteComment): Promise<boolean>
+  /** For sites with one box for every reply: whom it names once it answers this comment. */
+  named?(target: SiteComment): string | null
+  /**
+   * What a request about to leave the page would post under: undefined when it
+   * posts nothing, the comment's ID (any of its forms the site uses) when it
+   * is a reply, nothing when it is a comment of its own. The runner stops one
+   * that would land anywhere but under the comment asked for.
+   */
+  outgoing?(request: OutgoingRequest): string[] | undefined
   /** The new reply's ID where the site announces it (a toast). */
   receipt?(page: Page): Promise<string | null>
   /** A receipt's address. */
@@ -138,9 +153,9 @@ export function replyComment(session: SiteSession, site: CommentSite): Script {
 
 async function reply(context: ScriptContext, site: CommentSite, { page, post, reader }: Awaited<ReturnType<typeof openPost>>, text: string) {
   const matches = (await reader.read()).filter(comment => comment.id === context.action.request?.commentId)
-  const target = matches[0]
-  if (!target) throw new ScriptError('comment_not_found', 'The comment is not on the page (removed, or further down than the runner reads)')
+  if (!matches[0]) throw new ScriptError('comment_not_found', 'The comment is not on the page (removed, or further down than the runner reads)')
   if (matches.length > 1) throw unconfirmed('Two comments on the page cannot be told apart')
+  const target = matches[0]
 
   const nonce = randomUUID()
   await reader.pin(target, nonce)
@@ -157,7 +172,7 @@ async function reply(context: ScriptContext, site: CommentSite, { page, post, re
     editor = await dialogBox(page, nonce, site.editor)
     if (!await site.dialog(page.locator(marked('region', nonce)), target)) throw unconfirmed('The reply dialog does not say it answers this comment')
   } else {
-    editor = await inlineBox(page, nonce, site.item, site.editor)
+    editor = await inlineBox(page, nonce, site.item, site.editor, { beside: Boolean(site.outgoing), named: site.named?.(target) })
   }
   // Typing replaces whatever the site put there (a mention of the author): only the approved text is sent.
   // In comment and message boxes a plain Enter often sends what is typed so far.
@@ -179,75 +194,76 @@ async function reply(context: ScriptContext, site: CommentSite, { page, post, re
   const stale = await site.receipt?.(page).catch(() => null) ?? null
   const started = Date.now()
 
-  context.visible()
-  await submit.click()
-  const wanted = squash(text)
-  const addressed = (value: string) => value === wanted
-    || Boolean(target.authorHandle) && value === `@${target.authorHandle} ${wanted}`
-  const under = (comment: SiteComment) => comment.parentId === target.id || comment.place === 'inside' || comment.inRegion === true
-    || Boolean(site.twoLevels && target.parentId && comment.parentId === target.parentId)
-    // A dialog's reply lands in the flat list, after what it answers.
-    || Boolean(site.dialog && comment.place === 'after')
-  const closed = async () => !await editor.isVisible().catch(() => false) || await held().catch(() => null) === ''
-  for (let waited = 0; waited < 30_000; waited += 1_000) {
-    await page.waitForTimeout(1_000)
-    let mine: string | null = null
-    if (reader.receipt) mine = await reader.receipt(target, text).catch(() => null)
-    else {
-      const announced = await site.receipt?.(page).catch(() => null) ?? null
-      if (announced && announced !== stale) mine = announced
-      // A box still holding the text has not sent it.
-      else if (await closed()) {
-        mine = (await reader.read().catch((): SiteComment[] => [])).find(comment => comment.fromAccount && !comment.seen && !known.has(comment.id)
-          && addressed(squash(comment.text)) && under(comment)
-          && (!comment.at || Date.parse(comment.at) >= started - clockSlackMs))?.id ?? null
+  const confirmSent = async () => {
+    const wanted = squash(text)
+    const addressed = (value: string) => value === wanted
+      || Boolean(target.authorHandle) && value === `@${target.authorHandle} ${wanted}`
+    const under = (comment: SiteComment) => comment.parentId === target.id || comment.place === 'inside' || comment.inRegion === true
+      || Boolean(site.twoLevels && target.parentId && comment.parentId === target.parentId)
+      // A dialog's reply lands in the flat list, after what it answers.
+      || Boolean(site.dialog && comment.place === 'after')
+    const closed = async () => !await editor.isVisible().catch(() => false) || await held().catch(() => null) === ''
+    for (let waited = 0; waited < 30_000; waited += 1_000) {
+      await page.waitForTimeout(1_000)
+      if (guard?.stopped()) throw unconfirmed('The site was about to post the reply somewhere else: it was stopped')
+      let mine: string | null = null
+      if (reader.receipt) mine = await reader.receipt(target, text).catch(() => null)
+      if (!mine && (!reader.receipt || site.receipt)) {
+        const announced = await site.receipt?.(page).catch(() => null) ?? null
+        if (announced && announced !== stale) mine = announced
+        // A box still holding the text has not sent it.
+        else if (!reader.receipt && await closed()) {
+          mine = (await reader.read().catch((): SiteComment[] => [])).find(comment => comment.fromAccount && !comment.seen && !known.has(comment.id)
+            && addressed(squash(comment.text)) && under(comment)
+            && (!comment.at || Date.parse(comment.at) >= started - clockSlackMs))?.id ?? null
+        }
       }
+      if (mine) return { externalId: mine, ...(site.replyUrl ? { url: site.replyUrl(post, mine) } : {}) }
     }
-    if (mine) return { externalId: mine, ...(site.replyUrl ? { url: site.replyUrl(post, mine) } : {}) }
+    await assertUsable(page)
+    throw new ScriptError('no_confirmation', 'The reply did not show up after sending')
   }
-  await assertUsable(page)
-  throw new ScriptError('no_confirmation', 'The reply did not show up after sending')
+
+  const guard = site.outgoing ? await guardSend(page, site.outgoing, target) : null
+  try {
+    context.visible()
+    await submit.click()
+    return await confirmSent()
+  } finally {
+    await guard?.stop()
+  }
 }
 
-/** A site's flat conversation under one post, where recommendations and ads share the page's shape. */
-export interface Section {
-  /** The heading after which the page shows other things. */
-  boundary: NonNullable<ExtractOptions['boundary']>
-  /** Elements around an item that mark it as paid. */
-  skip?: string
-  /** A line saying the item is paid. */
-  paid: RegExp
-  /** The words that introduce whom a post answers; the names follow them. */
-  answering: RegExp
+/** A request's body as data: JSON, or form fields. */
+function bodyOf(text: string | null): unknown {
+  if (!text) return {}
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return Object.fromEntries(new URLSearchParams(text))
+  }
 }
 
-const named = (segment: string, handle: string) => new RegExp(`(^|[^A-Za-z0-9_.])@?${handle.replace(/[.]/g, '\\.')}(?![A-Za-z0-9_]|\\.[A-Za-z0-9_])`, 'i').test(segment)
-
-/**
- * Keeps what answers the post or its author: after the post on the page,
- * before the recommendations, not paid, and saying whom it answers. A site
- * that says that nowhere reads as nothing, never as strangers' posts.
- */
-function conversation(rows: Array<Row<string>>, rules: Section, post: PostContext, own: (handle: string | null, name: string | null) => boolean) {
-  const focal = rows.findIndex(row => row.id === post.postId)
-  if (focal < 0) {
-    if (rows.length) throw new ScriptError('layout_changed', 'The post itself is not where the runner reads it')
-    return []
+/** Holds back a send that would land anywhere but under the comment asked for. */
+async function guardSend(page: Page, outgoing: NonNullable<CommentSite['outgoing']>, target: SiteComment) {
+  let stopped = false
+  const check = async (route: Route) => {
+    const request = route.request()
+    const parents = request.method() === 'POST' ? outgoing({ url: request.url(), body: bodyOf(request.postData()) }) : undefined
+    if (parents === undefined || parents.map(safeId).includes(target.id)) return route.fallback()
+    stopped = true
+    return route.abort()
   }
-  const author = rows[focal]!.handle ?? null
-  return rows.slice(focal + 1).filter(row => {
-    if (row.cut || row.skipped) return false
-    const all = row.all ?? ''
-    const body = row.text ?? ''
-    const at = body ? all.indexOf(body) : -1
-    if (at < 0 || rules.paid.test(all.replace(body, ''))) return false
-    // Read above the text only: the text itself may say anything.
-    const header = squash(all.slice(0, at))
-    const label = header.match(rules.answering)
-    if (!label) return false
-    const names = header.slice(label.index! + label[0].length)
-    return own(row.handle ?? null, row.name ?? null) || [post.handle, author].some(handle => handle !== null && named(names, handle))
-  })
+  const all = '**/*'
+  await page.route(all, check)
+  return {
+    stopped: () => stopped,
+    async stop() {
+      // The page may try a stopped send again: it is gone before the check is.
+      if (stopped) await page.goto('about:blank').catch(() => undefined)
+      await page.unroute(all, check).catch(() => undefined)
+    },
+  }
 }
 
 /** Comments read from the page itself, one element each. */
@@ -258,15 +274,12 @@ export function domComments(page: Page, post: PostContext, options: {
   id?: (value: string) => string | null
   /** Whether the account wrote it; by default, its handle. */
   own?: (handle: string | null, name: string | null) => boolean
-  section?: Section
   count?: () => Promise<number | null>
 }): CommentReader {
   const own = options.own ?? (handle => handle !== null && handle.toLowerCase() === post.handle.toLowerCase())
   const item = options.item
   async function read() {
-    const fields = { ...options.fields, ...(options.section ? { all: {} } : {}) } as Record<string, Field | Field[]>
-    let rows = await extract(page, item, fields, options.section ? { boundary: options.section.boundary, skip: options.section.skip } : {})
-    if (options.section) rows = conversation(rows, options.section, post, own)
+    const rows = await extract(page, item, options.fields as Record<string, Field | Field[]>)
     const ids: Array<string | null> = []
     const comments: SiteComment[] = []
     for (const row of rows) {
