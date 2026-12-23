@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { runnerKeyPair, sealSecret } from '../src/crypto/sealed.js'
-import { ActionStore, actionView, type ActionRequest } from '../src/runner/actions.js'
+import { ActionStore, actionRequestSchema, actionView, type ActionRequest } from '../src/runner/actions.js'
 import { Profiles } from '../src/runner/browser.js'
 import { Executor, ScriptError, type Script } from '../src/runner/executor.js'
 import { totp } from '../src/runner/totp.js'
@@ -113,6 +113,76 @@ describe('runner actions', () => {
   })
 })
 
+describe('runner reads and answers', () => {
+  const read = (actionId: string, overrides: Partial<ActionRequest> = {}) =>
+    request({ actionId, kind: 'read_comments', content: '', request: { postId: '1' }, ...overrides })
+  const reply = (actionId: string, overrides: Partial<ActionRequest> = {}) =>
+    request({ actionId, kind: 'reply_comment', request: { postId: '1', commentId: '2' }, ...overrides })
+  function social(store: ActionStore, script: Script) {
+    const notify = vi.fn().mockResolvedValue(undefined)
+    const instance = new Executor({ store, runnerPrivateKey: runner.privateKey, scripts: { tiktok: { read_comments: script, reply_comment: script } },
+      download: async () => ({ files: [], cleanup: async () => {} }), notify })
+    return { instance, notify }
+  }
+
+  it('runs publishing first, then a person signing in, then approved answers, then reads', () => {
+    const store = new ActionStore(file())
+    for (const action of [read('read'), reply('reply'), request({ actionId: 'login', kind: 'login' }), request({ actionId: 'post' })]) store.submit(action)
+    const order: string[] = []
+    for (let next = store.next(); next; next = store.next()) {
+      order.push(next.actionId)
+      store.update(next.id, { state: 'running' })
+    }
+    expect(order).toEqual(['post', 'login', 'reply', 'read'])
+  })
+
+  it('returns what a read found, and forgets it after half an hour', async () => {
+    let now = new Date('2026-12-01T10:00:00.000Z')
+    const path = file()
+    const store = new ActionStore(path, () => now)
+    const action = store.submit(read('read'))
+    await social(store, async () => ({ result: { kind: 'comments', comments: [] } })).instance.tick()
+    expect(actionView(store.get(action.id)!)).toMatchObject({ state: 'succeeded', result: { kind: 'comments', comments: [] }, receipt: undefined })
+    now = new Date('2026-12-01T10:31:00.000Z')
+    store.submit(read('later'))
+    expect(store.get(action.id)!.result).toBeUndefined()
+    expect(readFileSync(path, 'utf8')).not.toContain('"result"')
+  })
+
+  it('never shows a person a read or an answer: it fails with `challenge` and tells them', async () => {
+    const store = new ActionStore(file())
+    const action = store.submit(reply('reply'))
+    const { instance, notify } = social(store, async (context) => { await context.needHuman('captcha', async () => true) })
+    await instance.tick()
+    expect(store.get(action.id)).toMatchObject({ state: 'failed', error: { code: 'challenge' } })
+    expect(notify).toHaveBeenCalledOnce()
+  })
+
+  it('refuses the visible step of a send the engine gave up on, or one past its deadline', async () => {
+    const store = new ActionStore(file())
+    const abandoned = store.submit(reply('one'))
+    await social(store, async (context) => { expect(store.cancel(abandoned.id)!.state).toBe('running'); context.visible() }).instance.tick()
+    expect(store.get(abandoned.id)).toMatchObject({ state: 'failed', error: { code: 'abandoned' } })
+    expect(store.get(abandoned.id)!.visibleAt).toBeUndefined()
+
+    const script = vi.fn()
+    const late = store.submit(reply('two', { request: { postId: '1', commentId: '2', notAfter: '2000-01-01T00:00:00.000Z' } }))
+    await social(store, script).instance.tick()
+    expect(store.get(late.id)).toMatchObject({ state: 'failed', error: { code: 'too_late' } })
+    expect(script).not.toHaveBeenCalled()
+
+    const slow = store.submit(reply('three', { request: { postId: '1', commentId: '2', notAfter: new Date(Date.now() + 30).toISOString() } }))
+    await social(store, async (context) => { await new Promise(resolve => setTimeout(resolve, 60)); context.visible() }).instance.tick()
+    expect(store.get(slow.id)).toMatchObject({ state: 'failed', error: { code: 'too_late' } })
+  })
+
+  it('refuses a request it does not know, so an older engine or runner fails cleanly', () => {
+    expect(actionRequestSchema.safeParse(reply('one', { request: { postId: '../x' } })).success).toBe(false)
+    expect(actionRequestSchema.safeParse({ ...reply('one'), request: { postId: '1', url: 'https://example.com' } }).success).toBe(false)
+    expect(actionRequestSchema.safeParse({ ...reply('one'), kind: 'delete_post' }).success).toBe(false)
+  })
+})
+
 describe('totp', () => {
   // RFC 6238 test vector: seed "12345678901234567890", SHA-1, T = 59 s.
   it('matches the RFC 6238 vector', () => {
@@ -147,7 +217,7 @@ describe('runner API', () => {
     const store = new ActionStore(file())
     const wake = vi.fn()
     const profiles = { remove: vi.fn().mockResolvedValue(undefined) }
-    const server = createServer(toNodeListener(createRunnerApp(store, token, wake, profiles)))
+    const server = createServer(toNodeListener(createRunnerApp(store, token, wake, profiles, { publicKey: 'test' })))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
     return { base, wake, store, profiles, close: () => new Promise<void>(resolve => server.close(() => resolve())) }
@@ -163,6 +233,8 @@ describe('runner API', () => {
       const view = await accepted.json() as { id: string, state: string }
       expect(view.state).toBe('queued')
       expect(wake).toHaveBeenCalled()
+      expect(await (await fetch(`${base}/v1/info`, { headers: { authorization: `Bearer ${token}` } })).json()).toEqual({ publicKey: 'test' })
+      expect((await fetch(`${base}/v1/info`)).status).toBe(401)
       const again = await (await post({ authorization: `Bearer ${token}` }, request())).json() as { id: string }
       expect(again.id).toBe(view.id)
       const read = await fetch(`${base}/v1/actions/${view.id}`, { headers: { authorization: `Bearer ${token}` } })

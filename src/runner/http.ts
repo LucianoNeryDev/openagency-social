@@ -6,10 +6,13 @@ import { actionRequestSchema, actionView, type ActionStore } from './actions.js'
 import type { Profiles } from './browser.js'
 
 /** The runner's API. Only the engine calls it, over a private network, with its own bearer token. */
-export function createRunnerApp(store: ActionStore, token: string, wake: () => void, profiles: Pick<Profiles, 'remove'>) {
+export function createRunnerApp(store: ActionStore, token: string, wake: () => void, profiles: Pick<Profiles, 'remove'>,
+  info: { publicKey: string, takeoverUrl?: string }) {
   const expected = digest(token)
   const router = createRouter()
   router.get('/healthz', defineEventHandler(() => ({ ok: true })))
+  // What the engine needs to seal a login for this runner, and where a person takes over.
+  router.get('/v1/info', authed(async () => info))
   router.post('/v1/actions', authed(async (event) => {
     const raw = await readRawBody(event, false)
     if (!raw || raw.length > 256_000) throw new HttpError(400, 'invalid_request')

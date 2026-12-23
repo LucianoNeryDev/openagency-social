@@ -28,13 +28,28 @@ export async function open(page: Page, url: string) {
 export async function ensureLogin(page: Page, context: ScriptContext, url: string, signedIn: () => Promise<boolean>, fill: () => Promise<void>) {
   if (await signedIn()) return
   await open(page, url)
-  try {
-    await fill()
-    for (let waited = 0; waited < 20 && !await signedIn(); waited++) await page.waitForTimeout(1_000)
-  } catch {
-    // Left for the person on noVNC.
+  // An account connected without a password is signed in by a person.
+  if (context.secret.username) {
+    try {
+      await fill()
+      for (let waited = 0; waited < 20 && !await signedIn(); waited++) await page.waitForTimeout(1_000)
+    } catch {
+      // Left for the person on noVNC.
+    }
   }
   if (!await signedIn()) await context.needHuman('login checkpoint', signedIn)
+}
+
+/**
+ * Checks that a click would land, without clicking: before the visible step,
+ * so a pop-up over the button stops for a person instead of leaving the
+ * result unknown.
+ */
+export async function clickable(context: ScriptContext, button: Locator, reason: string, clear?: () => Promise<unknown>) {
+  const probe = () => button.first().click({ trial: true, timeout: 10_000 }).then(() => true, () => false)
+  if (await probe()) return
+  await clear?.().catch(() => undefined)
+  if (!await probe()) await context.needHuman(reason, probe)
 }
 
 /** Answers a two-factor prompt from the TOTP seed, when the account has one and the prompt shows. */
@@ -85,12 +100,12 @@ export async function waitPressable(page: Page, context: ScriptContext, button: 
 }
 
 /** Replaces an editor's text by typing, a line at a time, as a keyboard would. */
-export async function typeInto(page: Page, editor: Locator, text: string) {
+export async function typeInto(page: Page, editor: Locator, text: string, lineBreak: 'Enter' | 'Shift+Enter' = 'Enter') {
   await editor.click()
   await page.keyboard.press('ControlOrMeta+A')
   await page.keyboard.press('Delete')
   for (const [index, line] of text.split('\n').entries()) {
-    if (index) await page.keyboard.press('Enter')
+    if (index) await page.keyboard.press(lineBreak)
     if (line) await page.keyboard.insertText(line)
   }
 }

@@ -1,0 +1,73 @@
+import type { ActivitySite } from '../activity.js'
+import { domComments, type CommentSite } from '../comments.js'
+import { expand } from '../dom.js'
+import type { MessageSite } from '../messages.js'
+import type { SignedIn } from '../session.js'
+
+// reddit.com: comments are `shreddit-comment` elements that carry their IDs;
+// private messages are Reddit Chat, built from web components.
+
+export const redditSignedIn: SignedIn = { urls: ['https://www.reddit.com'], cookie: 'reddit_session' }
+
+const bare = (id: string) => id.replace(/^t3_/, '')
+
+export const redditComments: CommentSite = {
+  url: post => `https://www.reddit.com/comments/${bare(post.postId)}/`,
+  ready: 'shreddit-post',
+  open: (page, post) => domComments(page, post, {
+    item: 'shreddit-comment',
+    fields: {
+      id: { attr: 'thingid' },
+      handle: { attr: 'author' },
+      name: { attr: 'author' },
+      text: { selector: '[slot="comment"]' },
+      at: [{ selector: 'faceplate-timeago', attr: 'ts' }, { selector: 'time', attr: 'datetime' }],
+      likes: { attr: 'score' },
+    },
+  }),
+  load: page => expand(page, page.getByRole('button', { name: /more repl|more comments|altre risposte|altri commenti/i })),
+  // The comment's own action row comes before its replies.
+  replyButton: item => item.getByRole('button', { name: /^(reply|rispondi)$/i }),
+  editor: (_page, item) => item.locator('[contenteditable="true"]').first(),
+  submit: (_page, item) => item.locator('button[slot="submit-button"]').or(item.getByRole('button', { name: /^(comment|commenta)$/i })),
+  replyUrl: (post, id) => `https://www.reddit.com/comments/${bare(post.postId)}/comment/${id.replace(/^t1_/, '')}/`,
+}
+
+export const redditMessages: MessageSite = {
+  inboxUrl: () => 'https://chat.reddit.com/',
+  inbox: 'rs-rooms-nav, rs-rooms-nav-room',
+  conversation: {
+    item: 'rs-rooms-nav-room',
+    fields: {
+      id: { selector: 'a[href*="/room/"]', attr: 'href', pattern: /\/room\/!?([^/?]+)/ },
+      name: { selector: '.room-name' },
+      preview: { selector: '.last-message' },
+      unread: { selector: '.unread, [data-testid="unread"]', attr: 'class' },
+    },
+  },
+  threadUrl: id => `https://chat.reddit.com/room/!${id}`,
+  thread: 'rs-message-composer',
+  message: {
+    item: 'rs-timeline-event',
+    fields: {
+      id: { attr: 'data-id' },
+      text: [{ selector: '.room-message-text' }, { selector: '.room-message-body' }],
+      own: { selector: '.user-name' },
+      image: { selector: 'img.room-message-image, rs-image-message img', attr: 'src' },
+    },
+    ownWhen: (author, inbox) => author.replace(/^u\//, '').toLowerCase() === inbox.handle.toLowerCase(),
+    grouped: true,
+  },
+  composer: 'rs-message-composer textarea',
+  send: 'rs-message-composer button[type="submit"], rs-message-composer button[aria-label*="Send" i]',
+}
+
+export const redditActivity: ActivitySite = {
+  url: handle => `https://www.reddit.com/user/${handle}/submitted/`,
+  ready: 'shreddit-post, shreddit-feed, h1',
+  name: 'h1',
+  post: {
+    item: 'shreddit-post',
+    fields: { id: { attr: 'id' }, text: { attr: 'post-title' }, url: { attr: 'permalink' }, at: { attr: 'created-timestamp' } },
+  },
+}

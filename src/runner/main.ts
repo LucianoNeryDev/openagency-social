@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { toNodeListener } from 'h3'
 import { z } from 'zod'
+import { runnerPublicKeyFor } from '../crypto/sealed.js'
 import { errorFields, log, registerLogSecrets } from '../log.js'
 import { ActionStore } from './actions.js'
 import { Profiles } from './browser.js'
@@ -15,6 +16,7 @@ import { redditScripts } from './scripts/reddit.js'
 import { threadsScripts } from './scripts/threads.js'
 import { tiktokScripts } from './scripts/tiktok.js'
 import { xScripts } from './scripts/x.js'
+import { withSocial } from './social/index.js'
 
 const singleLine = z.string().min(1).refine(value => !/[\r\n]/.test(value))
 const config = z.object({
@@ -27,6 +29,8 @@ const config = z.object({
   RUNNER_DATA_DIR: z.string().min(1).default('/var/lib/openagency-social-runner'),
   RUNNER_NTFY_URL: z.url({ protocol: /^https$/ }).optional(),
   CHROMIUM_PATH: z.string().optional(),
+  // Where a person reaches the noVNC screen, shown by the dashboard. Only a link: the runner does not serve it.
+  RUNNER_TAKEOVER_URL: z.preprocess(value => value === '' ? undefined : value, z.url({ protocol: /^https?$/ }).optional()),
 }).parse(process.env)
 registerLogSecrets([config.RUNNER_TOKEN, config.RUNNER_PRIVATE_KEY])
 const dataDir = config.RUNNER_DATA_DIR
@@ -37,8 +41,10 @@ const profiles = new Profiles(join(dataDir, 'profiles'), config.CHROMIUM_PATH)
 const executor = new Executor({
   store,
   runnerPrivateKey: config.RUNNER_PRIVATE_KEY,
-  scripts: { tiktok: tiktokScripts(profiles), x: xScripts(profiles), linkedin: linkedinScripts(profiles),
-    threads: threadsScripts(profiles), pinterest: pinterestScripts(profiles), reddit: redditScripts(profiles) },
+  scripts: { tiktok: withSocial('tiktok', tiktokScripts(profiles), profiles), x: withSocial('x', xScripts(profiles), profiles),
+    linkedin: withSocial('linkedin', linkedinScripts(profiles), profiles), threads: withSocial('threads', threadsScripts(profiles), profiles),
+    pinterest: withSocial('pinterest', pinterestScripts(profiles), profiles), reddit: withSocial('reddit', redditScripts(profiles), profiles) },
+  interrupt: () => profiles.close(),
   download: action => downloadMedia(action),
   // An ntfy topic. Never carries credentials or screenshots.
   notify: async (message) => {
@@ -49,7 +55,8 @@ const executor = new Executor({
 const wake = () => void executor.tick().catch(error => log('error', 'runner tick failed', errorFields(error)))
 const timer = setInterval(wake, 2_000)
 
-const server = createServer(toNodeListener(createRunnerApp(store, config.RUNNER_TOKEN, wake, profiles)))
+const server = createServer(toNodeListener(createRunnerApp(store, config.RUNNER_TOKEN, wake, profiles,
+  { publicKey: runnerPublicKeyFor(config.RUNNER_PRIVATE_KEY), ...(config.RUNNER_TAKEOVER_URL ? { takeoverUrl: config.RUNNER_TAKEOVER_URL } : {}) })))
 server.requestTimeout = 30_000
 server.listen(config.RUNNER_PORT, config.RUNNER_HOST, () => log('info', 'runner listening', { host: config.RUNNER_HOST, port: config.RUNNER_PORT }))
 

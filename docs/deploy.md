@@ -350,6 +350,7 @@ checks).
 | `RUNNER_VNC_PASSWORD` | Required; VNC on loopback `RUNNER_VNC_PORT` (5930), noVNC on `RUNNER_NOVNC_PORT` (6080) |
 | `RUNNER_DATA_DIR` | Persistent volume for browser profiles and `actions.json`; default `/var/lib/openagency-social-runner` |
 | `RUNNER_NTFY_URL` | Optional ntfy topic told when an account needs a person |
+| `RUNNER_TAKEOVER_URL` | Optional address of the noVNC screen as a person reaches it, shown by the control plane; the runner serves nothing there |
 | `RUNNER_DISPLAY` | X display, default `:47`; with host networking it must not collide with a host display |
 
 Reach noVNC through an SSH forward (`ssh -L 6080:127.0.0.1:6080 <host>`, then
@@ -362,6 +363,12 @@ inside `settings`. Release the runner first. A runner older than formats
 refuses such an action (the job fails as `runner_rejected`, nothing is
 posted) instead of typing a whole thread, `---` lines included, as one post;
 plain posts keep working on it.
+
+Reading and answering comments and direct messages are action kinds of their
+own (`read_comments`, `read_conversations`, `read_messages`,
+`read_activity`, `reply_comment`, `send_message`), with what they are about in
+a `request` field. An older runner refuses both, so nothing is read or sent
+until the runner is released.
 
 Logins are sealed to the runner's public key and stored by the engine, which
 cannot open them:
@@ -378,5 +385,7 @@ sealed login included, and deletes its profile directory under
 an older runner without the route answers `404`, and the removals wait in the
 queue until it is released.
 
-`login.json` is `{"username", "password", "totp"?}`. The login itself starts
+`login.json` is `{"username"?, "password"?, "totp"?}`. Without a username and
+password (given together or not at all), the login waits for a person to sign
+in on noVNC, and only the browser profile keeps the session. The login itself starts
 from the API ([docs/api.md](api.md), browser accounts).
