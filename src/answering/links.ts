@@ -87,6 +87,8 @@ const telNumber = /[+\d][\d\s()./-]{0,40}/uy
 const phoneInText = /\+?\d[\d\s()./-]{4,30}\d/gu
 /** An e-mail address: the usual local-part characters (from the start of their run), `@`, then a host-like run. */
 const email = /(?<![\p{L}\p{M}\p{N}._%+'!#$&*=?^\x60{|}~/-])([\p{L}\p{M}\p{N}._%+'!#$&*=?^\x60{|}~/-]+)@([\p{L}\p{M}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)/gu
+/** A quoted local part (RFC 5321): `"..."`, backslash escapes allowed, then `@` and a host-like run. */
+const quotedEmail = /"((?:[^"\\]|\\.)*)"@([\p{L}\p{M}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)/gu
 /**
  * A host of two labels or more whose last label is letters (or punycode),
  * then a port and a path, maybe. It starts where a run of label characters
@@ -263,12 +265,24 @@ function decoded(value: string) {
 
 /** The addresses of a `mailto:` link (recipients, and `to`, `cc` and `bcc` in its query), each with its domain as compared. */
 function mailtoAddresses(value: string) {
-  // Split at what separates recipients and query fields first: `?` and `=` are also local-part characters.
-  return decoded(value.slice('mailto:'.length)).split(/[?&=,;\s]+/u).flatMap(part => [...part.matchAll(email)]).map((match) => {
-    const parsed = parseUrl(match[2]!)
+  const text = decoded(value.slice('mailto:'.length))
+  const compared = (local: string, domain: string) => {
+    const parsed = parseUrl(domain)
     const host = parsed && !parsed.query ? parsed.host : null
-    return { address: `${match[1]!.toLowerCase()}@${host ?? match[2]!.toLowerCase()}`, host }
+    return { address: `${local.toLowerCase()}@${host ?? domain.toLowerCase()}`, host }
+  }
+  const addresses: Array<{ address: string, host: string | null }> = []
+  // A quoted local part names its domain after the closing quote: `"info@esempio.it"@evil.com` is one address on
+  // evil.com, though the plain search below would see only the allowed address inside the quotes.
+  const rest = text.replace(quotedEmail, (whole, local: string, domain: string) => {
+    addresses.push(compared(local, domain))
+    return ' '.repeat(whole.length)
   })
+  // Split at what separates recipients and query fields first: `?` and `=` are also local-part characters.
+  for (const part of rest.split(/[?&=,;\s]+/u)) for (const match of part.matchAll(email)) addresses.push(compared(match[1]!, match[2]!))
+  // A quote we cannot read as a quoted local part may hide the address's real domain: refuse the link.
+  if (rest.includes('"')) addresses.push({ address: '"', host: null })
+  return addresses
 }
 
 /** A phone number as compared: its digits, without a leading international `00`. */

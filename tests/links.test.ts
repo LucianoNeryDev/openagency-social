@@ -26,6 +26,8 @@ describe('finding links in a draft', () => {
   it('reads mailto: and tel: links and other clickable schemes', () => {
     expect(findLinks('mailto:x@altro.org?cc=y@esempio.it')).toMatchObject([{ kind: 'mailto',
       addresses: [{ address: 'x@altro.org', host: 'altro.org' }, { address: 'y@esempio.it', host: 'esempio.it' }] }])
+    expect(findLinks('mailto:%22info@esempio.it%22@evil.com')).toMatchObject([{ kind: 'mailto',
+      addresses: [{ address: 'info@esempio.it@evil.com', host: 'evil.com' }] }])
     expect(findLinks('Chiamaci: tel:+39 06 1234567 dalle 9.')).toMatchObject([{ kind: 'tel', value: 'tel:+39 06 1234567', digits: '39061234567' }])
     expect(findLinks('javascript:alert(1) whatsapp://send?phone=1').map(link => link.kind === 'scheme' && link.scheme)).toEqual(['javascript', 'whatsapp'])
   })
@@ -73,6 +75,18 @@ describe('the link guard', () => {
     expect(refused('Chiama tel:+39061234567, tel:0039 06 1234567, tel:06-1234567 o tel:+39 02 7654321')).toEqual([])
     expect(refused('Chiama tel:3331112222')).toEqual(['tel:'])
     expect(refused('Chiama tel:112')).toEqual(['tel:'])
+  })
+
+  it('refuses a quoted local part on a foreign domain, also when percent-encoded or in the query', () => {
+    expect(refused('mailto:%22info@esempio.it%22@evil.com')).toEqual(['evil.com'])
+    expect(refused('mailto:%22info@esempio.it%22@evil.com?cc=%22x%22@altro.org')).toEqual(['evil.com', 'altro.org'])
+    expect(refused('mailto:%22info%22@esempio.it')).toEqual([])
+    expect(refused('mailto:%22ordini@negozio-partner.it%22@esempio.it')).toEqual([])
+    expect(refused('mailto:x@esempio.it?cc=%22y%22@altro.org')).toEqual(['altro.org'])
+    // The literal quotes end the link token; the foreign host still counts and the link is refused.
+    expect(refused('mailto:"x"@evil.example')).toContain('evil.example')
+    // An unbalanced quote hides the real domain: refused.
+    expect(refused('mailto:%22info@esempio.it@evil.com')).toEqual(['mailto:'])
   })
 
   it('refuses any other clickable scheme, and ignores plain e-mail addresses', () => {
