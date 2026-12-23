@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { conversationBackoffMs, windowOpenUntil } from '../src/conversations.js'
-import { messageDigest, messageFits, messageRequestKey, windowOpenAt } from '../src/messages.js'
+import { messageDigest, messageFits, messageRequestKey, messageSubmissionSchema, windowOpenAt } from '../src/messages.js'
 import { InstagramLoginAdapter } from '../src/platforms/instagram/adapter.js'
 import { MetaAdapter } from '../src/platforms/meta/adapter.js'
 import { attachmentOf } from '../src/platforms/meta/messages.js'
@@ -70,6 +70,26 @@ describe('direct message keys, window and length', () => {
     expect(messageFits({ maxLength: 1_000, unit: 'bytes' }, 'x'.repeat(1_000))).toBe(true)
     // Two bytes each: 501 of them are 1,002 bytes.
     expect(messageFits({ maxLength: 1_000, unit: 'bytes' }, 'è'.repeat(501))).toBe(false)
+  })
+
+  it('counts characters, not UTF-16 units, so a WhatsApp text of 2,501 emoji passes the submission schema', () => {
+    const messageId = 'msg-1'
+    const conversationId = '0d9c8b7a-6f5e-4d3c-8b2a-1f0e9d8c7b6a'
+    const submission = (text: string) => {
+      const digest = messageDigest({ conversationId, text })
+      return { requestKey: messageRequestKey('org-a', messageId, 1, digest), messageId, revision: 1, digest, conversationId, text,
+        approvedByUserId: 'user-1', approvedAt: '2030-01-01T10:00:00Z', sendAt: '2030-01-01T10:01:00Z' }
+    }
+    // 2,501 emoji are 2,501 characters but 5,002 UTF-16 units: WhatsApp takes them.
+    const astral = '😀'.repeat(2_501)
+    expect(astral.length).toBe(5_002)
+    expect(messageSubmissionSchema.safeParse(submission(astral)).success).toBe(true)
+    expect(messageFits({ maxLength: 4_096, unit: 'characters' }, astral)).toBe(true)
+    // Past the platform's limit messageFits() refuses it; the schema cap only bounds the request at 5,000 characters.
+    expect(messageFits({ maxLength: 4_096, unit: 'characters' }, 'x'.repeat(4_097))).toBe(false)
+    expect(messageSubmissionSchema.safeParse(submission('x'.repeat(4_097))).success).toBe(true)
+    expect(messageSubmissionSchema.safeParse(submission('x'.repeat(5_001))).success).toBe(false)
+    expect(messageSubmissionSchema.safeParse(submission(' x')).success).toBe(false)
   })
 
   it('backs a rate-limited channel off 15 minutes, doubling to 4 hours', () => {

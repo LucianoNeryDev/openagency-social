@@ -5,9 +5,6 @@ import { GraphError, type GraphCall, type GraphUsage } from './graph.js'
 const authCodes = new Set([102, 190])
 /** A permission this action needs is missing (10, 200-299): the token still works for everything else. */
 const permissionCode = (code: number) => code === 10 || (code >= 200 && code <= 299)
-/** Rate limits: the request was rejected before anything was created. */
-const rateLimitCodes = new Set([4, 17, 32, 341, 613, 80001])
-
 /**
  * `sent` is true for the call that creates the visible post. Only that call
  * can leave the outcome unknown.
@@ -29,7 +26,8 @@ export function classify(error: unknown, sent: boolean): PublishOutcome {
   const detail = `HTTP ${failure.status} code ${code}${failure.subcode ? `/${failure.subcode}` : ''}: ${failure.message}`
   if (authCodes.has(code)) return { kind: 'failed', retryable: false, code: 'auth', detail, reauth: true }
   if (permissionCode(code)) return { kind: 'failed', retryable: false, code: 'permission_missing', detail }
-  if (rateLimitCodes.has(code) || failure.status === 429) {
+  // The request was rejected before anything was created: rateLimited() covers 4, 17, 32, 613, 80001-80014 and HTTP 429; 341 is the app limit on this action.
+  if (code === 341 || rateLimited(error)) {
     // Retried when Meta expects to allow the object again, when it says.
     const regain = regainMinutes(error.usage)
     return { kind: 'failed', retryable: true, code: 'rate_limited', detail, ...(regain ? { retryAt: new Date(Date.now() + regain * 60_000) } : {}) }
