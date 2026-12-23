@@ -38,7 +38,7 @@ export interface LinkAllowlist {
 
 export type FoundLink =
   | { kind: 'url', value: string, host: string | null, query: string }
-  | { kind: 'mailto', value: string, addresses: Array<{ address: string, host: string | null }> }
+  | { kind: 'mailto', value: string, addresses: Array<{ address: string | null, host: string | null }> }
   | { kind: 'tel', value: string, digits: string }
   | { kind: 'scheme', value: string, scheme: string }
 
@@ -250,25 +250,69 @@ function urlLink(value: string): FoundLink {
 
 /** A query or fragment as a site would read it: percent-decoded, `+` as a space. */
 function decoded(value: string) {
-  const spaced = value.replace(/\+/gu, ' ')
+  return percentDecoded(value.replace(/\+/gu, ' '))
+}
+
+function percentDecoded(value: string) {
   try {
-    return decodeURIComponent(spaced)
+    return decodeURIComponent(value)
   } catch {
     // One malformed `%` must not hide the valid escapes around it. Each run of escapes is decoded leniently, as
     // URLSearchParams does: invalid UTF-8 becomes U+FFFD instead of leaving the whole run encoded.
-    return spaced.replace(/(?:%[0-9A-Fa-f]{2})+/gu, run =>
+    return value.replace(/(?:%[0-9A-Fa-f]{2})+/gu, run =>
       new TextDecoder().decode(Uint8Array.from(run.slice(1).split('%'), hex => Number.parseInt(hex, 16))))
   }
 }
 
-/** The addresses of a `mailto:` link (recipients, and `to`, `cc` and `bcc` in its query), each with its domain as compared. */
+/** One whole address: a dot-atom or a quoted local part (RFC 5321), `@`, then a host-like run, and nothing else. */
+const wholeAddress = /^(?:([\p{L}\p{M}\p{N}._%+'!#$&*=?^\x60{|}~/-]+)|"((?:[^"\\]|\\.)*)")@([\p{L}\p{M}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)$/u
+/** An RFC 2047 encoded-word, which some mail clients (Thunderbird) decode a second time in a recipient. */
+const encodedWord = /=\?[^?\s]+\?[bqBQ]\?[^?\s]*\?=/u
+
+/**
+ * The addresses of a `mailto:` link (recipients, and every header field in its query), each with its domain as compared.
+ * Read as a mail client does (RFC 6068): fields are split first, then decoded each on its own, `+` as itself. `#` is
+ * not a separator: Thunderbird reads the fields after it. A recipient list is split at every `,` and `;`, quoted or
+ * not. A recipient that is not exactly one readable address has no address and no host, so the link is refused; a
+ * quoted local part may carry no list or address syntax, and a recipient a client may decode again is refused too.
+ */
 function mailtoAddresses(value: string) {
-  // Split at what separates recipients and query fields first: `?` and `=` are also local-part characters.
-  return decoded(value.slice('mailto:'.length)).split(/[?&=,;\s]+/u).flatMap(part => [...part.matchAll(email)]).map((match) => {
-    const parsed = parseUrl(match[2]!)
+  const compared = (local: string, domain: string) => {
+    const parsed = parseUrl(domain)
     const host = parsed && !parsed.query ? parsed.host : null
-    return { address: `${match[1]!.toLowerCase()}@${host ?? match[2]!.toLowerCase()}`, host }
-  })
+    return { address: `${local.toLowerCase()}@${host ?? domain.toLowerCase()}`, host }
+  }
+  const loose = (part: string) => [...part.matchAll(email)].map(match => compared(match[1]!, match[2]!))
+  const rest = value.slice('mailto:'.length)
+  const queryAt = rest.indexOf('?')
+  const to = queryAt < 0 ? rest : rest.slice(0, queryAt)
+  const query = queryAt < 0 ? '' : rest.slice(queryAt + 1)
+  const fields = [['to', to], ...query.split('&').map((field) => {
+    const at = field.indexOf('=')
+    return at < 0 ? [field, ''] : [field.slice(0, at), field.slice(at + 1)]
+  })]
+  const addresses: Array<{ address: string | null, host: string | null }> = []
+  for (const [name, raw] of fields) {
+    const decodedName = fold(percentDecoded(name!))
+    // A field name may carry an address itself (`?cc%3Dx@evil.com`).
+    for (const part of decodedName.split(/[?&=,;\s]+/u)) addresses.push(...loose(part))
+    const text = fold(percentDecoded(raw!))
+    if (!['to', 'cc', 'bcc'].includes(decodedName.trim().toLowerCase())) {
+      for (const part of text.split(/[?&=,;\s]+/u)) addresses.push(...loose(part))
+      continue
+    }
+    for (const item of text.split(/[,;]/u)) {
+      const trimmed = item.trim()
+      if (!trimmed) continue
+      const whole = wholeAddress.exec(trimmed)
+      const readable = whole && (whole[1] !== undefined || /^[\p{L}\p{M}\p{N}._%+'!#$&*=?^\x60{|}~/@-]*$/u.test(whole[2]!))
+        && percentDecoded(trimmed) === trimmed && !encodedWord.test(trimmed)
+      if (readable) addresses.push(compared(whole[1] ?? whole[2]!, whole[3]!))
+      // The addresses inside are kept only to name their hosts; the link is refused whatever they are.
+      else addresses.push(...loose(trimmed), { address: null, host: null })
+    }
+  }
+  return addresses
 }
 
 /** A phone number as compared: its digits, without a leading international `00`. */
@@ -306,9 +350,12 @@ function find(input: string) {
   const withoutUrls = blank(text, urls)
   const schemes: Array<[number, number]> = []
   let schemeEnd = 0
-  for (const match of withoutUrls.matchAll(otherScheme)) {
+  // Schemes are searched in the text with its URLs, so a URL right after `mailto:` does not hide the link;
+  // a scheme inside a URL is left to that URL's query.
+  for (const match of text.matchAll(otherScheme)) {
     const scheme = match[1]!.toLowerCase()
     if (scheme === 'http' || scheme === 'https' || match.index < schemeEnd) continue
+    if (urls.some(([start, length]) => match.index >= start && match.index < start + length)) continue
     const after = match.index + match[0].length
     if (!clickableSchemes.has(scheme) && !withoutUrls.startsWith('//', after)) continue
     let value: string
@@ -317,7 +364,8 @@ function find(input: string) {
       value = `${match[0]}${(telNumber.exec(withoutUrls)?.[0] ?? '').replace(/\D+$/u, '')}`
       links.push({ kind: 'tel', value, digits: phoneDigits(value.slice(match[0].length)) })
     } else {
-      value = tokenAt(withoutUrls, match.index) || match[0]
+      // A URL in a `mailto:` body must not hide the fields after it: read the link from the text with its URLs.
+      value = tokenAt(scheme === 'mailto' ? text : withoutUrls, match.index) || match[0]
       links.push(scheme === 'mailto' ? { kind: 'mailto', value, addresses: mailtoAddresses(value) } : { kind: 'scheme', value, scheme })
     }
     schemes.push([match.index, value.length])
@@ -373,7 +421,7 @@ export function linkAllowlist(input: { platform: Platform | null, domains: strin
     const { links, emails } = find(text)
     for (const link of links) {
       if (link.kind === 'url' && link.host) allowlist.hosts.add(link.host)
-      if (link.kind === 'mailto') for (const item of link.addresses) allowlist.addresses.add(item.address)
+      if (link.kind === 'mailto') for (const item of link.addresses) if (item.address) allowlist.addresses.add(item.address)
       if (link.kind === 'tel' && link.digits) allowlist.phones.push(link.digits)
     }
     for (const address of emails) allowlist.addresses.add(address)
@@ -409,7 +457,7 @@ function collect(text: string, allowlist: LinkAllowlist, depth: number, hosts: S
         continue
       }
       for (const item of link.addresses) {
-        if (!allowlist.addresses.has(item.address) && !(item.host && hostAllowed(item.host, allowlist))) hosts.add(item.host ?? 'mailto:')
+        if (!(item.address && allowlist.addresses.has(item.address)) && !(item.host && hostAllowed(item.host, allowlist))) hosts.add(item.host ?? 'mailto:')
       }
       if (link.value.length > maxLink) {
         hosts.add('mailto:')

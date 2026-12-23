@@ -560,7 +560,7 @@ describe('mailto links in the link guard', () => {
     expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fbit.ly%2Fx')).toEqual(['bit.ly'])
     expect(refused('mailto:info@esempio.it?body=Prenota%20https%3A%2F%2Fesempio.it%2Ftavolo')).toEqual([])
     expect(refused('mailto:info@esempio.it')).toEqual([])
-    expect(refused('mailto:info@esempio.it#https://evil.com')).toEqual(['evil.com'])
+    expect(refused('mailto:info@esempio.it#https://evil.com')).toEqual(['evil.com', 'mailto:'])
     expect(refused('mailto:x@altro.org?body=https%3A%2F%2Fevil.com')).toEqual(['altro.org', 'evil.com'])
     // The query is decoded once, as a mail client decodes a mailto header field once: a double-encoded link
     // whose userinfo hides another host is read by the recipient's client as a link on evil.com.
@@ -575,7 +575,7 @@ describe('mailto links in the link guard', () => {
 
   it('decodes valid escapes around a malformed percent sign', () => {
     expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fevil%2Ecom%20%')).toEqual(['evil.com'])
-    expect(refused('mailto:info@esempio.it?cc=x%40evil.com%')).toEqual(['evil.com'])
+    expect(refused('mailto:info@esempio.it?cc=x%40evil.com%')).toEqual(['evil.com', 'mailto:'])
     expect(refused('mailto:info@esempio.it?subject=Ciao%20100%25%')).toEqual([])
     // Invalid UTF-8 in one run of escapes does not leave the rest of the run, or the host after it, encoded.
     const label = `${'a'.repeat(62)}.com`
@@ -586,5 +586,27 @@ describe('mailto links in the link guard', () => {
   it('refuses mailto: links at the depth limit, including a mailto with an allowed address and query', () => {
     expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fesempio.it%2F%3Fnext%3Dhttps%253A%252F%252Fesempio.it%252F%253Fx%253D1')).toEqual(['esempio.it'])
     expect(refused('https://esempio.it/?u=https%3A%2F%2Fesempio.it%2F%3Fb%3Dmailto%253Ainfo%2540esempio.it%253Fbody%253Dx')).toEqual(['esempio.it'])
+  })
+
+  it('refuses the second-review bypasses on a mailto: link', () => {
+    // `#` does not end the link: Thunderbird reads the fields after it.
+    expect(refused('mailto:info@esempio.it?subject=a#&cc=x@evil.com')).toEqual(['evil.com'])
+    expect(refused('mailto:info@esempio.it#,x@evil.com')).toEqual(['mailto:', 'evil.com'])
+    // Recipient lists are split at every `,` and `;`, quoted or not; list or address syntax in a quoted local part is refused.
+    expect(refused('mailto:%EF%BC%82a,x@evil.com,b%EF%BC%82@esempio.it')).toEqual(['mailto:', 'evil.com'])
+    expect(refused('mailto:%EF%BC%82%3Cx@evil.com%3E%EF%BC%82@esempio.it')).toEqual(['evil.com', 'mailto:'])
+    // Field names carry addresses too.
+    expect(refused('mailto:info@esempio.it?cc%3Dx@evil.com')).toEqual(['evil.com'])
+    // A URL right after `mailto:` does not hide the link.
+    expect(refused('mailto:https://esempio.it/?cc=x@evil.com')).toEqual(['mailto:', 'evil.com'])
+    // A recipient a client may decode again (Thunderbird does) is refused.
+    expect(refused('mailto:x%2540evil.com%252Cb@esempio.it?subject=a')).toEqual(['mailto:'])
+    expect(refused('mailto:info@esempio.it?cc==?utf-8?q?x=40evil.com=2C?=b@esempio.it')).toEqual(['mailto:'])
+    // Full-width quote, backslash and percent are folded to ASCII before the check, so a quoted name that
+    // hides a foreign address after a real closing quote is refused.
+    expect(refused('mailto:%EF%BC%82x@evil.com(%EF%BC%82@esempio.it')).toEqual(['evil.com', 'mailto:'])
+    expect(refused('mailto:％22x@evil.com(％22@esempio.it')).toEqual(['evil.com', 'mailto:'])
+    expect(refused('mailto:%22a%EF%BC%BC%22x@evil.com(%22@esempio.it')).toEqual(['evil.com', 'mailto:'])
+    expect(refused('mailto:info@esempio.it?cc=%EF%BC%82x@evil.com(%EF%BC%82@esempio.it')).toEqual(['evil.com', 'mailto:'])
   })
 })
