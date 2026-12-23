@@ -130,6 +130,11 @@ describe('Meta publish', () => {
       [graphError(403, 200), { kind: 'failed', retryable: false, code: 'permission_missing' }],
       [graphError(403, 10), { kind: 'failed', retryable: false, code: 'permission_missing' }],
       [graphError(400, 32), { kind: 'failed', retryable: true, code: 'rate_limited' }],
+      // Business use case limits (80001-80014) refuse a publish for now, like the other rate limits.
+      [graphError(400, 80002), { kind: 'failed', retryable: true, code: 'rate_limited' }],
+      [graphError(400, 80006), { kind: 'failed', retryable: true, code: 'rate_limited' }],
+      [graphError(400, 80014), { kind: 'failed', retryable: true, code: 'rate_limited' }],
+      [graphError(400, 341), { kind: 'failed', retryable: true, code: 'rate_limited' }],
       [graphError(500, 2, { is_transient: true }), { kind: 'uncertain', code: 'platform_error' }],
       [graphError(400, 100), { kind: 'failed', retryable: false, code: 'rejected' }],
       [json({ unexpected: true }), { kind: 'uncertain', code: 'unexpected_response' }],
@@ -195,6 +200,16 @@ describe('Meta publish', () => {
     expect(retry!.getTime()).toBeGreaterThanOrEqual(before + 12 * 60_000)
     // Without an estimate the worker's backoff decides.
     expect(await fakeGraph([graphError(400, 32)]).adapter.publish(app, input())).not.toHaveProperty('retryAt')
+  })
+
+  it('retries a publish refused by a business use case limit when Meta says access returns', async () => {
+    const before = Date.now()
+    const refused = () => new Response(JSON.stringify({ error: { message: 'limit', code: 80006 } }), { status: 400, headers: {
+      'x-business-use-case-usage': JSON.stringify({ 1000000000000101: [{ type: 'pages', call_count: 100, total_time: 1, total_cputime: 1, estimated_time_to_regain_access: 9 }] }) } })
+    const outcome = await fakeGraph([refused]).adapter.publish(app, input())
+    expect(outcome).toMatchObject({ kind: 'failed', retryable: true, code: 'rate_limited' })
+    const retry = outcome.kind === 'failed' ? outcome.retryAt : undefined
+    expect(retry!.getTime()).toBeGreaterThanOrEqual(before + 9 * 60_000)
   })
 
   it('rejects settings it does not know', () => {
@@ -289,6 +304,13 @@ describe('Instagram', () => {
     expect(carousel.get('media_type')).toBe('CAROUSEL')
     expect(carousel.get('children')).toBe('901,902')
     expect(carousel.get('caption')).toBe('Ciao Brescia')
+  })
+
+  it('retries an Instagram container refused by a business use case limit', async () => {
+    expect(await instagram([graphError(400, 80006)]).adapter.publish(app, igInput()))
+      .toMatchObject({ kind: 'failed', retryable: true, code: 'rate_limited' })
+    expect(await instagram([graphError(400, 80014)]).adapter.publish(app, igInput()))
+      .toMatchObject({ kind: 'failed', retryable: true, code: 'rate_limited' })
   })
 
   it('fails without publishing when a container errors or never finishes', async () => {
