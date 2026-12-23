@@ -575,7 +575,7 @@ describe('mailto links in the link guard', () => {
 
   it('decodes valid escapes around a malformed percent sign', () => {
     expect(refused('mailto:info@esempio.it?body=https%3A%2F%2Fevil%2Ecom%20%')).toEqual(['evil.com'])
-    expect(refused('mailto:info@esempio.it?cc=x%40evil.com%')).toEqual(['evil.com'])
+    expect(refused('mailto:info@esempio.it?cc=x%40evil.com%')).toEqual(['evil.com', 'mailto:'])
     expect(refused('mailto:info@esempio.it?subject=Ciao%20100%25%')).toEqual([])
     // Invalid UTF-8 in one run of escapes does not leave the rest of the run, or the host after it, encoded.
     const label = `${'a'.repeat(62)}.com`

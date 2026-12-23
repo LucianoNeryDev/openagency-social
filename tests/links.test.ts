@@ -89,6 +89,25 @@ describe('the link guard', () => {
     expect(refused('mailto:%22info@esempio.it@evil.com')).toEqual(['mailto:'])
   })
 
+  it('reads a mailto: link field by field, and refuses a recipient that is not exactly one address', () => {
+    // Quotes in two different fields never form one quoted local part.
+    expect(refused('mailto:info@esempio.it?subject=%22&cc=x@evil.com&body=%22@esempio.it')).toEqual(['evil.com'])
+    expect(refused('mailto:info@esempio.it?subject=Offerta%20%22Natale%22')).toEqual([])
+    // A URL in the body does not hide the fields after it.
+    expect(refused('mailto:info@esempio.it?body=https://esempio.it/&cc=x@evil.com')).toEqual(['evil.com'])
+    // Characters valid in a local part, also right before the @.
+    for (const local of ['x+', 'x%3D', 'x%26', 'x%3F']) expect(refused(`mailto:info@esempio.it,${local}@evil.com`)).toEqual(['evil.com'])
+    // Encoded characters IDNA folds or drops.
+    for (const hidden of ['%E3%80%82', '%C2%AD.']) expect(refused(`mailto:info@esempio.it${hidden}evil.com`)).toEqual(['esempio.it.evil.com'])
+    for (const list of ['info@esempio.it@evil.com', '%27info@esempio.it%27@evil.com', 'x(a@esempio.it)@evil.com', 'info@esempio.it,x@[203.0.113.5]',
+      'info@esempio.it%20%3Cx%20@evil.com%3E']) expect(refused(`mailto:${list}`)).toEqual(['mailto:'])
+  })
+
+  it('does not vouch for unreadable recipients because the context has one', () => {
+    const context = linkAllowlist({ platform: null, domains: ['esempio.it'], phones: [], texts: ['mailto:%22info@esempio.it?subject=%22Natale%22'] })
+    expect(foreignLinkHosts('mailto:%22info@esempio.it@evil.com', context)).toEqual(['mailto:'])
+  })
+
   it('refuses any other clickable scheme, and ignores plain e-mail addresses', () => {
     expect(refused('Clicca javascript:alert(1) o whatsapp://send?phone=1 o sms:+391234567')).toEqual(['javascript:', 'whatsapp:', 'sms:'])
     expect(refused('Scrivi a info@altro.org')).toEqual([])

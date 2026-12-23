@@ -38,7 +38,7 @@ export interface LinkAllowlist {
 
 export type FoundLink =
   | { kind: 'url', value: string, host: string | null, query: string }
-  | { kind: 'mailto', value: string, addresses: Array<{ address: string, host: string | null }> }
+  | { kind: 'mailto', value: string, addresses: Array<{ address: string | null, host: string | null }> }
   | { kind: 'tel', value: string, digits: string }
   | { kind: 'scheme', value: string, scheme: string }
 
@@ -87,8 +87,6 @@ const telNumber = /[+\d][\d\s()./-]{0,40}/uy
 const phoneInText = /\+?\d[\d\s()./-]{4,30}\d/gu
 /** An e-mail address: the usual local-part characters (from the start of their run), `@`, then a host-like run. */
 const email = /(?<![\p{L}\p{M}\p{N}._%+'!#$&*=?^\x60{|}~/-])([\p{L}\p{M}\p{N}._%+'!#$&*=?^\x60{|}~/-]+)@([\p{L}\p{M}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)/gu
-/** A quoted local part (RFC 5321): `"..."`, backslash escapes allowed, then `@` and a host-like run. */
-const quotedEmail = /"((?:[^"\\]|\\.)*)"@([\p{L}\p{M}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)/gu
 /**
  * A host of two labels or more whose last label is letters (or punycode),
  * then a port and a path, maybe. It starts where a run of label characters
@@ -252,36 +250,57 @@ function urlLink(value: string): FoundLink {
 
 /** A query or fragment as a site would read it: percent-decoded, `+` as a space. */
 function decoded(value: string) {
-  const spaced = value.replace(/\+/gu, ' ')
+  return percentDecoded(value.replace(/\+/gu, ' '))
+}
+
+function percentDecoded(value: string) {
   try {
-    return decodeURIComponent(spaced)
+    return decodeURIComponent(value)
   } catch {
     // One malformed `%` must not hide the valid escapes around it. Each run of escapes is decoded leniently, as
     // URLSearchParams does: invalid UTF-8 becomes U+FFFD instead of leaving the whole run encoded.
-    return spaced.replace(/(?:%[0-9A-Fa-f]{2})+/gu, run =>
+    return value.replace(/(?:%[0-9A-Fa-f]{2})+/gu, run =>
       new TextDecoder().decode(Uint8Array.from(run.slice(1).split('%'), hex => Number.parseInt(hex, 16))))
   }
 }
 
-/** The addresses of a `mailto:` link (recipients, and `to`, `cc` and `bcc` in its query), each with its domain as compared. */
+/** One whole address: a dot-atom or a quoted local part (RFC 5321), `@`, then a host-like run, and nothing else. */
+const wholeAddress = /^(?:([\p{L}\p{M}\p{N}._%+'!#$&*=?^\x60{|}~/-]+)|"((?:[^"\\]|\\.)*)")@([\p{L}\p{M}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)$/u
+/** The items of an address list: split at `,` and `;`, except inside a quoted string. */
+const listItem = /(?:"(?:[^"\\]|\\.)*"|[^,;])+/gu
+
+/**
+ * The addresses of a `mailto:` link (recipients, and every header field in its query), each with its domain as compared.
+ * Read as a mail client does (RFC 6068): fields are split first, then decoded each on its own, `+` as itself. A recipient
+ * that is not exactly one address has no address and no host, so the link is refused.
+ */
 function mailtoAddresses(value: string) {
-  const text = decoded(value.slice('mailto:'.length))
   const compared = (local: string, domain: string) => {
     const parsed = parseUrl(domain)
     const host = parsed && !parsed.query ? parsed.host : null
     return { address: `${local.toLowerCase()}@${host ?? domain.toLowerCase()}`, host }
   }
-  const addresses: Array<{ address: string, host: string | null }> = []
-  // A quoted local part names its domain after the closing quote: `"info@esempio.it"@evil.com` is one address on
-  // evil.com, though the plain search below would see only the allowed address inside the quotes.
-  const rest = text.replace(quotedEmail, (whole, local: string, domain: string) => {
-    addresses.push(compared(local, domain))
-    return ' '.repeat(whole.length)
-  })
-  // Split at what separates recipients and query fields first: `?` and `=` are also local-part characters.
-  for (const part of rest.split(/[?&=,;\s]+/u)) for (const match of part.matchAll(email)) addresses.push(compared(match[1]!, match[2]!))
-  // A quote we cannot read as a quoted local part may hide the address's real domain: refuse the link.
-  if (rest.includes('"')) addresses.push({ address: '"', host: null })
+  const [, to, query] = /^([^?#]*)\??([^#]*)/u.exec(value.slice('mailto:'.length))!
+  const fields = [['to', to!], ...query!.split('&').map((field) => {
+    const at = field.indexOf('=')
+    return at < 0 ? [field, ''] : [field.slice(0, at), field.slice(at + 1)]
+  })]
+  const addresses: Array<{ address: string | null, host: string | null }> = []
+  for (const [name, raw] of fields) {
+    const text = fold(percentDecoded(raw!))
+    const loose = (part: string) => [...part.matchAll(email)].map(match => compared(match[1]!, match[2]!))
+    if (!['to', 'cc', 'bcc'].includes(fold(percentDecoded(name!)).trim().toLowerCase())) {
+      for (const part of text.split(/[?&=,;\s]+/u)) addresses.push(...loose(part))
+      continue
+    }
+    for (const [item] of text.matchAll(listItem)) {
+      if (!item.trim()) continue
+      const whole = wholeAddress.exec(item.trim())
+      if (whole) addresses.push(compared(whole[1] ?? whole[2]!, whole[3]!))
+      // The addresses inside are kept only to name their hosts; the link is refused whatever they are.
+      else addresses.push(...loose(item), { address: null, host: null })
+    }
+  }
   return addresses
 }
 
@@ -331,7 +350,8 @@ function find(input: string) {
       value = `${match[0]}${(telNumber.exec(withoutUrls)?.[0] ?? '').replace(/\D+$/u, '')}`
       links.push({ kind: 'tel', value, digits: phoneDigits(value.slice(match[0].length)) })
     } else {
-      value = tokenAt(withoutUrls, match.index) || match[0]
+      // A URL in a `mailto:` body must not hide the fields after it: read the link from the text with its URLs.
+      value = tokenAt(scheme === 'mailto' ? text : withoutUrls, match.index) || match[0]
       links.push(scheme === 'mailto' ? { kind: 'mailto', value, addresses: mailtoAddresses(value) } : { kind: 'scheme', value, scheme })
     }
     schemes.push([match.index, value.length])
@@ -387,7 +407,7 @@ export function linkAllowlist(input: { platform: Platform | null, domains: strin
     const { links, emails } = find(text)
     for (const link of links) {
       if (link.kind === 'url' && link.host) allowlist.hosts.add(link.host)
-      if (link.kind === 'mailto') for (const item of link.addresses) allowlist.addresses.add(item.address)
+      if (link.kind === 'mailto') for (const item of link.addresses) if (item.address) allowlist.addresses.add(item.address)
       if (link.kind === 'tel' && link.digits) allowlist.phones.push(link.digits)
     }
     for (const address of emails) allowlist.addresses.add(address)
@@ -423,7 +443,7 @@ function collect(text: string, allowlist: LinkAllowlist, depth: number, hosts: S
         continue
       }
       for (const item of link.addresses) {
-        if (!allowlist.addresses.has(item.address) && !(item.host && hostAllowed(item.host, allowlist))) hosts.add(item.host ?? 'mailto:')
+        if (!(item.address && allowlist.addresses.has(item.address)) && !(item.host && hostAllowed(item.host, allowlist))) hosts.add(item.host ?? 'mailto:')
       }
       if (link.value.length > maxLink) {
         hosts.add('mailto:')
