@@ -143,8 +143,9 @@ export function wireComments(page: Page, post: PostContext, rules: WireRules): C
       for (let round = 0; ; round++) {
         const elements = await rules.locate(page, comment, nonce)
         if (elements === 1) return
-        if (elements > 1 || round === 8) throw unconfirmed('The page does not single out the comment')
-        await page.mouse.wheel(0, 700)
+        if (elements > 1 || round === 12) throw unconfirmed('The page does not single out the comment')
+        // From the top: reading the comments has already scrolled past some.
+        await page.mouse.wheel(0, round === 0 ? -100_000 : 600)
         await page.waitForTimeout(700)
       }
     },

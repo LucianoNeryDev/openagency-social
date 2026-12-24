@@ -3,6 +3,7 @@ import { readKinds, sendKinds, type RunnerResult } from '../platforms/browser/pr
 import { errorFields, log } from '../log.js'
 import { accountSecretSchema, type AccountSecret } from '../vault.js'
 import type { Action, ActionStore } from './actions.js'
+import type { PageOutline } from './outline.js'
 
 /** A failure a script reports on purpose. Before the visible step it is always `failed`. */
 export class ScriptError extends Error {
@@ -45,7 +46,13 @@ export interface ExecutorOptions {
   socialTimeoutMs?: number
   /** Closes the browser. */
   interrupt?: () => Promise<void>
+  /** What the account's open page is built of (`outline.ts`), logged when it was not what a script knows. */
+  outline?: (action: Action) => Promise<PageOutline | null>
 }
+
+/** Failures that mean the page is not the one a script was written for. */
+const unknownPage = new Set(['layout_changed', 'script_error', 'comment_not_found', 'conversation_not_found', 'target_unconfirmed', 'identity_unconfirmed',
+  'recipient_unconfirmed', 'text_mismatch', 'no_confirmation'])
 
 /** Runs queued actions one at a time: one display, one person at the keyboard. */
 export class Executor {
@@ -111,6 +118,7 @@ export class Executor {
       const detail = (error instanceof Error ? error.message : 'Script failed').slice(0, 500)
       log('warn', 'runner action failed', { actionId: action.id, code, visible: Boolean(current.visibleAt), ...errorFields(error) })
       store.update(action.id, { state: current.visibleAt ? 'uncertain' : 'failed', error: { code, detail } })
+      if (unknownPage.has(code)) await this.logOutline(action, code)
       // A site asking for a check is for a person to see, whatever the action was.
       if (social && (code === 'challenge' || code === 'signed_out')) {
         await this.options.notify(`Browser runner: ${action.account.platform} @${action.account.handle} ${code === 'challenge' ? 'was asked for a check' : 'is signed out'}. Sign it in again from the dashboard.`)
@@ -119,6 +127,25 @@ export class Executor {
     } finally {
       clearTimeout(watchdog)
       await downloaded?.cleanup().catch(() => undefined)
+    }
+  }
+
+  /** Only a help for whoever mends the script: it changes no outcome, and a page that does not answer is let go. */
+  private async logOutline(action: Action, code: string) {
+    let timer: NodeJS.Timeout | undefined
+    try {
+      const outline = await Promise.race([this.options.outline?.(action),
+        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 5_000) })])
+      if (!outline) return
+      const parts = Math.max(1, Math.ceil(outline.lines.length / 50))
+      for (let part = 0; part < parts; part++) {
+        log('info', 'runner page outline', { actionId: action.id, platform: action.account.platform, kind: action.kind, code,
+          screen: outline.screen, language: outline.language, part: `${part + 1}/${parts}`, lines: outline.lines.slice(part * 50, (part + 1) * 50) })
+      }
+    } catch (error) {
+      log('info', 'runner page outline failed', { actionId: action.id, ...errorFields(error) })
+    } finally {
+      clearTimeout(timer)
     }
   }
 
