@@ -106,7 +106,7 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
     // Counted under the tenant lock, so concurrent submissions cannot both pass.
     const counts = await transaction.select({ channelId: jobs.channelId, count: sql<number>`count(*)::int` }).from(jobs)
       .where(and(eq(jobs.organizationId, input.organizationId), inArray(jobs.channelId, channelIds),
-        notInArray(jobs.state, ['cancelled', 'failed']), sameDay(publishAt, controls.timeZone)))
+        notInArray(jobs.state, ['cancelled', 'failed']), eq(jobs.origin, 'engine'), sameDay(publishAt, controls.timeZone)))
       .groupBy(jobs.channelId)
     const full = counts.find(row => row.count >= controls.maxPostsPerChannelPerDay)
     if (full) throw conflict('daily_limit', `Daily limit of ${controls.maxPostsPerChannelPerDay} posts reached for a channel`, { channelId: full.channelId })
@@ -200,7 +200,7 @@ async function restorable(transaction: Executor, job: JobRow, controls: Awaited<
   if (accessState(channel, now) === 'expired') return 'channel_access_expired'
   // Cancelled jobs do not count toward the daily limit, so one brought back must fit again.
   const [count] = await transaction.select({ count: sql<number>`count(*)::int` }).from(jobs)
-    .where(and(eq(jobs.organizationId, job.organizationId), eq(jobs.channelId, job.channelId), notInArray(jobs.state, ['cancelled', 'failed']),
+    .where(and(eq(jobs.organizationId, job.organizationId), eq(jobs.channelId, job.channelId), notInArray(jobs.state, ['cancelled', 'failed']), eq(jobs.origin, 'engine'),
       sameDay(job.publishAt, controls.timeZone)))
   if ((count?.count ?? 0) >= controls.maxPostsPerChannelPerDay) return 'daily_limit'
   return 'restored'

@@ -224,9 +224,9 @@ Updated 2026-12-24.
   partner access only.
 - What Portal's social analysis needs from the engine:
   - Statistics for posts made outside OpenAgency on Facebook Pages,
-    Instagram and YouTube, so an account is analysed whole. Today only the
-    posts the engine published are read; the others only send
-    `channel.post.created`.
+    Instagram and YouTube, so an account is analysed whole. The engine reads
+    their numbers and comments with `OUTSIDE_POSTS` (2026-12-24), off until
+    Portal shows them; a Page's videos are still left out.
   - Reads at fixed ages after publishing (one and two days, one and four
     weeks), so posts are compared at the same age.
   - More numbers where a platform's API gives them: watch time on videos

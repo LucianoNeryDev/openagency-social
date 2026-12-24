@@ -10,6 +10,7 @@ import { notPaused, pauseForRateLimit, SlowDown } from './pause.js'
 import { RateLimited, ReauthRequired } from './platforms/types.js'
 import { accountEventTypes, emitWebhookEvents, metricChanges, watchedChannelMetricsIntervalMs, watchedEventTypes } from './webhooks.js'
 import { collectChannelActivity } from './channel-activity.js'
+import { readsOutsidePosts } from './outside-posts.js'
 import { markNeedsReauth } from './token-check.js'
 
 /** Account numbers are read every six hours. */
@@ -89,10 +90,10 @@ export async function collectDueChannelMetrics(context: EngineContext, budget?: 
       log('warn', 'channel metrics collection failed', { channelId: channel.id, failures, ...errorFields(error) })
       failed++
     }
-    // Profile and posts ride on the account read, and only while a webhook asks for them.
+    // Profile and posts ride on the account read, and only while a webhook asks for them or posts made elsewhere are read.
     const profile = watching.has('channel.profile.changed')
     const posts = watching.has('channel.post.created')
-    if (profile || posts) await collectChannelActivity(context, channel, { profile, posts }, budget)
+    if (profile || posts || readsOutsidePosts(context, channel)) await collectChannelActivity(context, channel, { profile, posts }, budget)
   }
   return { collected, failed }
 }

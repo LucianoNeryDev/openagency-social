@@ -23,6 +23,7 @@ import { retryAfterSeconds } from '../pause.js'
 import { readChannelMetrics } from '../channel-metrics.js'
 import { readMetricDays, readMetricHistory, readMetrics } from '../metrics.js'
 import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
+import { listOutsidePosts } from '../outside-posts.js'
 import { readResponses, watchResponses } from '../responses.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
@@ -170,6 +171,8 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     return readResponses(context, organizationId.parse(getRouterParam(event, 'org')),
       { jobIds: query.jobIds ? [...new Set(query.jobIds)] : undefined, after: query.after, limit: query.limit })
   }))
+  // Posts made outside the engine whose comments it reads.
+  router.get('/v1/tenants/:org/outside-posts', authed(async event => listOutsidePosts(context, organizationId.parse(getRouterParam(event, 'org')))))
   router.post('/v1/tenants/:org/responses/watch', authed(async event => {
     const org = organizationId.parse(getRouterParam(event, 'org'))
     const body = bodies.watchResponses.parse(await readJson(event))

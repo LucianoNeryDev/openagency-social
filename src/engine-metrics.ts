@@ -163,7 +163,7 @@ interface Counts {
 
 async function countsByState(executor: Executor, now: Date): Promise<Counts> {
   const jobRows = await executor.select({ kind: channels.kind, state: jobs.state, value: count() }).from(jobs)
-    .innerJoin(channels, eq(channels.id, jobs.channelId)).groupBy(channels.kind, jobs.state)
+    .innerJoin(channels, eq(channels.id, jobs.channelId)).where(eq(jobs.origin, 'engine')).groupBy(channels.kind, jobs.state)
   const oldest = await oldestDueJob(executor, now)
   const [uncertain] = await executor.select({ value: count() }).from(jobs).where(eq(jobs.state, 'uncertain'))
   const replyRows = await executor.select({ state: replies.state, value: count() }).from(replies).groupBy(replies.state)

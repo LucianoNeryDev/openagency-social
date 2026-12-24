@@ -221,6 +221,9 @@ export interface JobReceipt {
   firstComment?: FirstCommentReceipt
 }
 
+export const jobOrigins = ['engine', 'platform'] as const
+export type JobOrigin = typeof jobOrigins[number]
+
 export const jobs = pgTable('jobs', {
   id: uuid('id').primaryKey().defaultRandom(),
   organizationId: text('organization_id').notNull(),
@@ -228,6 +231,8 @@ export const jobs = pgTable('jobs', {
   revision: integer('revision').notNull(),
   channelId: uuid('channel_id').notNull().references(() => channels.id),
   action: text('action').$type<'publish'>().notNull().default('publish'),
+  // `platform`: a post made elsewhere, stored already published so that its comments are read (src/outside-posts.ts).
+  origin: text('origin').$type<JobOrigin>().notNull().default('engine'),
   // Set at submit from the channel and media (src/jobs/service.ts).
   lane: text('lane').$type<JobLane>().notNull().default('standard'),
   payload: jsonb('payload').$type<JobPayload>().notNull(),
@@ -249,6 +254,7 @@ export const jobs = pgTable('jobs', {
 }, table => [
   check('jobs_state', oneOf('state', jobStates)),
   check('jobs_action', oneOf('action', ['publish'])),
+  check('jobs_origin', sql`origin = 'engine' or (origin = 'platform' and state = 'published')`),
   check('jobs_lane', oneOf('lane', jobLanes)),
   check('jobs_revision', sql`revision > 0`),
   check('jobs_payload_size', sql`pg_column_size(payload) <= 262144`),
@@ -256,6 +262,7 @@ export const jobs = pgTable('jobs', {
   index('jobs_due').on(table.notBefore).where(sql`state = 'queued'`),
   index('jobs_uncertain').on(table.updatedAt).where(sql`state = 'uncertain'`),
   index('jobs_post').on(table.organizationId, table.postId),
+  index('jobs_outside').on(table.organizationId, table.publishAt).where(sql`origin = 'platform'`),
   // A tenant's jobs newest first: the whole-tenant responses status list.
   index('jobs_organization_publish').on(table.organizationId, table.publishAt, table.id),
   // Retention (src/retention.ts): settled jobs go JOBS_RETENTION_DAYS after their publishAt, the oldest first.

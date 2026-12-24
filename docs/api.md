@@ -742,6 +742,36 @@ comments, the reads also ask Facebook for the author's ID and Instagram for
 `user`, and YouTube returns the author's channel ID; none of these IDs is
 stored.
 
+### Posts made elsewhere
+
+With `OUTSIDE_POSTS=true` (off by default) the engine also reads the comments
+of posts made on the platform's own app or website, or before the account was
+connected: Instagram, YouTube, Facebook Pages and browser channels. It lists
+an account's newest posts with the account's numbers, every six hours (every
+half hour while a webhook watches the account; browser channels at their own
+pace), and takes those of the last 30 days, from a quarter of an hour after
+they came out.
+
+`GET /v1/tenants/:org/outside-posts` answers `{posts}`, the newest 200 of the
+last 90 days: `jobId`, `postId` (`platform:<platform ID>`), `channelId`,
+`platform`, `externalId`, `url`, `text` and `publishedAt`. A comment on one
+carries that `jobId` in [responses](#responses), and a [reply](#replies) names
+it, as for a post the engine published. Its numbers are read too.
+
+- It is a job the engine did not make (`origin` in `jobs`): never queued,
+  outside the daily limit, Instagram's publishing limit and the engine's
+  metrics of jobs.
+- No AI answer is drafted on its comments; a person writes and approves them.
+- The comments found at its first read are history: `comment.created` is sent
+  for those that come later.
+- A post that could be the engine's own is not taken: one on the account since
+  a publish that is under way or uncertain, or in the day after one whose
+  platform ID a website never gave. Nor is a private or unlisted video, a post
+  without a date, or a video of a Facebook Page, which Meta lists under
+  another ID than the one the engine keeps.
+- Turned off, no more posts are taken; those already taken are read until they
+  are 90 days old.
+
 ## Replies
 
 People reply in the dashboard to the stored comments of published posts on

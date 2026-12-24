@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Comments on posts made elsewhere ([docs/api.md](docs/api.md#posts-made-elsewhere)):
+  with `OUTSIDE_POSTS=true` the engine also reads, and answers once approved,
+  the comments of posts made on the platform's own app or before the account
+  was connected. `GET /v1/tenants/:org/outside-posts` lists them. Off by
+  default, until Portal shows them. Migration `0043_outside_posts`.
 - Post metrics: an Instagram image or carousel also reports the profile
   visits and the follows it brought (`profileVisits`, `follows`), and a reel
   published without a `format` its watch time, which only a post marked as a

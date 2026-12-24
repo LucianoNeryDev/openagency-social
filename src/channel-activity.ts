@@ -7,6 +7,7 @@ import { errorFields, log } from './log.js'
 import { pauseForRateLimit, SlowDown } from './pause.js'
 import { BrowserBlocked, RateLimited, ReauthRequired, type ChannelProfile, type PlatformPost } from './platforms/types.js'
 import { emitWebhookEvents } from './webhooks.js'
+import { readsOutsidePosts, takeOutsidePosts } from './outside-posts.js'
 import { markNeedsReauth } from './token-check.js'
 
 /** Post IDs remembered per account: far more than one read returns, so a post never comes back as new. */
@@ -47,7 +48,8 @@ export function newPosts(seen: string[] | null, posts: PlatformPost[], previousC
 }
 
 /**
- * Reads the profile and newest posts of one channel a webhook watches, and
+ * Reads the profile and newest posts of one channel a webhook watches, or whose
+ * posts made elsewhere the engine reads (src/outside-posts.ts), and
  * queues `channel.profile.changed` and `channel.post.created` for what moved.
  * A failure is recorded on the activity row and never touches the channel;
  * a rate limit pauses the channel as the other reads do.
@@ -80,7 +82,7 @@ export async function collectChannelActivity(context: EngineContext, channel: ty
       if (watched.posts && created.length) {
         // A post the engine published says which job it came from.
         const ours = await transaction.select({ id: jobs.id, postId: jobs.postId, externalId: sql<string>`${jobs.receipt}->>'externalId'` }).from(jobs)
-          .where(and(eq(jobs.channelId, channel.id), eq(jobs.state, 'published'),
+          .where(and(eq(jobs.channelId, channel.id), eq(jobs.state, 'published'), eq(jobs.origin, 'engine'),
             inArray(sql`${jobs.receipt}->>'externalId'`, created.map(post => post.externalId))))
         const byExternalId = new Map(ours.map(job => [job.externalId, job]))
         await emitWebhookEvents(transaction, { organizationId: channel.organizationId, type: 'channel.post.created', channelId: channel.id, occurredAt: finished,
@@ -88,6 +90,7 @@ export async function collectChannelActivity(context: EngineContext, channel: ty
             publishedAt: post.publishedAt?.toISOString() ?? null, ...(post.privacy ? { privacy: post.privacy } : {}),
             jobId: byExternalId.get(post.externalId)?.id ?? null, postId: byExternalId.get(post.externalId)?.postId ?? null })) })
       }
+      if (readsOutsidePosts(context, channel)) await takeOutsidePosts(transaction, channel, result.posts, finished)
     })
     await slowDown.apply(context.db, channel, finished)
     return 'read' as const

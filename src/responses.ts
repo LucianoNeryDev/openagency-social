@@ -74,9 +74,11 @@ const clip = (value: string | null, length: number) => value === null ? null : A
 /**
  * Inserts new responses and refreshes changed ones. A response missing from
  * the page is never deleted: the read covers only the newest few hundred.
+ * `history`: the first read of a post made elsewhere, whose comments are not
+ * news to a webhook.
  */
 export async function storeResponses(context: EngineContext, job: { id: string, organizationId: string, postId: string, channelId: string, platform: Platform },
-  responses: PlatformResponse[], now: Date) {
+  responses: PlatformResponse[], now: Date, options: { history?: boolean } = {}) {
   const unique = new Map(responses.map(response => [response.externalId, response]))
   if (!unique.size) return
   const rows = [...unique.values()].map(response => ({
@@ -97,6 +99,7 @@ export async function storeResponses(context: EngineContext, job: { id: string, 
     }).returning({ id: postResponses.id, externalId: postResponses.externalId, parentExternalId: postResponses.parentExternalId,
       authorName: postResponses.authorName, authorHandle: postResponses.authorHandle, text: postResponses.text, publishedAt: postResponses.publishedAt,
       url: postResponses.url, fromChannel: postResponses.fromChannel, inserted: sql<boolean>`(xmax = 0)` })
+    if (options.history) return
     // Webhooks hear of each response the first time it is stored, oldest first; never of an update.
     const created = stored.filter(row => row.inserted).sort((a, b) => a.publishedAt.getTime() - b.publishedAt.getTime())
     await emitWebhookEvents(transaction, { organizationId: job.organizationId, type: 'comment.created', channelId: job.channelId, occurredAt: now,
@@ -167,7 +170,7 @@ export async function collectDueResponses(context: EngineContext, budget?: CallB
           nextCheckAt: new Date(finished.getTime() + unavailableRetryMs) })
       } else {
         await storeResponses(context, { id: job.id, organizationId: job.organizationId, postId: job.postId, channelId: channel.id, platform: channel.platform },
-          result.responses, finished)
+          result.responses, finished, { history: job.origin === 'platform' && !check?.checkedAt })
         const next = nextResponseCheck(channel.platform, job.publishAt, finished, check?.watchUntil ?? null)
           ?? new Date(job.publishAt.getTime() + responsesWindowMs)
         // A watch call made while this check ran must not be overwritten by the slower cadence.
