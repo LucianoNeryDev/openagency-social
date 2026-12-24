@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Post metrics: an Instagram image or carousel also reports the profile
+  visits and the follows it brought (`profileVisits`, `follows`), and a reel
+  published without a `format` its watch time, which only a post marked as a
+  reel had ([docs/api.md](docs/api.md#post-metrics)). Not yet read from a
+  live account.
 - Browser runner: the start waits up to a minute for the display and the VNC
   port instead of one second. On a busy disk it gave up at once and ended the
   container without a line in the log; now it also says what is missing.

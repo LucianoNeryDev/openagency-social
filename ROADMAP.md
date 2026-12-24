@@ -8,6 +8,9 @@ Updated 2026-12-17.
 
 ## Done
 
+- More post numbers from Meta (2026-12-24): the profile visits and follows an
+  Instagram image or carousel brought, beside the reels' watch time, are kept
+  with the post's other numbers. Portal drops them until it shows them.
 - Post formats (2026-12-14): Instagram stories, carousels mixing images and
   video, a first comment, Facebook video, Reels and stories, YouTube Shorts,
   threads on X and Threads and TikTok photo posts, picked by
@@ -192,17 +195,6 @@ Updated 2026-12-17.
     `src/channel-activity.ts`, `src/messages.ts`, tests.
   - Depends on: nothing; with the AI-call metrics, the second of the two
     reports the units left per app.
-- More post numbers from Meta:
-  - Goal: profile visits and follows an Instagram post brought, and watch time
-    on reels, are kept with the post's other numbers.
-  - Done when: the Instagram reader asks for the insights Meta's current
-    documentation names for these (reel-only ones for reels only), keeps the
-    ones returned, marks refused ones unavailable as it does today, and the
-    other numbers are unaffected. Portal ignores the new names until it shows
-    them.
-  - Touches: `src/platforms/meta/metrics.ts`, `src/db/schema.ts` (the metric
-    names; no migration), `docs/api.md`, tests.
-  - Depends on: nothing.
 
 ## Next
 
