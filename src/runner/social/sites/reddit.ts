@@ -21,7 +21,7 @@ export const redditComments: CommentSite = {
       handle: { attr: 'author' },
       name: { attr: 'author' },
       text: { selector: '[slot="comment"]' },
-      at: [{ selector: 'faceplate-timeago', attr: 'ts' }, { selector: 'time', attr: 'datetime' }],
+      at: [{ selector: 'faceplate-timeago', attr: 'ts' }, { selector: 'time', attr: 'datetime' }, { attr: 'created-timestamp' }],
       likes: { attr: 'score' },
     },
     count: () => shownCount(page, 'shreddit-post', /^\s*(\d+)/, 'comment-count'),
@@ -35,20 +35,21 @@ export const redditComments: CommentSite = {
 }
 
 export const redditMessages: MessageSite = {
-  inboxUrl: () => 'https://chat.reddit.com/',
+  // Also reached as chat.reddit.com, where a room's address has no `/chat`.
+  inboxUrl: () => 'https://www.reddit.com/chat/',
   inbox: 'rs-rooms-nav, rs-rooms-nav-room',
   conversation: {
     item: 'rs-rooms-nav-room',
     fields: {
-      id: { selector: 'a[href*="/room/"]', attr: 'href', pattern: /\/room\/!?([^/?]+)/ },
+      id: [{ selector: 'a[href*="/room/"]', attr: 'href', pattern: /\/room\/!?([^/?]+)/ }, { attr: 'room', pattern: /^!?([^/?]+)$/ }],
       name: { selector: '.room-name' },
       preview: { selector: '.last-message' },
       unread: { selector: '.unread, [data-testid="unread"]', attr: 'class' },
     },
   },
   address: {
-    url: id => `https://chat.reddit.com/room/!${id}`,
-    id: url => decodeURIComponent(url.pathname).match(/^\/room\/!?([^/]+)\/?$/)?.[1] ?? null,
+    url: id => `https://www.reddit.com/chat/room/!${id}`,
+    id: url => decodeURIComponent(url.pathname).match(/^(?:\/chat)?\/room\/!?([^/]+)\/?$/)?.[1] ?? null,
   },
   thread: 'rs-message-composer',
   message: {
@@ -56,7 +57,8 @@ export const redditMessages: MessageSite = {
     fields: {
       id: { attr: 'data-id' },
       text: [{ selector: '.room-message-text' }, { selector: '.room-message-body' }],
-      own: { selector: '.user-name' },
+      // The name over a run of messages, or the label a screen reader gets.
+      own: [{ selector: '.user-name' }, { selector: '.room-message', attr: 'aria-label', pattern: /^(\S+)\s+(?:said|ha (?:detto|scritto))\b/i }],
       image: { selector: 'img.room-message-image, rs-image-message img', attr: 'src' },
     },
     ownWhen: (author, inbox) => author.replace(/^u\//, '').toLowerCase() === inbox.handle.toLowerCase(),

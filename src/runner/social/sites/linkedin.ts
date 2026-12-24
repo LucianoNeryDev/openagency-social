@@ -32,7 +32,10 @@ async function pageName(page: Page, company: string) {
   return name
 }
 
-const comment = 'article.comments-comment-entity, article.comments-comment-item'
+// LinkedIn is replacing its readable class names, page by page. What a part
+// says of itself (its URN, role and type) is accepted beside them; which box
+// and which button belong to the comment is proven from where they stand.
+const comment = 'article.comments-comment-entity, article.comments-comment-item, article[data-id^="urn:li:comment:"]'
 const commentBox = '.comments-comment-box, .comments-reply-box'
 
 export const linkedinComments: CommentSite = {
@@ -52,7 +55,7 @@ export const linkedinComments: CommentSite = {
       fields: {
         id: { attr: 'data-id', pattern: /urn:li:comment:\(([^)]+)\)/ },
         handle: { selector: 'a[href*="/in/"], a[href*="/company/"]', attr: 'href', pattern: /\/(?:in|company)\/([^/?#]+)/ },
-        name: { selector: '.comments-comment-meta__description-title' },
+        name: [{ selector: '.comments-comment-meta__description-title' }, { selector: 'a[href*="/in/"] span[aria-hidden="true"], a[href*="/company/"] span[aria-hidden="true"]' }],
         text: [{ selector: '.comments-comment-item__main-content' }, { selector: '.update-components-text' }],
         at: { selector: 'time' },
       },
@@ -72,8 +75,8 @@ export const linkedinComments: CommentSite = {
   item: comment,
   replyButton: { selector: 'button.comments-comment-social-bar__reply-action-button, button.comments-comment-social-bar__reply-action-button--cr, button[aria-label^="Reply" i], button[aria-label^="Rispondi" i]' },
   // The post's own box matches too: the runner takes only the one that opens on the comment.
-  editor: commentBox.split(', ').map(box => `${box} [contenteditable="true"]`).join(', '),
-  submit: { selector: 'button.comments-comment-box__submit-button, button.comments-comment-box__submit-button--cr, button[class*="submit-button"]' },
+  editor: `${commentBox.split(', ').map(box => `${box} [contenteditable="true"]`).join(', ')}, [contenteditable="true"][role="textbox"]`,
+  submit: { selector: 'button.comments-comment-box__submit-button, button.comments-comment-box__submit-button--cr, button[class*="submit-button"], button[type="submit"]' },
   twoLevels: true,
   async identity(_page, editor, post) {
     const company = companyId(post.target)
@@ -95,7 +98,7 @@ const inboxPath = (inbox: InboxTarget) => {
 export const linkedinMessages: MessageSite = {
   inboxUrl: inbox => `https://www.linkedin.com${inboxPath(inbox)}/`,
   path: inboxPath,
-  inbox: '.msg-conversations-container, .msg-conversations-container__conversations-list, li.msg-conversation-listitem',
+  inbox: '.msg__list-detail, .msg-conversations-container,.msg-conversations-container__conversations-list, li.msg-conversation-listitem',
   conversation: {
     item: 'li.msg-conversation-listitem',
     fields: {

@@ -499,9 +499,9 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
 
     // Chat is built from web components: everything below lives in shadow roots.
     const shadow = (html: string) => `const host = document.querySelector('#host'); const root = host.attachShadow({ mode: 'open' }); root.innerHTML = ${JSON.stringify(html)}`
-    const room = 'https://chat.reddit.com/room/!abc:reddit.com'
+    const room = 'https://www.reddit.com/chat/room/!abc:reddit.com'
     const chat: Record<string, Fake> = {
-      'https://chat.reddit.com/': page('<div id="host"></div>', shadow('<rs-rooms-nav><rs-rooms-nav-room><a href="/room/!abc%3Areddit.com"><span class="room-name">mario</span></a><span class="last-message">Ciao</span></rs-rooms-nav-room></rs-rooms-nav>')),
+      'https://www.reddit.com/chat/': page('<div id="host"></div>', shadow('<rs-rooms-nav><rs-rooms-nav-room><a href="/room/!abc%3Areddit.com"><span class="room-name">mario</span></a><span class="last-message">Ciao</span></rs-rooms-nav-room></rs-rooms-nav>')),
       [room]: page('<div id="host"></div>', `${shadow(`<rs-timeline-event data-id="$1"><span class="user-name">mario</span><div class="room-message-text">Ciao</div></rs-timeline-event>
           <rs-timeline-event data-id="$2"><div class="room-message-text">Ci siete?</div></rs-timeline-event>
           <rs-message-composer><textarea></textarea><button type="submit">Send</button></rs-message-composer>`)}
@@ -523,6 +523,43 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
       expect(done.code).toBeUndefined()
       expect(done.visible).toBe(true)
       expect(await done.read('sent')).toBe(reply)
+    })
+  })
+
+  describe('newer markup', () => {
+    it('answers a LinkedIn comment known only by its URN, in the box that opened on it', async () => {
+      const post = 'urn:li:activity:7390000000000000000'
+      const comment = (id: string, who: string, text: string) => `<article class="_a1b2" data-id="urn:li:comment:(activity:7390000000000000000,${id})"><a href="/in/${who}/"><span aria-hidden="true">${who}</span></a>
+        <span class="comments-comment-item__main-content">${text}</span><button aria-label="Rispondi al commento di ${who}">Rispondi</button></article>`
+      const html = page(`<div role="article" data-urn="${post}"><form><div contenteditable="true" role="textbox"></div><button type="submit">Pubblica</button></form>
+        <div>${comment('1', 'mario', 'Fate consegne?')}${comment('2', 'anna', 'Seguo')}</div></div>`, `
+        document.querySelector('form button').onclick = (e) => { e.preventDefault(); window.topLevel = true }
+        for (const item of document.querySelectorAll('article')) item.querySelector('button').onclick = () => {
+          window.under = item.dataset.id
+          item.insertAdjacentHTML('beforeend', '<form><div contenteditable="true" role="textbox"></div><button type="submit">Rispondi</button></form>')
+          const box = item.querySelector('form')
+          ${sendOnEnter}
+          box.querySelector('button').onclick = (e) => { e.preventDefault(); window.sent = box.querySelector('[contenteditable]').innerText
+            box.outerHTML = '<article data-id="urn:li:comment:(activity:7390000000000000000,9)"><a href="/in/bottega/"><span aria-hidden="true">Bottega</span></a><span class="comments-comment-item__main-content"></span></article>'
+            item.querySelector(':scope article .comments-comment-item__main-content').innerText = window.sent }
+        }`)
+      const pages = { [`https://www.linkedin.com/feed/update/${post}/`]: html }
+      const read = await run('linkedin', pages, 'read_comments', { request: { postId: post } })
+      expect(read.outcome).toMatchObject({ result: { comments: [{ authorName: 'mario', authorHandle: 'mario', text: 'Fate consegne?' }, { authorName: 'anna' }] } })
+      const done = await run('linkedin', pages, 'reply_comment', { ...answer, request: { postId: post, commentId: 'urn:li:comment:activity:7390000000000000000:1' } })
+      await sent(done, { externalId: 'urn:li:comment:activity:7390000000000000000:9' })
+      expect(await done.read('under')).toBe('urn:li:comment:(activity:7390000000000000000,1)')
+      expect(await done.read('topLevel')).toBeUndefined()
+    })
+
+    it('knows a Reddit room by its attribute and an author by the label', async () => {
+      const inbox = page('<rs-rooms-nav-room room="!abc:reddit.com"><a href="#"><span class="room-name">mario</span></a></rs-rooms-nav-room>')
+      const listed = await run('reddit', { 'https://www.reddit.com/chat/': inbox }, 'read_conversations', { request: {} })
+      expect(listed.outcome).toMatchObject({ result: { conversations: [{ id: 'abc:reddit.com', name: 'mario' }] } })
+      const event = (id: string, who: string, text: string) => `<rs-timeline-event data-id="$${id}"><div class="room-message" aria-label="${who} said ${text}"><div class="room-message-text">${text}</div></div></rs-timeline-event>`
+      const room = page(`${event('1', 'mario', 'Ciao')}${event('2', 'bottega', 'Eccoci')}<rs-message-composer><textarea></textarea></rs-message-composer>`)
+      const read = await run('reddit', { 'https://www.reddit.com/chat/room/!abc:reddit.com': room }, 'read_messages', { request: { conversationId: 'abc:reddit.com' } })
+      expect(read.outcome).toMatchObject({ result: { messages: [{ fromAccount: false, text: 'Ciao' }, { fromAccount: true, text: 'Eccoci' }] } })
     })
   })
 
