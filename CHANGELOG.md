@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Browser runner: the start waits up to a minute for the display and the VNC
+  port instead of one second. On a busy disk it gave up at once and ended the
+  container without a line in the log; now it also says what is missing.
 - Instagram's own login now asks for `instagram_business_manage_messages` by
   default, so direct messages can be read and sent. Accounts connected before
   this must be reconnected to grant it.
