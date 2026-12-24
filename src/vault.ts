@@ -11,11 +11,12 @@ import { changeChannelStatus } from './webhooks.js'
 
 /** What a browser account's sealed secret holds. Only the runner ever reads it. */
 export const accountSecretSchema = z.strictObject({
-  username: z.string().min(1).max(200),
-  password: z.string().min(1).max(500),
+  // Both or neither: without them a person signs the account in on the runner's screen.
+  username: z.string().min(1).max(200).optional(),
+  password: z.string().min(1).max(500).optional(),
   // Base32 TOTP seed, so the runner can answer two-factor prompts itself.
   totp: z.string().regex(/^[A-Z2-7]{16,128}=*$/).optional(),
-})
+}).refine(secret => (secret.username === undefined) === (secret.password === undefined), 'username and password go together')
 export type AccountSecret = z.infer<typeof accountSecretSchema>
 
 export const accountInputSchema = z.object({

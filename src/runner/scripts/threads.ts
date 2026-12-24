@@ -1,7 +1,7 @@
 import type { Page } from 'playwright-core'
 import type { Profiles } from '../browser.js'
 import type { Script, ScriptContext } from '../executor.js'
-import { answerTotp, codeInput, ensureLogin, findOwnPost, hasCookie, linkMatching, need, open, postParts, typeInto, waitPressable } from './common.js'
+import { answerTotp, clickable, codeInput, ensureLogin, findOwnPost, hasCookie, linkMatching, need, open, postParts, typeInto, waitPressable } from './common.js'
 
 // Threads' web app, driven like a person would, without the API. An account
 // signs in with its own Threads login or the Instagram login it is linked to.
@@ -15,8 +15,8 @@ const addToThread = /^(add to thread|aggiungi al thread)$/i
 async function login(page: Page, context: ScriptContext) {
   // The plain form (not the choice screen); it takes the Instagram login of Instagram-linked accounts too.
   await ensureLogin(page, context, 'https://www.threads.com/login/?show_toa_choice_screen=false&variant=toa', () => signedIn(page), async () => {
-    await page.locator('input[autocomplete="username"], input[name="username"]').first().fill(context.secret.username, { timeout: 15_000 })
-    await page.locator('input[type="password"]').first().fill(context.secret.password)
+    await page.locator('input[autocomplete="username"], input[name="username"]').first().fill(context.secret.username!, { timeout: 15_000 })
+    await page.locator('input[type="password"]').first().fill(context.secret.password!)
     await page.keyboard.press('Enter')
     await answerTotp(page, context, page.locator(codeInput))
   })
@@ -55,6 +55,7 @@ export function threadsScripts(profiles: Profiles): Record<'login' | 'publish_po
       const post = dialog.getByRole('button', { name: postButton })
       await waitPressable(page, context, post, 'post button stays disabled (upload or length)')
 
+      await clickable(context, post.last(), 'something covers the post button')
       context.visible()
       await post.last().click()
       // The "Posted" toast's View link carries the post's code; for a thread it may name a later post, so the profile is read instead.

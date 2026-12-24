@@ -3,6 +3,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { z } from 'zod'
 import { browserPlatforms, channelKinds } from '../db/schema.js'
 import { runnerFormats } from '../platforms/formats.js'
+import { readKinds, sendKinds, socialRequestSchema, type RunnerResult } from '../platforms/browser/protocol.js'
 
 export const actionStates = ['queued', 'running', 'needs_human', 'succeeded', 'failed', 'uncertain', 'cancelled'] as const
 export type ActionState = typeof actionStates[number]
@@ -10,7 +11,7 @@ export type ActionState = typeof actionStates[number]
 export const actionRequestSchema = z.strictObject({
   // The engine's attempt ID: the same request twice returns the same action.
   actionId: z.string().min(1).max(200).regex(/^[A-Za-z0-9._:-]+$/),
-  kind: z.enum(['login', 'publish_post']),
+  kind: z.enum(['login', 'publish_post', ...sendKinds, ...readKinds]),
   account: z.strictObject({
     id: z.uuid(),
     platform: z.enum(browserPlatforms),
@@ -23,6 +24,8 @@ export const actionRequestSchema = z.strictObject({
   // field on purpose: a runner older than formats refuses the unknown key instead of posting a thread
   // as one post, so the engine must be deployed after the runners (docs/deploy.md).
   format: z.enum(runnerFormats).optional(),
+  // What a read or an answer is about. Unknown to runners before these kinds, which refuse the action.
+  request: socialRequestSchema.optional(),
   // Checked by the engine for the platform: Pinterest's board, Reddit's subreddit and title. Never the format.
   settings: z.record(z.string().max(100), z.union([z.string().max(2_000), z.number(), z.boolean()])).default({}),
   content: z.string().max(50_000).default(''),
@@ -36,6 +39,10 @@ export interface Action extends ActionRequest {
   /** Set just before the step that makes something public; after it, failures are uncertain. */
   visibleAt?: string
   receipt?: { externalId: string, url?: string }
+  /** What a read found. Third-party content: dropped from the file half an hour after the action finishes. */
+  result?: RunnerResult
+  /** The engine gave up on a send that had not become visible: it must not any more. */
+  abandoned?: boolean
   error?: { code: string, detail: string }
   takeover?: { reason: string, since: string }
   createdAt: string
@@ -45,6 +52,14 @@ export interface Action extends ActionRequest {
 const finalStates: ActionState[] = ['succeeded', 'failed', 'uncertain', 'cancelled']
 /** Finished actions are kept this long so the engine can read their result. */
 const retentionMs = 7 * 86_400_000
+const resultRetentionMs = 30 * 60_000
+
+/** One action runs at a time: publishing goes first, then a person signing in, then approved answers, then reads. */
+function priority(kind: Action['kind']) {
+  if (kind === 'publish_post') return 0
+  if (kind === 'login') return 1
+  return (sendKinds as readonly string[]).includes(kind) ? 2 : 3
+}
 
 /**
  * Actions, persisted as one JSON file on the runner's volume. The file is
@@ -93,10 +108,11 @@ export class ActionStore {
   }
 
   next() {
-    return [...this.actions.values()].filter(action => action.state === 'queued').sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]
+    return [...this.actions.values()].filter(action => action.state === 'queued')
+      .sort((a, b) => priority(a.kind) - priority(b.kind) || a.createdAt.localeCompare(b.createdAt))[0]
   }
 
-  update(id: string, values: Partial<Pick<Action, 'state' | 'visibleAt' | 'receipt' | 'error' | 'takeover'>>) {
+  update(id: string, values: Partial<Pick<Action, 'state' | 'visibleAt' | 'receipt' | 'result' | 'error' | 'takeover'>>) {
     const action = this.actions.get(id)
     if (!action) throw new Error(`Unknown action ${id}`)
     if (finalStates.includes(action.state)) throw new Error(`Action ${id} is already ${action.state}`)
@@ -106,11 +122,19 @@ export class ActionStore {
     return action
   }
 
-  /** Cancels a queued action; anything already started runs to its end. */
+  /**
+   * Cancels a queued action. One already started runs to its end, except that
+   * a send or a read that has not become visible is marked abandoned: its
+   * visible step is then refused, so a `visible: false` answer is final.
+   */
   cancel(id: string) {
     const action = this.actions.get(id)
     if (!action) return null
     if (action.state === 'queued') return this.update(id, { state: 'cancelled' })
+    if (!finalStates.includes(action.state) && !action.visibleAt && action.kind !== 'publish_post' && action.kind !== 'login') {
+      action.abandoned = true
+      this.save()
+    }
     return action
   }
 
@@ -131,6 +155,7 @@ export class ActionStore {
     const cutoff = this.now().getTime() - retentionMs
     for (const [id, action] of this.actions) {
       if (finalStates.includes(action.state) && Date.parse(action.updatedAt) < cutoff) this.actions.delete(id)
+      else if (action.result && Date.parse(action.updatedAt) < this.now().getTime() - resultRetentionMs) delete action.result
     }
     const temporary = `${this.file}.tmp`
     writeFileSync(temporary, JSON.stringify([...this.actions.values()]), { mode: 0o600 })
@@ -141,5 +166,5 @@ export class ActionStore {
 /** The view returned to the engine: never the sealed secret. */
 export function actionView(action: Action) {
   return { id: action.id, actionId: action.actionId, kind: action.kind, accountId: action.account.id, state: action.state,
-    visible: Boolean(action.visibleAt), receipt: action.receipt, error: action.error, takeover: action.takeover, updatedAt: action.updatedAt }
+    visible: Boolean(action.visibleAt), receipt: action.receipt, result: action.result, error: action.error, takeover: action.takeover, updatedAt: action.updatedAt }
 }
