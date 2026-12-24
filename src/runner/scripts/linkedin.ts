@@ -1,7 +1,7 @@
 import type { Page } from 'playwright-core'
 import type { Profiles } from '../browser.js'
 import { ScriptError, type Script, type ScriptContext } from '../executor.js'
-import { answerTotp, clickIfVisible, codeInput, ensureLogin, hasCookie, linkMatching, need, open, typeInto, waitPressable } from './common.js'
+import { answerTotp, clickIfVisible, clickable, codeInput, ensureLogin, hasCookie, linkMatching, need, open, typeInto, waitPressable } from './common.js'
 
 // LinkedIn's web app, driven like a person would, without the API. A channel
 // posts to the member's profile (`linkedin_profile`) or to a Page the member
@@ -17,8 +17,8 @@ const nextButton = /^(next|avanti|done|fine)$/i
 async function login(page: Page, context: ScriptContext) {
   await ensureLogin(page, context, 'https://www.linkedin.com/login', () => signedIn(page), async () => {
     // The form's IDs are generated; its autocomplete hints are stable. The page holds a hidden copy of it.
-    await page.locator('input[autocomplete^="username"]:visible').first().fill(context.secret.username, { timeout: 15_000 })
-    await page.locator('input[autocomplete="current-password"]:visible').first().fill(context.secret.password)
+    await page.locator('input[autocomplete^="username"]:visible').first().fill(context.secret.username!, { timeout: 15_000 })
+    await page.locator('input[autocomplete="current-password"]:visible').first().fill(context.secret.password!)
     await page.getByRole('button', { name: /^(accedi|sign in)$/i }).locator('visible=true').first().click()
     await answerTotp(page, context, page.locator(codeInput))
   })
@@ -69,6 +69,7 @@ export function linkedinScripts(profiles: Profiles): Record<'login' | 'publish_p
       const post = page.locator('[role="dialog"]').getByRole('button', { name: postButton })
       await waitPressable(page, context, post, 'post button stays disabled')
 
+      await clickable(context, post, 'something covers the post button')
       context.visible()
       await post.first().click()
       // The success toast links to the new post's update URN. Only the toast:

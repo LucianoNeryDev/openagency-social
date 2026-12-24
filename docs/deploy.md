@@ -347,13 +347,15 @@ checks).
 | `RUNNER_HOST`, `RUNNER_PORT` | Listen address, default `127.0.0.1:3430`; expose it only to the engine's host |
 | `RUNNER_TOKEN` | At least 32 characters; the engine's `RUNNER_TOKEN` |
 | `RUNNER_PRIVATE_KEY` | From `vault keygen`; opens the sealed logins |
-| `RUNNER_VNC_PASSWORD` | Required; VNC on loopback `RUNNER_VNC_PORT` (5930), noVNC on `RUNNER_NOVNC_PORT` (6080) |
+| `RUNNER_VNC_PASSWORD` | Required; VNC on loopback `RUNNER_VNC_PORT` (5930), noVNC on `RUNNER_NOVNC_PORT` (the image's default is 6080; a deployment may set another, the reference job sets 6081) |
 | `RUNNER_DATA_DIR` | Persistent volume for browser profiles and `actions.json`; default `/var/lib/openagency-social-runner` |
 | `RUNNER_NTFY_URL` | Optional ntfy topic told when an account needs a person |
+| `RUNNER_TAKEOVER_URL` | Optional address of the noVNC screen as a person reaches it, shown by the control plane; the runner serves nothing there |
 | `RUNNER_DISPLAY` | X display, default `:47`; with host networking it must not collide with a host display |
 
-Reach noVNC through an SSH forward (`ssh -L 6080:127.0.0.1:6080 <host>`, then
-`http://127.0.0.1:6080/vnc.html`). Release the runner before the engine when
+Reach noVNC through an SSH forward to the port the runner was given in
+`RUNNER_NOVNC_PORT` (with 6081: `ssh -L 6081:127.0.0.1:6081 <host>`, then
+`http://127.0.0.1:6081/vnc.html`). Release the runner before the engine when
 the action request changes: the runner rejects fields it does not know.
 
 Post formats changed the action request: the engine sends an X or Threads
@@ -362,6 +364,35 @@ inside `settings`. Release the runner first. A runner older than formats
 refuses such an action (the job fails as `runner_rejected`, nothing is
 posted) instead of typing a whole thread, `---` lines included, as one post;
 plain posts keep working on it.
+
+Reading and answering comments and direct messages are action kinds of their
+own (`read_comments`, `read_conversations`, `read_messages`,
+`read_activity`, `reply_comment`, `send_message`), with what they are about in
+a `request` field. An older runner refuses both, so nothing is read or sent
+until the runner is released.
+
+| Site | Comments | Direct messages |
+| --- | --- | --- |
+| TikTok | read, answer | read, answer; opening a conversation to read it marks it as read, and the ten newest are opened on every reading of the inbox |
+| X | read, answer | none: X's chat is encrypted behind a passcode |
+| LinkedIn | read, answer | read, answer; where the list has no links, the ten newest are opened on every reading of the inbox, which marks them as read |
+| Threads | read, answer | read, answer, on accounts that have messages on the web |
+| Pinterest | read, answer | read, answer |
+| Reddit | read, answer | read, answer (chat) |
+
+A comment is answered only when the page singles it out by its ID, or by its
+author and whole text; two that look alike are left to a person. On TikTok,
+X, Threads and Pinterest the runner also reads the request the page is about
+to send, and stops it when it names another comment or none
+(`target_unconfirmed`, and the job is `uncertain` like any failure after the
+visible step). When a site changes, actions fail as `layout_changed` or
+`target_unconfirmed` with nothing sent: the rules are one file a site, in
+`src/runner/social/sites/`. The runner then logs `runner page outline` lines:
+the kinds of element on the page (tag, role, test ID, class names, names of
+data attributes), each with its number, its parent's number, how many there
+are and how many show, and the address with everything but known words
+replaced by `*`. No text, label, link or ID is logged, and handles found on
+the page are hidden where a test ID contains one.
 
 Logins are sealed to the runner's public key and stored by the engine, which
 cannot open them:
@@ -378,5 +409,7 @@ sealed login included, and deletes its profile directory under
 an older runner without the route answers `404`, and the removals wait in the
 queue until it is released.
 
-`login.json` is `{"username", "password", "totp"?}`. The login itself starts
+`login.json` is `{"username"?, "password"?, "totp"?}`. Without a username and
+password (given together or not at all), the login waits for a person to sign
+in on noVNC, and only the browser profile keeps the session. The login itself starts
 from the API ([docs/api.md](api.md), browser accounts).

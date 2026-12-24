@@ -5,6 +5,39 @@
 - Instagram's own login now asks for `instagram_business_manage_messages` by
   default, so direct messages can be read and sent. Accounts connected before
   this must be reconnected to grant it.
+- Browser runner: action kinds that read comments, direct message
+  conversations and the account's own page, and that send one approved answer
+  to a comment or a message, on TikTok, X (comments only), LinkedIn, Threads,
+  Pinterest and Reddit. Publishing goes before them; a check, a CAPTCHA or a
+  lost session stops them. An answer is sent only where the page proves its
+  target: a reply box opened on that comment, or a conversation the site
+  identifies; a message is never sent to someone known by a display name
+  alone. A login may now be stored without a username and
+  password, for a person to sign in on noVNC. The runner answers
+  `GET /v1/info` with the public key logins are sealed to. On X, Threads,
+  TikTok and Pinterest comments and what they answer come from the data the
+  page loads, and the request a reply leaves with is read first: one that
+  would land anywhere but under the approved comment is stopped in the
+  browser. TikTok's inbox names people only by display name, so the ten
+  newest conversations are opened to learn who they are with, which marks
+  them as read, and older ones are not listed. The rules for TikTok, Threads and Pinterest follow those
+  sites' public pages and code as of 2026-12-23; signed in, all six are still
+  **unproven on the live sites**
+  ([docs/deploy.md](docs/deploy.md#browser-runner)).
+- Browser runner: LinkedIn comments and reply boxes are also known by their
+  URN, role and type, since LinkedIn is dropping its readable class names, and
+  a reply may stand beside its comment. LinkedIn's inbox no longer links its
+  conversations: the ten newest are opened to learn their address, which marks
+  them as read; before, they could be read and never answered. Reddit Chat is
+  opened at `www.reddit.com/chat`. All from other projects' public reports,
+  not seen on the signed-in sites.
+- Browser runner: when a page is not the one it knows, the log says what the
+  page is built of (tags, roles, test IDs, class names), so its rules can be
+  mended without another sign-in. Text, labels, links and names are never
+  logged ([docs/deploy.md](docs/deploy.md#browser-runner)).
+- Browser runner publishing: a pop-up covering the TikTok caption or post
+  button, or the post button of another site, now waits for a person instead
+  of failing as `script_error`.
 - Engagement comments ([docs/api.md](docs/api.md#engagement-comments)):
   `POST /v1/tenants/:org/engagement-comments` sends one comment, approved
   word for word in the control plane, on a YouTube video the tenant does not

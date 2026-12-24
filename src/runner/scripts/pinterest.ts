@@ -1,7 +1,7 @@
 import type { Page } from 'playwright-core'
 import type { Profiles } from '../browser.js'
 import { ScriptError, type Script, type ScriptContext } from '../executor.js'
-import { answerTotp, codeInput, ensureLogin, hasCookie, linkMatching, need, open, typeInto, waitPressable } from './common.js'
+import { answerTotp, clickable, codeInput, ensureLogin, hasCookie, linkMatching, need, open, typeInto, waitPressable } from './common.js'
 
 // Pinterest's Pin creation tool, driven like a person would, without the API.
 // One image or video per Pin; the post text is the description, and the
@@ -13,8 +13,8 @@ const signedIn = (page: Page) => hasCookie(page, site, ['_auth'])
 
 async function login(page: Page, context: ScriptContext) {
   await ensureLogin(page, context, 'https://www.pinterest.com/login/', () => signedIn(page), async () => {
-    await page.locator('#email').fill(context.secret.username, { timeout: 15_000 })
-    await page.locator('#password').fill(context.secret.password)
+    await page.locator('#email').fill(context.secret.username!, { timeout: 15_000 })
+    await page.locator('#password').fill(context.secret.password!)
     await page.locator('button[type="submit"]').first().click()
     await answerTotp(page, context, page.locator(codeInput))
   })
@@ -69,6 +69,7 @@ export function pinterestScripts(profiles: Profiles): Record<'login' | 'publish_
       const publish = page.locator('[data-test-id="storyboard-creation-nav-done"] button, button[data-test-id="storyboard-creation-nav-done"]')
       await waitPressable(page, context, publish, 'publish button stays disabled (upload)')
 
+      await clickable(context, publish, 'something covers the publish button')
       context.visible()
       await publish.first().click()
       // The confirmation offers a link to the new Pin.
