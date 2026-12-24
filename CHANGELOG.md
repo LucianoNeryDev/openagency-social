@@ -19,6 +19,15 @@
   changed its page failed reads one by one and nothing said so. The engine's
   metrics gain `openagency_social_browser_accounts_blocked` and
   `openagency_social_browser_channels_unread`.
+- Read budgets per provider app: the minute budget of the collectors' reads
+  and YouTube's daily share of 2,500 units are counted for each provider app
+  instead of once for the engine, and a pass leaves out the apps that have
+  used theirs up, so one busy app no longer delays the comments, messages and
+  numbers of the others' channels. `GET /v1/engine/metrics` adds the YouTube
+  units left to the app with the fewest and the apps with none
+  ([docs/api.md](docs/api.md#youtubes-daily-read-share)). Migration
+  `0042_youtube_app_quota_days`; `youtube_quota_days` stays, unused, for the
+  release before it.
 - Browser runner: the start waits up to a minute for the display and the VNC
   port instead of one second. On a busy disk it gave up at once and ended the
   container without a line in the log; now it also says what is missing.

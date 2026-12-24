@@ -1,12 +1,11 @@
 import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import { accessUsable } from './access.js'
-import { pacificDay } from './budget.js'
+import { pacificDay, withinBudget, type CallBudget } from './budget.js'
 import { clock, type EngineContext } from './context.js'
 import { channelMetrics, channels, jobs, postMetrics, postMetricDays, postMetricSamples, type Platform } from './db/schema.js'
 import type { Transaction } from './db/client.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
-import type { CallBudget } from './budget.js'
 import { notPaused, pauseForRateLimit, SlowDown } from './pause.js'
 import { RateLimited, ReauthRequired, type MetricsResult } from './platforms/types.js'
 import { emitWebhookEvents, metricChanges, watchedPostMetricsIntervalMs, watchedPostMetricsWindowMs, webhookWatches } from './webhooks.js'
@@ -49,7 +48,7 @@ export function nextDay(day: string) {
 /**
  * Reads the numbers of published posts that are due, one at a time. A
  * failure only delays that post; it never touches the job or the channel.
- * A read starts when the budget has a call left; each of its further
+ * A read starts when the budget of the channel's app has a call left; each of its further
  * requests (up to five on Meta) spends one more.
  */
 export async function collectDueMetrics(context: EngineContext, limit = metricsBatchSize, budget?: CallBudget) {
@@ -68,22 +67,21 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
     .leftJoin(lastDays, eq(lastDays.jobId, jobs.id))
     .where(and(eq(jobs.state, 'published'), isNotNull(jobs.receipt), gt(jobs.publishAt, new Date(now.getTime() - metricsWindowMs)),
       eq(channels.status, 'active'), inArray(channels.platform, platforms), isNotNull(channels.providerAppId), accessUsable(now),
-      or(isNull(postMetrics.jobId), lte(postMetrics.nextCollectAt, now)), notPaused(now)))
+      or(isNull(postMetrics.jobId), lte(postMetrics.nextCollectAt, now)), notPaused(now), await withinBudget(budget)))
     .orderBy(asc(sql`coalesce(${postMetrics.nextCollectAt}, ${jobs.publishAt})`))
     .limit(limit)
 
   let collected = 0
   let failed = 0
   for (const { job, channel, failureCount, previous, previousAt, lastDay } of due) {
-    if (budget && !(await budget.allows(channel.platform))) continue
-    if (budget && !budget.take()) break
+    if (budget && (!(await budget.allows(channel)) || !budget.take(channel))) continue
     const base = { jobId: job.id, organizationId: job.organizationId, channelId: channel.id }
     try {
       const { app, token } = await channelDriver(context, context.db, channel)
       const slowDown = new SlowDown()
       const result = await context.adapters.get(channel.platform)!.metrics!(app, {
         channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token, externalId: job.receipt!.externalId,
-        spendCall: () => budget?.spend(), slowDown: slowDown.note, publishedAt: job.publishAt,
+        spendCall: () => budget?.spend(channel), slowDown: slowDown.note, publishedAt: job.publishAt,
         dayFrom: lastDay ? nextDay(lastDay) : pacificDay(job.publishAt),
         ...(formatOf(job.payload.settings) ? { format: formatOf(job.payload.settings)! } : {}),
       })

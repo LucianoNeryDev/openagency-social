@@ -1,7 +1,7 @@
-import { and, asc, eq, lt, lte, notInArray, or, isNull, sql } from 'drizzle-orm'
-import type { CallBudget } from '../budget.js'
+import { and, asc, eq, lt, lte, or, isNull, sql } from 'drizzle-orm'
+import { withinBudget, type CallBudget } from '../budget.js'
 import { clock, recordEvent, type EngineContext } from '../context.js'
-import { attempts, channels, jobs, type Platform } from '../db/schema.js'
+import { attempts, channels, jobs } from '../db/schema.js'
 import { EngineError } from '../errors.js'
 import { errorFields, log } from '../log.js'
 import { rateLimitPauseMs } from '../pause.js'
@@ -35,29 +35,27 @@ export type AutoReconcileResult = {
  * outcome; an ambiguous answer or a failed read leaves the job uncertain for
  * a later look and, after the last one, for a person. Each look is taken
  * before the platform is read, so a crash cannot repeat it at once, and
- * costs one call of the shared read budget. A read the platform's limit
+ * costs one call of the read budget of the channel's app. A read the platform's limit
  * refuses (YouTube's daily read share included) is not a look: it is given
- * back and the job waits until the limit ends. A platform whose daily share
- * is used up is left out of the query, so its jobs do not fill the batch
- * and hold up other platforms' due jobs.
+ * back and the job waits until the limit ends. An app out of calls or of its
+ * daily share is left out of the query, so its jobs do not fill the batch
+ * and hold up other apps' due jobs.
  */
 export async function autoReconcileJobs(context: EngineContext, budget?: CallBudget): Promise<AutoReconcileResult> {
   const now = clock(context)
   const result: AutoReconcileResult = { checked: 0, published: 0, failed: 0, undecided: 0 }
   const lastAttempt = sql<Date>`(select max(${attempts.startedAt}) from ${attempts} where ${attempts.jobId} = ${jobs.id})`
-  const spent = (budget ? await budget.spentShares() : []) as Platform[]
   const due = await context.db.select({ id: jobs.id, organizationId: jobs.organizationId, channelId: jobs.channelId, count: jobs.autoReconcileCount,
-    platform: channels.platform })
+    platform: channels.platform, providerAppId: channels.providerAppId })
     .from(jobs).innerJoin(channels, eq(channels.id, jobs.channelId))
     .where(and(eq(jobs.state, 'uncertain'), lt(jobs.autoReconcileCount, maxAutoReconciles),
       or(isNull(jobs.autoReconcileAt), lte(jobs.autoReconcileAt, now)),
       sql`${lastAttempt} <= ${new Date(now.getTime() - propagationWindowMs)}`,
-      spent.length ? notInArray(channels.platform, spent) : undefined))
+      await withinBudget(budget)))
     .orderBy(asc(jobs.updatedAt)).limit(autoReconcileBatch)
   for (const job of due) {
     // The share may run out during the pass.
-    if (budget && !(await budget.allows(job.platform))) continue
-    if (budget && !budget.take()) break
+    if (budget && (!(await budget.allows(job)) || !budget.take(job))) continue
     const count = job.count + 1
     const next = count < maxAutoReconciles ? new Date(now.getTime() + autoReconcileDelaysMs[count - 1]!) : null
     // The look is counted before the read: another engine's pass, or this one after a crash, waits for the next time.

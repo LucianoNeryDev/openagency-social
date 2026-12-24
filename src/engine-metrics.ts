@@ -1,11 +1,12 @@
 import { and, count, eq, isNotNull, ne, sql } from 'drizzle-orm'
 import { aiCallKinds, aiCallOutcomes } from './answering/ai-calls.js'
 import { browserReadingCounts } from './browser-reading.js'
+import { pacificDay, youtubeDailyReadUnits } from './budget.js'
 import { clock, type EngineContext } from './context.js'
 import type { Executor } from './db/client.js'
 import {
-  browserPlatforms, channelKinds, channels, channelStatuses, events, inboundDrafts, jobs, jobStates, outgoingMessages, outgoingMessageStates, platforms, replies,
-  replyStates, webhookDeliveries, webhookDeliveryStates,
+  browserPlatforms, channelKinds, channels, channelStatuses, events, inboundDrafts, jobs, jobStates, outgoingMessages, outgoingMessageStates, platforms, providerApps,
+  replies, replyStates, webhookDeliveries, webhookDeliveryStates, youtubeAppQuotaDays,
 } from './db/schema.js'
 import { oldestDueJob, waitingSecondsSince } from './jobs/health.js'
 
@@ -31,18 +32,41 @@ export interface MetricFamily {
 }
 
 /**
- * The queue, channels, replies, messages, webhook deliveries and the last 24
- * hours' model calls, as gauges read in one read-only transaction. Every
- * combination of the label values is present, at 0 when nothing has it, so a
- * series never disappears; the call durations are the exception, absent
- * without a call to measure.
+ * The queue, channels, replies, messages, webhook deliveries, YouTube's daily
+ * read share and the last 24 hours' model calls, as gauges read in one
+ * read-only transaction. Every combination of the label values is present, at
+ * 0 when nothing has it, so a series never disappears; the exceptions are the
+ * call durations, absent without a call to measure, and the YouTube units
+ * left, absent without a YouTube app.
  */
 export async function readEngineMetrics(context: EngineContext): Promise<MetricFamily[]> {
   const now = clock(context)
   return context.db.transaction(async transaction => {
     const counts = await countsByState(transaction, now)
-    return [...families(counts), ...aiCallFamilies(await aiCallFigures(transaction, now))]
+    return [...families(counts), ...youtubeShareFamilies(await youtubeShareFigures(transaction, now)), ...aiCallFamilies(await aiCallFigures(transaction, now))]
   }, { accessMode: 'read only', isolationLevel: 'repeatable read' })
+}
+
+/**
+ * How much of its daily read share (src/budget.ts) each YouTube app has left
+ * on this Pacific day, as two figures that name no app: the least any has
+ * left (null without an app), and how many have none.
+ */
+async function youtubeShareFigures(executor: Executor, now: Date) {
+  const rows = await executor.select({ units: youtubeAppQuotaDays.units }).from(providerApps)
+    .leftJoin(youtubeAppQuotaDays, and(eq(youtubeAppQuotaDays.providerAppId, providerApps.id), eq(youtubeAppQuotaDays.day, pacificDay(now))))
+    .where(eq(providerApps.platform, 'youtube'))
+  const left = rows.map(row => Math.max(0, youtubeDailyReadUnits - (row.units ?? 0)))
+  return { least: left.length ? Math.min(...left) : null, usedUp: left.filter(units => units === 0).length }
+}
+
+function youtubeShareFamilies(figures: { least: number | null, usedUp: number }): MetricFamily[] {
+  return [
+    { name: 'openagency_social_youtube_units_left_least', help: 'Units of the daily YouTube read share left today (Pacific time) to the provider app that has the fewest.',
+      samples: figures.least === null ? [] : [{ labels: {}, value: figures.least }] },
+    { name: 'openagency_social_youtube_apps_used_up', help: 'YouTube provider apps with no unit of their daily read share left today (Pacific time).',
+      samples: [{ labels: {}, value: figures.usedUp }] },
+  ]
 }
 
 interface AiCallFigures {

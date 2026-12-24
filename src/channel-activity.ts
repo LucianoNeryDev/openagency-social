@@ -56,14 +56,14 @@ export async function collectChannelActivity(context: EngineContext, channel: ty
   watched: { profile: boolean, posts: boolean }, budget?: CallBudget) {
   const adapter = context.adapters.get(channel.platform)
   if (!adapter?.accountActivity || (!channel.providerAppId && !channel.browserAccountId)) return 'skipped' as const
-  if (budget && (!(await budget.allows(channel.platform)) || !budget.take())) return 'skipped' as const
+  if (budget && (!(await budget.allows(channel)) || !budget.take(channel))) return 'skipped' as const
   const [previous] = await context.db.select().from(channelActivity).where(eq(channelActivity.channelId, channel.id)).limit(1)
   const base = { channelId: channel.id, organizationId: channel.organizationId }
   try {
     const { app, token, browserAccount } = await channelDriver(context, context.db, channel)
     const slowDown = new SlowDown()
     const result = await adapter.accountActivity(app, { channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token, ...(browserAccount ? { browserAccount } : {}),
-      spendCall: () => budget?.spend(), slowDown: slowDown.note })
+      spendCall: () => budget?.spend(channel), slowDown: slowDown.note })
     const finished = clock(context)
     const profile: Record<string, string | null> = { ...result.profile }
     const changed = profileChanges(previous?.profile ?? null, result.profile)

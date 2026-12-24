@@ -190,8 +190,8 @@ platform's:
 | --- | --- | --- |
 | Tenant policy | At most `maxPostsPerChannelPerDay` (default 10) per channel per day in the tenant's time zone, checked at submit under the tenant lock | `submitJobs`, `src/channels.ts` |
 | Instagram publishing limit | Counted at submit from the engine's own jobs, and read from Instagram before publishing: a full account fails before anything is sent | `src/jobs/publishing-limit.ts` |
-| Engine read budget | Collectors share about 60 platform calls a minute (token bucket, burst 10), per engine | `CallBudget` in `src/budget.ts` |
-| YouTube daily share | Every request to Google reserves its quota units in the database first (2,500 units a Pacific day for reads); no reservation, no request | `YoutubeReadShare` in `src/budget.ts` |
+| Engine read budget | Collectors make about 60 platform calls a minute for each provider app (token bucket, burst 10); an app out of calls is left out of a pass, so the others' work is reached. Channels without an app share one | `CallBudget` in `src/budget.ts` |
+| YouTube daily share | Every request to Google reserves its quota units in the database first (2,500 units a Pacific day for each provider app); no reservation, no request | `YoutubeReadShare` in `src/budget.ts` |
 | Meta usage headers | At 90% of any reported usage figure the channel, or every channel on the app when the figure is the app's, pauses its reads before Meta refuses | `usagePressure` in `src/platforms/meta/classify.ts`, `src/pause.ts` |
 | Platform refusal | A rate-limit error pauses the channel (or the app's channels) for the time the platform gives, else an hour. A due job waits for the end if that keeps it inside the lateness limit, else it is tried | `pauseForRateLimit`, `claimNext` |
 | Routes | A route that needs a refused read answers `429 rate_limited` with `Retry-After` | `src/http/app.ts` |
