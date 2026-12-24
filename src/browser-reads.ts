@@ -184,7 +184,7 @@ async function syncConversations(context: EngineContext, channel: Channel, accou
     const input = { channel: channelTarget(channel), token, ...(browserAccount ? { browserAccount } : {}) }
     const listed = await adapter.conversations!(app, input)
     if (listed.kind === 'unavailable') {
-      await save({ lastError: listed.reason.slice(0, 500), nextCheckAt: new Date(clock(context).getTime() + jittered(unreadableRetryMs)) })
+      await save({ failureCount: check.failureCount + 1, lastError: listed.reason.slice(0, 500), nextCheckAt: new Date(clock(context).getTime() + jittered(unreadableRetryMs)) })
       return
     }
     const stored = await storedNewest(context, channel.id, listed.conversations.map(conversation => conversation.externalId))

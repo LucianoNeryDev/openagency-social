@@ -12,6 +12,13 @@
   every read and send of that account failed, through every restart. The runner
   removes such locks when it starts, and holds a lock on its data directory so
   that it never removes a live one's.
+- Whether a browser account is being read: `GET /v1/tenants/:org/browser-accounts`
+  answers `reading` for each, with the reads of the day, the next one, and
+  whether comments and messages arrive
+  ([docs/api.md](docs/api.md#whether-an-account-is-being-read)). A site that
+  changed its page failed reads one by one and nothing said so. The engine's
+  metrics gain `openagency_social_browser_accounts_blocked` and
+  `openagency_social_browser_channels_unread`.
 - Browser runner: the start waits up to a minute for the display and the VNC
   port instead of one second. On a busy disk it gave up at once and ended the
   container without a line in the log; now it also says what is missing.

@@ -1,9 +1,10 @@
 import { and, count, eq, isNotNull, ne, sql } from 'drizzle-orm'
 import { aiCallKinds, aiCallOutcomes } from './answering/ai-calls.js'
+import { browserReadingCounts } from './browser-reading.js'
 import { clock, type EngineContext } from './context.js'
 import type { Executor } from './db/client.js'
 import {
-  channelKinds, channels, channelStatuses, events, inboundDrafts, jobs, jobStates, outgoingMessages, outgoingMessageStates, platforms, replies,
+  browserPlatforms, channelKinds, channels, channelStatuses, events, inboundDrafts, jobs, jobStates, outgoingMessages, outgoingMessageStates, platforms, replies,
   replyStates, webhookDeliveries, webhookDeliveryStates,
 } from './db/schema.js'
 import { oldestDueJob, waitingSecondsSince } from './jobs/health.js'
@@ -133,6 +134,7 @@ interface Counts {
   accessExpired: Map<string, number>
   accessExpiring: Map<string, number>
   webhookDeliveries: Map<string, number>
+  browser: Awaited<ReturnType<typeof browserReadingCounts>>
 }
 
 async function countsByState(executor: Executor, now: Date): Promise<Counts> {
@@ -166,6 +168,7 @@ async function countsByState(executor: Executor, now: Date): Promise<Counts> {
     accessExpired: new Map(accessRows.map(row => [row.platform, row.expired])),
     accessExpiring: new Map(accessRows.map(row => [row.platform, row.expiring])),
     webhookDeliveries: new Map(deliveryRows.map(row => [row.state, row.value])),
+    browser: await browserReadingCounts(executor, now),
   }
 }
 
@@ -189,5 +192,9 @@ function families(counts: Counts): MetricFamily[] {
       samples: platforms.map(platform => ({ labels: { platform }, value: counts.accessExpiring.get(platform) ?? 0 })) },
     { name: 'openagency_social_webhook_deliveries', help: 'Webhook deliveries kept by state (pending, delivered, failed).',
       samples: webhookDeliveryStates.map(state => ({ labels: { state }, value: counts.webhookDeliveries.get(state) ?? 0 })) },
+    { name: 'openagency_social_browser_accounts_blocked', help: 'Browser accounts neither read nor sent from for now: the site pushed back or signed them out, or the runner is too old.',
+      samples: browserPlatforms.map(platform => ({ labels: { platform }, value: counts.browser.blocked.get(platform) ?? 0 })) },
+    { name: 'openagency_social_browser_channels_unread', help: 'Active browser channels whose last read of comments (on any post of the last 30 days) or of messages failed.',
+      samples: browserPlatforms.flatMap(platform => (['comments', 'messages'] as const).map(content => ({ labels: { platform, content }, value: counts.browser[content].get(platform) ?? 0 }))) },
   ]
 }

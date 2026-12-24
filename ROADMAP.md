@@ -11,6 +11,11 @@ Updated 2026-12-17.
 - More post numbers from Meta (2026-12-24): the profile visits and follows an
   Instagram image or carousel brought, beside the reels' watch time, are kept
   with the post's other numbers. Portal drops them until it shows them.
+- Engine metrics for the queue, channels, webhooks and browser accounts:
+  `GET /v1/engine/metrics` answers Prometheus text with jobs, the oldest due
+  one, uncertain results, access that runs out, webhook deliveries, and the
+  browser accounts and channels whose reads stopped or fail
+  ([docs/api.md](docs/api.md#engine-metrics)).
 - Post formats (2026-12-14): Instagram stories, carousels mixing images and
   video, a first comment, Facebook video, Reels and stories, YouTube Shorts,
   threads on X and Threads and TikTok photo posts, picked by
@@ -173,17 +178,6 @@ Updated 2026-12-17.
   - The o1 watchdog's Social alerts (why publishing stopped) on the
     second route too, through the status Worker's `POST /alert`: an
     infrastructure apply. That publishing stopped already goes by email.
-- Engine metrics for the queue, channels and webhooks:
-  - Goal: an operator sees stuck work and expiring access before a post fails.
-  - Done when: `GET /v1/engine/metrics`, behind the service token, answers
-    Prometheus text with jobs by kind and state, the age of the oldest due
-    queued job, uncertain jobs, replies and messages, channels by platform and
-    status, access that has expired or expires within 7 days, and webhook
-    deliveries by state. No name, ID or content is in a label. `docs/api.md`
-    describes it and tests cover an empty and a filled database.
-  - Touches: a new `src/http/` route and its query module, `src/jobs/health.ts`
-    for the oldest due job, `docs/api.md`, tests.
-  - Depends on: nothing. `/v1/tenants/:org/metrics` stays the posts' numbers.
 - Read budgets per provider app:
   - Goal: one busy app cannot use up the reads of the others.
   - Done when: the per-minute, burst and YouTube daily budgets are counted per
