@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { Action } from '../src/runner/actions.js'
 import type { Profiles } from '../src/runner/browser.js'
 import type { PlatformScripts, Script, ScriptContext } from '../src/runner/executor.js'
+import { outlineOf } from '../src/runner/outline.js'
 import { withSocial } from '../src/runner/social/index.js'
 import { mediaNumber } from '../src/runner/social/sites/threads.js'
 import { runnerResultSchema } from '../src/platforms/browser/protocol.js'
@@ -74,6 +75,31 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
       return { outcome: undefined, visible, read, code }
     }
   }
+
+  it('outlines a page without anything it says or anyone it names', async () => {
+    const context = await browser.newContext()
+    opened.push(context)
+    const tab = await context.newPage()
+    await tab.setContent(`<html lang="it"><body><nav class="menu-bar"><a href="/mario_rossi">Profilo di Mario</a></nav>
+      <main><article data-testid="tweet" data-id="998877"><div data-testid="UserAvatar-Container-mario_rossi"></div>
+      <span>@mario_rossi</span><a href="/in/anna-bianchi" data-testid="card-anna-bianchi">Anna Bianchi</a><p class="comment-body css-1x2y3z">Il mio numero è 333 1234567</p>
+      <button data-testid="reply" aria-label="Rispondi a Mario Rossi">Rispondi</button></article>
+      <article data-testid="tweet" data-id="998878"><button data-testid="reply" style="display:none">Rispondi</button></article>
+      <div contenteditable="true" role="textbox">bozza segreta</div><input type="text" value="valore segreto" placeholder="Scrivi a Mario"></main>
+      <x-chat></x-chat><script>document.querySelector('x-chat').attachShadow({ mode: 'open' }).innerHTML = '<textarea name="message">testo segreto</textarea>'</script></body></html>`)
+    const outline = await outlineOf(tab)
+    expect(outline.language).toBe('it')
+    const all = outline.lines.join('\n')
+    expect(all).toMatch(/article\[data-testid=tweet\]\{data-id\} x2\/2/)
+    expect(all).toMatch(/button\[data-testid=reply\]\{aria-label\} x1\/1/)
+    expect(all).toMatch(/button\[data-testid=reply\] x1\/0/)
+    expect(all).toMatch(/div\[role=textbox\]\[contenteditable\]/)
+    expect(all).toContain('[data-testid=UserAvatar-Container-*]')
+    expect(all).toContain('p.comment-body')
+    expect(all).toMatch(/x-chat x1/)
+    expect(all).toMatch(/textarea/)
+    expect(all).not.toMatch(/mario|rossi|anna|bianchi|segret|333|9988|rispondi|profilo/i)
+  })
 
   const reply = 'Ciao Mario,\nti scriviamo in privato.'
   const answer = { content: reply }

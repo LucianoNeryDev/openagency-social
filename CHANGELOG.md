@@ -24,6 +24,10 @@
   sites' public pages and code as of 2026-12-23; signed in, all six are still
   **unproven on the live sites**
   ([docs/deploy.md](docs/deploy.md#browser-runner)).
+- Browser runner: when a page is not the one it knows, the log says what the
+  page is built of (tags, roles, test IDs, class names), so its rules can be
+  mended without another sign-in. Text, labels, links and names are never
+  logged ([docs/deploy.md](docs/deploy.md#browser-runner)).
 - Browser runner publishing: a pop-up covering the TikTok caption or post
   button, or the post button of another site, now waits for a person instead
   of failing as `script_error`.

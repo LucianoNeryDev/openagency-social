@@ -10,6 +10,7 @@ import { Profiles } from './browser.js'
 import { Executor } from './executor.js'
 import { createRunnerApp } from './http.js'
 import { downloadMedia } from './media.js'
+import { outlineOf } from './outline.js'
 import { linkedinScripts } from './scripts/linkedin.js'
 import { pinterestScripts } from './scripts/pinterest.js'
 import { redditScripts } from './scripts/reddit.js'
@@ -45,6 +46,10 @@ const executor = new Executor({
     linkedin: withSocial('linkedin', linkedinScripts(profiles), profiles), threads: withSocial('threads', threadsScripts(profiles), profiles),
     pinterest: withSocial('pinterest', pinterestScripts(profiles), profiles), reddit: withSocial('reddit', redditScripts(profiles), profiles) },
   interrupt: () => profiles.close(),
+  outline: async (action) => {
+    const page = profiles.current(action.account.id)
+    return page && outlineOf(page)
+  },
   download: action => downloadMedia(action),
   // An ntfy topic. Never carries credentials or screenshots.
   notify: async (message) => {

@@ -6,6 +6,7 @@ import { runnerKeyPair, sealSecret } from '../src/crypto/sealed.js'
 import { ActionStore, actionRequestSchema, actionView, type ActionRequest } from '../src/runner/actions.js'
 import { Profiles } from '../src/runner/browser.js'
 import { Executor, ScriptError, type Script } from '../src/runner/executor.js'
+import { screenOf } from '../src/runner/outline.js'
 import { totp } from '../src/runner/totp.js'
 
 const runner = runnerKeyPair()
@@ -26,6 +27,47 @@ function executor(store: ActionStore, script: Script, download?: () => Promise<{
     download: download ?? (async () => ({ files: ['/tmp/a.mp4'], cleanup })), notify, takeoverMs: 50, pollMs: 5 })
   return { instance, notify, cleanup }
 }
+
+describe('page outlines', () => {
+  const outline = { screen: 'www.linkedin.com/feed/update/*', language: 'it', lines: Array.from({ length: 51 }, (_, index) => `${index + 1}<0 button x1/1`) }
+  async function logged(code: string, read: () => Promise<typeof outline | null>) {
+    const store = new ActionStore(file())
+    const action = store.submit(request())
+    const lines: string[] = []
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((line) => {
+      lines.push(String(line))
+      return true
+    })
+    try {
+      await new Executor({ store, runnerPrivateKey: runner.privateKey, scripts: { tiktok: { publish_post: async () => { throw new ScriptError(code, 'x') } } },
+        download: async () => ({ files: [], cleanup: async () => {} }), notify: async () => {}, outline: read }).tick()
+    } finally {
+      write.mockRestore()
+    }
+    expect(store.get(action.id)).toMatchObject({ state: 'failed', error: { code } })
+    return lines.map(line => JSON.parse(line) as { message: string, part?: string, lines?: string[] }).filter(line => line.message.startsWith('runner page outline'))
+  }
+
+  it('logs what an unknown page is built of, in parts', async () => {
+    const parts = await logged('layout_changed', async () => outline)
+    expect(parts.map(part => [part.part, part.lines?.length])).toEqual([['1/2', 50], ['2/2', 1]])
+  })
+
+  it('logs nothing for a failure that says nothing about the page', async () => {
+    const read = vi.fn(async () => outline)
+    expect(await logged('signed_out', read)).toEqual([])
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('keeps the outcome when the page cannot be read', async () => {
+    expect((await logged('layout_changed', async () => { throw new Error('closed') })).map(line => line.message)).toEqual(['runner page outline failed'])
+  })
+
+  it('names the screen without the people in its address', () => {
+    expect(screenOf('https://x.com/mario_rossi/status/1870000000000000000?s=20')).toBe('x.com/*/status/*')
+    expect(screenOf('https://www.linkedin.com/in/mario-rossi/recent-activity/all/')).toBe('www.linkedin.com/in/*/recent-activity/all/')
+  })
+})
 
 describe('runner actions', () => {
   it('deduplicates by engine attempt and never exposes the sealed secret', () => {

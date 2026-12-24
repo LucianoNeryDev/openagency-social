@@ -41,6 +41,11 @@ export class Profiles {
     return context.pages()[0] ?? context.newPage()
   }
 
+  /** The account's page when its browser is open. Never opens one. */
+  current(accountId: string) {
+    return this.open?.accountId === accountId ? this.open.context.pages()[0] ?? null : null
+  }
+
   /** Deletes an account's profile (cookies, sessions, cache), closing it first when it is the open one. */
   async remove(accountId: string) {
     if (!/^[0-9a-f-]{36}$/.test(accountId)) throw new Error('Invalid account ID')

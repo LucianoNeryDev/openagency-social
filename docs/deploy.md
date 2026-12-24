@@ -387,7 +387,12 @@ to send, and stops it when it names another comment or none
 (`target_unconfirmed`, and the job is `uncertain` like any failure after the
 visible step). When a site changes, actions fail as `layout_changed` or
 `target_unconfirmed` with nothing sent: the rules are one file a site, in
-`src/runner/social/sites/`.
+`src/runner/social/sites/`. The runner then logs `runner page outline` lines:
+the kinds of element on the page (tag, role, test ID, class names, names of
+data attributes), each with its number, its parent's number, how many there
+are and how many show, and the address with everything but known words
+replaced by `*`. No text, label, link or ID is logged, and handles found on
+the page are hidden where a test ID contains one.
 
 Logins are sealed to the runner's public key and stored by the engine, which
 cannot open them:
