@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Failed jobs carry the base `failureCode` and `failedAt` (when the job last
+  failed) beside `lastError`, returned by `GET /v1/jobs` and the job actions.
+  `POST /v1/jobs/:id/retry` sends one failed job again after a person's
+  approval, through the same checks as a submission; a job already queued,
+  running or uncertain is refused (`409 retry_pending`).
 - Browser runner: the start waits up to a minute for the display and the VNC
   port instead of one second. On a busy disk it gave up at once and ended the
   container without a line in the log; now it also says what is missing.

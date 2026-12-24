@@ -46,7 +46,8 @@ type JobRow = typeof jobs.$inferSelect
 export function jobView(job: JobRow) {
   return { id: job.id, postId: job.postId, revision: job.revision, channelId: job.channelId, state: job.state,
     publishAt: job.publishAt.toISOString(), attemptCount: job.attemptCount, receipt: job.receipt,
-    lastError: job.lastError, updatedAt: job.updatedAt.toISOString() }
+    lastError: job.lastError, failureCode: job.failureCode, failedAt: job.failedAt ? job.failedAt.toISOString() : null,
+    updatedAt: job.updatedAt.toISOString() }
 }
 
 export function payloadHash(value: { content: string, mediaIds: string[], publishAt: string, settings: Record<string, unknown> }) {
@@ -182,7 +183,7 @@ export async function restoreJobs(context: EngineContext, organizationId: string
         continue
       }
       const notBefore = new Date(Math.max(now.getTime(), job.publishAt.getTime()))
-      const [updated] = await transaction.update(jobs).set({ state: 'queued', notBefore, lastError: null, updatedAt: now }).where(eq(jobs.id, job.id)).returning()
+      const [updated] = await transaction.update(jobs).set({ state: 'queued', notBefore, lastError: null, failureCode: null, failedAt: null, updatedAt: now }).where(eq(jobs.id, job.id)).returning()
       await recordEvent(transaction, { organizationId, kind: 'job.restored', jobId: job.id, channelId: job.channelId })
       await emitJobOutcome(transaction, updated!, now)
       results.push({ jobId: job.id, channelId: job.channelId, state: 'queued', result })
@@ -237,8 +238,8 @@ export async function reconcileJob(context: EngineContext, organizationId: strin
     const firstComment = await firstCommentOnPublish(transaction, job, now)
     const values = outcome.kind === 'published'
       ? { state: 'published' as const, receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'reconcile' as const,
-        ...(firstComment ? { firstComment } : {}) }, lastError: null }
-      : { state: 'failed' as const, lastError: 'not_found_on_platform' }
+        ...(firstComment ? { firstComment } : {}) }, lastError: null, failureCode: null, failedAt: null }
+      : { state: 'failed' as const, lastError: 'not_found_on_platform', failureCode: 'not_found_on_platform', failedAt: now }
     const [updated] = await transaction.update(jobs).set({ ...values, updatedAt: now })
       .where(and(eq(jobs.id, job.id), eq(jobs.state, 'uncertain'))).returning()
     if (!updated) throw conflict('not_uncertain', 'The job changed while reconciling')
@@ -276,12 +277,68 @@ export async function resolveJob(context: EngineContext, jobId: string, input: z
     const firstComment = await firstCommentOnPublish(transaction, job, now)
     const values = input.outcome === 'published'
       ? { state: 'published' as const, receipt: { externalId: input.externalId, ...(input.url ? { url: input.url } : {}), settledBy: 'operator' as const,
-        ...(firstComment ? { firstComment } : {}) }, lastError: null }
-      : { state: 'failed' as const, lastError: 'resolved_not_published' }
+        ...(firstComment ? { firstComment } : {}) }, lastError: null, failureCode: null, failedAt: null }
+      : { state: 'failed' as const, lastError: 'resolved_not_published', failureCode: 'resolved_not_published', failedAt: now }
     const [updated] = await transaction.update(jobs).set({ ...values, updatedAt: now }).where(eq(jobs.id, job.id)).returning()
     await recordEvent(transaction, { organizationId: input.organizationId, kind: 'job.resolved', jobId: job.id, channelId: job.channelId,
       detail: { outcome: input.outcome, resolvedByUserId: input.resolvedByUserId } })
     await emitJobOutcome(transaction, updated!, now)
+    return { job: jobView(updated!) }
+  })
+}
+
+export const retryJobSchema = z.strictObject({
+  organizationId: z.string().min(1).max(200),
+  approvedByUserId: z.string().min(1).max(200),
+  approvedAt: z.iso.datetime({ offset: true }),
+  // The time to send it at; default: its own time, or five minutes from now when that has passed.
+  publishAt: z.iso.datetime({ offset: true }).optional(),
+})
+
+/**
+ * Sends one failed job again after a person's approval, through the same
+ * checks as a new submission (publishing not paused, channel active and not
+ * expired, daily limit and Instagram's limit with room). A job already
+ * waiting to be sent (queued, running or uncertain) is refused: a retry must
+ * never double a post.
+ */
+export async function retryJob(context: EngineContext, jobId: string, input: z.infer<typeof retryJobSchema>) {
+  return context.db.transaction(async transaction => {
+    const now = clock(context)
+    const [job] = await transaction.select().from(jobs)
+      .where(and(eq(jobs.organizationId, input.organizationId), eq(jobs.id, jobId))).for('update').limit(1)
+    if (!job) throw notFound('Job')
+    if (job.state === 'queued' || job.state === 'running' || job.state === 'uncertain') {
+      throw conflict('retry_pending', 'This post is already waiting to be sent: wait for its result before trying again')
+    }
+    if (job.state === 'published') throw conflict('already_published', 'This post was already published')
+    if (job.state !== 'failed') throw conflict('not_failed', 'Only a failed post can be sent again')
+    await lockControls(transaction, input.organizationId)
+    const controls = await readPublishing(transaction, input.organizationId)
+    if (controls.paused || controls.pausedChannelIds.includes(job.channelId)) throw conflict('paused', 'Publishing is paused')
+    const [channel] = await transaction.select().from(channels)
+      .where(and(eq(channels.organizationId, input.organizationId), eq(channels.id, job.channelId))).limit(1)
+    if (!channel) throw notFound('Channel')
+    if (channel.status !== 'active') throw conflict('channel_inactive', `Channel ${channel.name} needs to be reconnected`)
+    if (accessState(channel, now) === 'expired') {
+      throw conflict('channel_access_expired', `The platform's access for ${channel.name} has run out: connect it again`,
+        { channelId: channel.id, expiredAt: accessEndsAt(channel)!.toISOString() })
+    }
+    const earliest = now.getTime() + minimumLeadMs
+    if (input.publishAt && Date.parse(input.publishAt) < earliest) throw invalid('publish_at_too_soon', 'publishAt must be at least five minutes ahead')
+    const publishAt = input.publishAt ? new Date(input.publishAt) : new Date(Math.max(job.publishAt.getTime(), earliest))
+    const [count] = await transaction.select({ count: sql<number>`count(*)::int` }).from(jobs)
+      .where(and(eq(jobs.organizationId, input.organizationId), eq(jobs.channelId, job.channelId), ne(jobs.id, job.id),
+        notInArray(jobs.state, ['cancelled', 'failed']), sameDay(publishAt, controls.timeZone)))
+    if ((count?.count ?? 0) >= controls.maxPostsPerChannelPerDay) {
+      throw conflict('daily_limit', `Daily limit of ${controls.maxPostsPerChannelPerDay} posts reached for a channel`, { channelId: job.channelId })
+    }
+    await checkInstagramLimit(transaction, input.organizationId, channel, publishAt)
+    const payload: JobPayload = { ...job.payload, approvedByUserId: input.approvedByUserId, approvedAt: input.approvedAt }
+    const [updated] = await transaction.update(jobs).set({ state: 'queued', publishAt, notBefore: publishAt, attemptCount: 0, shareDeferrals: 0,
+      lastError: null, failureCode: null, failedAt: null, payload, updatedAt: now }).where(eq(jobs.id, job.id)).returning()
+    await recordEvent(transaction, { organizationId: input.organizationId, kind: 'job.retried', jobId: job.id, channelId: job.channelId,
+      detail: { postId: job.postId, revision: job.revision, approvedByUserId: input.approvedByUserId, publishAt: publishAt.toISOString() } })
     return { job: jobView(updated!) }
   })
 }

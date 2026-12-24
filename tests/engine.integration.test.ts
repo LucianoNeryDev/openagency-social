@@ -9,7 +9,7 @@ import type { Database } from '../src/db/client.js'
 import { channelActivity, webhookDeliveries, webhooks, type WebhookEventType, attempts, browserAccounts, channelCredentials, channelMetrics, channelMetricSamples, channels, events, jobs, media, postMetrics, postMetricDays, postMetricSamples,
   postResponses, providerApps, responseChecks } from '../src/db/schema.js'
 import * as schema from '../src/db/schema.js'
-import { cancelJobs, listJobs, payloadHash, reconcileJob, resolveJob, restoreJobs, submitJobs, type SubmitInput } from '../src/jobs/service.js'
+import { cancelJobs, listJobs, payloadHash, reconcileJob, resolveJob, restoreJobs, retryJob, submitJobs, type SubmitInput } from '../src/jobs/service.js'
 import { autoReconcileJobs, maxAutoReconciles } from '../src/jobs/auto-reconcile.js'
 import { claimNext, executeClaimed, interrupted, lastStartMs, markSent, maxAttempts, requeueUnsent, settleAttempt, sweep, Worker } from '../src/jobs/worker.js'
 import { pauseForRateLimit } from '../src/pause.js'
@@ -838,8 +838,40 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       await submitJobs(context, input)
       advance(3 * 60 * 60_000)
       expect(await claimNext(context)).toBeNull()
-      expect((await listJobs(context, org, input.postId)).jobs[0]).toMatchObject({ state: 'failed', lastError: 'too_late' })
+      expect((await listJobs(context, org, input.postId)).jobs[0]).toMatchObject({ state: 'failed', lastError: 'too_late',
+        failureCode: 'too_late', failedAt: now.toISOString() })
       expect(adapter.published).toHaveLength(0)
+    })
+
+    // E154: a failed job keeps its failure code and failed time; a retry after approval queues it again; a pending job is refused.
+    it('keeps the base failure code and failed time, and sends one failed job again on approval', async () => {
+      const [channel] = await connect()
+      const input = submission([channel!.id])
+      await submitJobs(context, input)
+      advance(60 * 60_000)
+      adapter.outcomes = Array.from({ length: maxAttempts }, () => ({ kind: 'failed' as const, retryable: true, code: 'runner_unreachable', detail: 'browser down' }))
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        await runDue()
+        if ((await listJobs(context, org, input.postId)).jobs[0]!.state === 'failed') break
+        advance(60_000)
+      }
+      const job = (await listJobs(context, org, input.postId)).jobs[0]!
+      expect(job.state).toBe('failed')
+      expect(job).toMatchObject({ lastError: 'retries_exhausted:runner_unreachable', failureCode: 'runner_unreachable', failedAt: expect.any(String) })
+      // A retry with a time too soon is refused, nothing changes.
+      await expect(retryJob(context, job.id, { organizationId: org, approvedByUserId: 'user-1', approvedAt: now.toISOString(),
+        publishAt: new Date(now.getTime() + 60_000).toISOString() })).rejects.toMatchObject({ code: 'publish_at_too_soon' })
+      // The same job cannot be queued twice: a second retry while one is pending is refused.
+      const retried = await retryJob(context, job.id, { organizationId: org, approvedByUserId: 'user-2', approvedAt: now.toISOString(),
+        publishAt: new Date(now.getTime() + 10 * 60_000).toISOString() })
+      expect(retried.job).toMatchObject({ id: job.id, state: 'queued', attemptCount: 0, lastError: null, failureCode: null, failedAt: null })
+      await expect(retryJob(context, job.id, { organizationId: org, approvedByUserId: 'user-2', approvedAt: now.toISOString() }))
+        .rejects.toMatchObject({ code: 'retry_pending' })
+      // The retried post goes out at its new time.
+      advance(10 * 60_000)
+      adapter.outcomes = [{ kind: 'published', externalId: 'post-1', url: 'https://example.test/1' }]
+      expect(await runDue()).toMatchObject({ kind: 'published' })
+      expect(adapter.published.at(-1)?.content).toBe(input.content)
     })
 
     it('holds a job back while a rate limit pauses its channel, and tries it when waiting would make it too late', async () => {
