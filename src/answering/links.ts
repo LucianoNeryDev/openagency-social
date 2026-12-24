@@ -213,6 +213,16 @@ function tokenAt(text: string, start: number) {
   return value.length > maxLink ? value : trimClosing(value)
 }
 
+/** A `mailto:` link ends at whitespace, brackets and double quotes; an apostrophe inside it (a subject like `l'ordine`) is part of the link. */
+const mailtoRun = new RegExp(`[^${String.raw`\s<>"\x60`}]{1,${maxLink + 1}}`, 'uy')
+
+/** The `mailto:` link that starts at `start`: the whole query is read before the guard looks at its fields, so an apostrophe cannot end it early. */
+function mailtoTokenAt(text: string, start: number) {
+  mailtoRun.lastIndex = start
+  const value = mailtoRun.exec(text)?.[0] ?? ''
+  return value.length > maxLink ? value : trimClosing(value)
+}
+
 /** `text` with the ranges replaced by spaces, so the next search does not find them again. */
 function blank(text: string, ranges: Array<[number, number]>) {
   if (!ranges.length) return text
@@ -364,8 +374,8 @@ function find(input: string) {
       value = `${match[0]}${(telNumber.exec(withoutUrls)?.[0] ?? '').replace(/\D+$/u, '')}`
       links.push({ kind: 'tel', value, digits: phoneDigits(value.slice(match[0].length)) })
     } else {
-      // A URL in a `mailto:` body must not hide the fields after it: read the link from the text with its URLs.
-      value = tokenAt(scheme === 'mailto' ? text : withoutUrls, match.index) || match[0]
+      // A URL in a `mailto:` body must not hide the fields after it, nor may an apostrophe in its query: read the whole link from the text.
+      value = (scheme === 'mailto' ? mailtoTokenAt(text, match.index) : tokenAt(withoutUrls, match.index)) || match[0]
       links.push(scheme === 'mailto' ? { kind: 'mailto', value, addresses: mailtoAddresses(value) } : { kind: 'scheme', value, scheme })
     }
     schemes.push([match.index, value.length])
