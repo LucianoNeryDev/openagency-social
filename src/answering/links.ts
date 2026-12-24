@@ -197,7 +197,10 @@ const validDomain = /^(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+(?:[a-z]{2,6
 
 /** Folds what can hide a link from the search; the draft itself is sent as written. */
 function fold(text: string) {
-  return text.normalize('NFKC').replace(/[。．｡]/gu, '.').replace(/\p{Cf}/gu, '')
+  // Characters that only turn into a link-ending one after NFKC (´, ¨, ＂, ＜, ｀) are read as an apostrophe first:
+  // a mailto: link would otherwise end there and its fields after them would not be checked.
+  const safe = text.replace(/[^\s<>"\x60]/gu, char => /[\s<>"\x60]/u.test(char.normalize('NFKC')) ? '’' : char)
+  return safe.normalize('NFKC').replace(/[。．｡]/gu, '.').replace(/\p{Cf}/gu, '')
 }
 
 function trimClosing(value: string) {
@@ -219,7 +222,13 @@ const mailtoRun = new RegExp(`[^${String.raw`\s<>"\x60`}]{1,${maxLink + 1}}`, 'u
 /** The `mailto:` link that starts at `start`: the whole query is read before the guard looks at its fields, so an apostrophe cannot end it early. */
 function mailtoTokenAt(text: string, start: number) {
   mailtoRun.lastIndex = start
-  const value = mailtoRun.exec(text)?.[0] ?? ''
+  let value = mailtoRun.exec(text)?.[0] ?? ''
+  // A literal quote, angle bracket or backtick ends the link above, but a mailto field right after it can still reach a
+  // lenient client: read that field too, so a foreign cc or bcc is refused.
+  if (value.length <= maxLink) {
+    const next = /^[<>"\x60]&(?:b?cc|to)=[^\s<>"\x60]*/iu.exec(text.slice(start + value.length))
+    if (next) value += next[0]
+  }
   return value.length > maxLink ? value : trimClosing(value)
 }
 

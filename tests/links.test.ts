@@ -89,6 +89,17 @@ describe('the link guard', () => {
     expect(refused('mailto:%22info@esempio.it@evil.com')).toEqual(['mailto:'])
   })
 
+  it('reads a mailto: query to its end even when a character only folds into a link-ending one', () => {
+    for (const char of ['´', '¨', '＂', '＜', '｀']) {
+      expect(refused(`mailto:info@esempio.it?subject=${char}&cc=x@evil.com`)).toEqual(['evil.com'])
+      expect(refused(`mailto:info@esempio.it?subject=ciao${char}`)).toEqual([])
+    }
+    for (const char of ['"', '<', '`']) {
+      expect(refused(`mailto:info@esempio.it?subject="&cc=x@evil.com`.replace('"', char))).toEqual(['evil.com'])
+      expect(refused(`mailto:info@esempio.it?subject="&to=x@evil.com`.replace('"', char))).toEqual(['evil.com'])
+    }
+  })
+
   it('reads a mailto: query to its end, so an apostrophe in the subject cannot hide a foreign cc', () => {
     expect(refused("mailto:info@esempio.it?subject=l'ordine&cc=x@evil.com")).toEqual(['evil.com'])
     expect(refused("Scrivi a mailto:info@esempio.it?subject=l'ordine&body=ciao")).toEqual([])
