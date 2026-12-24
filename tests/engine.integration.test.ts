@@ -849,7 +849,8 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       const input = submission([channel!.id])
       await submitJobs(context, input)
       advance(60 * 60_000)
-      adapter.outcomes = Array.from({ length: maxAttempts }, () => ({ kind: 'failed' as const, retryable: true, code: 'runner_unreachable', detail: 'browser down' }))
+      // Due at once after each failure (retryAt in the past), so every attempt closes inside the hour the job stays valid.
+      adapter.outcomes = Array.from({ length: maxAttempts }, () => ({ kind: 'failed' as const, retryable: true, code: 'runner_unreachable', detail: 'browser down', retryAt: new Date(now.getTime()) }))
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         await runDue()
         if ((await listJobs(context, org, input.postId)).jobs[0]!.state === 'failed') break
