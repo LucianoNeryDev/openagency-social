@@ -29,9 +29,9 @@ export interface MessageSite {
    */
   conversation: { item: string, fields: { id?: Field | Field[], name: Field | Field[], username?: Field, preview?: Field, at?: Field | Field[], unread?: Field },
     /**
-     * Set for sites whose list says only a display name: how many of the
-     * newest conversations are opened, one by one, to read from the header
-     * who they are with. The older ones, and any that does not open, are left
+     * Set for sites whose list may say only a display name: how many of the
+     * newest conversations are opened, one by one, to read their ID from the
+     * address, or from the header who they are with. The older ones, and any that does not open, are left
      * out: under an ID made from the name they would be taken for new ones.
      */
     openToIdentify?: number
@@ -164,19 +164,36 @@ async function pressRow(page: Page, site: MessageSite, found: ListedConversation
 }
 
 /**
- * Opens a conversation the list knows by name only, and returns the ID of the
- * person its header links to. The title must be that name first: until then
- * the header is still the previous conversation's. Null: a group, which links
- * to nobody. Undefined: the chat did not open, or its header names several.
+ * Opens a conversation the list knows by name only, and returns the ID its
+ * address has, or that of the person its header links to. The title must be
+ * that name first: until then the rest is still the previous conversation's.
+ * Null: a group, whose header links to nobody. Undefined: the chat did not
+ * open, or its header names several.
  */
 async function identify(page: Page, site: MessageSite, listed: ListedConversation) {
   const found = (await conversations(page, site)).find(conversation => conversation.id === listed.id)
-  if (!found?.name || !site.title || !site.header) return undefined
+  const { title: titles, address, header } = site
+  if (!found?.name || !titles || !(address || header)) return undefined
+  const titled = async () => (await page.locator(titles).allInnerTexts()).some(title => squash(title) === squash(found.name!))
+  const shown = () => address?.id(new URL(page.url())) ?? null
+  // The inbox opens with its newest conversation: that one's address does not change.
+  const before = { id: shown(), titled: await titled() }
+  let last: string | null = null
   await pressRow(page, site, found)
   for (let waited = 0; waited < 8_000; waited += 400) {
     await page.waitForTimeout(400)
-    if (!(await page.locator(site.title).allInnerTexts()).some(title => squash(title) === squash(found.name!))) continue
-    const ids = await headerIds(page, site.header)
+    if (!await titled()) {
+      last = null
+      continue
+    }
+    if (address) {
+      // Title and address change apart: one still the previous conversation's, or seen once, is not believed.
+      const id = shown()
+      if (id && id === last) return { id: safeId(id), username: null }
+      last = id && (id !== before.id || before.titled) ? id : null
+      continue
+    }
+    const ids = await headerIds(page, header!)
     if (!ids.length) return null
     return ids.length === 1 ? { id: safeId(site.conversation.encodeId?.(ids[0]!) ?? ids[0]!), username: ids[0]! } : undefined
   }
@@ -263,6 +280,10 @@ export function readConversations(session: SiteSession, site: MessageSite): Scri
       const newest = listed.slice(0, site.conversation.openToIdentify)
       listed = []
       for (const conversation of newest) {
+        if (!isSyntheticId(conversation.id)) {
+          listed.push(conversation)
+          continue
+        }
         const person = await identify(page, site, conversation)
         if (person === undefined) continue
         if (person && conversation.name) namesOf(page).set(person.id, conversation.name)

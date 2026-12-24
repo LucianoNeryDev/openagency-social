@@ -381,7 +381,7 @@ list of an organization that has a browser conversation.
 | --- | --- | --- |
 | TikTok | read, answer | read, answer; opening a conversation to read it marks it as read, and the ten newest are opened on every reading of the inbox |
 | X | read, answer | none: X's chat is encrypted behind a passcode |
-| LinkedIn | read, answer | read, answer |
+| LinkedIn | read, answer | read, answer; where the list has no links, the ten newest are opened on every reading of the inbox, which marks them as read |
 | Threads | read, answer | read, answer, on accounts that have messages on the web |
 | Pinterest | read, answer | read, answer |
 | Reddit | read, answer | read, answer (chat) |
