@@ -133,7 +133,7 @@ describe.skipIf(!required)('posts made outside the engine', () => {
     expect(await outside()).toHaveLength(1)
     const { posts } = await listOutsidePosts(context, org)
     expect(posts).toEqual([expect.objectContaining({ channelId: channel.id, platform: 'meta', externalId: 'p1', postId: 'platform:p1', text: 'Didascalia p1',
-      url: 'https://www.instagram.com/p/p1/', publishedAt: ago(day).toISOString() })])
+      url: 'https://www.instagram.com/p/p1/', publishedAt: ago(day).toISOString(), foundAt: now.toISOString() })])
     expect((await listOutsidePosts(context, 'another-org')).posts).toEqual([])
     adapter.comments = [comment('c1', ago(hour))]
     expect(await collectDueResponses(context)).toMatchObject({ checked: 1 })

@@ -84,11 +84,15 @@ export async function takeOutsidePosts(executor: Executor, channel: typeof chann
   return rows.length
 }
 
-/** The tenant's posts made elsewhere, newest first, as the comments name them (`jobId`). */
+/**
+ * The tenant's posts made elsewhere, newest first, as the comments name them
+ * (`jobId`). `foundAt`: when the engine took the post; comments written before
+ * that were there already.
+ */
 export async function listOutsidePosts(context: EngineContext, organizationId: string) {
   const rows = await context.db.select({ job: jobs, platform: channels.platform }).from(jobs).innerJoin(channels, eq(channels.id, jobs.channelId))
     .where(and(eq(jobs.organizationId, organizationId), eq(jobs.origin, 'platform'), gt(jobs.publishAt, new Date(clock(context).getTime() - 90 * dayMs))))
     .orderBy(desc(jobs.publishAt), desc(jobs.id)).limit(maxOutsidePosts)
   return { posts: rows.map(({ job, platform }) => ({ jobId: job.id, postId: job.postId, channelId: job.channelId, platform,
-    externalId: job.receipt!.externalId, url: job.receipt!.url ?? null, text: job.payload.content, publishedAt: job.publishAt.toISOString() })) }
+    externalId: job.receipt!.externalId, url: job.receipt!.url ?? null, text: job.payload.content, publishedAt: job.publishAt.toISOString(), foundAt: job.createdAt.toISOString() })) }
 }

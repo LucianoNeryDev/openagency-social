@@ -754,7 +754,8 @@ they came out.
 
 `GET /v1/tenants/:org/outside-posts` answers `{posts}`, the newest 200 of the
 last 90 days: `jobId`, `postId` (`platform:<platform ID>`), `channelId`,
-`platform`, `externalId`, `url`, `text` and `publishedAt`. A comment on one
+`platform`, `externalId`, `url`, `text`, `publishedAt` and `foundAt` (when the
+engine took it: comments older than that were there already). A comment on one
 carries that `jobId` in [responses](#responses), and a [reply](#replies) names
 it, as for a post the engine published. Its numbers are read too.
 
