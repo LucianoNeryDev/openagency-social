@@ -357,16 +357,16 @@ export class Worker {
   private webhooks: Promise<void> | undefined
   // AI answers: decides and drafts what the readers stored, after they committed. Holds no reading or sending code.
   private answering: Promise<void> | undefined
-  // The daily token check: one cheap read per channel, from the shared read budget.
+  // The daily token check: one cheap read per channel, from the read budget of the channel's app.
   private tokenCheck: Promise<void> | undefined
-  // Uncertain publish jobs: read the platform once the propagation window has passed, from the shared read budget.
+  // Uncertain publish jobs: read the platform once the propagation window has passed, from the read budget of the channel's app.
   private reconcile: Promise<void> | undefined
   // First comments on published posts: one after another, outside the job slots.
   private firstComments: Promise<void> | undefined
   /** Browser sends and reads, one after another: the runner does one thing at a time. */
   private browser: Promise<void> | undefined
-  // Post, account and comment reads share about 60 platform calls a minute; each request spends one. YouTube's channels
-  // are left out of a pass once its daily read share (in the database) has no unit left.
+  // Post, account and comment reads take about 60 platform calls a minute of each provider app; each request spends one.
+  // An app's YouTube channels are left out of a pass once its daily read share (in the database) has no unit left.
   private readonly budget: CallBudget
 
   constructor(private readonly context: EngineContext, private readonly options: { concurrency: number, pollMs: number, slots?: Partial<LaneSlots> }) {

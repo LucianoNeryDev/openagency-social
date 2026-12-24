@@ -1,6 +1,6 @@
 import { and, asc, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import { accessUsable } from './access.js'
-import type { CallBudget } from './budget.js'
+import { withinBudget, type CallBudget } from './budget.js'
 import { clock, type EngineContext } from './context.js'
 import { channelMetrics, channelMetricSamples, channels, type Platform } from './db/schema.js'
 import { channelDriver } from './jobs/driver.js'
@@ -27,7 +27,7 @@ function supportedPlatforms(context: EngineContext) {
 /**
  * Reads the account numbers of active OAuth channels that are due, one at a
  * time. Each success updates the latest numbers and appends a sample. A read
- * starts when the budget has a call left; each of its further requests (up to
+ * starts when the budget of the channel's app has a call left; each of its further requests (up to
  * four on Meta) spends one more.
  */
 export async function collectDueChannelMetrics(context: EngineContext, budget?: CallBudget, limit = channelMetricsBatchSize) {
@@ -38,15 +38,14 @@ export async function collectDueChannelMetrics(context: EngineContext, budget?: 
     previousAt: channelMetrics.collectedAt }).from(channels)
     .leftJoin(channelMetrics, eq(channelMetrics.channelId, channels.id))
     .where(and(eq(channels.status, 'active'), inArray(channels.platform, platforms), isNotNull(channels.providerAppId), accessUsable(now),
-      or(isNull(channelMetrics.channelId), lte(channelMetrics.nextCollectAt, now)), notPaused(now)))
+      or(isNull(channelMetrics.channelId), lte(channelMetrics.nextCollectAt, now)), notPaused(now), await withinBudget(budget)))
     .orderBy(asc(sql`coalesce(${channelMetrics.nextCollectAt}, ${channels.createdAt})`))
     .limit(limit)
 
   let collected = 0
   let failed = 0
   for (const { channel, failureCount, previous, previousAt } of due) {
-    if (budget && !(await budget.allows(channel.platform))) continue
-    if (budget && !budget.take()) break
+    if (budget && (!(await budget.allows(channel)) || !budget.take(channel))) continue
     const base = { channelId: channel.id, organizationId: channel.organizationId }
     // A webhook watching the account (numbers, profile or posts) has it read every 30 minutes.
     const watching = await watchedEventTypes(context.db, channel.organizationId, channel.id)
@@ -56,7 +55,7 @@ export async function collectDueChannelMetrics(context: EngineContext, budget?: 
       const slowDown = new SlowDown()
       const result = await context.adapters.get(channel.platform)!.accountMetrics!(app, {
         channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token, now: clock(context),
-        spendCall: () => budget?.spend(), slowDown: slowDown.note,
+        spendCall: () => budget?.spend(channel), slowDown: slowDown.note,
       })
       const finished = clock(context)
       await context.db.transaction(async transaction => {

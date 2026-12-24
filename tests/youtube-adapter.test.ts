@@ -277,7 +277,7 @@ describe('YouTube upload-status probe', () => {
   it('is the only request sent without a reservation: no write can ask to be', async () => {
     const fetcher = vi.fn<typeof fetch>()
     const client = new GoogleClient({ fetch: fetcher, reserve: async () => { throw new Error('Connection terminated unexpectedly') } })
-    const call = { json: {}, unreserved: true }
+    const call = { app: null, json: {}, unreserved: true }
     for (const [method, url] of [
       ['POST', 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable'],
       ['PUT', session],
@@ -474,7 +474,7 @@ describe('YouTube read share', () => {
   const reconcileInput = { attemptId: 'attempt-1', channel, token: 'ya29.access', content: 'desc', settings, since: new Date('2026-10-25T10:00:00Z'), excludeExternalIds: [] }
   const resetsAt = new Date('2030-01-02T08:00:00Z')
   const refused: ReserveUnits = async () => ({ reserved: false, resetsAt })
-  const failing: ReserveUnits = async () => { throw new Error('permission denied for table youtube_quota_days') }
+  const failing: ReserveUnits = async () => { throw new Error('permission denied for table youtube_app_quota_days') }
   // Every path that sends a request to Google, as the engine's callers use it.
   const paths = (adapter: YoutubeAdapter) => ({
     'connect (code exchange and channel discovery)': () => adapter.finishConnect(app, 'code-1'),

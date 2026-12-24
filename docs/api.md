@@ -53,7 +53,7 @@ for time-based access). Each channel's `access` says when:
 - `checkedAt`: when they were last learned or proved.
 
 How it is learned, per platform, always on a call the engine makes anyway
-or on the daily token check, from the shared read budget:
+or on the daily token check, from the read budget of the channel's app:
 
 | Platform | At connect | Daily token check | Renewal |
 | --- | --- | --- | --- |
@@ -423,7 +423,7 @@ receipt, or `failed` with `not_found_on_platform`, the same events with
 `detail.automatic: true`, and the same outcome). An `ambiguous` answer, or a
 read that fails, leaves the job `uncertain` and records
 `job.reconcile_undecided`; the worker looks again 15 minutes, 1, 6 and 24
-hours later (five looks in all, from the shared read budget), then leaves
+hours later (five looks in all, from the read budget of the channel's app), then leaves
 it to a person. A read the platform's limit refuses is not a look: the job
 waits until the limit ends. The route and resolve keep working at any time. A receipt's `settledBy` is `worker`, `reconcile` or
 `operator`.
@@ -517,10 +517,12 @@ unavailable). Stories are not read for comments.
 ### YouTube's daily read share
 
 A Google project has 10,000 YouTube Data API units a day; the engine keeps
-its requests to a share of 2,500 units per Pacific day, the day Google's
-quota resets on. Every request to Google reserves its units in the database
-(`youtube_quota_days`) first and is sent only once the reservation has
-committed. The one exception is the read of an upload session's status after
+the requests of each provider app to a share of 2,500 units per Pacific day,
+the day Google's quota resets on. An app that uses up its share pauses its
+own channels only. The share assumes one provider app per Google project:
+two apps of the same project each take one from its 10,000. Every request to
+Google reserves its units in the database (`youtube_app_quota_days`) first
+and is sent only once the reservation has committed. The one exception is the read of an upload session's status after
 a lost response: it takes no units and makes no reservation, so a database
 failure does not stop it. A restart does not refill the day. A unit is given back only when
 no request was made: it was refused before it was sent (see near midnight,
@@ -547,7 +549,7 @@ against transport replays.
 | An upload (`videos.insert`, its session and chunks) | 0: Google counts it in a bucket of its own (1 unit a call, 100 calls a day, since June 2026), not in the 10,000 |
 | The OAuth token endpoint (code exchange, refresh) | 0: outside the Data API quota |
 
-A request that would go past the share is not sent: YouTube's channels
+A request that would go past the share is not sent: the app's channels
 pause until midnight Pacific time, as for Google's own `quotaExceeded`. A
 reply the share refuses fails that try as `rate_limited`, which counts as
 one of its three tries and is retried with the usual backoff (see
@@ -634,7 +636,7 @@ It also answers what the model calls of the last 24 hours did and cost. Every
 figure is a gauge, all read in one transaction. No label holds a name, an ID
 or content: labels are the enumerated kinds, outcomes, platforms, statuses and
 states below, and every series is present, at 0 when nothing has it, except
-the two duration series.
+the two duration series and, without a YouTube provider app, the units left.
 
 | Series | Labels | Meaning |
 | --- | --- | --- |
@@ -647,6 +649,8 @@ the two duration series.
 | `openagency_social_channel_access_expired` | `platform` | Enabled channels whose access has run out: the earlier of the token's end and Meta's data access end. |
 | `openagency_social_channel_access_expiring` | `platform` | Enabled channels whose access runs out within seven days and has not yet. |
 | `openagency_social_webhook_deliveries` | `state` | Webhook deliveries kept (30 days), by state. |
+| `openagency_social_youtube_units_left_least` | | Units of [YouTube's daily read share](#youtubes-daily-read-share) left today (Pacific time) to the provider app that has the fewest. |
+| `openagency_social_youtube_apps_used_up` | | YouTube provider apps with no unit of it left today. |
 | `openagency_social_ai_calls` | `kind` (`decision`, `draft`, `revision`), `outcome` (`ok`, `failed`; a revision is only `ok`) | Model calls in the last 24 hours: an item's decision and drafting calls, and the revisions a person asked for that the model answered. A failed revision writes no event, so it has no series. |
 | `openagency_social_ai_input_tokens` | `kind` (`draft`, `revision`) | Input tokens of those drafting calls, cached input included. |
 | `openagency_social_ai_output_tokens` | `kind` (`draft`, `revision`) | Output tokens of those drafting calls. |
@@ -939,7 +943,7 @@ Each channel that can message is read every 30 minutes, and at once (at most
 once a minute) when it connects, when the dashboard asks, or when the
 dashboard's Meta webhook receiver forwards a notification. A read takes the
 newest 25 conversations, and the newest 20 messages of each one that changed
-since it was stored. Reads share the collectors' call budget. A rate limit
+since it was stored. Reads spend from the call budget of the channel's app. A rate limit
 holds the channel back 15 minutes, doubling to 4 hours; a refused read (a
 missing permission) is tried again a day later.
 
@@ -1607,7 +1611,7 @@ the account is read every 30 minutes (otherwise every six hours). The profile
 and newest posts are read only while a webhook takes those events: two more
 requests on each account read (two quota units on YouTube; the uploads
 playlist, not a search). Comments keep their cadence (every 2 minutes in a post's
-first day). All reads still share the call budget and YouTube's daily share.
+first day). All reads still spend from the app's call budget and YouTube's daily share.
 
 | Route | Purpose |
 | --- | --- |
@@ -1671,7 +1675,7 @@ a platform refuses a renewal, the channel becomes `needs_reauth` and its due
 job fails; a renewal that fails in transit is retried with the job.
 
 Once a day the worker proves each connected OAuth channel's token with one
-cheap read from the shared read budget (Meta: the Page, Instagram account or
+cheap read from the read budget of the channel's app (Meta: the Page, Instagram account or
 WhatsApp number by ID; Instagram's login: `/me`; YouTube: `channels.list`,
 one unit), so a login revoked on the platform is found before a post is due.
 On Meta and WhatsApp a second call, `debug_token`, reads when the grant ends

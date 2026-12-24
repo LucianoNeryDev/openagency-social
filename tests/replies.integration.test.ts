@@ -874,12 +874,12 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     await uncertain(page.job.id, 'Pagina')
     advance(minute)
     meta.findPages = 3
-    const budget = new CallBudget(1, 3, () => now.getTime(), { youtube: { hasUnitLeft: async () => false } })
+    const budget = new CallBudget(1, 3, () => now.getTime(), { youtube: { hasUnitLeft: async () => false, usedUp: async () => 'all' } })
     await reconcileDueReplies(context, budget)
     expect(youtube.findCalls).toHaveLength(0)
     expect(meta.findCalls).toHaveLength(1)
     // One token for the look and one for each further page: the minute's three are spent.
-    expect(budget.take()).toBe(false)
+    expect(budget.take({ providerAppId: 'meta-agency' })).toBe(false)
   })
 
   // Review N10.

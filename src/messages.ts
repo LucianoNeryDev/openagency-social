@@ -1,8 +1,8 @@
-import { and, asc, desc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, notInArray, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, or, sql } from 'drizzle-orm'
 import { accessState } from './access.js'
 import { z } from 'zod'
 import { browserAccountBlocked, browserSendsPerDay, browserSendsPerHour, recordBrowserProblem, takeBrowserLook } from './browser-pacing.js'
-import type { CallBudget } from './budget.js'
+import { withinBudget, type CallBudget } from './budget.js'
 import { channelTarget, lockControls, readPublishing } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
 import { windowOpenUntil } from './conversations.js'
@@ -628,14 +628,13 @@ async function rivalFor(executor: Executor, message: Outgoing) {
  */
 export async function reconcileDueMessages(context: EngineContext, budget?: CallBudget, limit = reconcilesPerPass, scope?: SendScope) {
   const now = clock(context)
-  const blocked = budget ? await budget.usedUp(context.adapters.keys()) : []
   const due = await context.db.select({ message: outgoingMessages, channel: channels, conversation: conversations }).from(outgoingMessages)
     .innerJoin(channels, eq(channels.id, outgoingMessages.channelId)).innerJoin(conversations, eq(conversations.id, outgoingMessages.conversationId))
-    .where(and(lookingFor, lte(outgoingMessages.notBefore, now), blocked.length ? notInArray(channels.platform, blocked) : undefined, inScope(context, scope)))
+    .where(and(lookingFor, lte(outgoingMessages.notBefore, now), await withinBudget(budget), inScope(context, scope)))
     .orderBy(asc(outgoingMessages.notBefore)).limit(limit)
   let found = 0
   for (const { message, channel, conversation } of due) {
-    if (budget && !budget.take()) break
+    if (budget && !budget.take(channel)) continue
     const check = message.reconcileCount + 1
     const attempted = (message.attemptedAt ?? message.updatedAt).getTime()
     const nextDelay = messageReconcileDelaysMs[check]

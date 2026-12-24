@@ -1155,10 +1155,23 @@ export const runnerProfileRemovals = pgTable('runner_profile_removals', {
 ])
 
 /**
- * YouTube's daily read share (src/budget.ts): the units reserved on each
- * Pacific day, the day Google resets the project's quota on. Every request
- * to Google adds its units here before it is sent. Not tenant data: the
- * quota belongs to the engine's Google project.
+ * YouTube's daily read share (src/budget.ts): the units each provider app
+ * reserved on each Pacific day, the day Google resets a project's quota on.
+ * Every request to Google adds its units here before it is sent. Requests
+ * without an app share the row whose `provider_app_id` is null.
+ */
+export const youtubeAppQuotaDays = pgTable('youtube_app_quota_days', {
+  day: date('day').notNull(),
+  providerAppId: text('provider_app_id').references(() => providerApps.id, { onDelete: 'cascade' }),
+  units: integer('units').notNull().default(0),
+}, table => [
+  unique('youtube_app_quota_days_app_day').on(table.providerAppId, table.day).nullsNotDistinct(),
+])
+
+/**
+ * The same count before it was kept per app: written by no release after
+ * migration `0042`, and kept so that the release before it can be deployed
+ * again.
  */
 export const youtubeQuotaDays = pgTable('youtube_quota_days', {
   day: date('day').primaryKey(),

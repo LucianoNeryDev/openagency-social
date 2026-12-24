@@ -4,10 +4,16 @@ Where OpenAgency Social is going. OpenAgency Portal is the control plane it is
 normally used with; items that need a change there say so. Released changes are in
 [CHANGELOG.md](CHANGELOG.md).
 
-Updated 2026-12-17.
+Updated 2026-12-24.
 
 ## Done
 
+- Read budgets per provider app (2026-12-24): the collectors' calls a minute
+  and YouTube's daily read share are counted for each provider app (migration
+  `0042`), so one busy app cannot use up the reads of the others, and the
+  engine metrics say what the app with the fewest YouTube units has left.
+  `youtube_quota_days`, which only the release before it writes, can be
+  dropped by a later migration.
 - Post formats (2026-12-14): Instagram stories, carousels mixing images and
   video, a first comment, Facebook video, Reels and stories, YouTube Shorts,
   threads on X and Threads and TikTok photo posts, picked by
@@ -30,7 +36,7 @@ Updated 2026-12-17.
   the last 24 hours' calls, failures, tokens, cost and median and 95th
   percentile duration ([docs/api.md](docs/api.md#engine-metrics)). A failed
   revision writes no event, so revision failures are not in these figures.
-  What is left of the YouTube daily read units is issue #81.
+  The YouTube units left came with the read budgets per provider app.
 - A daily limit counted in each organization's own time zone (2026-12-13):
   the publishing settings take an optional IANA `timeZone`, `Europe/Rome`
   until one is set, and submission and restore count that day (migration
@@ -181,17 +187,6 @@ Updated 2026-12-17.
   - Touches: a new `src/http/` route and its query module, `src/jobs/health.ts`
     for the oldest due job, `docs/api.md`, tests.
   - Depends on: nothing. `/v1/tenants/:org/metrics` stays the posts' numbers.
-- Read budgets per provider app:
-  - Goal: one busy app cannot use up the reads of the others.
-  - Done when: the per-minute, burst and YouTube daily budgets are counted per
-    provider app (a channel without one keeps a shared budget), every reader
-    passes the channel's app, and a test shows one app exhausted while another
-    still reads.
-  - Touches: `src/budget.ts`, `src/jobs/worker.ts`, `src/metrics.ts`,
-    `src/channel-metrics.ts`, `src/responses.ts`, `src/conversations.ts`,
-    `src/channel-activity.ts`, `src/messages.ts`, tests.
-  - Depends on: nothing; with the AI-call metrics, the second of the two
-    reports the units left per app.
 - More post numbers from Meta:
   - Goal: profile visits and follows an Instagram post brought, and watch time
     on reels, are kept with the post's other numbers.
