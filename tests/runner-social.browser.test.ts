@@ -527,7 +527,7 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
   })
 
   describe('newer markup', () => {
-    it('answers a LinkedIn comment known only by its URN, in the box that opened on it', async () => {
+    it('answers a LinkedIn comment known only by its URN, in the box that opened on it', { timeout: 60_000 }, async () => {
       const post = 'urn:li:activity:7390000000000000000'
       const comment = (id: string, who: string, text: string) => `<article class="_a1b2" data-id="urn:li:comment:(activity:7390000000000000000,${id})"><a href="/in/${who}/"><span aria-hidden="true">${who}</span></a>
         <span class="comments-comment-item__main-content">${text}</span><button aria-label="Rispondi al commento di ${who}">Rispondi</button></article>`
@@ -550,6 +550,66 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
       await sent(done, { externalId: 'urn:li:comment:activity:7390000000000000000:9' })
       expect(await done.read('under')).toBe('urn:li:comment:(activity:7390000000000000000,1)')
       expect(await done.read('topLevel')).toBeUndefined()
+    })
+
+    it('answers a LinkedIn comment where replies stand beside it and each comment is three nested elements', { timeout: 120_000 }, async () => {
+      const post = 'urn:li:activity:7390000000000000000'
+      const comment = (id: string, who: string, text: string) => {
+        const key = `componentkey="replaceableComment_urn:li:comment:(urn:li:activity:7390000000000000000,${id})"`
+        return `<div ${key}><div ${key}><div ${key}><a href="/in/${who}/"><span aria-hidden="true">${who}</span></a>
+          <p><span data-testid="expandable-text-box">${text}</span></p><button aria-label="Reply to ${who}'s comment">Reply</button></div></div></div>`
+      }
+      // `late`: what shows up is this older reply of the same words.
+      const html = (late?: string) => page(`<main><div componentkey="expandedXFeedType_FEED_DETAIL"><span data-testid="expandable-text-box">Il post</span></div>
+        <form><div contenteditable="true" role="textbox"></div><button type="submit">Comment</button></form>
+        <div data-testid="x-commentList-FeedType_FEED_DETAIL">${comment('1', 'mario', 'Fate consegne?')}${comment('2', 'anna', 'Seguo')}</div></main>`, `
+        const answers = ${JSON.stringify(comment(late ?? 'NEW', 'bottega', 'TESTO'))}.replaceAll('NEW', String(BigInt(Date.now()) << 22n))
+        document.querySelector('form button').onclick = (e) => { e.preventDefault(); window.topLevel = true }
+        for (const button of document.querySelectorAll('[aria-label^=Reply]')) button.onclick = () => {
+          const item = button.closest('[componentkey]').parentElement.parentElement
+          window.under = item.querySelector('a').innerText
+          button.insertAdjacentHTML('afterend', '<form><div contenteditable="true" role="textbox"></div><button type="submit">Reply</button></form>')
+          const box = button.nextElementSibling
+          ${sendOnEnter}
+          box.querySelector('button').onclick = (e) => { e.preventDefault(); window.sent = box.querySelector('[contenteditable]').innerText
+            box.outerHTML = ''
+            item.insertAdjacentHTML('afterend', answers)
+            item.nextElementSibling.querySelector('[data-testid]').innerText = window.sent }
+        }`)
+      const pages = (late?: string) => ({ [`https://www.linkedin.com/feed/update/${post}/`]: html(late) })
+      const read = await run('linkedin', pages(), 'read_comments', { request: { postId: post } })
+      expect((read.outcome as { result: { comments: unknown[] } }).result.comments).toMatchObject([
+        { id: 'urn:li:comment:activity:7390000000000000000:1', authorHandle: 'mario', authorName: 'mario', text: 'Fate consegne?' },
+        { id: 'urn:li:comment:activity:7390000000000000000:2', authorHandle: 'anna', text: 'Seguo' }])
+      const done = await run('linkedin', pages(), 'reply_comment', { ...answer, request: { postId: post, commentId: 'urn:li:comment:activity:7390000000000000000:1' } })
+      await sent(done, { externalId: expect.stringMatching(/^urn:li:comment:activity:7390000000000000000:\d{19}$/) as unknown as string })
+      expect(await done.read('under')).toBe('mario')
+      expect(await done.read('topLevel')).toBeUndefined()
+      expect(await run('linkedin', pages('7390000000000000001'), 'reply_comment', { ...answer, request: { postId: post, commentId: 'urn:li:comment:activity:7390000000000000000:1' } }))
+        .toMatchObject({ code: 'no_confirmation', visible: true })
+    })
+
+    // The inbox opens with its newest conversation. `late`: the title follows the address after a while.
+    const linkless = (people: Array<{ name: string, thread: string }>, { late = 0, stuck = '' } = {}) => ({
+      'https://www.linkedin.com/messaging/': page(`<div class="msg__list-detail"><ul>${people.map(one => `<li class="msg-conversation-listitem"><div><h3>${one.name}</h3><p class="msg-conversation-card__message-snippet-body message-snippet">Ciao</p></div></li>`).join('')}</ul>
+        <div class="msg-thread"><h2></h2></div></div>`, `
+        const people = ${JSON.stringify(people)}
+        const show = (one, wait) => { if (one.name !== ${JSON.stringify(stuck)}) history.replaceState(null, '', '/messaging/thread/' + one.thread + '/'); setTimeout(() => { document.querySelector('h2').innerText = one.name }, wait) }
+        show(people[0], 0)
+        document.querySelectorAll('li').forEach((item, index) => { item.onclick = () => show(people[index], ${late}) })`),
+    })
+
+    it('learns LinkedIn conversations from their address when the list has no links', { timeout: 60_000 }, async () => {
+      const inbox = linkless([{ name: 'Mario', thread: '2-m==' }, { name: 'Anna', thread: '2-a==' }], { late: 900 })
+      const listed = await run('linkedin', inbox, 'read_conversations', { request: {} })
+      expect((listed.outcome as { result: { conversations: unknown[] } }).result.conversations).toMatchObject([
+        { id: '2-m::', name: 'Mario', preview: 'Ciao' }, { id: '2-a::', name: 'Anna' }])
+    })
+
+    it('leaves out a conversation whose address still is the previous one\'s', { timeout: 60_000 }, async () => {
+      const inbox = linkless([{ name: 'Mario', thread: '2-m==' }, { name: 'Anna', thread: '2-a==' }], { stuck: 'Anna' })
+      const listed = await run('linkedin', inbox, 'read_conversations', { request: {} })
+      expect((listed.outcome as { result: { conversations: Array<{ name: string }> } }).result.conversations.map(one => one.name)).toEqual(['Mario'])
     })
 
     it('knows a Reddit room by its attribute and an author by the label', async () => {
@@ -704,9 +764,9 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
       const list = { [thread]: page(`<div class="msg-conversations-container"><ul><li class="msg-conversation-listitem"><h3>Mario</h3></li></ul></div><div id="chat"></div>`, `
         document.querySelector('li').onclick = () => { document.querySelector('#chat').innerHTML = '<div class="msg-thread"><h2>Mario</h2></div><ul class="msg-s-message-list"><li class="msg-s-message-list__event"><div class="msg-s-event-listitem msg-s-event-listitem--other"><p class="msg-s-event-listitem__body">Ciao</p></div></li></ul><div class="msg-form__contenteditable" contenteditable="true"></div><button class="msg-form__send-button">Invia</button>'
           document.querySelector('button').onclick = () => { window.sent = 'x' } }`) }
-      const id = (await listedIds('linkedin', list))[0]!
-      expect((await run('linkedin', list, 'read_messages', { request: { conversationId: id } })).code).toBeUndefined()
-      await nothingSent(await run('linkedin', list, 'send_message', { ...answer, request: { conversationId: id } }), 'target_unconfirmed')
+      // Opened, it still has no address: it is not listed, and an ID made from a name is never answered.
+      expect((await run('linkedin', list, 'read_conversations', { request: {} })).code).toBe('layout_changed')
+      await nothingSent(await run('linkedin', list, 'send_message', { ...answer, request: { conversationId: `h_${'0'.repeat(32)}` } }), 'target_unconfirmed')
     })
 
     it('sends nothing when the open header names someone else, or the address is not the one asked for', slow, async () => {

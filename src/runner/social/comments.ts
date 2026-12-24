@@ -67,6 +67,8 @@ export interface CommentSite {
    * answers this comment. Elsewhere the box must open on the comment itself.
    */
   dialog?(dialog: Locator, target: SiteComment): Promise<boolean>
+  /** Set for sites that may show a reply after its comment, not in it, with nothing that says whose it is. */
+  repliesBeside?: boolean
   /** For sites with one box for every reply: whom it names once it answers this comment. */
   named?(target: SiteComment): string | null
   /**
@@ -202,6 +204,8 @@ async function reply(context: ScriptContext, site: CommentSite, { page, post, re
       || Boolean(site.twoLevels && target.parentId && comment.parentId === target.parentId)
       // A dialog's reply lands in the flat list, after what it answers.
       || Boolean(site.dialog && comment.place === 'after')
+      // Only with its time, checked below: an older one of the same words may load late.
+      || Boolean(site.repliesBeside && comment.place === 'after' && comment.at)
     const closed = async () => !await editor.isVisible().catch(() => false) || await held().catch(() => null) === ''
     for (let waited = 0; waited < 30_000; waited += 1_000) {
       await page.waitForTimeout(1_000)
@@ -272,6 +276,8 @@ export function domComments(page: Page, post: PostContext, options: {
   fields: Record<'id' | 'handle' | 'text', Field | Field[]> & Partial<Record<'name' | 'at' | 'likes', Field | Field[]>>
   /** The platform ID from what the page shows; absent or null: the comment gets a synthetic one. */
   id?: (value: string) => string | null
+  /** When it was written, where the platform's ID says so. */
+  when?: (id: string) => string | null
   /** Whether the account wrote it; by default, its handle. */
   own?: (handle: string | null, name: string | null) => boolean
   count?: () => Promise<number | null>
@@ -294,7 +300,7 @@ export function domComments(page: Page, post: PostContext, options: {
       if (!id || !text || id === post.postId) continue
       const likes = row.likes && /^-?\d+$/.test(row.likes) ? Math.max(0, Number(row.likes)) : null
       comments.push({ id, parentId: parentId === post.postId ? null : parentId, authorName: name, authorHandle: handle, text, likes,
-        at: parseWhen(row.at ?? null, post.now), fromAccount: own(handle, name), index: row.index,
+        at: options.when?.(id) ?? parseWhen(row.at ?? null, post.now), fromAccount: own(handle, name), index: row.index,
         seen: row.seen, place: row.place, inRegion: row.inRegion, mark: row.mark })
     }
     return comments

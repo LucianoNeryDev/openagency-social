@@ -25,9 +25,12 @@
   **unproven on the live sites**
   ([docs/deploy.md](docs/deploy.md#browser-runner)).
 - Browser runner: LinkedIn comments and reply boxes are also known by their
-  URN, role and type, since LinkedIn is dropping its readable class names;
-  Reddit Chat is opened at `www.reddit.com/chat`. From other projects' public
-  reports, not seen on the signed-in sites.
+  URN, role and type, since LinkedIn is dropping its readable class names, and
+  a reply may stand beside its comment. LinkedIn's inbox no longer links its
+  conversations: the ten newest are opened to learn their address, which marks
+  them as read; before, they could be read and never answered. Reddit Chat is
+  opened at `www.reddit.com/chat`. All from other projects' public reports,
+  not seen on the signed-in sites.
 - Browser runner: when a page is not the one it knows, the log says what the
   page is built of (tags, roles, test IDs, class names), so its rules can be
   mended without another sign-in. Text, labels, links and names are never
