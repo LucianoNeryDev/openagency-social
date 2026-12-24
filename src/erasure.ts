@@ -4,7 +4,7 @@ import { clock, type EngineContext } from './context.js'
 import { lockControls } from './channels.js'
 import { bulkLimits, raiseLimits, type Executor } from './db/client.js'
 import {
-  answeringSettings, attempts, browserAccounts, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
+  answeringSettings, attempts, browserAccounts, browserPacing, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
   conversationChecks, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, oauthStates, outgoingMessageCancellations,
   outgoingMessages, postMetrics, postMetricDays, postMetricSamples, postResponses, providerApps, publishingControls, replies, replyCancellations, responseChecks,
   runnerProfileRemovals, webhookDeliveries, webhooks, whatsappLinkKeys,
@@ -23,7 +23,7 @@ export const erasedTables = [
   'webhook_deliveries', 'webhooks', 'inbound_drafts', 'learned_answers', 'outgoing_messages', 'outgoing_message_cancellations', 'direct_messages',
   'conversations', 'conversation_checks', 'replies', 'reply_cancellations', 'post_responses', 'response_checks', 'post_metric_days', 'post_metric_samples', 'post_metrics',
   'channel_metric_samples', 'channel_metrics', 'channel_activity', 'attempts', 'jobs', 'media_chunks', 'media', 'channel_credentials', 'whatsapp_link_keys', 'channels',
-  'browser_accounts', 'oauth_states', 'provider_apps', 'answering_settings', 'publishing_controls', 'control_events', 'events',
+  'browser_pacing', 'browser_accounts', 'oauth_states', 'provider_apps', 'answering_settings', 'publishing_controls', 'control_events', 'events',
 ] as const
 export type ErasedTable = typeof erasedTables[number]
 
@@ -149,6 +149,7 @@ async function deleteTenantRows(transaction: Executor, organizationId: string) {
     channel_credentials: () => transaction.delete(channelCredentials).where(inArray(channelCredentials.channelId, tenantChannels)),
     whatsapp_link_keys: () => transaction.delete(whatsappLinkKeys).where(inArray(whatsappLinkKeys.channelId, tenantChannels)),
     channels: () => transaction.delete(channels).where(ofTenant(channels.organizationId)),
+    browser_pacing: () => transaction.delete(browserPacing).where(ofTenant(browserPacing.organizationId)),
     browser_accounts: () => transaction.delete(browserAccounts).where(ofTenant(browserAccounts.organizationId)),
     oauth_states: () => transaction.delete(oauthStates).where(ofTenant(oauthStates.organizationId)),
     // A provider app the tenant owns; its secret stays in PROVIDER_APP_SECRETS until the operator removes it.

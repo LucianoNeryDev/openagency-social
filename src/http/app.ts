@@ -34,7 +34,8 @@ import { ackDraftOutbox, listDraftOutbox } from '../answering/drafts.js'
 import { reviseDraft, reviseSchema } from '../answering/revise.js'
 import { deleteLearnedAnswer, deleteLearnedAnswers, learnedListQuery, learnedScopeQuery, learnedUpdateSchema, listLearnedAnswers,
   updateLearnedAnswer } from '../answering/learning.js'
-import { checkBrowserLogin, listBrowserAccounts, startBrowserLogin } from '../vault.js'
+import { accountConnectSchema, accountSlotSchema, browserAccountSlot, browserRunnerInfo, checkBrowserLogin, connectBrowserAccount, listBrowserAccounts,
+  startBrowserLogin } from '../vault.js'
 import { createWebhook, deleteWebhook, listDeliveries, listWebhooks, redeliver, rotateWebhookSecret, testWebhook, updateWebhook, webhookCreateSchema,
   webhookUpdateSchema } from '../webhooks.js'
 
@@ -98,7 +99,15 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     await pipeline(Readable.from(file.chunks()), event.node.res).catch(() => undefined)
   }))
 
-  // Browser accounts: operator login flow. Secrets never pass through here.
+  // Browser accounts: adding one and signing it in. A login arrives sealed to the runner's key, never in the clear.
+  router.get('/v1/browser-runner', authed(async () => browserRunnerInfo(context)))
+  router.get('/v1/tenants/:org/browser-accounts/slot', authed(async event => browserAccountSlot(context,
+    organizationId.parse(getRouterParam(event, 'org')), accountSlotSchema.parse(getQuery(event)))))
+  router.post('/v1/tenants/:org/browser-accounts', authed(async event => {
+    const result = await connectBrowserAccount(context, organizationId.parse(getRouterParam(event, 'org')), accountConnectSchema.parse(await readJson(event)))
+    setResponseStatus(event, result.created ? 201 : 200)
+    return result
+  }))
   router.get('/v1/tenants/:org/browser-accounts', authed(async event => ({
     accounts: await listBrowserAccounts(context.db, organizationId.parse(getRouterParam(event, 'org'))),
   })))

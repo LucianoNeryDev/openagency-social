@@ -13,6 +13,8 @@ import { collectDueChannelMetrics } from '../channel-metrics.js'
 import { collectDueMetrics, metricsIntervalMs } from '../metrics.js'
 import { collectDueResponses, responsesIntervalMs } from '../responses.js'
 import { repliesIntervalMs, runReplies, sweepReplies } from '../replies.js'
+import { browserReadsIntervalMs, collectBrowserReads } from '../browser-reads.js'
+import { browserSendsIntervalMs } from '../browser-pacing.js'
 import { collectDueConversations, conversationsIntervalMs } from '../conversations.js'
 import { messagesIntervalMs, runMessages, sweepMessages } from '../messages.js'
 import { applyRetention, retentionIntervalMs, RetentionHeartbeat, type RetentionReport } from '../retention.js'
@@ -339,6 +341,8 @@ export class Worker {
   private lastTokenCheck = 0
   private lastReconcile = 0
   private lastFirstComments = 0
+  private lastBrowser = 0
+  private lastBrowserSends = 0
   // Collectors run beside publishing, never in its way: one pass of each at a time, outside the job slots.
   private metrics: Promise<void> | undefined
   private responses: Promise<void> | undefined
@@ -359,6 +363,8 @@ export class Worker {
   private reconcile: Promise<void> | undefined
   // First comments on published posts: one after another, outside the job slots.
   private firstComments: Promise<void> | undefined
+  /** Browser sends and reads, one after another: the runner does one thing at a time. */
+  private browser: Promise<void> | undefined
   // Post, account and comment reads share about 60 platform calls a minute; each request spends one. YouTube's channels
   // are left out of a pass once its daily read share (in the database) has no unit left.
   private readonly budget: CallBudget
@@ -401,7 +407,7 @@ export class Worker {
     this.stopping = true
     clearInterval(this.timer)
     const background = [this.metrics, this.responses, this.replies, this.conversations, this.messages, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile,
-      this.firstComments]
+      this.firstComments, this.browser]
     const settled = (ms: number) => Promise.race([
       Promise.allSettled([...this.running.keys(), ...background]).then(() => true),
       new Promise<false>(resolve => setTimeout(() => resolve(false), ms).unref()),
@@ -415,6 +421,18 @@ export class Worker {
     if (requeued.length) log('info', 'jobs queued again on shutdown, nothing was sent', { jobIds: requeued })
     if (await settled(graceMs / 2)) return
     if (this.running.size) log('warn', 'shutdown grace over with attempts still open', { jobIds: [...this.running.values()].map(claimed => claimed.jobId) })
+  }
+
+  /** Approved replies and messages of browser channels first, then at most one read of a site. */
+  private async browserPass(send: boolean) {
+    if (send) {
+      const replies = await runReplies(this.context, undefined, 'browser')
+      if (replies.sent || replies.reconciled.checked) log('info', 'browser replies processed', replies)
+      const messages = await runMessages(this.context, undefined, 'browser')
+      if (messages.sent || messages.reconciled.checked) log('info', 'browser messages processed', messages)
+      if (this.stopping) return
+    }
+    await collectBrowserReads(this.context)
   }
 
   async tick() {
@@ -469,6 +487,14 @@ export class Worker {
           .then(result => { if (result.sent || result.reconciled.checked) log('info', 'messages processed', result) })
           .catch(error => log('error', 'messages pass failed', errorFields(error)))
           .finally(() => { this.messages = undefined })
+      }
+      if (!this.browser && Date.now() - this.lastBrowser >= browserReadsIntervalMs) {
+        this.lastBrowser = Date.now()
+        const send = Date.now() - this.lastBrowserSends >= browserSendsIntervalMs
+        if (send) this.lastBrowserSends = Date.now()
+        this.browser = this.browserPass(send)
+          .catch(error => log('error', 'browser pass failed', errorFields(error)))
+          .finally(() => { this.browser = undefined })
       }
       if (!this.webhooks && Date.now() - this.lastWebhooks >= webhooksIntervalMs) {
         this.lastWebhooks = Date.now()

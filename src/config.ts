@@ -75,6 +75,8 @@ const environmentSchema = z.object({
   // Optional browser runner. Browser channels (TikTok, X, LinkedIn, Threads, Pinterest, Reddit) are unavailable without it.
   RUNNER_URL: z.url().refine(value => ['http:', 'https:'].includes(new URL(value).protocol)).optional(),
   RUNNER_TOKEN: singleLine.refine(value => value.length >= 32, 'runner token must be at least 32 characters').optional(),
+  // Reads of comments and messages a day, per browser account (docs/deploy.md#browser-runner). 0: publish only.
+  BROWSER_DAILY_READS: z.coerce.number().int().min(0).max(200).default(30),
   // AI answers (ADR 0004). Without Anthropic no drafts are written; without Liquid every decision is `skipped` (a person decides).
   ANTHROPIC_API_KEY: z.preprocess(value => value === '' ? undefined : value, singleLine.optional()),
   LIQUID_API_KEY: z.preprocess(value => value === '' ? undefined : value, singleLine.optional()),
@@ -119,6 +121,7 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env) {
     instagram: { redirectUri: value.INSTAGRAM_REDIRECT_URI },
     publicMediaUrl: value.PUBLIC_MEDIA_URL,
     runner: value.RUNNER_URL && value.RUNNER_TOKEN ? { url: value.RUNNER_URL, token: value.RUNNER_TOKEN } : undefined,
+    browserDailyReads: value.BROWSER_DAILY_READS,
     anthropicApiKey: value.ANTHROPIC_API_KEY,
     liquidApiKey: value.LIQUID_API_KEY,
     controlPlaneEventsUrl: value.CONTROL_PLANE_EVENTS_URL,

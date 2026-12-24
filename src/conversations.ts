@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, lte, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm'
 import { accessUsable } from './access.js'
 import type { CallBudget } from './budget.js'
 import { channelTarget } from './channels.js'
@@ -10,6 +10,7 @@ import {
 import { notFound } from './errors.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
+import { isSyntheticId } from './platforms/browser/protocol.js'
 import { RateLimited, ReauthRequired, type PlatformAdapter, type PlatformConversation, type PlatformMessage } from './platforms/types.js'
 import { decodeCursor, encodeCursor, responseRetryDelayMs } from './responses.js'
 import { messagesRetentionMs } from './retention.js'
@@ -47,12 +48,17 @@ export function windowOpenUntil(lastInboundAt: Date | null) {
   return lastInboundAt ? new Date(lastInboundAt.getTime() + answerWindowMs) : null
 }
 
-/** Channels the configured adapters read conversations on: active OAuth channels of a kind with message rules that are read, not only notified (WhatsApp). */
+/**
+ * Channels the configured adapters read conversations on: active channels of a
+ * kind with message rules that are read, not only notified (WhatsApp). Browser
+ * channels are among them; this module's collector leaves them to the browser
+ * reader (./browser-reads.ts), which has its own pace.
+ */
 function messagingChannels(context: EngineContext): SQL | null {
   const read = (rules: ReturnType<NonNullable<PlatformAdapter['messageRules']>>) => Boolean(rules && rules.inbound !== 'webhook')
   const pairs = [...context.adapters].flatMap(([platform, adapter]) => adapter.conversations && adapter.messageRules
     ? channelKinds.filter(kind => read(adapter.messageRules!(kind))).map(kind => and(eq(channels.platform, platform), eq(channels.kind, kind))!) : [])
-  return pairs.length ? and(eq(channels.status, 'active'), sql`${channels.providerAppId} is not null`, or(...pairs))! : null
+  return pairs.length ? and(eq(channels.status, 'active'), or(isNotNull(channels.providerAppId), isNotNull(channels.browserAccountId)), or(...pairs))! : null
 }
 
 /** Creates the missing checks of channels that can message, due at once. Channels connected before direct messages existed get theirs here. */
@@ -117,7 +123,7 @@ const latest = (dates: Date[]) => dates.length ? new Date(Math.max(...dates.map(
  * after `announceSince`: a channel's history, read on its first syncs, is not
  * announced, so an auto-responder only sees new messages.
  */
-async function storeConversation(context: EngineContext, channel: Channel, platform: MessagingPlatform, conversation: PlatformConversation,
+export async function storeConversation(context: EngineContext, channel: Channel, platform: MessagingPlatform, conversation: PlatformConversation,
   messages: PlatformMessage[], now: Date, announceSince: Date) {
   // A message past retention was deleted, or soon will be: it is not stored (and announced) again.
   const horizon = now.getTime() - messagesRetentionMs
@@ -210,7 +216,8 @@ export async function collectDueConversations(context: EngineContext, budget?: C
   const claimed = await context.db.transaction(async transaction => {
     const rows = await transaction.select({ check: conversationChecks, channel: channels }).from(conversationChecks)
       .innerJoin(channels, eq(channels.id, conversationChecks.channelId))
-      .where(and(lte(conversationChecks.nextCheckAt, now), or(isNull(conversationChecks.backoffUntil), lte(conversationChecks.backoffUntil, now)), messaging, accessUsable(now)))
+      .where(and(lte(conversationChecks.nextCheckAt, now), or(isNull(conversationChecks.backoffUntil), lte(conversationChecks.backoffUntil, now)), messaging, isNull(channels.browserAccountId),
+        accessUsable(now)))
       .orderBy(asc(conversationChecks.nextCheckAt)).limit(limit).for('update', { of: conversationChecks, skipLocked: true })
     if (rows.length) {
       await transaction.update(conversationChecks).set({ checkedAt: now, nextCheckAt: leaseEnd, updatedAt: now })
@@ -305,10 +312,14 @@ export function participantPhone(row: Pick<typeof conversations.$inferSelect, 'p
 
 function conversationView(row: typeof conversations.$inferSelect, message: { direction: 'in' | 'out', text: string, sentAt: Date } | null) {
   const phone = participantPhone(row)
+  // Sites reached through a browser have no 24-hour answering window.
+  const window = ['messenger', 'instagram', 'whatsapp'].includes(row.platform)
   return { id: row.id, channelId: row.channelId, platform: row.platform,
     participant: { name: row.participantName, username: row.participantUsername, ...(phone ? { phone } : {}) },
     lastMessageAt: row.lastMessageAt.toISOString(), lastInboundAt: row.lastInboundAt?.toISOString() ?? null,
-    windowOpenUntil: windowOpenUntil(row.lastInboundAt)?.toISOString() ?? null,
+    windowOpenUntil: window ? windowOpenUntil(row.lastInboundAt)?.toISOString() ?? null : null, ...(window ? {} : { window: false as const }),
+    // Known only by a display name (the site gives nothing that identifies the person): read, never answered.
+    ...(isSyntheticId(row.externalId) ? { sendable: false as const } : {}),
     lastMessage: message ? { direction: message.direction, text: message.text, sentAt: message.sentAt.toISOString() } : null }
 }
 

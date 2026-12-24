@@ -20,10 +20,12 @@ limit comes from.
   Without them the engine can only serve accounts the app's own developers
   administer.
 - **The browser runner is experimental.** TikTok, X, LinkedIn, Threads,
-  Pinterest and Reddit are posted through their websites. It can break when
-  a site changes, may conflict with a platform's terms, and publishes only:
-  no metrics, comments or profile reads. Thread and photo-mode posting are
-  not yet proven on the live sites
+  Pinterest and Reddit are used through their websites. It can break when
+  a site changes, may conflict with a platform's terms, and has no metrics.
+  Reading is slow (hours, not seconds), X direct messages are out of reach
+  (encrypted behind a passcode), and nothing is answered automatically.
+  Reading and answering comments and messages, thread and photo-mode posting
+  are not yet proven on the live sites
   ([architecture.md](architecture.md#official-apis-and-the-browser-runner)).
 - **WhatsApp accounts linked by QR code** use an unofficial library and can
   be logged out by WhatsApp at any time

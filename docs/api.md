@@ -722,7 +722,7 @@ or username, counts, times and the comment's link are stored.
 | `POST /v1/tenants/:org/responses/watch` | `{jobIds}` (1-20) → `{watchUntil}`. Watches those published posts for five minutes. |
 
 `state` is `ok`, `unavailable` (with the missing permission or the reason in
-`reason`), `failing`, `not_supported` (browser channels) or `pending`.
+`reason`), `failing`, `not_supported` or `pending`.
 Comments need `pages_read_user_content` (Facebook), `instagram_manage_comments`
 (Page-linked Instagram) or `instagram_business_manage_comments` (Instagram
 login); YouTube needs only `youtube.readonly`. To mark the brand's own
@@ -736,7 +736,8 @@ People reply in the dashboard to the stored comments of published posts on
 Facebook Pages, Instagram accounts (both logins) and YouTube channels. The
 dashboard approves a reply revision and submits it once; the engine sends it
 at most once, at `sendAt` (the dashboard sets approval plus 60 seconds), and
-reports what happened. Browser channels have no replies.
+reports what happened. For browser channels see
+[Comments and direct messages of browser accounts](#comments-and-direct-messages-of-browser-accounts).
 
 | Channel | Request | Permission | Longest text |
 | --- | --- | --- | --- |
@@ -907,7 +908,9 @@ the dashboard submits, each at most once, under the same contract as replies.
 Who decides what to send (a person, a rule or a model) is the dashboard's
 business; the engine stores what it reads, sends what it was given and
 reports what happened. It may also draft answers for the dashboard (see "AI
-answers"), but it only sends what the dashboard submits. Browser channels and YouTube have no messages.
+answers"), but it only sends what the dashboard submits. YouTube has no
+messages; for browser channels see
+[Comments and direct messages of browser accounts](#comments-and-direct-messages-of-browser-accounts).
 
 | Channel | Read | Send | Permission | Longest text |
 | --- | --- | --- | --- | --- |
@@ -957,9 +960,10 @@ channel is disabled.
 | `POST /v1/meta/notifications` | `{objects: [{object: 'page' \| 'instagram', id}]}` (1-100), from the dashboard's verified Meta webhook receiver, not tenant-scoped → `{channelIds}`. Only the IDs are read: the matching channels are read again. |
 
 A conversation: `{id, channelId, platform, participant: {name, username,
-phone?}, lastMessageAt, lastInboundAt, windowOpenUntil, lastMessage:
-{direction, text, sentAt} | null}`. `platform` is `messenger`, `instagram` or
-`whatsapp`; Messenger gives a name, Instagram a username, WhatsApp the
+phone?}, lastMessageAt, lastInboundAt, windowOpenUntil, window?, lastMessage:
+{direction, text, sentAt} | null}`. `platform` is `messenger`, `instagram`,
+`whatsapp`, `tiktok`, `linkedin`, `threads`, `pinterest` or `reddit` (the last
+five with `window: false`); Messenger gives a name, Instagram a username, WhatsApp the
 profile name, a username when the person has one, and `phone` (`+<digits>`)
 when Meta gives the number. `windowOpenUntil` is `lastInboundAt` plus 24
 hours, or null when the person never wrote.
@@ -1681,15 +1685,18 @@ for one action does not mark the channel.
 Channels on platforms without a usable API, or published without it on
 purpose (TikTok, X, LinkedIn, Threads, Pinterest, Reddit), are driven by the
 browser runner with a logged-in profile. Their logins are sealed to the runner's
-public key with `pnpm vault put`; the engine stores them but cannot open them,
-and no route returns them.
+public key, by `pnpm vault put` or by whoever adds the account through the API;
+the engine stores them but cannot open them, and no route returns them.
 
 A login's key is derived (HKDF-SHA256) from an X25519 exchange under the label
 `openagency-social-vault v1:<account>`.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/tenants/:org/browser-accounts` | `{accounts: [{id, platform, handle, status, updatedAt}]}`. |
+| `GET /v1/browser-runner` | `{publicKey, takeoverUrl?}`: the key logins are sealed to, and where a person reaches the runner's screen. |
+| `GET /v1/tenants/:org/browser-accounts` | `{accounts: [{id, platform, handle, status, updatedAt, problem, blockedUntil}]}`. `problem` is `challenge`, `signed_out`, `rate_limited`, `runner_outdated`, `layout_changed` or null. |
+| `GET /v1/tenants/:org/browser-accounts/slot?platform=&handle=` | `{accountId, publicKey, exists}`: the ID a login for this handle must be sealed to. |
+| `POST /v1/tenants/:org/browser-accounts` | `{accountId, platform, handle, page?, name?, sealed?: {ephemeralPublicKey, nonce, ciphertext}}` (base64) → `{accountId, channelId, created}`, 201 when new. Adds the account and its channel, or replaces its login. `accountId` is the slot's (`409 account_changed` otherwise). Without `sealed`, a new account waits for a person to sign it in on the runner's screen; an existing one keeps its login. |
 | `POST /v1/tenants/:org/browser-accounts/:id/login` | Asks the runner to sign in → `{runnerActionId, state}`. A CAPTCHA or device check puts the action in `needs_human` until a person finishes it on noVNC. |
 | `GET /v1/tenants/:org/browser-accounts/:id/login/:runnerActionId` | `{state, takeover?, error?}`. On `succeeded` the account and its channel become active. |
 
@@ -1700,6 +1707,39 @@ store the login again under another handle for a second target). `--name`
 sets the channel's display name. A browser job waits for the runner and beats on its attempt,
 so a human takeover of up to two hours is not swept as lost; reconcile reads the
 runner's record of the attempt.
+
+### Comments and direct messages of browser accounts
+
+The same routes, approval, at-most-once contract and webhooks as the API
+platforms (below), with these differences:
+
+| | TikTok | X | LinkedIn | Threads | Pinterest | Reddit |
+| --- | --- | --- | --- | --- | --- | --- |
+| Comments, longest reply | 150 | 280 (weighted) | 1,250 | 500 | 500 | 10,000 |
+| Direct messages, longest | 1,000 | none: encrypted behind a passcode | 5,000 | 1,000 | 1,000 | 5,000 |
+
+- **Reading is slow on purpose.** One read at a time across the engine, never
+  while a browser post is running or due within two minutes. An account is
+  read at most `BROWSER_DAILY_READS` times a day (30), 10 to 20 minutes apart.
+  Comments of a post are read every 4 hours on its first day, every 12 hours
+  for a week, then every 2 days until day 30; conversations every 3 hours, at
+  most 3 opened per sync; the account's page every 12 hours while a webhook
+  watches it. Opening a conversation marks it read on the site.
+- **Posts whose address the runner could not read** have no comments here.
+- **Times.** Many pages date nothing: a comment or a new message then carries
+  the time it was first read, and a conversation's older history is filed
+  before the channel was first read and announced by no webhook.
+- **No 24-hour window.** A conversation carries `window: false` and
+  `windowOpenUntil: null`.
+- **Sends** go out at most 6 an hour and 30 a day per channel, one at a time.
+  A reply goes under the comment it names, not under the thread's top comment.
+- **Nothing is sent automatically.** An answer the engine would have sent by
+  itself is a draft for a person (`reason: automation_off`).
+- **A site that pushes back** stops reads and sends of that account: a day
+  after a check, half a day after a rate limit, doubling each time up to a
+  week; after a sign-out, until someone signs it in again (the channel is
+  `needs_reauth`). Submissions are refused with `409 account_blocked`. A
+  successful login ends the wait.
 
 ## Erasing a tenant
 
