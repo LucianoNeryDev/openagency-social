@@ -37,6 +37,10 @@
   sites' public pages and code as of 2026-12-23; signed in, all six are still
   **unproven on the live sites**
   ([docs/deploy.md](docs/deploy.md#browser-runner)).
+- Browser runner: LinkedIn comments and reply boxes are also known by their
+  URN, role and type, since LinkedIn is dropping its readable class names;
+  Reddit Chat is opened at `www.reddit.com/chat`. From other projects' public
+  reports, not seen on the signed-in sites.
 - Browser runner: when a page is not the one it knows, the log says what the
   page is built of (tags, roles, test IDs, class names), so its rules can be
   mended without another sign-in. Text, labels, links and names are never

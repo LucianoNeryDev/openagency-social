@@ -27,7 +27,7 @@ export interface MessageSite {
    * attribute that names the conversation or the person: without one the
    * conversation can be read and never answered.
    */
-  conversation: { item: string, fields: { id?: Field, name: Field | Field[], username?: Field, preview?: Field, at?: Field | Field[], unread?: Field },
+  conversation: { item: string, fields: { id?: Field | Field[], name: Field | Field[], username?: Field, preview?: Field, at?: Field | Field[], unread?: Field },
     /**
      * Set for sites whose list says only a display name: how many of the
      * newest conversations are opened, one by one, to read from the header
