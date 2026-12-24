@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { browserReading, browserReadingCounts } from '../src/browser-reading.js'
 import { collectBrowserReads } from '../src/browser-reads.js'
 import type { EngineContext } from '../src/context.js'
 import { listConversations } from '../src/conversations.js'
@@ -243,6 +244,43 @@ describe.runIf(required)('browser accounts: reading and answering', () => {
     await readAll()
     expect(runner.of('read_activity')).toHaveLength(2)
     expect(runner.of('read_comments')).toHaveLength(1)
+  })
+
+  it('says whether an account is being read, and what fails when the site changed its page', async () => {
+    const { accountId, channelId } = await connect()
+    const reading = async () => (await browserReading(context, org)).get(accountId)
+    const counts = async () => {
+      const { blocked, comments, messages } = await browserReadingCounts(db, now)
+      return [blocked, comments, messages].map(found => found.get('reddit') ?? 0)
+    }
+    expect(await reading()).toEqual({ readsToday: 0, readsPerDay: 30, nextReadAt: null, comments: { posts: 0, failing: 0, checkedAt: null }, messages: { failing: false, checkedAt: null } })
+
+    await publishedPost(channelId)
+    runner.results = { read_comments: { kind: 'comments', comments: [comment] }, read_conversations: { kind: 'conversations', conversations: [] } }
+    await collectBrowserReads(context)
+    expect((await reading())!.nextReadAt!.getTime()).toBeGreaterThan(now.getTime())
+    await readAll()
+    const read = (await reading())!
+    expect(read).toMatchObject({ readsToday: 2, comments: { posts: 1, failing: 0, checkedAt: expect.any(Date) }, messages: { failing: false, checkedAt: expect.any(Date) } })
+    expect(await counts()).toEqual([0, 0, 0])
+
+    // The page changed: no account problem, yet nothing arrives.
+    runner.failing = { read_comments: { state: 'failed', code: 'layout_changed' }, read_conversations: { state: 'failed', code: 'layout_changed' } }
+    advance(6 * hour)
+    await readAll()
+    expect((await listBrowserAccounts(db, org))[0]).toMatchObject({ problem: null })
+    expect(await reading()).toMatchObject({ comments: { posts: 1, failing: 1, checkedAt: null }, messages: { failing: true, checkedAt: read.messages!.checkedAt } })
+    expect(await counts()).toEqual([0, 1, 1])
+
+    // Read again a day later, it is well again.
+    runner.failing = {}
+    advance(32 * hour)
+    await readAll()
+    expect(await reading()).toMatchObject({ comments: { posts: 1, failing: 0, checkedAt: expect.any(Date) }, messages: { failing: false } })
+    expect(await counts()).toEqual([0, 0, 0])
+
+    // Another organization sees none of it.
+    expect((await browserReading(context, 'another-org')).size).toBe(0)
   })
 
   it('never sends to a conversation known only by a name', async () => {

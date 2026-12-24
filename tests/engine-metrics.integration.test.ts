@@ -8,7 +8,7 @@ import type { AiCallOutcome } from '../src/answering/ai-calls.js'
 import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
 import {
-  channelKinds, channels, channelStatuses, conversations, events, inboundDrafts, jobStates, jobs, outgoingMessages, outgoingMessageStates, platforms,
+  browserPlatforms, channelKinds, channels, channelStatuses, conversations, events, inboundDrafts, jobStates, jobs, outgoingMessages, outgoingMessageStates, platforms,
   providerApps, replies, replyStates, webhookDeliveries, webhookDeliveryStates,
 } from '../src/db/schema.js'
 import { eraseTenant } from '../src/erasure.js'
@@ -92,6 +92,8 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
 
     const expected = channelKinds.length * jobStates.length + 1 + 1 + replyStates.length + outgoingMessageStates.length
       + platforms.length * channelStatuses.length + platforms.length * 2 + webhookDeliveryStates.length
+      // Browser accounts left alone, and channels whose comments or messages are not read.
+      + browserPlatforms.length * 3
       // Model calls by kind and outcome (no revision failed series), input and output tokens of the drafting and revision calls, and the decisions' cost.
       + 3 * 2 - 1 + 2 + 2 + 1
     expect(samples).toHaveLength(expected)
