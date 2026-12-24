@@ -64,6 +64,8 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     const [job] = await db.insert(jobs).values({ organizationId: a, postId: ids.postId, revision: 1, channelId: channel!.id, payload, payloadHash: hex(),
       publishAt: now, notBefore: now, state: 'published', receipt: { externalId: '100000000000001_1', settledBy: 'worker' } }).returning()
     ids.job = job!.id
+    await db.insert(jobs).values({ organizationId: a, postId: 'platform:outside-a', revision: 1, channelId: channel!.id, origin: 'platform', payload, payloadHash: hex(),
+      publishAt: now, notBefore: now, state: 'published', receipt: { externalId: 'outside-a', settledBy: 'worker' } })
     const [file] = await db.insert(media).values({ organizationId: a, name: 'menu.png', mimeType: 'image/png', sizeBytes: 4, sha256: hex() }).returning()
     ids.media = file!.id
     const [account] = await db.insert(browserAccounts).values({ organizationId: a, platform: 'tiktok', handle: 'fictional.bakery',
@@ -121,6 +123,8 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     expect(await call('GET /v1/tenants/:org/channel-metrics', tenantB(`/channel-metrics?channelIds=${ids.channel}`))).toEqual({ status: 200, body: { channels: [] } })
     expect(await call('GET /v1/tenants/:org/responses', tenantB(`/responses?jobIds=${ids.job}`)))
       .toEqual({ status: 200, body: { responses: [], status: [], cursor: null } })
+    expect(await call('GET /v1/tenants/:org/outside-posts', tenantB('/outside-posts'))).toEqual({ status: 200, body: { posts: [] } })
+    expect(await call('GET /v1/tenants/:org/outside-posts', `/v1/tenants/${a}/outside-posts`)).toMatchObject({ body: { posts: [{ externalId: 'outside-a' }] } })
     expect(await call('GET /v1/tenants/:org/replies', tenantB(`/replies?requestKeys=${ids.replyKey}`))).toEqual({ status: 200, body: { replies: [] } })
     expect(await call('GET /v1/tenants/:org/conversations', tenantB('/conversations'))).toMatchObject({ status: 200, body: { conversations: [] } })
     expect(await call('GET /v1/tenants/:org/messages', tenantB(`/messages?requestKeys=${ids.messageKey}`))).toEqual({ status: 200, body: { messages: [] } })
