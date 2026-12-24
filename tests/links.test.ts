@@ -89,6 +89,15 @@ describe('the link guard', () => {
     expect(refused('mailto:%22info@esempio.it@evil.com')).toEqual(['mailto:'])
   })
 
+  it('reads a mailto: query to its end, so an apostrophe in the subject cannot hide a foreign cc', () => {
+    expect(refused("mailto:info@esempio.it?subject=l'ordine&cc=x@evil.com")).toEqual(['evil.com'])
+    expect(refused("Scrivi a mailto:info@esempio.it?subject=l'ordine&body=ciao")).toEqual([])
+    expect(refused("mailto:info@esempio.it?subject=l'ordine")).toEqual([])
+    // Not links at all: a scheme needs a boundary before it, so a dash, dot or letter runs into it.
+    expect(refused('-mailto:x@evil.com')).toEqual([])
+    expect(refused('Ciao.mailto:x@evil.com')).toEqual([])
+  })
+
   it('reads a mailto: link field by field, and refuses a recipient that is not exactly one address', () => {
     // Quotes in two different fields never form one quoted local part.
     expect(refused('mailto:info@esempio.it?subject=%22&cc=x@evil.com&body=%22@esempio.it')).toEqual(['evil.com'])
