@@ -72,7 +72,7 @@ const clickableSchemes = new Set(['mailto', 'tel', 'sms', 'smsto', 'mms', 'callt
   'vbscript', 'data', 'file', 'blob', 'intent', 'market', 'geo', 'magnet', 'bitcoin', 'whatsapp', 'tg', 'viber'])
 
 /** Characters that end a link in plain text. */
-const stop = String.raw`\s<>"'\x60`
+const stop = String.raw`\s<>"'’\x60`
 /** A link longer than this is not compared: it counts as one nobody vouched for. */
 const maxLink = 2_000
 /** The rest of a link from where it starts, one character past the longest compared. */
@@ -219,7 +219,16 @@ const mailtoRun = new RegExp(`[^${String.raw`\s<>"\x60`}]{1,${maxLink + 1}}`, 'u
 /** The `mailto:` link that starts at `start`: the whole query is read before the guard looks at its fields, so an apostrophe cannot end it early. */
 function mailtoTokenAt(text: string, start: number) {
   mailtoRun.lastIndex = start
-  const value = mailtoRun.exec(text)?.[0] ?? ''
+  let value = mailtoRun.exec(text)?.[0] ?? ''
+  // A literal quote, angle bracket or backtick ends the link above, but the fields right after it can still reach a
+  // lenient client (also after a closed quote, and one delimiter run after another): read them too, so a foreign cc or
+  // bcc is refused.
+  while (value.length <= maxLink) {
+    const next = /^(?:[<>"\x60]+|"[^"\s]*"|\x60[^\x60\s]*\x60|<[^>\s]*>)[?&][^\s<>"\x60]*/u
+      .exec(text.slice(start + value.length, start + maxLink + 2))
+    if (!next) break
+    value += next[0]
+  }
   return value.length > maxLink ? value : trimClosing(value)
 }
 
@@ -346,7 +355,9 @@ export function findLinks(input: string): FoundLink[] {
 }
 
 function find(input: string) {
-  const text = fold(input)
+  // Characters that only turn into a link-ending one after NFKC (´, ¨, ＂, ＜, ｀) are read as an apostrophe first:
+  // a mailto: link would otherwise end there and its fields after them would not be checked.
+  const text = fold(input.replace(/[^\s<>"\x60]/gu, char => /[\s<>"\x60]/u.test(char.normalize('NFKC')) ? '’' : char))
   const links: FoundLink[] = []
   const emails: string[] = []
   // URLs first, each `http(s):` on its own; the other forms are searched with them blanked out.

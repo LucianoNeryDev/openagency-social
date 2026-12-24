@@ -89,6 +89,42 @@ describe('the link guard', () => {
     expect(refused('mailto:%22info@esempio.it@evil.com')).toEqual(['mailto:'])
   })
 
+  it('reads a mailto: query to its end even when a character only folds into a link-ending one', () => {
+    for (const char of ['´', '¨', '＂', '＜', '＞', '｀']) {
+      expect(refused(`mailto:info@esempio.it?subject=${char}&cc=x@evil.com`)).toEqual(['evil.com'])
+      expect(refused(`mailto:info@esempio.it?subject=${char}&bcc=x@evil.com`)).toEqual(['evil.com'])
+      expect(refused(`mailto:info@esempio.it?subject=ciao${char}`)).toEqual([])
+    }
+    for (const char of ['"', '<', '`']) {
+      expect(refused(`mailto:info@esempio.it?subject="&cc=x@evil.com`.replace('"', char))).toEqual(['evil.com'])
+      expect(refused(`mailto:info@esempio.it?subject="&to=x@evil.com`.replace('"', char))).toEqual(['evil.com'])
+    }
+  })
+
+  it('reads the mailto fields after a quote, angle bracket or backtick, also one delimiter run after another', () => {
+    for (const text of [
+      'mailto:info@esempio.it?subject=""&cc=x@evil.com',
+      'mailto:info@esempio.it?subject="ciao"&cc=x@evil.com',
+      'mailto:info@esempio.it?subject="?cc=x@evil.com',
+      'mailto:info@esempio.it?subject="&cc%3Dx@evil.com',
+      'mailto:info@esempio.it?subject="&%63c=x@evil.com',
+      'mailto:info@esempio.it?subject="&reply-to=x@evil.com',
+      'mailto:info@esempio.it?subject="&body=https%3A%2F%2Fevil%2Ecom',
+      'mailto:info@esempio.it?subject=`provato`&cc=x@evil.com',
+      'mailto:info@esempio.it?subject=<oggetto>&bcc=x@evil.com',
+    ]) expect(refused(text), text).toEqual(expect.arrayContaining(['evil.com']))
+    expect(refused('mailto:info@esempio.it?subject="&cc="&bcc=x@evil.com')).toEqual(['mailto:', 'evil.com'])
+    // A quoted attribute and a closed subject still end the link where the markup ends.
+    expect(refused('<a href="mailto:info@esempio.it?subject=ciao">Domande?</a>')).toEqual([])
+  })
+
+  it('ends a link at a character that only folds into a link ending', () => {
+    expect(refused('＂https://evil.com＂.esempio.it')).toEqual(['evil.com'])
+    expect(refused('https://evil.com＜@esempio.it')).toEqual(['evil.com'])
+    expect(refused('＜https://esempio.it/＞evil.com/phish')).toEqual(['evil.com'])
+    expect(refused('＜https://esempio.it＞ciao')).toEqual([])
+  })
+
   it('reads a mailto: query to its end, so an apostrophe in the subject cannot hide a foreign cc', () => {
     expect(refused("mailto:info@esempio.it?subject=l'ordine&cc=x@evil.com")).toEqual(['evil.com'])
     expect(refused("Scrivi a mailto:info@esempio.it?subject=l'ordine&body=ciao")).toEqual([])
