@@ -1,6 +1,7 @@
-import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql } from 'drizzle-orm'
+import { and, asc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, notInArray, or, sql } from 'drizzle-orm'
 import { accessState } from './access.js'
 import { z } from 'zod'
+import { browserAccountBlocked, browserSendsPerDay, browserSendsPerHour, recordBrowserProblem, takeBrowserLook } from './browser-pacing.js'
 import type { CallBudget } from './budget.js'
 import { channelTarget, lockControls, readPublishing } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
@@ -12,7 +13,8 @@ import { advisoryLock, dashboardIdentifier, hex64, isUniqueViolation, sendRetryD
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
 import { normalizeReplyText } from './platforms/reply-match.js'
-import { RateLimited, type FindReplyOutcome, type ReplyOutcome } from './platforms/types.js'
+import { BrowserBlocked, RateLimited, type FindReplyOutcome, type ReplyOutcome } from './platforms/types.js'
+import { textLength } from './text-length.js'
 import { permissionName, replyAvailability } from './reply-availability.js'
 import { changeChannelStatus, emitReplyOutcome } from './webhooks.js'
 import { replyDigest } from './digests.js'
@@ -61,6 +63,11 @@ export const replyCancellationRetentionMs = 30 * 86_400_000
 export const repliesIntervalMs = 5_000
 const repliesPerPass = 10
 const reconcilesPerPass = 5
+/** An uncertain browser reply is looked for this long at most while the account cannot be read. */
+const browserLookWindowMs = 2 * 24 * hourMs
+
+/** Which channels a pass serves: the browser runner's, or those with an official API. */
+export type SendScope = 'api' | 'browser'
 
 export const replyRetryDelayMs = sendRetryDelayMs
 /**
@@ -285,14 +292,19 @@ export async function submitReply(context: EngineContext, organizationId: string
       throw conflict('not_supported', 'Replies are not available on this channel')
     }
     const rules = adapterFor(context, channel.platform).replyRules!(channel.kind)!
-    if (Array.from(input.text).length > rules.maxLength) {
+    if (textLength(input.text, rules.lengthUnit ?? 'characters') > rules.maxLength) {
       throw new EngineError(400, 'text_too_long', `Replies on this channel are at most ${rules.maxLength} characters`, { maxLength: rules.maxLength })
     }
     await lockControls(transaction, organizationId)
     const controls = await readPublishing(transaction, organizationId)
     if (controls.paused || controls.pausedChannelIds.includes(channel.id)) throw conflict('paused', 'Publishing is paused')
+    if (channel.browserAccountId && await browserAccountBlocked(transaction, channel.browserAccountId, now)) {
+      throw conflict('account_blocked', 'The site pushed back on this account; sign it in again or wait')
+    }
     if (job.state !== 'published' || !job.receipt) throw conflict('comment_gone', 'The post is not published on this channel')
-    const thread = await threadTop(transaction, channel.id, job.id, input.parentExternalId, rules.deepThreads ?? false)
+    let thread = await threadTop(transaction, channel.id, job.id, input.parentExternalId, rules.deepThreads ?? false)
+    // A browser answers under the comment itself, as a person would.
+    if (thread && rules.exactTarget) thread = { target: input.parentExternalId, resolved: true }
     if (!thread) throw conflict('comment_gone', 'The comment is not among the post\'s responses')
 
     // Counted under a lock per channel, and per provider app on YouTube, so concurrent submissions cannot both pass.
@@ -300,8 +312,10 @@ export async function submitReply(context: EngineContext, organizationId: string
     const [recent] = await transaction.select({
       hour: sql<number>`count(*) filter (where ${replies.sendAt} > ${new Date(sendAt.getTime() - hourMs)})::int`, day: sql<number>`count(*)::int`,
     }).from(replies).where(and(eq(replies.channelId, channel.id), gt(replies.sendAt, new Date(sendAt.getTime() - 24 * hourMs)), counted))
-    if (recent!.hour >= repliesPerChannelHour) throw conflict('rate_limited', `At most ${repliesPerChannelHour} replies an hour on a channel`, { limit: repliesPerChannelHour })
-    if (recent!.day >= repliesPerChannelDay) throw conflict('daily_limit', `At most ${repliesPerChannelDay} replies a day on a channel`, { limit: repliesPerChannelDay })
+    const perHour = channel.browserAccountId ? browserSendsPerHour : repliesPerChannelHour
+    const perDay = channel.browserAccountId ? browserSendsPerDay : repliesPerChannelDay
+    if (recent!.hour >= perHour) throw conflict('rate_limited', `At most ${perHour} replies an hour on a channel`, { limit: perHour })
+    if (recent!.day >= perDay) throw conflict('daily_limit', `At most ${perDay} replies a day on a channel`, { limit: perDay })
     if (channel.platform === 'youtube' && channel.providerAppId) {
       await advisoryLock(transaction, `reply-app:${channel.providerAppId}`)
       if (await youtubeInserts(transaction, channel.providerAppId, sendAt) >= youtubeRepliesPerDay) {
@@ -406,11 +420,11 @@ export interface ClaimedReply {
  * automatic send also passes its guards again under the settings lock, and
  * is cancelled with the refusing `guard_*` code when one fails now.
  */
-export async function claimNextReply(context: EngineContext): Promise<ClaimedReply | null> {
+export async function claimNextReply(context: EngineContext, scope?: SendScope): Promise<ClaimedReply | null> {
   for (let skipped = 0; skipped < 50; skipped++) {
     const result = await context.db.transaction(async (transaction) => {
       const now = clock(context)
-      const [reply] = await transaction.select().from(replies).where(and(eq(replies.state, 'queued'), lte(replies.notBefore, now)))
+      const [reply] = await transaction.select().from(replies).where(and(eq(replies.state, 'queued'), lte(replies.notBefore, now), inScope(context, scope)))
         .orderBy(asc(replies.notBefore)).limit(1).for('update', { skipLocked: true })
       if (!reply) return null
       // The settings lock before the controls lock, in the order a submission takes them.
@@ -422,7 +436,8 @@ export async function claimNextReply(context: EngineContext): Promise<ClaimedRep
         : guard ? guard
         : channel?.status !== 'active' ? 'channel_inactive'
         : accessState(channel, now) === 'expired' ? 'channel_access_expired'
-          : replyDeadlineInMs(reply.sendAt, now) <= 0 ? 'too_late' : null
+          : replyDeadlineInMs(reply.sendAt, now) <= 0 ? 'too_late'
+            : channel.browserAccountId && await browserAccountBlocked(transaction, channel.browserAccountId, now) ? 'account_blocked' : null
       // Submission counted one insert; each try after it may reach Google too, so it needs room in the day's inserts.
       if (!refusal && reply.attemptCount > 0 && channel?.platform === 'youtube' && channel.providerAppId) {
         await advisoryLock(transaction, `reply-app:${channel.providerAppId}`)
@@ -466,7 +481,19 @@ export async function executeReply(context: EngineContext, claimed: ClaimedReply
     return { kind: 'failed', retryable: false, code: 'claim_lost', detail: 'The claim ran out before the platform request' }
   }
   await settleReply(context, claimed, outcome)
+  if (outcome.kind === 'failed') {
+    const [channel] = await context.db.select({ id: channels.id, organizationId: channels.organizationId, browserAccountId: channels.browserAccountId })
+      .from(replies).innerJoin(channels, eq(channels.id, replies.channelId)).where(eq(replies.id, claimed.id)).limit(1)
+    if (channel) await recordBrowserProblem(context, channel, outcome.code)
+  }
   return outcome
+}
+
+/** Replies of browser channels only, of the others only, or all. */
+function inScope(context: EngineContext, scope: SendScope | undefined) {
+  if (!scope) return undefined
+  const browser = context.db.select({ id: channels.id }).from(channels).where(and(eq(channels.id, replies.channelId), isNotNull(channels.browserAccountId)))
+  return scope === 'browser' ? exists(browser) : notExists(browser)
 }
 
 /** The platform request of a claimed reply; null when the claim no longer holds just before it, so nothing was sent. */
@@ -505,8 +532,14 @@ async function sendClaimed(context: EngineContext, claimed: ClaimedReply): Promi
   // adapter reads the time left again just before the request (YouTube's after its quota reservation) and abandons it by the deadline.
   const deadlineInMs = () => replyDeadlineInMs(reply.sendAt, clock(context))
   if (deadlineInMs() <= 0) return { kind: 'failed', retryable: false, code: 'too_late', detail: 'The deadline passed before the platform request' }
+  // A browser send can outlast the lease while the runner is busy: the wait keeps the claim.
+  const heartbeat = async () => {
+    await context.db.update(replies).set({ leaseUntil: new Date(clock(context).getTime() + replyLeaseMs), updatedAt: clock(context) })
+      .where(and(eq(replies.id, claimed.id), eq(replies.state, 'sending'), eq(replies.attemptedAt, claimed.attemptedAt)))
+  }
   return adapter.reply(driver.app, { channel: channelTarget(channel), token: driver.token, postExternalId: job.receipt.externalId,
-    targetExternalId: target, text: reply.text, deadlineInMs })
+    targetExternalId: target, text: reply.text, deadlineInMs,
+    ...(driver.browserAccount ? { browserAccount: driver.browserAccount, attemptId: `${reply.id}-${reply.attemptCount}`, heartbeat } : {}) })
 }
 
 /** A confirmed reply settles the record even when it arrives late: after the sweeper made it uncertain, after a person said it did not go out (the conflict is kept), or after a person said it did (its platform ID is recorded). */
@@ -633,12 +666,12 @@ async function rivalFor(executor: Executor, reply: Reply) {
  * waits for a person. Never sends. Each page read is charged to the budget;
  * a platform out of its daily share is left out without holding up others.
  */
-export async function reconcileDueReplies(context: EngineContext, budget?: CallBudget, limit = reconcilesPerPass) {
+export async function reconcileDueReplies(context: EngineContext, budget?: CallBudget, limit = reconcilesPerPass, scope?: SendScope) {
   const now = clock(context)
   const blocked = budget ? await budget.usedUp(context.adapters.keys()) : []
   const due = await context.db.select({ reply: replies, channel: channels, receipt: jobs.receipt }).from(replies)
     .innerJoin(channels, eq(channels.id, replies.channelId)).innerJoin(jobs, eq(jobs.id, replies.jobId))
-    .where(and(lookingFor, lte(replies.notBefore, now), blocked.length ? notInArray(channels.platform, blocked) : undefined))
+    .where(and(lookingFor, lte(replies.notBefore, now), blocked.length ? notInArray(channels.platform, blocked) : undefined, inScope(context, scope)))
     .orderBy(asc(replies.notBefore)).limit(limit)
   let found = 0
   for (const { reply, channel, receipt } of due) {
@@ -658,14 +691,20 @@ export async function reconcileDueReplies(context: EngineContext, budget?: CallB
       const adapter = adapterFor(context, channel.platform)
       if (!adapter.findReply || !receipt) throw new Error('Replies cannot be looked up on this channel')
       const driver = await channelDriver(context, context.db, channel)
+      if (!await takeBrowserLook(context, channel)) throw new BrowserBlocked('account_blocked', 'The account is not to be read now')
       const others = await context.db.select({ id: replies.platformReplyId }).from(replies)
         .where(and(eq(replies.channelId, channel.id), ne(replies.id, reply.id), isNotNull(replies.platformReplyId)))
       const result = await adapter.findReply(driver.app, { channel: channelTarget(channel), token: driver.token, postExternalId: receipt.externalId,
         targetExternalId: reply.targetExternalId, text: reply.text, since: new Date(attempted - replyReconcileSkewMs),
+        ...(driver.browserAccount ? { browserAccount: driver.browserAccount, attemptId: `${reply.id}-${reply.attemptCount}` } : {}),
         excludeExternalIds: others.flatMap(row => row.id ? [row.id] : []), ...(budget ? { spendCall: () => budget.spend() } : {}) })
       if (await recordLook(context, reply, result, nextDelay === undefined)) found++
     } catch (error) {
-      if (error instanceof RateLimited) {
+      if (error instanceof BrowserBlocked) await recordBrowserProblem(context, channel, error.code)
+      // A read the runner or the account could not make now is not a check, within two days of the attempt.
+      const putOff = error instanceof BrowserBlocked && !['layout_changed', 'unsupported'].includes(error.code)
+        && clock(context).getTime() - attempted < browserLookWindowMs
+      if (error instanceof RateLimited || putOff) {
         // A rate limit is not a check: look again in an hour.
         await context.db.update(replies).set({ reconcileCount: reply.reconcileCount, notBefore: new Date(clock(context).getTime() + hourMs), updatedAt: clock(context) })
           .where(and(eq(replies.id, reply.id), lookingFor))
@@ -722,15 +761,15 @@ async function recordLook(context: EngineContext, looked: Reply, result: FindRep
 }
 
 /** One pass of the worker: sends due replies one after another, then looks for uncertain ones. */
-export async function runReplies(context: EngineContext, budget?: CallBudget) {
+export async function runReplies(context: EngineContext, budget?: CallBudget, scope: SendScope = 'api') {
   let sent = 0
-  for (let index = 0; index < repliesPerPass; index++) {
-    const claimed = await claimNextReply(context)
+  for (let index = 0; index < (scope === 'browser' ? 1 : repliesPerPass); index++) {
+    const claimed = await claimNextReply(context, scope)
     if (!claimed) break
     const outcome = await executeReply(context, claimed)
     log('info', 'reply attempt finished', { replyId: claimed.id, outcome: outcome.kind, ...(outcome.kind === 'sent' ? {} : { code: outcome.code }) })
     sent++
   }
-  const reconciled = await reconcileDueReplies(context, budget)
+  const reconciled = await reconcileDueReplies(context, budget, scope === 'browser' ? 1 : reconcilesPerPass, scope)
   return { sent, reconciled }
 }

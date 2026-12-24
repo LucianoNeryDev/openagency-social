@@ -40,6 +40,18 @@ export interface ConnectedAccount {
   access?: AccessExpiry
 }
 
+/**
+ * A read through the browser runner stopped: `challenge`, `signed_out` and
+ * `rate_limited` leave the account alone for a while, `layout_changed` and
+ * `unsupported` only that read; the rest are the runner's own trouble.
+ */
+export class BrowserBlocked extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message)
+    this.name = 'BrowserBlocked'
+  }
+}
+
 /** A channel's OAuth grant as stored, decrypted. */
 export interface ChannelCredential {
   accessToken: string
@@ -245,6 +257,8 @@ export interface AccountMetricsResult {
 export interface AccountActivityInput {
   channel: ChannelTarget
   token: string
+  /** Browser channels only, here and in the inputs below. */
+  browserAccount?: BrowserAccountTarget
   /** As for account metrics: called before each platform request after the first. */
   spendCall?: () => void
   /** See `AccountMetricsInput.slowDown`. */
@@ -284,6 +298,7 @@ export interface AccountActivityResult {
 export interface ResponsesInput {
   channel: ChannelTarget
   token: string
+  browserAccount?: BrowserAccountTarget
   /** The published post's ID from the job receipt. */
   externalId: string
   /**
@@ -339,6 +354,10 @@ export interface ReplyRules {
    * with `replyTarget`. Elsewhere a reply's parent is the top-level comment.
    */
   deepThreads?: boolean
+  /** Replies go under the answered comment itself, not its thread's top-level one. */
+  exactTarget?: boolean
+  /** How `maxLength` counts (src/text-length.ts); `characters` when absent. */
+  lengthUnit?: LengthUnit
 }
 
 export interface ReplyInput {
@@ -355,6 +374,11 @@ export interface ReplyInput {
    * abandoned by the deadline.
    */
   deadlineInMs?: () => number
+  browserAccount?: BrowserAccountTarget
+  /** This try's ID; the browser runner deduplicates on it. */
+  attemptId?: string
+  /** Called while a browser send waits for the runner, so the sweeper leaves it alone. */
+  heartbeat?: () => Promise<void>
 }
 
 /**
@@ -406,6 +430,9 @@ export type ReplyTargetOutcome = { kind: 'top', externalId: string } | ReplyFail
 export interface FindReplyInput {
   channel: ChannelTarget
   token: string
+  browserAccount?: BrowserAccountTarget
+  /** The last try's ID, which the browser runner's own record is kept under. */
+  attemptId?: string
   postExternalId: string
   targetExternalId: string
   text: string
@@ -450,12 +477,15 @@ export interface MessageRules {
    * plane forwards (WhatsApp has no conversation API). A `webhook` kind is
    * never synced, and the engine records its own sends in the conversation.
    */
-  inbound?: 'read' | 'webhook'
+  inbound?: 'read' | 'webhook' | 'browser'
+  /** `false`: the platform has no 24-hour answering window. */
+  window?: false
 }
 
 export interface ConversationsInput {
   channel: ChannelTarget
   token: string
+  browserAccount?: BrowserAccountTarget
 }
 
 /** The other side of a conversation. Only what answering and the inbox need. */
@@ -471,6 +501,9 @@ export interface PlatformConversation {
   updatedAt: Date
   /** Null when the platform listed nobody but the channel. */
   participant: MessageParticipant | null
+  /** Browser channels: the list's snippet of the newest message, and its unread mark. */
+  preview?: string | null
+  unread?: boolean
 }
 
 export type ConversationsResult =
@@ -482,6 +515,7 @@ export type ConversationsResult =
 export interface ConversationMessagesInput {
   channel: ChannelTarget
   token: string
+  browserAccount?: BrowserAccountTarget
   conversationExternalId: string
 }
 
@@ -493,6 +527,8 @@ export interface PlatformMessage {
   text: string
   attachments: MessageAttachment[]
   sentAt: Date
+  /** The site showed no time: `sentAt` is when it was read. */
+  untimed?: boolean
 }
 
 export interface SendMessageInput {
@@ -505,6 +541,12 @@ export interface SendMessageInput {
   outgoingId?: string
   /** The person's newest stored message, which a platform with read receipts marks as read once the answer is accepted. */
   readExternalId?: string
+  /** Browser channels: the conversation on the site, and as for replies the account, try, deadline and heartbeat. */
+  conversationExternalId?: string
+  browserAccount?: BrowserAccountTarget
+  attemptId?: string
+  deadlineInMs?: () => number
+  heartbeat?: () => Promise<void>
 }
 
 export type SendMessageOutcome =
@@ -516,6 +558,8 @@ export type SendMessageOutcome =
 export interface FindMessageInput {
   channel: ChannelTarget
   token: string
+  browserAccount?: BrowserAccountTarget
+  attemptId?: string
   conversationExternalId: string
   text: string
   /** Only messages created at or after this instant. */

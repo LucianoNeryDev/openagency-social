@@ -5,7 +5,7 @@ import { channelActivity, jobs, type channels } from './db/schema.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
 import { pauseForRateLimit, SlowDown } from './pause.js'
-import { RateLimited, ReauthRequired, type ChannelProfile, type PlatformPost } from './platforms/types.js'
+import { BrowserBlocked, RateLimited, ReauthRequired, type ChannelProfile, type PlatformPost } from './platforms/types.js'
 import { emitWebhookEvents } from './webhooks.js'
 import { markNeedsReauth } from './token-check.js'
 
@@ -55,14 +55,14 @@ export function newPosts(seen: string[] | null, posts: PlatformPost[], previousC
 export async function collectChannelActivity(context: EngineContext, channel: typeof channels.$inferSelect,
   watched: { profile: boolean, posts: boolean }, budget?: CallBudget) {
   const adapter = context.adapters.get(channel.platform)
-  if (!adapter?.accountActivity || !channel.providerAppId) return 'skipped' as const
+  if (!adapter?.accountActivity || (!channel.providerAppId && !channel.browserAccountId)) return 'skipped' as const
   if (budget && (!(await budget.allows(channel.platform)) || !budget.take())) return 'skipped' as const
   const [previous] = await context.db.select().from(channelActivity).where(eq(channelActivity.channelId, channel.id)).limit(1)
   const base = { channelId: channel.id, organizationId: channel.organizationId }
   try {
-    const { app, token } = await channelDriver(context, context.db, channel)
+    const { app, token, browserAccount } = await channelDriver(context, context.db, channel)
     const slowDown = new SlowDown()
-    const result = await adapter.accountActivity(app, { channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token,
+    const result = await adapter.accountActivity(app, { channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token, ...(browserAccount ? { browserAccount } : {}),
       spendCall: () => budget?.spend(), slowDown: slowDown.note })
     const finished = clock(context)
     const profile: Record<string, string | null> = { ...result.profile }
@@ -100,6 +100,9 @@ export async function collectChannelActivity(context: EngineContext, channel: ty
     if (error instanceof ReauthRequired) await markNeedsReauth(context, channel, 'read_refused')
     const values = { failureCount: (previous?.failureCount ?? 0) + 1, lastError: (error instanceof Error ? error.message : 'Activity read failed').slice(0, 500), updatedAt: finished }
     await context.db.insert(channelActivity).values({ ...base, ...values }).onConflictDoUpdate({ target: channelActivity.channelId, set: values })
+    // The browser reader decides what a site's refusal costs the account. Recorded first: an attempt
+    // left unrecorded stays the oldest thing due, and comments and messages would never get their turn.
+    if (error instanceof BrowserBlocked) throw error
     log('warn', 'channel activity read failed', { channelId: channel.id, failures: values.failureCount, ...errorFields(error) })
     return 'failed' as const
   }

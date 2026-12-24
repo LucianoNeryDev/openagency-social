@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
+import { clearBrowserProblem } from './browser-pacing.js'
 import { clock, recordEvent, type EngineContext } from './context.js'
 import { sealSecret } from './crypto/sealed.js'
 import type { Executor } from './db/client.js'
-import { browserAccounts, browserPlatforms, channels } from './db/schema.js'
-import { EngineError, notFound } from './errors.js'
+import { browserAccounts, browserPacing, browserPlatforms, channels } from './db/schema.js'
+import { conflict, EngineError, notFound } from './errors.js'
 import { browserChannelKind } from './platforms/browser/rules.js'
 import { changeChannelStatus } from './webhooks.js'
 
@@ -34,17 +35,24 @@ export async function putBrowserAccount(executor: Executor, runnerPublicKey: str
     eq(browserAccounts.platform, input.platform), eq(browserAccounts.handle, input.handle))).limit(1)
   const id = existing?.id ?? randomUUID()
   const sealed = sealSecret(runnerPublicKey, id, JSON.stringify(accountSecretSchema.parse(secret)))
-  const values = { ephemeralPublicKey: sealed.ephemeralPublicKey, nonce: sealed.nonce, ciphertext: sealed.ciphertext, status: 'needs_login' as const, updatedAt: new Date() }
-  await executor.insert(browserAccounts).values({ id, ...input, ...values })
-    .onConflictDoUpdate({ target: [browserAccounts.organizationId, browserAccounts.platform, browserAccounts.handle], set: values })
-  await recordEvent(executor, { organizationId: input.organizationId, kind: existing ? 'browser_account.replaced' : 'browser_account.created',
-    detail: { browserAccountId: id, platform: input.platform, handle: input.handle } })
+  await storeBrowserAccount(executor, id, input, sealed, Boolean(existing))
   return { id, created: !existing }
 }
 
+async function storeBrowserAccount(executor: Executor, id: string, input: z.infer<typeof accountInputSchema>,
+  sealed: { ephemeralPublicKey: Buffer, nonce: Buffer, ciphertext: Buffer }, replacing: boolean) {
+  const values = { ephemeralPublicKey: sealed.ephemeralPublicKey, nonce: sealed.nonce, ciphertext: sealed.ciphertext, status: 'needs_login' as const, updatedAt: new Date() }
+  await executor.insert(browserAccounts).values({ id, ...input, ...values })
+    .onConflictDoUpdate({ target: [browserAccounts.organizationId, browserAccounts.platform, browserAccounts.handle], set: values })
+  await recordEvent(executor, { organizationId: input.organizationId, kind: replacing ? 'browser_account.replaced' : 'browser_account.created',
+    detail: { browserAccountId: id, platform: input.platform, handle: input.handle } })
+}
+
+/** `problem` is what the site or the runner last refused; reads and sends wait until `blockedUntil`. */
 export async function listBrowserAccounts(executor: Executor, organizationId: string) {
   return executor.select({ id: browserAccounts.id, platform: browserAccounts.platform, handle: browserAccounts.handle,
-    status: browserAccounts.status, updatedAt: browserAccounts.updatedAt }).from(browserAccounts)
+    status: browserAccounts.status, updatedAt: browserAccounts.updatedAt, problem: browserPacing.problem, blockedUntil: browserPacing.blockedUntil }).from(browserAccounts)
+    .leftJoin(browserPacing, eq(browserPacing.browserAccountId, browserAccounts.id))
     .where(eq(browserAccounts.organizationId, organizationId)).orderBy(browserAccounts.platform, browserAccounts.handle)
 }
 
@@ -78,6 +86,8 @@ export async function checkBrowserLogin(context: EngineContext, organizationId: 
   const account = await ownedAccount(context.db, organizationId, accountId)
   const action = await runnerFor(context).get(runnerActionId)
   if (action.accountId !== account.id || action.kind !== 'login') throw notFound('Login')
+  // A finished sign-in ends the wait after a challenge or a refusal.
+  if (action.state === 'succeeded') await clearBrowserProblem(context.db, account.id, clock(context))
   if (action.state === 'succeeded' && account.status !== 'active') {
     await context.db.transaction(async (transaction) => {
       await transaction.update(browserAccounts).set({ status: 'active', updatedAt: clock(context) }).where(eq(browserAccounts.id, account.id))
@@ -109,4 +119,60 @@ export async function linkBrowserChannel(executor: Executor, organizationId: str
   if (channel) await recordEvent(executor, { organizationId, kind: 'channel.connected', channelId: channel.id, detail: { browserAccountId: account.id } })
   const [existing] = await executor.select({ id: channels.id }).from(channels).where(eq(channels.browserAccountId, account.id)).limit(1)
   return { channelId: existing!.id, created: Boolean(channel) }
+}
+
+/** The runner's public key, to seal a login with, and where a person reaches its screen. */
+export async function browserRunnerInfo(context: EngineContext) {
+  try {
+    return await runnerFor(context).info()
+  } catch (error) {
+    if (error instanceof EngineError) throw error
+    throw new EngineError(503, 'runner_unavailable', 'The browser runner does not answer')
+  }
+}
+
+export const accountSlotSchema = accountInputSchema.pick({ platform: true, handle: true })
+
+/**
+ * The ID a login for this handle must be sealed to: the account's own, or a
+ * fresh one. A sealed login only opens under the ID it was sealed to.
+ */
+export async function browserAccountSlot(context: EngineContext, organizationId: string, input: z.infer<typeof accountSlotSchema>) {
+  const { publicKey } = await browserRunnerInfo(context)
+  const [existing] = await context.db.select({ id: browserAccounts.id }).from(browserAccounts).where(and(eq(browserAccounts.organizationId, organizationId),
+    eq(browserAccounts.platform, input.platform), eq(browserAccounts.handle, input.handle))).limit(1)
+  return { accountId: existing?.id ?? randomUUID(), exists: Boolean(existing), publicKey }
+}
+
+const sealedField = (bytes: number | { max: number }) => z.base64().transform(value => Buffer.from(value, 'base64'))
+  .refine(value => typeof bytes === 'number' ? value.length === bytes : value.length > 0 && value.length <= bytes.max, 'wrong length')
+
+export const accountConnectSchema = z.strictObject({
+  accountId: z.uuid(),
+  platform: z.enum(browserPlatforms),
+  handle: accountInputSchema.shape.handle,
+  // As linkOptionsSchema.
+  page: linkOptionsSchema.shape.page,
+  name: linkOptionsSchema.shape.name,
+  // The login sealed to the runner's key by whoever typed it (src/crypto/sealed.ts), so it never passes through here
+  // in the clear. Left out: a person signs the account in on the runner's screen.
+  sealed: z.strictObject({ ephemeralPublicKey: sealedField(32), nonce: sealedField(12), ciphertext: sealedField({ max: 8192 }) }).optional(),
+})
+
+/** Adds a browser account or replaces its login, and makes the channel it backs. */
+export async function connectBrowserAccount(context: EngineContext, organizationId: string, input: z.infer<typeof accountConnectSchema>) {
+  const { publicKey } = await browserRunnerInfo(context)
+  return context.db.transaction(async (transaction) => {
+    const [existing] = await transaction.select({ id: browserAccounts.id }).from(browserAccounts).where(and(eq(browserAccounts.organizationId, organizationId),
+      eq(browserAccounts.platform, input.platform), eq(browserAccounts.handle, input.handle))).for('update').limit(1)
+    const [taken] = await transaction.select({ id: browserAccounts.id }).from(browserAccounts).where(eq(browserAccounts.id, input.accountId)).limit(1)
+    if (existing ? existing.id !== input.accountId : taken) throw conflict('account_changed', 'Start again: the account ID is not the one for this handle')
+    // Without a new login an existing account keeps the one it has.
+    if (!existing || input.sealed) {
+      await storeBrowserAccount(transaction, input.accountId, { organizationId, platform: input.platform, handle: input.handle },
+        input.sealed ?? sealSecret(publicKey, input.accountId, '{}'), Boolean(existing))
+    }
+    const channel = await linkBrowserChannel(transaction, organizationId, input.accountId, { page: input.page, name: input.name })
+    return { accountId: input.accountId, channelId: channel.channelId, created: !existing }
+  })
 }

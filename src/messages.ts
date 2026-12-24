@@ -1,6 +1,7 @@
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, notInArray, or, sql } from 'drizzle-orm'
 import { accessState } from './access.js'
 import { z } from 'zod'
+import { browserAccountBlocked, browserSendsPerDay, browserSendsPerHour, recordBrowserProblem, takeBrowserLook } from './browser-pacing.js'
 import type { CallBudget } from './budget.js'
 import { channelTarget, lockControls, readPublishing } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
@@ -14,8 +15,9 @@ import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { advisoryLock, dashboardIdentifier, hex64, isUniqueViolation, sendRetryDelayMs, sha256Json } from './exactly-once.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
+import { isSyntheticId } from './platforms/browser/protocol.js'
 import { normalizeReplyText } from './platforms/reply-match.js'
-import { RateLimited, type FindReplyOutcome, type MessageRules, type SendMessageOutcome } from './platforms/types.js'
+import { BrowserBlocked, RateLimited, type FindReplyOutcome, type MessageRules, type SendMessageOutcome } from './platforms/types.js'
 import { messageAvailability, permissionName } from './reply-availability.js'
 import { changeChannelStatus, emitMessageOutcome } from './webhooks.js'
 import { messageDigest } from './digests.js'
@@ -50,6 +52,9 @@ export const messagesPerChannelDay = 500
 export const messagesIntervalMs = 5_000
 const messagesPerPass = 10
 const reconcilesPerPass = 5
+/** As replies (src/replies.ts): browser sends go out apart, one at a time. */
+const browserLookWindowMs = 2 * 24 * hourMs
+type SendScope = 'api' | 'browser'
 
 export { messageDigest }
 
@@ -255,10 +260,16 @@ export async function submitMessage(context: EngineContext, organizationId: stri
       throw new EngineError(400, 'text_too_long', `Messages on this channel are at most ${rules.maxLength} ${rules.unit}`, { maxLength: rules.maxLength, unit: rules.unit })
     }
     if (!conversation.participantExternalId) throw conflict('recipient_unknown', 'The platform did not say who is in this conversation')
+    if (isSyntheticId(conversation.externalId)) {
+      throw conflict('recipient_unconfirmed', 'The site gives nothing that identifies this person, so nothing is sent to them; answer on the site')
+    }
     await lockControls(transaction, organizationId)
     const controls = await readPublishing(transaction, organizationId)
     if (controls.paused || controls.pausedChannelIds.includes(channel.id)) throw conflict('paused', 'Publishing is paused')
-    if (!windowOpenAt(conversation.lastInboundAt, sendAt)) {
+    if (channel.browserAccountId && await browserAccountBlocked(transaction, channel.browserAccountId, now)) {
+      throw conflict('account_blocked', 'The site pushed back on this account; sign it in again or wait')
+    }
+    if (rules.window !== false && !windowOpenAt(conversation.lastInboundAt, sendAt)) {
       // Outside the window WhatsApp takes only an approved template, which the engine does not send.
       throw conflict('outside_window', 'The person last wrote more than 24 hours before sendAt', { windowOpenUntil: windowOpenUntil(conversation.lastInboundAt)?.toISOString() ?? null,
         ...(conversation.platform === 'whatsapp' ? { templateRequired: true } : {}) })
@@ -269,8 +280,10 @@ export async function submitMessage(context: EngineContext, organizationId: stri
     const [recent] = await transaction.select({
       hour: sql<number>`count(*) filter (where ${outgoingMessages.sendAt} > ${new Date(sendAt.getTime() - hourMs)})::int`, day: sql<number>`count(*)::int`,
     }).from(outgoingMessages).where(and(eq(outgoingMessages.channelId, channel.id), gt(outgoingMessages.sendAt, new Date(sendAt.getTime() - 24 * hourMs)), counted))
-    if (recent!.hour >= messagesPerChannelHour) throw conflict('rate_limited', `At most ${messagesPerChannelHour} messages an hour on a channel`, { limit: messagesPerChannelHour })
-    if (recent!.day >= messagesPerChannelDay) throw conflict('daily_limit', `At most ${messagesPerChannelDay} messages a day on a channel`, { limit: messagesPerChannelDay })
+    const perHour = channel.browserAccountId ? browserSendsPerHour : messagesPerChannelHour
+    const perDay = channel.browserAccountId ? browserSendsPerDay : messagesPerChannelDay
+    if (recent!.hour >= perHour) throw conflict('rate_limited', `At most ${perHour} messages an hour on a channel`, { limit: perHour })
+    if (recent!.day >= perDay) throw conflict('daily_limit', `At most ${perDay} messages a day on a channel`, { limit: perDay })
 
     const [created] = await transaction.insert(outgoingMessages).values({
       organizationId, channelId: channel.id, conversationId: conversation.id, requestKey: input.requestKey, messageId: input.messageId, revision: input.revision,
@@ -371,11 +384,12 @@ export interface ClaimedMessage {
  * off (or the risk threshold lowered, learning off) since the submission
  * cancels it with the refusing `guard_*` code.
  */
-export async function claimNextMessage(context: EngineContext): Promise<ClaimedMessage | null> {
+export async function claimNextMessage(context: EngineContext, scope?: SendScope): Promise<ClaimedMessage | null> {
   for (let skipped = 0; skipped < 50; skipped++) {
     const result = await context.db.transaction(async transaction => {
       const now = clock(context)
-      const [message] = await transaction.select().from(outgoingMessages).where(and(eq(outgoingMessages.state, 'queued'), lte(outgoingMessages.notBefore, now)))
+      const [message] = await transaction.select().from(outgoingMessages)
+        .where(and(eq(outgoingMessages.state, 'queued'), lte(outgoingMessages.notBefore, now), inScope(context, scope)))
         .orderBy(asc(outgoingMessages.notBefore)).limit(1).for('update', { skipLocked: true })
       if (!message) return null
       // The settings lock before the controls lock, in the order a submission takes them.
@@ -390,7 +404,9 @@ export async function claimNextMessage(context: EngineContext): Promise<ClaimedM
         : channel?.status !== 'active' ? 'channel_inactive'
           : accessState(channel, now) === 'expired' ? 'channel_access_expired'
           : now.getTime() - message.sendAt.getTime() > maxMessageLatenessMs ? 'too_late'
-            : !windowOpenAt(conversation?.lastInboundAt ?? null, now) ? 'outside_window' : null
+            : channel.browserAccountId && await browserAccountBlocked(transaction, channel.browserAccountId, now) ? 'account_blocked'
+              : context.adapters.get(channel.platform)?.messageRules?.(channel.kind)?.window !== false && !windowOpenAt(conversation?.lastInboundAt ?? null, now)
+                ? 'outside_window' : null
       if (refusal) {
         const state: OutgoingMessageState = refusal === 'paused' || refusal === guard ? 'cancelled' : 'failed'
         await transaction.update(outgoingMessages).set({ state, errorCode: refusal, settledAt: now, updatedAt: now }).where(eq(outgoingMessages.id, message.id))
@@ -425,7 +441,19 @@ export async function executeMessage(context: EngineContext, claimed: ClaimedMes
     return { kind: 'failed', retryable: false, code: 'claim_lost', detail: 'The claim ran out before the platform request' }
   }
   await settleMessage(context, claimed, outcome)
+  if (outcome.kind === 'failed') {
+    const [channel] = await context.db.select({ id: channels.id, organizationId: channels.organizationId, browserAccountId: channels.browserAccountId })
+      .from(outgoingMessages).innerJoin(channels, eq(channels.id, outgoingMessages.channelId)).where(eq(outgoingMessages.id, claimed.id)).limit(1)
+    if (channel) await recordBrowserProblem(context, channel, outcome.code)
+  }
   return outcome
+}
+
+/** Messages of browser channels only, of the others only, or all. */
+function inScope(context: EngineContext, scope: SendScope | undefined) {
+  if (!scope) return undefined
+  const browser = context.db.select({ id: channels.id }).from(channels).where(and(eq(channels.id, outgoingMessages.channelId), isNotNull(channels.browserAccountId)))
+  return scope === 'browser' ? exists(browser) : notExists(browser)
 }
 
 /** The platform request of a claimed message; null when the claim no longer holds just before it. */
@@ -453,8 +481,16 @@ async function sendClaimed(context: EngineContext, claimed: ClaimedMessage): Pro
   // Where only notifications bring messages (WhatsApp), the person's newest one is marked as read once the answer is accepted.
   const [newest] = webhookOnly(context, channel) ? await context.db.select({ externalId: directMessages.externalId }).from(directMessages)
     .where(and(eq(directMessages.conversationId, conversation.id), eq(directMessages.direction, 'in'))).orderBy(desc(directMessages.sentAt)).limit(1) : []
+  // A browser send can outlast the lease while the runner is busy: the wait keeps the claim.
+  const heartbeat = async () => {
+    await context.db.update(outgoingMessages).set({ leaseUntil: new Date(clock(context).getTime() + messageLeaseMs), updatedAt: clock(context) })
+      .where(and(eq(outgoingMessages.id, claimed.id), eq(outgoingMessages.state, 'sending'), eq(outgoingMessages.attemptedAt, claimed.attemptedAt)))
+  }
   return adapter.sendMessage(driver.app, { channel: channelTarget(channel), token: driver.token, recipientExternalId: conversation.participantExternalId,
-    text: message.text, outgoingId: message.id, ...(newest ? { readExternalId: newest.externalId } : {}) })
+    text: message.text, outgoingId: message.id, ...(newest ? { readExternalId: newest.externalId } : {}),
+    ...(driver.browserAccount ? { browserAccount: driver.browserAccount, conversationExternalId: conversation.externalId,
+      attemptId: `${message.id}-${message.attemptCount}`, heartbeat,
+      deadlineInMs: () => message.sendAt.getTime() + maxMessageLatenessMs - clock(context).getTime() } : {}) })
 }
 
 /** Whether a channel's conversations come only from notifications, never read back (WhatsApp). */
@@ -470,7 +506,9 @@ function webhookOnly(context: EngineContext, channel: Pick<typeof channels.$infe
  */
 async function recordOwnMessage(context: EngineContext, executor: Executor, message: Outgoing, platformMessageId: string, at: Date) {
   const [channel] = await executor.select({ platform: channels.platform, kind: channels.kind }).from(channels).where(eq(channels.id, message.channelId)).limit(1)
-  if (!channel || !webhookOnly(context, channel)) return
+  // Browser channels too: the next read may be hours away, and the thread should show the answer now.
+  const inbound = channel && context.adapters.get(channel.platform)?.messageRules?.(channel.kind)?.inbound
+  if (inbound !== 'webhook' && inbound !== 'browser') return
   const inserted = await executor.insert(directMessages).values({ organizationId: message.organizationId, channelId: message.channelId,
     conversationId: message.conversationId, externalId: platformMessageId, direction: 'out', text: message.text, attachments: [], sentAt: at, firstSeenAt: at })
     .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning({ id: directMessages.id })
@@ -588,12 +626,12 @@ async function rivalFor(executor: Executor, message: Outgoing) {
  * settles it; several, or a rival, stop the looks (`ambiguous`). Never sends.
  * Each look is one call from the budget.
  */
-export async function reconcileDueMessages(context: EngineContext, budget?: CallBudget, limit = reconcilesPerPass) {
+export async function reconcileDueMessages(context: EngineContext, budget?: CallBudget, limit = reconcilesPerPass, scope?: SendScope) {
   const now = clock(context)
   const blocked = budget ? await budget.usedUp(context.adapters.keys()) : []
   const due = await context.db.select({ message: outgoingMessages, channel: channels, conversation: conversations }).from(outgoingMessages)
     .innerJoin(channels, eq(channels.id, outgoingMessages.channelId)).innerJoin(conversations, eq(conversations.id, outgoingMessages.conversationId))
-    .where(and(lookingFor, lte(outgoingMessages.notBefore, now), blocked.length ? notInArray(channels.platform, blocked) : undefined))
+    .where(and(lookingFor, lte(outgoingMessages.notBefore, now), blocked.length ? notInArray(channels.platform, blocked) : undefined, inScope(context, scope)))
     .orderBy(asc(outgoingMessages.notBefore)).limit(limit)
   let found = 0
   for (const { message, channel, conversation } of due) {
@@ -615,14 +653,20 @@ export async function reconcileDueMessages(context: EngineContext, budget?: Call
         const adapter = adapterFor(context, channel.platform)
         if (!adapter.findMessage) throw new Error('Messages cannot be looked up on this channel')
         const driver = await channelDriver(context, context.db, channel)
+        if (!await takeBrowserLook(context, channel)) throw new BrowserBlocked('account_blocked', 'The account is not to be read now')
         const others = await context.db.select({ id: outgoingMessages.platformMessageId }).from(outgoingMessages)
           .where(and(eq(outgoingMessages.channelId, channel.id), ne(outgoingMessages.id, message.id), isNotNull(outgoingMessages.platformMessageId)))
         result = await adapter.findMessage(driver.app, { channel: channelTarget(channel), token: driver.token, conversationExternalId: conversation.externalId,
-          text: message.text, since: new Date(attempted - messageReconcileSkewMs), excludeExternalIds: others.flatMap(row => row.id ? [row.id] : []) })
+          text: message.text, since: new Date(attempted - messageReconcileSkewMs), excludeExternalIds: others.flatMap(row => row.id ? [row.id] : []),
+          ...(driver.browserAccount ? { browserAccount: driver.browserAccount, attemptId: `${message.id}-${message.attemptCount}` } : {}) })
       }
       if (await recordLook(context, message, result, nextDelay === undefined, Boolean(message.reportedMessageId))) found++
     } catch (error) {
-      if (error instanceof RateLimited) {
+      if (error instanceof BrowserBlocked) await recordBrowserProblem(context, channel, error.code)
+      // As for replies: a look the runner or the account could not make now is not a check, within two days of the attempt.
+      const putOff = error instanceof BrowserBlocked && !['layout_changed', 'unsupported'].includes(error.code)
+        && clock(context).getTime() - attempted < browserLookWindowMs
+      if (error instanceof RateLimited || putOff) {
         // A rate limit is not a check: look again in an hour.
         await context.db.update(outgoingMessages).set({ reconcileCount: message.reconcileCount, notBefore: new Date(clock(context).getTime() + hourMs),
           updatedAt: clock(context) }).where(and(eq(outgoingMessages.id, message.id), lookingFor))
@@ -675,16 +719,16 @@ async function recordLook(context: EngineContext, looked: Outgoing, result: Find
 }
 
 /** One pass of the worker: sends due messages one after another, then looks for uncertain ones. */
-export async function runMessages(context: EngineContext, budget?: CallBudget) {
+export async function runMessages(context: EngineContext, budget?: CallBudget, scope: SendScope = 'api') {
   let sent = 0
-  for (let index = 0; index < messagesPerPass; index++) {
-    const claimed = await claimNextMessage(context)
+  for (let index = 0; index < (scope === 'browser' ? 1 : messagesPerPass); index++) {
+    const claimed = await claimNextMessage(context, scope)
     if (!claimed) break
     const outcome = await executeMessage(context, claimed)
     log(outcome.kind === 'sent' ? 'info' : 'warn', 'message attempt finished', { outgoingMessageId: claimed.id, outcome: outcome.kind,
       ...(outcome.kind === 'sent' ? {} : { code: outcome.code, detail: safeErrorDetail(outcome.detail) }) })
     sent++
   }
-  const reconciled = await reconcileDueMessages(context, budget)
+  const reconciled = await reconcileDueMessages(context, budget, scope === 'browser' ? 1 : reconcilesPerPass, scope)
   return { sent, reconciled }
 }
