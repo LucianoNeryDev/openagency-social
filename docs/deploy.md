@@ -158,8 +158,8 @@ small batches, the rest in one transaction allowed 5 minutes a statement
 
 | Data | Kept | Setting |
 | --- | --- | --- |
-| Media no job names (`media`, `media_chunks`) | 7 days after the upload | `MEDIA_UNUSED_RETENTION_HOURS` (168) |
-| Media whose jobs are all settled | 30 days after the latest `publishAt` | `MEDIA_RETENTION_DAYS` (30) |
+| Media no job or photo message names (`media`, `media_chunks`) | 7 days after the upload | `MEDIA_UNUSED_RETENTION_HOURS` (168) |
+| Media whose jobs and photo messages are all settled | 30 days after the latest `publishAt` or `sendAt` | `MEDIA_RETENTION_DAYS` (30) |
 | Media of a queued, running or uncertain job | while the job is open | — |
 | Published, failed and cancelled jobs, with their attempts and post metrics | 400 days after `publishAt` | `JOBS_RETENTION_DAYS` (400, at least 30) |
 | Engine events (`events`) | 400 days | `EVENTS_RETENTION_DAYS` (400, at least 90) |

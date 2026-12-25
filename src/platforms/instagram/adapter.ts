@@ -7,7 +7,7 @@ import { InstagramPublisher, maxCarouselItems, validateInstagram, type Container
 import { formatsOf } from '../formats.js'
 import { guardRateLimit, watchUsage } from '../meta/classify.js'
 import { instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics } from '../meta/metrics.js'
-import { findDirectMessage, readConversationMessages, readConversations, sendDirectMessage } from '../meta/messages.js'
+import { findDirectMessage, metaMessagePhoto, readConversationMessages, readConversations, sendDirectMessage } from '../meta/messages.js'
 import { deleteReply, hideComment, instagramFindReply, instagramReply } from '../meta/replies.js'
 import { instagramResponses } from '../meta/responses.js'
 import {
@@ -31,7 +31,8 @@ const longTokenSchema = z.object({ access_token: z.string().min(1), expires_in: 
 const meSchema = z.object({ user_id: z.union([z.string(), z.number()]).transform(String), username: z.string().max(100).optional() })
 
 /** Direct messages with Instagram's own login: at most 1,000 UTF-8 bytes of text. */
-const instagramMessageRules: MessageRules = { platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes' }
+const instagramMessageRules: MessageRules = { platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes',
+  photo: metaMessagePhoto }
 
 /** Long-lived tokens last 60 days; renew them with plenty of margin. */
 const refreshBeforeMs = 10 * 86_400_000
@@ -186,7 +187,8 @@ export class InstagramLoginAdapter implements PlatformAdapter {
 
   async sendMessage(_app: ResolvedProviderApp | null, input: SendMessageInput): Promise<SendMessageOutcome> {
     return sendDirectMessage(this.graph, { token: input.token },
-      { path: '/me/messages', recipientExternalId: input.recipientExternalId, text: input.text, permission: instagramMessageRules.permission })
+      { path: '/me/messages', recipientExternalId: input.recipientExternalId, text: input.text, photoUrl: input.photoUrl,
+        permission: instagramMessageRules.permission })
   }
 
   async findMessage(_app: ResolvedProviderApp | null, input: FindMessageInput): Promise<FindReplyOutcome> {

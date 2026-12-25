@@ -207,6 +207,17 @@ describe('WhatsApp sends', () => {
     expect(classifyWhatsAppSend(new GraphError({ kind: 'lost' }, 'lost'))).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
   })
 
+  it('sends a photo by its link, never from a linked account', async () => {
+    const { calls, adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT4' }] })])
+    expect(await adapter.sendMessage(app, sendInput({ text: '', photoUrl: 'https://dash-api.example.com/m/1?signature=x', outgoingId: 'out-1' })))
+      .toEqual({ kind: 'sent', externalId: 'wamid.OUT4' })
+    const body = JSON.parse(String(calls[0]!.body))
+    expect(body).toMatchObject({ type: 'image', image: { link: 'https://dash-api.example.com/m/1?signature=x' }, biz_opaque_callback_data: 'out-1' })
+    expect(body.text).toBeUndefined()
+    const linked = new WhatsAppAdapter({ version: 'v26.0', redirectUri: 'https://dash-api.example.com/cb', sendLinked: async () => ({ kind: 'sent', externalId: 'x' }) })
+    expect(linked.messageRules('whatsapp_linked')).not.toHaveProperty('photo')
+  })
+
   it('keeps Meta\'s code, subcode and message in the detail of a refusal, and maps the account and payment errors', async () => {
     const outcome = async (reply: Reply) => whatsapp([reply]).adapter.sendMessage(app, sendInput())
     expect(await outcome(json({ error: { message: 'Re-engagement message', code: 131047, error_subcode: 2494010 } }, 400)))
@@ -236,7 +247,7 @@ describe('WhatsApp sends', () => {
       .toEqual({ kind: 'not_found' })
     expect(() => adapter.validateSettings()).toThrow(/direct messages only/)
     expect(adapter.messageRules('whatsapp_number')).toEqual({ platform: 'whatsapp', permission: 'whatsapp_business_messaging', maxLength: 4_096,
-      unit: 'characters', inbound: 'webhook' })
+      unit: 'characters', inbound: 'webhook', photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 } })
     expect(adapter.messageRules('facebook_page')).toBeNull()
     expect(calls).toHaveLength(0)
   })
