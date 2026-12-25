@@ -6,7 +6,7 @@ import { and, eq } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
-import { browserAccounts, channelMetricSamples, channelMetrics, channels, jobs, postMetricDays } from '../src/db/schema.js'
+import { browserAccounts, channelMetricSamples, channelMetrics, channels, jobs, postMetricDays, postMetricSamples, postMetrics } from '../src/db/schema.js'
 import { readChannelMetrics } from '../src/channel-metrics.js'
 import { collectXDayMetrics } from '../src/x-metrics.js'
 import { postgresFixture } from './fixtures/postgres.js'
@@ -42,6 +42,8 @@ describe.skipIf(!required)('X daily owned reads on PostgreSQL 17', () => {
       now: () => now, xMetrics: { tokenFile } }
     // Each test sees only the X channels it seeds: the reader reads every active X channel in the database.
     await db.delete(postMetricDays)
+    await db.delete(postMetricSamples)
+    await db.delete(postMetrics)
     await db.delete(channelMetrics)
     await db.delete(channelMetricSamples)
     await db.delete(jobs)
@@ -98,16 +100,21 @@ describe.skipIf(!required)('X daily owned reads on PostgreSQL 17', () => {
       values: { impressions: 1000, likes: 12, replies: 1, reposts: 4, quotes: 1, bookmarks: 2, urlClicks: 5 } })
     expect(rows.find(row => row.jobId === second.id)?.values).toMatchObject({ impressions: 300, likes: 3, urlClicks: 1 })
     expect(rows.some(row => row.jobId === orphan.id)).toBe(false)
+    const latestPost = await db.select().from(postMetrics).where(eq(postMetrics.jobId, first.id))
+    expect(latestPost[0]?.values).toEqual({ views: 1000, likes: 12, comments: 1, shares: 4, saves: 2 })
+    expect(await db.select().from(postMetricSamples).where(eq(postMetricSamples.channelId, channel.id))).toHaveLength(2)
 
     // A rerun the same day changes nothing: still one row per job and day.
     const again = await collectXDayMetrics(context, { fetcher: fakeFetch([]) })
     expect(again).toMatchObject({ posts: 2, rows: 2, failed: 0 })
     expect(await db.select().from(postMetricDays).where(eq(postMetricDays.channelId, channel.id))).toHaveLength(2)
+    expect(await db.select().from(postMetricSamples).where(eq(postMetricSamples.channelId, channel.id))).toHaveLength(2)
 
     // The next UTC day keeps the old rows and adds today's snapshot.
     now = new Date('2030-01-03T03:00:00Z')
     await collectXDayMetrics(context, { fetcher: fakeFetch([]) })
     expect(await db.select().from(postMetricDays).where(and(eq(postMetricDays.channelId, channel.id), eq(postMetricDays.day, '2030-01-03')))).toHaveLength(2)
+    expect(await db.select().from(postMetricSamples).where(eq(postMetricSamples.channelId, channel.id))).toHaveLength(4)
 
     const latest = await db.select().from(channelMetrics).where(eq(channelMetrics.channelId, channel.id))
     expect(latest[0]?.values).toEqual({ followers: 321, following: 17, posts: 45 })
@@ -148,6 +155,7 @@ describe.skipIf(!required)('X daily owned reads on PostgreSQL 17', () => {
     const saved = JSON.parse(await readFile(tokenFile, 'utf8')) as { accounts: Record<string, { accessToken: string, refreshToken?: string }> }
     expect(saved.accounts.lucianonerydev).toMatchObject({ accessToken: 'tok-2', refreshToken: 'refresh-2' })
     expect(await db.select().from(postMetricDays).where(eq(postMetricDays.channelId, channel.id))).toHaveLength(2)
+    expect(await db.select().from(postMetricSamples).where(eq(postMetricSamples.channelId, channel.id))).toHaveLength(2)
   })
 
   it('skips an account whose token is refused and still records the failure', async () => {

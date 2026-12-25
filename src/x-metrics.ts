@@ -1,8 +1,9 @@
 import { readFile, rename, writeFile } from 'node:fs/promises'
-import { and, eq, gt, isNotNull, sql } from 'drizzle-orm'
+import { and, eq, gt, gte, isNotNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { clock, type EngineContext } from './context.js'
-import { channelMetricSamples, channelMetrics, channels, jobs, postMetricDays, type ChannelMetricName, type ChannelMetricValues, type DayMetricValues } from './db/schema.js'
+import { channelMetricSamples, channelMetrics, channels, jobs, postMetricDays, postMetricSamples, postMetrics,
+  type ChannelMetricName, type ChannelMetricValues, type DayMetricValues, type MetricValues } from './db/schema.js'
 import { errorFields, log } from './log.js'
 import { metricsWindowMs } from './metrics.js'
 
@@ -98,6 +99,21 @@ export function mapTweetMetrics(tweet: Pick<XTweet, 'public_metrics' | 'non_publ
   put('bookmarks', count(pub.bookmark_count))
   put('urlClicks', count(organic.url_link_clicks, nonPublic.url_link_clicks))
   return values
+}
+
+/**
+ * The same numbers in the portal's own post-metric names (the table, totals
+ * and per-post chart read these): impressions are views, replies comments,
+ * reposts shares and bookmarks saves.
+ */
+export function mapXPostMetrics(values: DayMetricValues): MetricValues {
+  const mapped: MetricValues = {}
+  if (values.impressions !== undefined) mapped.views = values.impressions
+  if (values.likes !== undefined) mapped.likes = values.likes
+  if (values.replies !== undefined) mapped.comments = values.replies
+  if (values.reposts !== undefined) mapped.shares = values.reposts
+  if (values.bookmarks !== undefined) mapped.saves = values.bookmarks
+  return mapped
 }
 
 export class XApiError extends Error {
@@ -230,8 +246,20 @@ export async function collectXDayMetrics(context: EngineContext, options: XMetri
         return [{ jobId: job.id, organizationId: job.organizationId, channelId: channel.id, day: today, values: mapTweetMetrics(tweet), collectedAt: now }]
       })
       if (matched.length) {
-        await context.db.insert(postMetricDays).values(matched)
-          .onConflictDoUpdate({ target: [postMetricDays.jobId, postMetricDays.day], set: { values: sql`excluded.values`, collectedAt: sql`excluded.collected_at` } })
+        const dayStart = new Date(`${today}T00:00:00Z`)
+        await context.db.transaction(async transaction => {
+          await transaction.insert(postMetricDays).values(matched)
+            .onConflictDoUpdate({ target: [postMetricDays.jobId, postMetricDays.day], set: { values: sql`excluded.values`, collectedAt: sql`excluded.collected_at` } })
+          for (const row of matched) {
+            const values = mapXPostMetrics(row.values)
+            const base = { jobId: row.jobId, organizationId: row.organizationId, channelId: row.channelId }
+            const latest = { values, unavailable: [], collectedAt: now, nextCollectAt: new Date(now.getTime() + xMetricsIntervalMs), failureCount: 0, lastError: null, updatedAt: now }
+            await transaction.insert(postMetrics).values({ ...base, ...latest }).onConflictDoUpdate({ target: postMetrics.jobId, set: latest })
+            const [sample] = await transaction.select({ id: postMetricSamples.id }).from(postMetricSamples)
+              .where(and(eq(postMetricSamples.jobId, row.jobId), gte(postMetricSamples.collectedAt, dayStart))).limit(1)
+            if (!sample) await transaction.insert(postMetricSamples).values({ ...base, collectedAt: now, values })
+          }
+        })
       }
       posts += matched.length
       rows += matched.length
