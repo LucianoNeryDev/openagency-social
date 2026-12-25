@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -247,6 +247,25 @@ describe('runner profiles', () => {
     expect(existsSync(join(directory, other, 'Default', 'Cookies'))).toBe(true)
     await profiles.remove(accountId)
     await expect(profiles.remove('../x')).rejects.toThrow('Invalid account ID')
+  })
+
+  it('drops the locks a killed Chromium left, and nothing else of the profile', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'profiles-'))
+    const other = '7c2a5d1f-9b63-4e4d-8c8f-3a2b4d5e6f70'
+    for (const id of [accountId, other]) {
+      mkdirSync(join(directory, id, 'Default'), { recursive: true })
+      writeFileSync(join(directory, id, 'Default', 'Cookies'), 'session')
+    }
+    // As Chromium makes them: links whose target is no file. The host has another name since.
+    symlinkSync('compute-old-22476', join(directory, accountId, 'SingletonLock'))
+    symlinkSync('1234567890', join(directory, accountId, 'SingletonCookie'))
+    symlinkSync('/tmp/gone/SingletonSocket', join(directory, accountId, 'SingletonSocket'))
+    writeFileSync(join(directory, 'note.txt'), 'not a profile')
+    const profiles = new Profiles(directory)
+    expect(profiles.clearStaleLocks()).toBe(1)
+    expect(readdirSync(join(directory, accountId))).toEqual(['Default'])
+    expect(readFileSync(join(directory, accountId, 'Default', 'Cookies'), 'utf8')).toBe('session')
+    expect(profiles.clearStaleLocks()).toBe(0)
   })
 })
 

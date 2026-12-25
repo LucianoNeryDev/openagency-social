@@ -32,4 +32,14 @@ until (ulimit -n 4096 && exec x11vnc -display "$DISPLAY" -localhost -rfbport "${
   kill -0 "$display_pid" 2>/dev/null || start_display
 done
 websockify --web /usr/share/novnc "127.0.0.1:${RUNNER_NOVNC_PORT:-6080}" "127.0.0.1:${RUNNER_VNC_PORT:-5930}" >/dev/null 2>&1 &
+# One runner at a time on the data directory: the runner clears the locks a
+# killed Chromium left in the profiles, which must never be a live one's. The
+# lock is held by file descriptor 9, which the runner and its Chromium inherit,
+# and ends with the last of them.
+data_dir="${RUNNER_DATA_DIR:-/var/lib/openagency-social-runner}"
+exec 9>"$data_dir/.runner.lock"
+if ! flock --exclusive --wait 60 9; then
+  echo "runner-entrypoint: another runner still uses $data_dir" >&2
+  exit 1
+fi
 exec node dist/runner/main.js
