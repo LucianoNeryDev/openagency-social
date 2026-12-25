@@ -323,6 +323,13 @@
       "when": 1798169630340,
       "tag": "0045_deleted_replies",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1798171272924,
+      "tag": "0046_deleted_posts",
+      "breakpoints": true
     }
   ]
 }

@@ -90,7 +90,9 @@ export async function storeResponses(context: EngineContext, job: { id: string, 
   const changed = ['parent_external_id', 'author_name', 'author_handle', 'text', 'like_count', 'reply_count', 'url', 'from_channel']
     .map(column => sql`${sql.identifier('post_responses')}.${sql.identifier(column)} is distinct from excluded.${sql.identifier(column)}`)
   await context.db.transaction(async transaction => {
-    // A read begun before a person deleted a reply still carries it: it does not come back.
+    // A read begun before a person deleted the post, or a reply, still carries it: neither comes back.
+    const [post] = await transaction.select({ deletedAt: jobs.deletedAt }).from(jobs).where(eq(jobs.id, job.id)).for('share').limit(1)
+    if (post?.deletedAt) return
     const deleted = new Set((await transaction.select({ id: replies.platformReplyId }).from(replies)
       .where(and(eq(replies.channelId, job.channelId), eq(replies.jobId, job.id), isNotNull(replies.deletedAt)))).map(row => row.id))
     const kept = rows.filter(row => !deleted.has(row.externalId))
@@ -143,7 +145,7 @@ export async function collectDueResponses(context: EngineContext, budget?: CallB
     .innerJoin(channels, eq(channels.id, jobs.channelId))
     .leftJoin(responseChecks, eq(responseChecks.jobId, jobs.id))
     .leftJoin(channelMetrics, eq(channelMetrics.channelId, channels.id))
-    .where(and(eq(jobs.state, 'published'), isNotNull(jobs.receipt), gt(jobs.publishAt, new Date(now.getTime() - responsesWindowMs)),
+    .where(and(eq(jobs.state, 'published'), isNull(jobs.deletedAt), isNotNull(jobs.receipt), gt(jobs.publishAt, new Date(now.getTime() - responsesWindowMs)),
       eq(channels.status, 'active'), inArray(channels.platform, platforms), isNotNull(channels.providerAppId), accessUsable(now),
       or(isNull(responseChecks.jobId), lte(responseChecks.nextCheckAt, now)), notPaused(now), await withinBudget(budget),
       // A story takes no comments.
@@ -218,7 +220,7 @@ export async function watchResponses(context: EngineContext, organizationId: str
   const platforms = supportedPlatforms(context)
   const rows = platforms.length ? await context.db.select({ id: jobs.id, channelId: jobs.channelId }).from(jobs)
     .innerJoin(channels, eq(channels.id, jobs.channelId))
-    .where(and(eq(jobs.organizationId, organizationId), inArray(jobs.id, jobIds), eq(jobs.state, 'published'), isNotNull(jobs.receipt),
+    .where(and(eq(jobs.organizationId, organizationId), inArray(jobs.id, jobIds), eq(jobs.state, 'published'), isNull(jobs.deletedAt), isNotNull(jobs.receipt),
       inArray(channels.platform, platforms), isNotNull(channels.providerAppId), eq(channels.status, 'active'),
       gt(jobs.publishAt, new Date(now.getTime() - responsesWindowMs)))) : []
   if (rows.length) {
@@ -314,7 +316,7 @@ async function responseStatus(context: EngineContext, organizationId: string, jo
   const now = clock(context)
   // Only the columns the status needs: the job payload can be large, and this runs on every dashboard poll.
   const rows = await context.db.select({
-    id: jobs.id, state: jobs.state, publishAt: jobs.publishAt, platform: channels.platform, providerAppId: channels.providerAppId,
+    id: jobs.id, state: jobs.state, deletedAt: jobs.deletedAt, publishAt: jobs.publishAt, platform: channels.platform, providerAppId: channels.providerAppId,
     browserAccountId: channels.browserAccountId, channelStatus: channels.status, checkState: responseChecks.state, reason: responseChecks.reason, checkedAt: responseChecks.checkedAt,
     nextCheckAt: responseChecks.nextCheckAt,
   }).from(jobs)
@@ -331,6 +333,9 @@ async function responseStatus(context: EngineContext, organizationId: string, jo
     }
     if (row.state !== 'published') {
       return [{ jobId, state: 'not_supported' as ResponseCheckState, reason: 'The post was not published on this channel.', checkedAt: null, nextCheckAt: null }]
+    }
+    if (row.deletedAt) {
+      return [{ jobId, state: 'not_supported' as ResponseCheckState, reason: 'The post was deleted.', checkedAt: null, nextCheckAt: null }]
     }
     const active = row.channelStatus === 'active' && now.getTime() - row.publishAt.getTime() < responsesWindowMs
     return [{ jobId, state: row.checkState ?? 'pending', reason: row.reason ?? null, checkedAt: row.checkedAt?.toISOString() ?? null,

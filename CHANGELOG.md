@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Deleting a post: `POST /v1/jobs/:id/delete` takes a post published from here
+  off a Facebook Page, or a video off YouTube (there with hidden comments, 10
+  a day per Google project). The job gets `deletedAt`, channels
+  `deletesPosts`, and its comments go. Migration `0046_deleted_posts`
+  ([docs/api.md](docs/api.md#deleting-a-post)).
 - Deleting a reply: `POST /v1/tenants/:org/replies/:requestKey/delete` takes a
   reply sent from here off Facebook, Instagram or YouTube (there with hidden
   comments, 10 a day per Google project). The reply gets `deletedAt`, channels

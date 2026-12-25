@@ -120,7 +120,7 @@ async function dueReads(context: EngineContext, channel: Channel, account: Accou
   if (adapter.responses) {
     const [post] = await context.db.select({ job: jobs, check: responseChecks }).from(jobs)
       .leftJoin(responseChecks, eq(responseChecks.jobId, jobs.id))
-      .where(and(eq(jobs.channelId, channel.id), eq(jobs.state, 'published'), isNotNull(jobs.receipt),
+      .where(and(eq(jobs.channelId, channel.id), eq(jobs.state, 'published'), isNull(jobs.deletedAt), isNotNull(jobs.receipt),
         gt(jobs.publishAt, new Date(now.getTime() - browserCommentsWindowMs)), or(isNull(responseChecks.jobId), lte(responseChecks.nextCheckAt, now)),
         // Without the site's own ID there is no page to open.
         sql`${jobs.receipt}->>'externalId' not like 'runner:%'`))

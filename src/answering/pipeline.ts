@@ -105,7 +105,7 @@ export async function commentCandidates(context: EngineContext, tenant: Tenant, 
       // Nor to one a person hid.
       isNull(postResponses.hiddenAt), gte(postResponses.firstSeenAt, since), gte(jobs.publishAt, new Date(now.getTime() - commentPostAgeMs)),
       // Not on posts made elsewhere: the AI knows nothing of them beyond their caption.
-      eq(jobs.state, 'published'), eq(jobs.origin, 'engine'), eq(channels.status, 'active'), inArray(channels.platform, platforms),
+      eq(jobs.state, 'published'), isNull(jobs.deletedAt), eq(jobs.origin, 'engine'), eq(channels.status, 'active'), inArray(channels.platform, platforms),
       sql`not exists (select 1 from ${inboundDrafts} where ${inboundDrafts.responseId} = ${postResponses.id} and ${inboundDrafts.kind} = 'comment')`))
     .orderBy(asc(postResponses.firstSeenAt), asc(postResponses.id)).limit(limit)
   return rows.map(row => ({ kind: 'comment', tenant, ...row }))

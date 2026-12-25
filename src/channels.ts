@@ -8,6 +8,7 @@ import {
   channelCredentials, channels, conversationChecks, jobs, oauthStates, outgoingMessages, publishingControls, replies, whatsappLinkKeys, type ChannelKind,
   type Platform,
 } from './db/schema.js'
+import { deletablePosts } from './deletable-posts.js'
 import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import { retryAfterSeconds } from './pause.js'
@@ -38,6 +39,8 @@ export interface ChannelView {
   hidesComments: boolean
   /** Whether a reply sent from it can be deleted again (src/moderation.ts), under the same conditions. */
   deletesReplies: boolean
+  /** The formats of the posts the engine published on it that can be deleted again (src/post-deletion.ts); empty when none can, or not now. */
+  deletesPosts: string[]
   /** Whether direct messages can be sent on it, and why not. */
   messages: MessageAvailability
   /** When its access to the platform ends, and whether that is soon (src/access.ts). */
@@ -252,7 +255,7 @@ export async function listChannels(context: EngineContext, organizationId: strin
     return { id: row.id, platform: row.platform, kind: row.kind, name: row.name, externalId: row.externalId, status: row.status, ...limits,
       lengthUnit: limits.lengthUnit ?? 'characters',
       replies: replying, hidesComments: Boolean(adapter.hideComment) && replying.available,
-      deletesReplies: Boolean(adapter.deleteReply) && replying.available, messages: messageAvailability(context, row), access: accessView(row, now) }
+      deletesReplies: Boolean(adapter.deleteReply) && replying.available, deletesPosts: [...deletablePosts(context, row)?.formats ?? []], messages: messageAvailability(context, row), access: accessView(row, now) }
   })
 }
 

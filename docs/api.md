@@ -22,7 +22,7 @@ request cannot succeed later: it also answers `detail.restart: true`, and
 | --- | --- |
 | `POST /v1/connect/start` | `{organizationId, providerAppId}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. |
 | `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
-| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, formats?, replies, hidesComments, deletesReplies, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `deletesReplies`: whether a reply sent from it can be deleted. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
+| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, formats?, replies, hidesComments, deletesReplies, deletesPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `deletesReplies`: whether a reply sent from it can be deleted. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
 | `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?, timeZone?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in the organization's `timeZone`: an IANA name such as `America/New_York`, written exactly as the database lists it, `Europe/Rome` until one is set. A `PUT` without `maxPostsPerChannelPerDay` or `timeZone` keeps the stored one; `GET` and `PUT` answer both. Any other name, a UTC offset included, is refused (`invalid_time_zone`). The zone cannot change while any job of the tenant is `queued`, `running` or `uncertain` (`409 time_zone_has_queued_jobs`, nothing in the request is stored); a `PUT` that omits or repeats the stored zone still works. |
@@ -410,10 +410,11 @@ ordinary video.
 | --- | --- |
 | `POST /v1/jobs/cancel` | `{organizationId, postId, revision}` → per job `cancelled`, or `too_late` with its current state. |
 | `POST /v1/jobs/restore` | `{organizationId, postId, revision}` brings back the jobs a pause cancelled (`cancelled` with `lastError` `paused`), for Portal's "Ripristina" once the pause is lifted → per job `{jobId, channelId, state, result}`. `result` is `restored` (queued again, `lastError` null, to start now or at `publishAt` if still ahead), `paused` (publishing is still paused for its channel), `too_late` (more than 59 minutes past `publishAt`: submit a new revision), `channel_inactive`, `channel_access_expired`, `daily_limit` (the channel's day filled up meanwhile) or `not_cancelled_by_pause` (any other state, or cancelled by a person). Unknown post: `404`. |
-| `GET /v1/jobs?organizationId=&postId=` | Jobs with state, attempt count, receipt, last error, the base `failureCode` and `failedAt` (the instant the job last failed; both null unless it failed). |
+| `GET /v1/jobs?organizationId=&postId=` | Jobs with state, attempt count, receipt, last error, the base `failureCode` and `failedAt` (the instant the job last failed; both null unless it failed), and `deletedAt` once a person had it [deleted](#deleting-a-post). |
 | `POST /v1/jobs/:id/reconcile` | `{organizationId}`. Reads the platform for an `uncertain` job: `published`, `failed`, `ambiguous` or `too_early`. A post matches when its caption equals the job's once both are normalised (Unicode NFKC, emoji variation selectors and zero-width characters removed, whitespace collapsed), or, when none does, when the first 60 characters of a caption of 20 or more agree and the post appeared within 30 minutes of the attempt (Meta may trim a caption or change its hashtags and emojis). Posts other jobs hold are skipped. On Facebook, posts the Page hid or made with `unpublished` are found in the feed (`include_hidden`) when the published posts have no match. A Facebook `video` or `reel` is looked for among the Page's videos or reels (`/{page-id}/videos`, `/{page-id}/video_reels`) by its description. A `story`, which has no text, is the one story made within 30 minutes of the attempt that no other job holds (`/{page-id}/stories`, Instagram's `/{ig-user-id}/stories`); two are `ambiguous`, and a story with no readable time is not taken. Stories are listed for 24 hours only, so a story not found a day or more after its attempt is `ambiguous` (a person decides with `resolve`), never `failed`. |
 | `POST /v1/jobs/:id/resolve` | A person settles an `uncertain` job: `{organizationId, outcome: "published", externalId, url?, resolvedByUserId}` (the post's platform ID, so metrics and replies keep working; refused with `receipt_taken` when another post of the channel has it) or `{organizationId, outcome: "not_published", resolvedByUserId}` (`failed`, `resolved_not_published`; submit a new revision to post it). Any other state: `409 not_uncertain`. |
 | `POST /v1/jobs/:id/retry` | `{organizationId, approvedByUserId, approvedAt, publishAt?}`. Sends one `failed` job again after a person's approval, through the same checks as `POST /v1/jobs` (publishing not paused, channel active and access not expired, daily limit and Instagram's limit with room): the job is queued again from the start with a new attempt count, `lastError`, `failureCode` and `failedAt` cleared. Its time stays `publishAt`, or five minutes from now when a retry time is not given; a given time must be at least five minutes ahead. A job `queued`, `running` or `uncertain` is refused (`409 retry_pending`, nothing sent); a `published` one `409 already_published`; any other state `409 not_failed`. |
+| `POST /v1/jobs/:id/delete` | `{organizationId, byUserId}` → `{job}`. Deletes a published post on the platform; see [Deleting a post](#deleting-a-post). |
 
 Job states: `queued`, `running`, `published`, `failed`, `uncertain`,
 `cancelled`. An `uncertain` job is never retried; reconcile or a person
@@ -467,6 +468,33 @@ key), `ok`, or `off` without `ANTHROPIC_API_KEY`, with `answeringLastHour`
 reports `retention`, the hourly retention pass's heartbeat (`ok`,
 `failing`, `stale` or `off`, [deploy.md](deploy.md#retention)), with
 `retentionLastSucceededAt`. Monitoring alerts on anything but `ok`.
+
+### Deleting a post
+
+`POST /v1/jobs/:id/delete` deletes on the platform, at once and for good, a
+post this engine published. It is named by its job, so nothing published
+elsewhere can be deleted. A channel lists in `deletesPosts` the formats it
+takes now (a post that names no format is of the first): `post` on a Facebook
+Page (`DELETE /{page-post-id}`, `pages_manage_posts`), `video` and `short` on
+YouTube (`videos.delete`, `youtube.force-ssl`). Meta documents no deletion of
+a Page's videos, reels and stories, and on Instagram it takes
+`instagram_manage_contents`, which the engine does not ask for; those, and
+the other platforms, answer `409 not_supported`.
+
+The job stays `published`, with `deletedAt` and the numbers read so far. Its
+[responses](#responses) go, as they went on the platform; nothing reads or
+answers its comments again, and a first comment still waiting fails as
+`post_deleted`. The deleted post still counts in the day's limit.
+
+Asking twice deletes once, so `503 platform_unavailable` can be asked again. A
+post YouTube no longer has counts as deleted. Meta says the same of a post
+that is gone and of one the token may not touch, so there it counts only when
+the Page's posts can be read and this one cannot, else it is
+`409 post_gone`. The other refusals are `409`: `not_published`
+(`detail.state`; also a post made elsewhere), `missing_permission`,
+`channel_inactive`, `platform_refused`, and `daily_limit` on YouTube, where it
+counts with [hidden comments](#hiding-a-comment). A paused tenant can still
+delete. The event log records `job.deleted` with IDs only.
 
 ## Post metrics
 
@@ -553,7 +581,7 @@ against transport replays.
 | Each read (`GET` under `/youtube/v3/`: channels, playlist items, videos, comment threads, comments) | 1 |
 | A reply (`comments.insert`; `commentThreads.insert` alike) | 50 |
 | Hiding a comment or showing it again (`comments.setModerationStatus`) | 50 |
-| Deleting a reply (`comments.delete`) | 50 |
+| Deleting a reply (`comments.delete`) or a video (`videos.delete`) | 50 |
 | A custom thumbnail (`thumbnails.set`) | 50 |
 | An upload (`videos.insert`, its session and chunks) | 0: Google counts it in a bucket of its own (1 unit a call, 100 calls a day, since June 2026), not in the 10,000 |
 | The OAuth token endpoint (code exchange, refresh) | 0: outside the Data API quota |
@@ -765,8 +793,8 @@ drafted is refused as `guard_superseded`).
 
 On YouTube each request takes 50 units of the [daily read
 share](#youtubes-daily-read-share), so a Google project gets 10 a Pacific
-day, hiding, showing and [deleting replies](#deleting-a-reply) together,
-whatever became of them; past that, or with the share used up, it is
+day, hiding, showing and deleting [replies](#deleting-a-reply) and
+[videos](#deleting-a-post) together, whatever became of them; past that, or with the share used up, it is
 `daily_limit`.
 
 `hidden` is what was last done here: a comment hidden or shown on the

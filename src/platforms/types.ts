@@ -484,6 +484,21 @@ export interface DeleteReplyInput {
 /** `comment_gone`: the platform no longer knows the reply, or does not say so apart from another refusal; the caller looks. */
 export type DeleteReplyOutcome = HideCommentOutcome
 
+export interface DeletePostInput {
+  channel: ChannelTarget
+  token: string
+  /** The post, which this engine published on the channel: the ID from the job receipt. */
+  postExternalId: string
+}
+/** `done` also when the platform shows that the post is no longer there; `post_gone`: it does not find it, and nothing shows why. */
+export type DeletePostOutcome = HideCommentOutcome
+
+/** Which of a channel kind's posts can be deleted: the `settings.format`s, and the scope it takes. The first is a post that names none. */
+export interface DeletePostRules {
+  formats: readonly string[]
+  permission: string
+}
+
 /** What sending a direct message on a channel kind needs. */
 export interface MessageRules {
   platform: MessagingPlatform
@@ -657,6 +672,10 @@ export interface PlatformAdapter {
    * permission as `replyRules`. Absent where the engine cannot.
    */
   deleteReply?(app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome>
+  /** Which posts `deletePost` takes on this channel kind; null when none. */
+  deletePostRules?(kind: ChannelKind): DeletePostRules | null
+  /** Deletes a post the engine published on the channel; nothing brings it back. Absent where the engine cannot. */
+  deletePost?(app: ResolvedProviderApp | null, input: DeletePostInput): Promise<DeletePostOutcome>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
   findReply?(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome>
   /** Reads up a deep thread to its top-level comment (where `ReplyRules.deepThreads`). Reads only. */

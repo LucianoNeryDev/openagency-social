@@ -4,6 +4,7 @@ import { answeringPutSchema } from '../answering/settings.js'
 import { reviseSchema } from '../answering/revise.js'
 import { learnedListQuery, learnedScopeQuery, learnedUpdateSchema } from '../answering/learning.js'
 import { resolveJobSchema, retryJobSchema } from '../jobs/service.js'
+import { deletePostSchema } from '../post-deletion.js'
 import { messageSubmissionSchema } from '../messages.js'
 import { replySubmissionSchema } from '../replies.js'
 import { engagementCommentSchema } from '../engagement.js'
@@ -116,6 +117,7 @@ export const operations: Operation[] = [
   { method: 'post', path: '/v1/jobs/:id/resolve', tag: 'Jobs', summary: 'A person settles an uncertain job', body: resolveJobSchema },
   { method: 'post', path: '/v1/jobs/:id/reconcile', tag: 'Jobs', summary: 'Read the platform to settle an uncertain job', body: bodies.reconcileJob },
   { method: 'post', path: '/v1/jobs/:id/retry', tag: 'Jobs', summary: 'Send one failed job again after approval', body: retryJobSchema },
+  { method: 'post', path: '/v1/jobs/:id/delete', tag: 'Jobs', summary: 'Delete a published post on the platform', body: deletePostSchema },
 ]
 
 function jsonSchema(schema: Schema) {

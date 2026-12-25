@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
-import type { DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, HideCommentInput, HideCommentOutcome, ReplyInput, ReplyOutcome, ReplyTargetInput, ReplyTargetOutcome } from '../types.js'
+import type { DeletePostInput, DeletePostOutcome, DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, HideCommentInput, HideCommentOutcome, ReplyInput, ReplyOutcome, ReplyTargetInput, ReplyTargetOutcome } from '../types.js'
 import { rateLimited } from './classify.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
 
@@ -134,6 +134,29 @@ export async function hideComment(graph: GraphClient, call: GraphCall, input: Hi
  */
 export async function deleteReply(graph: GraphClient, call: GraphCall, input: DeleteReplyInput, permission: string): Promise<DeleteReplyOutcome> {
   return switched(permission, () => graph.request('DELETE', `/${input.replyExternalId}`, call))
+}
+
+/**
+ * Deletes a Page's post: `DELETE /{page-post-id}`. Graph answers the same for
+ * a post that is gone and for one the token may not touch, so a post counts
+ * as gone only when the Page's posts can be read and this one cannot.
+ */
+export async function deletePagePost(graph: GraphClient, call: GraphCall, input: DeletePostInput, permission: string): Promise<DeletePostOutcome> {
+  const outcome = await switched(permission, () => graph.request('DELETE', `/${input.postExternalId}`, call))
+  if (outcome.kind !== 'failed' || outcome.code !== 'comment_gone') return outcome
+  const gone: DeletePostOutcome = { ...outcome, code: 'post_gone' }
+  try {
+    await graph.request('GET', `/${input.channel.externalId}/published_posts`, { ...call, query: { fields: 'id', limit: '1' } })
+  } catch {
+    return gone
+  }
+  try {
+    await graph.request('GET', `/${input.postExternalId}`, { ...call, query: { fields: 'id' } })
+    return gone
+  } catch (error) {
+    const read = classifyReply(error, 'pages_read_engagement')
+    return read.kind === 'failed' && read.code === 'comment_gone' ? { kind: 'done' } : gone
+  }
 }
 
 /** A request that can be made twice with the same end: one that may have been carried out is a failure to try again. */

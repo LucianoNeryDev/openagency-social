@@ -119,6 +119,7 @@ describe('YouTube daily share', () => {
     expect(youtubeShareUnits('POST', google('/upload/youtube/v3/thumbnails/set'))).toBe(50)
     expect(youtubeShareUnits('POST', google('/youtube/v3/comments/setModerationStatus'))).toBe(50)
     expect(youtubeShareUnits('DELETE', google('/youtube/v3/comments'))).toBe(50)
+    expect(youtubeShareUnits('DELETE', google('/youtube/v3/videos'))).toBe(50)
     // Any other Data API write is charged as one, so nothing goes uncounted.
     expect(youtubeShareUnits('PUT', google('/youtube/v3/videos'))).toBe(50)
     // videos.insert has its own bucket at Google (1 a call, 100 calls a day): nothing from the share, for the insert or its session.
