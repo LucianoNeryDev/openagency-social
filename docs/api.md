@@ -857,7 +857,9 @@ it, as for a post the engine published. Its numbers are read too.
   platform ID a website never gave. Nor is a private or unlisted video, a post
   without a date, or a video of a Facebook Page, which Meta lists under
   another ID than the one the engine keeps. What an X, Threads or TikTok
-  account reposted is somebody else's and is left out.
+  account reposted is somebody else's and is left out, and so are the later
+  posts of a thread the engine published, the first comment under its post and
+  the replies it sent.
 - Turned off, no more posts are taken; those already taken are read until they
   are 90 days old.
 
