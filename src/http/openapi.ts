@@ -78,7 +78,7 @@ export const operations: Operation[] = [
   { method: 'post', path: '/v1/tenants/:org/replies/:key/cancel', tag: 'Comments', summary: 'Cancel a reply, or a submission still on its way' },
   { method: 'post', path: '/v1/tenants/:org/replies/:key/resolve', tag: 'Comments', summary: 'Settle an uncertain reply', body: bodies.sendOutcome },
   { method: 'post', path: '/v1/tenants/:org/replies/:key/delete', tag: 'Comments', summary: 'Delete a sent reply on the platform', body: deleteReplySchema },
-  { method: 'post', path: '/v1/tenants/:org/engagement-comments', tag: 'Comments', summary: 'Send an approved comment on a video the tenant does not own', body: engagementCommentSchema, status: 201, repeat: 200 },
+  { method: 'post', path: '/v1/tenants/:org/engagement-comments', tag: 'Comments', summary: 'Send an approved comment on a YouTube video or X post', body: engagementCommentSchema, status: 201, repeat: 200 },
   { method: 'get', path: '/v1/tenants/:org/conversations', tag: 'Direct messages', summary: 'List conversations', query: queries.conversations },
   { method: 'post', path: '/v1/tenants/:org/conversations/sync', tag: 'Direct messages', summary: 'Ask for a conversation read now', body: bodies.conversationSync },
   { method: 'get', path: '/v1/tenants/:org/conversations/:conversation', tag: 'Direct messages', summary: 'Read one conversation' },

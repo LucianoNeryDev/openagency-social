@@ -3909,7 +3909,7 @@
         "tags": [
           "Comments"
         ],
-        "summary": "Send an approved comment on a video the tenant does not own",
+        "summary": "Send an approved comment on a YouTube video or X post",
         "parameters": [
           {
             "name": "org",
@@ -3957,6 +3957,10 @@
                   "videoId": {
                     "type": "string",
                     "pattern": "^[\\w-]{6,20}$"
+                  },
+                  "targetUrl": {
+                    "type": "string",
+                    "maxLength": 2000
                   },
                   "parentCommentId": {
                     "type": "string",

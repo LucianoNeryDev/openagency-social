@@ -1004,8 +1004,8 @@ still delete. The event log records `reply.deleted` with IDs only.
 
 ## Engagement comments
 
-A comment the dashboard's owner approved, word for word, on a video the
-organization does **not** own (an *engagement suggestion*). YouTube only;
+A comment the dashboard's owner approved, word for word, on a video or post the
+organization does **not** own (an *engagement suggestion*). YouTube and X only;
 other platforms answer `409 not_supported`. The engine sends it at once,
 in the request, and never retries it: there is no queue and no
 reconciliation. The control plane owns the approval, the age and daily
@@ -1016,7 +1016,19 @@ rules it can check before asking, and the record of what was sent.
 | `watch?v=VIDEO` | `commentThreads.insert` (`snippet.videoId`, `snippet.topLevelComment.snippet.textOriginal`) | `youtube.force-ssl` | 10,000 |
 | `watch?v=VIDEO&lc=COMMENT` | `comments.insert` (`snippet.parentId`, `snippet.textOriginal`) | `youtube.force-ssl` | 10,000 |
 
-Before the write the engine reads the video (`videos.list`, 1 unit):
+For X, send the HTTPS post URL without tracking parameters as `targetUrl`
+and its numeric status ID as `videoId` (the shared target ID field). Omit
+`parentCommentId`. The digest is
+`sha256(JSON.stringify(['x-comment-v1', targetUrl, text]))`. The request key
+below stays the same. The engine requires an active X channel, checks the
+status ID against the URL, rejects future IDs and posts at least seven days
+old using the timestamp in the ID, and checks X's 280 weighted characters.
+The [runner client](deploy.md#x-engagement-client) sends the exact text.
+A challenge, captcha, two-factor prompt or rate limit returns a failed
+comment with `needs_owner`. The dashboard pauses the account and alerts
+the owner. Neither service retries. Unclear receipts are `uncertain`.
+
+On YouTube, before the write the engine reads the video (`videos.list`, 1 unit):
 removed, private or invisible to the channel is `video_gone`, and a video
 published more than seven days before the request is `target_too_old`;
 neither sends anything. The write takes 50 units of [YouTube's daily read
@@ -1033,7 +1045,7 @@ requestKey = sha256(JSON.stringify(['engagement-comment-send-v1', organizationId
 
 | Route | Purpose |
 | --- | --- |
-| `POST /v1/tenants/:org/engagement-comments` | `{requestKey, suggestionId, revision, digest, channelId, videoId, parentCommentId?, text, approvedByUserId, approvedAt}` → `201 {comment}` once sent or refused by the platform. A key the engine already accepted returns what became of it (`200`) and sends nothing; the same key with another suggestion, revision or channel is `409 revision_conflict`. |
+| `POST /v1/tenants/:org/engagement-comments` | `{requestKey, suggestionId, revision, digest, channelId, videoId, targetUrl?, parentCommentId?, text, approvedByUserId, approvedAt}` → `201 {comment}` once sent or refused by the platform. A key the engine already accepted returns what became of it (`200`) and sends nothing; the same key with another suggestion, revision or channel is `409 revision_conflict`. |
 
 Refused before anything is sent: `400 digest_mismatch`,
 `request_key_mismatch`, `text_too_long`; `404 not_found` (a channel of
