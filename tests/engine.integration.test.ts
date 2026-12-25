@@ -6,12 +6,13 @@ import { disableChannel, finishConnect, importChannel, listChannels, setPublishi
 import { channelAccessToken, readCredential, refreshIdleCredentials } from '../src/credentials.js'
 import { resolveProviderApp, type EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
-import { channelActivity, webhookDeliveries, webhooks, type WebhookEventType, attempts, browserAccounts, channelCredentials, channelMetrics, channelMetricSamples, channels, events, jobs, media, postMetrics, postMetricDays, postMetricSamples,
+import { channelActivity, webhookDeliveries, webhooks, type WebhookEventType, attempts, browserAccounts, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents, events, jobs, media, postMetrics, postMetricDays, postMetricSamples,
   postResponses, providerApps, responseChecks } from '../src/db/schema.js'
 import * as schema from '../src/db/schema.js'
 import { cancelJobs, listJobs, payloadHash, reconcileJob, resolveJob, restoreJobs, retryJob, submitJobs, type SubmitInput } from '../src/jobs/service.js'
 import { autoReconcileJobs, maxAutoReconciles } from '../src/jobs/auto-reconcile.js'
 import { claimNext, executeClaimed, interrupted, lastStartMs, markSent, maxAttempts, requeueUnsent, settleAttempt, sweep, Worker } from '../src/jobs/worker.js'
+import { enableControlEvents } from '../src/control-events.js'
 import { pauseForRateLimit } from '../src/pause.js'
 import { EngineError } from '../src/errors.js'
 import { publishingHealth } from '../src/jobs/health.js'
@@ -873,6 +874,65 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       adapter.outcomes = [{ kind: 'published', externalId: 'post-1', url: 'https://example.test/1' }]
       expect(await runDue()).toMatchObject({ kind: 'published' })
       expect(adapter.published.at(-1)?.content).toBe(input.content)
+    })
+
+    // E154 second review regressions: a retry clears the automatic reconciliation
+    // and nudges the control plane; it refuses media that expired or need PUBLIC_MEDIA_URL.
+    it('clears automatic reconciliation and nudges the control plane when a failed job is retried', async () => {
+      enableControlEvents(true)
+      try {
+        const [channel] = await connect()
+        const input = submission([channel!.id])
+        await submitJobs(context, input)
+        advance(3 * 60 * 60_000)
+        expect(await claimNext(context)).toBeNull()
+        const job = (await listJobs(context, org, input.postId)).jobs[0]!
+        expect(job).toMatchObject({ state: 'failed', failureCode: 'too_late' })
+        await db.update(jobs).set({ autoReconcileCount: 4, autoReconcileAt: new Date(now.getTime() + 3_600_000) }).where(eq(jobs.id, job.id))
+        const [before] = await db.select().from(controlEvents).where(and(eq(controlEvents.type, 'jobs.changed'), eq(controlEvents.organizationId, org)))
+        await retryJob(context, job.id, { organizationId: org, approvedByUserId: 'user-1', approvedAt: now.toISOString() })
+        const [retried] = await db.select().from(jobs).where(eq(jobs.id, job.id))
+        expect(retried).toMatchObject({ state: 'queued', attemptCount: 0, shareDeferrals: 0, autoReconcileCount: 0, autoReconcileAt: null })
+        const [after] = await db.select().from(controlEvents).where(and(eq(controlEvents.type, 'jobs.changed'), eq(controlEvents.organizationId, org)))
+        expect(after!.generation).toBe((before?.generation ?? 0) + 1)
+      } finally {
+        enableControlEvents(false)
+      }
+    })
+
+    it('refuses to retry a failed job whose media expired, and leaves it failed', async () => {
+      const [channel] = await connect()
+      const image = await storeMedia(context, org, 'a.png', 'image/png', png)
+      const input = submission([channel!.id], { mediaIds: [image.id] })
+      await submitJobs(context, input)
+      advance(3 * 60 * 60_000)
+      expect(await claimNext(context)).toBeNull()
+      const job = (await listJobs(context, org, input.postId)).jobs[0]!
+      expect(job).toMatchObject({ state: 'failed', failureCode: 'too_late' })
+      // Retention deletes the file after mediaDays: gone before the retry.
+      await db.delete(media).where(eq(media.id, image.id))
+      await expect(retryJob(context, job.id, { organizationId: org, approvedByUserId: 'user-1', approvedAt: now.toISOString() }))
+        .rejects.toMatchObject({ code: 'not_found' })
+      expect((await listJobs(context, org, input.postId)).jobs[0]).toMatchObject({ state: 'failed', failureCode: 'too_late' })
+    })
+
+    it('refuses to retry a failed job that posts fetched media without PUBLIC_MEDIA_URL, and accepts it once it is back', async () => {
+      const [channel] = await connect()
+      const video = await storeMedia(context, org, 'clip.mp4', 'video/mp4', Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypisom'), randomBytes(64)]))
+      context.publicMedia = { baseUrl: 'https://dash-api.example.com/api/social/media', key: publicMediaKey('s'.repeat(44)), lifetimeMs: 60 * 60_000 }
+      const input = submission([channel!.id], { mediaIds: [video.id], channels: [{ channelId: channel!.id, settings: { format: 'reel' } }] })
+      await submitJobs(context, input)
+      context.publicMedia = undefined
+      advance(3 * 60 * 60_000)
+      expect(await claimNext(context)).toBeNull()
+      const job = (await listJobs(context, org, input.postId)).jobs[0]!
+      expect(job).toMatchObject({ state: 'failed', failureCode: 'too_late' })
+      await expect(retryJob(context, job.id, { organizationId: org, approvedByUserId: 'user-1', approvedAt: now.toISOString() }))
+        .rejects.toMatchObject({ code: 'public_media_unavailable' })
+      expect((await listJobs(context, org, input.postId)).jobs[0]).toMatchObject({ state: 'failed' })
+      context.publicMedia = { baseUrl: 'https://dash-api.example.com/api/social/media', key: publicMediaKey('s'.repeat(44)), lifetimeMs: 60 * 60_000 }
+      const retried = await retryJob(context, job.id, { organizationId: org, approvedByUserId: 'user-1', approvedAt: now.toISOString() })
+      expect(retried.job).toMatchObject({ id: job.id, state: 'queued' })
     })
 
     it('holds a job back while a rate limit pauses its channel, and tries it when waiting would make it too late', async () => {

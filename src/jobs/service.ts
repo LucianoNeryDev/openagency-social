@@ -305,41 +305,57 @@ export const retryJobSchema = z.strictObject({
 export async function retryJob(context: EngineContext, jobId: string, input: z.infer<typeof retryJobSchema>) {
   return context.db.transaction(async transaction => {
     const now = clock(context)
+    // Controls first, as restoreJobs and eraseTenant do: they take the controls lock before locking or deleting jobs rows.
+    await lockControls(transaction, input.organizationId)
+    // Read without a row lock first: a queued job may be mid-claim, and only a failed row is ours to lock below.
     const [job] = await transaction.select().from(jobs)
-      .where(and(eq(jobs.organizationId, input.organizationId), eq(jobs.id, jobId))).for('update').limit(1)
+      .where(and(eq(jobs.organizationId, input.organizationId), eq(jobs.id, jobId))).limit(1)
     if (!job) throw notFound('Job')
     if (job.state === 'queued' || job.state === 'running' || job.state === 'uncertain') {
       throw conflict('retry_pending', 'This post is already waiting to be sent: wait for its result before trying again')
     }
     if (job.state === 'published') throw conflict('already_published', 'This post was already published')
     if (job.state !== 'failed') throw conflict('not_failed', 'Only a failed post can be sent again')
-    await lockControls(transaction, input.organizationId)
+    // Lock only the failed row now: only retryJob moves failed -> queued (under the controls lock), and claimNext locks queued rows only.
+    const [locked] = await transaction.select().from(jobs)
+      .where(and(eq(jobs.organizationId, input.organizationId), eq(jobs.id, jobId), eq(jobs.state, 'failed'))).for('update').limit(1)
+    if (!locked) throw conflict('not_failed', 'Only a failed post can be sent again')
     const controls = await readPublishing(transaction, input.organizationId)
-    if (controls.paused || controls.pausedChannelIds.includes(job.channelId)) throw conflict('paused', 'Publishing is paused')
+    if (controls.paused || controls.pausedChannelIds.includes(locked.channelId)) throw conflict('paused', 'Publishing is paused')
     const [channel] = await transaction.select().from(channels)
-      .where(and(eq(channels.organizationId, input.organizationId), eq(channels.id, job.channelId))).limit(1)
+      .where(and(eq(channels.organizationId, input.organizationId), eq(channels.id, locked.channelId))).limit(1)
     if (!channel) throw notFound('Channel')
     if (channel.status !== 'active') throw conflict('channel_inactive', `Channel ${channel.name} needs to be reconnected`)
     if (accessState(channel, now) === 'expired') {
       throw conflict('channel_access_expired', `The platform's access for ${channel.name} has run out: connect it again`,
         { channelId: channel.id, expiredAt: accessEndsAt(channel)!.toISOString() })
     }
+    // The media a failed job named may have expired since (30 days): locked FOR SHARE while checked, refused when gone.
+    const mediaInfo = await loadMediaInfo(transaction, input.organizationId, locked.payload.mediaIds)
+    const fetched = channel.kind === 'instagram_account' || channel.platform === 'instagram' || channel.browserAccountId
+      || (channel.kind === 'facebook_page' && facebookVideoFormats.has(formatOf(locked.payload.settings) ?? '') && mediaInfo.some(file => file.mimeType === 'video/mp4'))
+    if (locked.payload.mediaIds.length && !context.publicMedia && fetched) {
+      throw invalid('public_media_unavailable', `${channel.name} needs PUBLIC_MEDIA_URL to post media`)
+    }
     const earliest = now.getTime() + minimumLeadMs
     if (input.publishAt && Date.parse(input.publishAt) < earliest) throw invalid('publish_at_too_soon', 'publishAt must be at least five minutes ahead')
-    const publishAt = input.publishAt ? new Date(input.publishAt) : new Date(Math.max(job.publishAt.getTime(), earliest))
+    const publishAt = input.publishAt ? new Date(input.publishAt) : new Date(Math.max(locked.publishAt.getTime(), earliest))
     const [count] = await transaction.select({ count: sql<number>`count(*)::int` }).from(jobs)
-      .where(and(eq(jobs.organizationId, input.organizationId), eq(jobs.channelId, job.channelId), ne(jobs.id, job.id),
+      .where(and(eq(jobs.organizationId, input.organizationId), eq(jobs.channelId, locked.channelId), ne(jobs.id, locked.id),
         notInArray(jobs.state, ['cancelled', 'failed']), sameDay(publishAt, controls.timeZone)))
     if ((count?.count ?? 0) >= controls.maxPostsPerChannelPerDay) {
-      throw conflict('daily_limit', `Daily limit of ${controls.maxPostsPerChannelPerDay} posts reached for a channel`, { channelId: job.channelId })
+      throw conflict('daily_limit', `Daily limit of ${controls.maxPostsPerChannelPerDay} posts reached for a channel`, { channelId: locked.channelId })
     }
     await checkInstagramLimit(transaction, input.organizationId, channel, publishAt)
-    const payload: JobPayload = { ...job.payload, approvedByUserId: input.approvedByUserId, approvedAt: input.approvedAt }
+    const payload: JobPayload = { ...locked.payload, approvedByUserId: input.approvedByUserId, approvedAt: input.approvedAt }
     const [updated] = await transaction.update(jobs).set({ state: 'queued', publishAt, notBefore: publishAt, attemptCount: 0, shareDeferrals: 0,
-      lastError: null, failureCode: null, failedAt: null, payload, updatedAt: now }).where(eq(jobs.id, job.id)).returning()
-    await recordEvent(transaction, { organizationId: input.organizationId, kind: 'job.retried', jobId: job.id, channelId: job.channelId,
-      detail: { postId: job.postId, revision: job.revision, approvedByUserId: input.approvedByUserId, publishAt: publishAt.toISOString() } })
-    return { job: jobView(updated!) }
+      autoReconcileCount: 0, autoReconcileAt: null, lastError: null, failureCode: null, failedAt: null, payload, updatedAt: now })
+      .where(and(eq(jobs.id, locked.id), eq(jobs.state, 'failed'))).returning()
+    if (!updated) throw conflict('not_failed', 'Only a failed post can be sent again')
+    await recordEvent(transaction, { organizationId: input.organizationId, kind: 'job.retried', jobId: locked.id, channelId: locked.channelId,
+      detail: { postId: locked.postId, revision: locked.revision, approvedByUserId: input.approvedByUserId, publishAt: publishAt.toISOString() } })
+    await emitJobOutcome(transaction, updated, now)
+    return { job: jobView(updated) }
   })
 }
 
