@@ -488,6 +488,8 @@ export const replies = pgTable('replies', {
   permission: text('permission'),
   platformReplyId: text('platform_reply_id'),
   url: text('url'),
+  // When a person had it deleted on the platform again (src/moderation.ts); its state stays `sent`, as it was.
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
   settledBy: text('settled_by').$type<'worker' | 'reconcile' | 'operator'>(),
   settledAt: timestamp('settled_at', { withTimezone: true }),
   createdAt: createdAt(),

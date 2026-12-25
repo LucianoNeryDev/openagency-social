@@ -59,7 +59,7 @@ scale and is not meant for production.
 | --- | --- |
 | `youtube.upload` | Uploading videos |
 | `youtube.readonly` | The channel, its uploads and numbers |
-| `youtube.force-ssl` | Replying to comments (only when replies are on) |
+| `youtube.force-ssl` | Replying to comments, deleting such a reply and hiding a comment (only when replies are on) |
 
 A Google Cloud project whose OAuth consent screen is in **Testing** limits
 sign-in to listed test users, and its **refresh tokens expire after 7 days**,

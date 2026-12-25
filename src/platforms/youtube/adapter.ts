@@ -6,7 +6,7 @@ import { mediaFileBytes } from '../../media.js'
 import {
   AttemptClosedError, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
   type PlatformPost, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
-  type CommentInput, type CommentOutcome, type FindReplyInput, type FindReplyOutcome, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
+  type CommentInput, type CommentOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindReplyInput, type FindReplyOutcome, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
   type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp,
   type ResponsesInput, type ResponsesResult,
 } from '../types.js'
@@ -506,9 +506,20 @@ export class YoutubeAdapter implements PlatformAdapter {
       await this.google.request('POST', `${api}/comments/setModerationStatus`, { app, token: input.token,
         query: { id: input.commentExternalId, moderationStatus: input.hidden ? 'heldForReview' : 'published' } })
     } catch (error) {
-      const outcome = classifyReply(error)
-      if (outcome.kind === 'failed') return outcome.code === 'reply_not_allowed' || outcome.code === 'rejected' ? { ...outcome, code: 'not_allowed' } : outcome
-      return { kind: 'failed', retryable: true, code: 'platform_error', detail: outcome.kind === 'uncertain' ? outcome.detail : 'Unexpected answer' }
+      return switchRefusal(error)
+    }
+    return { kind: 'done' }
+  }
+
+  /** `comments.delete`: 50 units, reserved like a reply's. YouTube takes it only from the comment's author. */
+  async deleteReply(app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome> {
+    try {
+      await this.google.request('DELETE', `${api}/comments`, { app, token: input.token, query: { id: input.replyExternalId } })
+    } catch (error) {
+      const outcome = switchRefusal(error)
+      // One reason for a comment that is not there and for one that is not the channel's.
+      return error instanceof GoogleError && error.failure.kind === 'http' && error.failure.reason === 'processingFailure' && !outcome.retryable
+        ? { ...outcome, code: 'comment_gone' } : outcome
     }
     return { kind: 'done' }
   }
@@ -629,6 +640,13 @@ function classifyReply(error: unknown): ReplyOutcome {
   if (refusal) return { kind: 'failed', retryable: false, code: refusal, detail }
   if (failure.status === 404) return { kind: 'failed', retryable: false, code: 'comment_gone', detail }
   return { kind: 'failed', retryable: false, code: 'rejected', detail }
+}
+
+/** A refused request that can be made twice with the same end: one that may have been carried out is a failure to try again. */
+function switchRefusal(error: unknown): Extract<HideCommentOutcome, { kind: 'failed' }> {
+  const outcome = classifyReply(error)
+  if (outcome.kind === 'failed') return outcome.code === 'reply_not_allowed' || outcome.code === 'rejected' ? { ...outcome, code: 'not_allowed' } : outcome
+  return { kind: 'failed', retryable: true, code: 'platform_error', detail: outcome.kind === 'uncertain' ? outcome.detail : 'Unexpected answer' }
 }
 
 /** Quota and rate errors pause reads on the channel instead of counting as failures; a refused token (401) needs a new login. */

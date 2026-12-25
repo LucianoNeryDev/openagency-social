@@ -8,11 +8,11 @@ import { formatsOf } from '../formats.js'
 import { guardRateLimit, watchUsage } from '../meta/classify.js'
 import { instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics } from '../meta/metrics.js'
 import { findDirectMessage, readConversationMessages, readConversations, sendDirectMessage } from '../meta/messages.js'
-import { hideComment, instagramFindReply, instagramReply } from '../meta/replies.js'
+import { deleteReply, hideComment, instagramFindReply, instagramReply } from '../meta/replies.js'
 import { instagramResponses } from '../meta/responses.js'
 import {
   ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
-  type ConversationMessagesInput, type ConversationsInput, type ConversationsResult, type FindMessageInput, type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentInput, type HideCommentOutcome,
+  type ConversationMessagesInput, type ConversationsInput, type ConversationsResult, type DeleteReplyInput, type DeleteReplyOutcome, type FindMessageInput, type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentInput, type HideCommentOutcome,
   type MediaInfo, type MessageRules, type PlatformAdapter, type PlatformMessage, type MetricsInput, type MetricsResult, type PublishInput,
   type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput,
   type ResponsesResult, type SendMessageInput, type SendMessageOutcome, type ChannelTarget,
@@ -156,6 +156,10 @@ export class InstagramLoginAdapter implements PlatformAdapter {
 
   async hideComment(_app: ResolvedProviderApp | null, input: HideCommentInput): Promise<HideCommentOutcome> {
     return hideComment(this.graph, { token: input.token }, input, 'instagram_business_manage_comments')
+  }
+
+  async deleteReply(_app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome> {
+    return deleteReply(this.graph, { token: input.token }, input, 'instagram_business_manage_comments')
   }
 
   /** A first comment as the account: `POST /{ig-media-id}/comments` with `instagram_business_manage_comments`. */

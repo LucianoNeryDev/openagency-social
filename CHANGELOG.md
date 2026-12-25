@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Deleting a reply: `POST /v1/tenants/:org/replies/:requestKey/delete` takes a
+  reply sent from here off Facebook, Instagram or YouTube (there with hidden
+  comments, 10 a day per Google project). The reply gets `deletedAt`, channels
+  `deletesReplies`, and what it taught the learned answers is forgotten.
+  Migration `0045_deleted_replies`
+  ([docs/api.md](docs/api.md#deleting-a-reply)).
 - Failed jobs carry the base `failureCode` and `failedAt` (when the job last
   failed) beside `lastError`, returned by `GET /v1/jobs` and the job actions.
   `POST /v1/jobs/:id/retry` sends one failed job again after a person's

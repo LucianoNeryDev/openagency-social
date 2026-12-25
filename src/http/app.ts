@@ -25,7 +25,7 @@ import { readMetricDays, readMetricHistory, readMetrics } from '../metrics.js'
 import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
 import { listOutsidePosts } from '../outside-posts.js'
 import { readResponses, watchResponses } from '../responses.js'
-import { hideCommentSchema, setCommentHidden } from '../moderation.js'
+import { deleteReplySchema, deleteSentReply, hideCommentSchema, setCommentHidden } from '../moderation.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
@@ -204,6 +204,12 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     const key = requestKey.parse(getRouterParam(event, 'key'))
     const body = bodies.sendOutcome.parse(await readJson(event))
     return resolveReply(context, org, key, body.outcome)
+  }))
+  // Deletes a reply this engine sent, on the platform. Repeating it changes nothing.
+  router.post('/v1/tenants/:org/replies/:key/delete', authed(async event => {
+    const org = organizationId.parse(getRouterParam(event, 'org'))
+    const key = requestKey.parse(getRouterParam(event, 'key'))
+    return deleteSentReply(context, org, key, deleteReplySchema.parse(await readJson(event)))
   }))
   // An approved comment on a video the tenant does not own, sent at once; a known request key returns what became of it.
   router.post('/v1/tenants/:org/engagement-comments', authed(async event => {
