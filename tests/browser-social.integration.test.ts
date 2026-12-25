@@ -205,7 +205,13 @@ describe.runIf(required)('browser accounts: reading and answering', () => {
     await readAll()
     runner.failing = { read_conversations: { state: 'failed', code: 'rate_limited' } }
     advance(4 * hour)
-    await collectBrowserReads(context)
+    // Both reads can be due, and the jitter picks which goes first: pass until the conversations one is tried.
+    const before = runner.of('read_conversations').length
+    for (let pass = 0; pass < 2 && runner.of('read_conversations').length === before; pass++) {
+      await collectBrowserReads(context)
+      if (runner.of('read_conversations').length === before) advance(25 * minute)
+    }
+    expect(runner.of('read_conversations').length).toBe(before + 1)
     runner.failing = {}
     const login = await startBrowserLogin(context, org, account.accountId)
     await checkBrowserLogin(context, org, account.accountId, login.runnerActionId)
