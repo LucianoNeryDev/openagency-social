@@ -1903,7 +1903,7 @@ platforms (below), with these differences:
   most 3 opened per sync; the account's page every 12 hours while a webhook
   watches it. Opening a conversation marks it read on the site.
 - **Posts whose address the runner could not read** (`externalId`
-  `runner:<action>`) have no comments here. On TikTok, X and Threads the
+  `runner:<action>`) have no comments here. On TikTok, X, Threads and LinkedIn the
   engine looks for the address on the account's page 10 minutes, 1 hour, 6
   hours and a day after the post went out: the one post made while it was
   being published, with its text, that no other job holds. The job then gets

@@ -15,6 +15,7 @@ describe('what a post\'s address says', () => {
     expect(postAddresses.tiktok.writtenAt(tiktokId)).toBe(at)
     expect(postAddresses.x.writtenAt(xId)).toBe(at)
     expect(postAddresses.threads.writtenAt(threadsCode)).toBe(at)
+    expect(postAddresses.linkedin.writtenAt(`urn:li:activity:${BigInt(at) << 22n}`)).toBe(at)
     expect(codeOf(mediaNumber(threadsCode)!)).toBe(threadsCode)
     for (const { writtenAt } of Object.values(postAddresses)) expect(writtenAt('not an id')).toBeNull()
   })

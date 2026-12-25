@@ -318,6 +318,17 @@ describe.runIf(required)('browser accounts: reading and answering', () => {
       expect(await db.select().from(channelActivity)).toEqual([expect.objectContaining({ channelId, seenPostIds: null, checkedAt: null })])
     })
 
+    it('gets it on LinkedIn from the post\'s own number', async () => {
+      const { job, madeAt, channelId } = await published()
+      await db.update(channels).set({ platform: 'linkedin', kind: 'linkedin_profile' }).where(eq(channels.id, channelId))
+      context.adapters.set('linkedin', new BrowserAdapter(runner as unknown as RunnerClient, browserRules.linkedin, { pollMs: 0 }))
+      const urn = (at: number) => `urn:li:activity:${BigInt(at) << 22n}`
+      runner.results.read_activity = { kind: 'activity', profile: { name: 'Bottega', description: null },
+        posts: [{ id: urn(madeAt.getTime()), text: caption, url: null, at: null }, { id: urn(madeAt.getTime() - hour), text: caption, url: null, at: null }] }
+      await readAll()
+      expect(await receipt(job.id)).toMatchObject({ externalId: urn(madeAt.getTime()), url: `https://www.linkedin.com/feed/update/${urn(madeAt.getTime())}/` })
+    })
+
     it('stays without when two posts could be it, or another job holds it', async () => {
       const { job, madeAt, channelId } = await published()
       page(shown(videoId(madeAt)), shown(videoId(madeAt, 1)))

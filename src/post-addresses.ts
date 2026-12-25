@@ -80,11 +80,16 @@ export async function findPostAddresses(executor: Executor, channel: Channel, po
     const content = job.payload.settings.format === 'thread' ? splitThread(job.payload.content)[0] ?? '' : job.payload.content
     const from = startedAt.getTime() - clockSlackMs
     const until = (finishedAt ?? now).getTime() + clockSlackMs
-    const matches = new Map(posts.filter(post => post.publishedAt && post.publishedAt.getTime() >= from && post.publishedAt.getTime() <= until
-      && !held.has(post.externalId) && showsCaption(post.text, content)).map(post => [post.externalId, post]))
+    const during = (post: PlatformPost) => {
+      const at = post.publishedAt?.getTime() ?? postAddress(channel.platform)?.writtenAt(post.externalId) ?? null
+      return at !== null && at >= from && at <= until
+    }
+    const matches = new Map(posts.filter(post => during(post) && !held.has(post.externalId) && showsCaption(post.text, content)).map(post => [post.externalId, post]))
     if (matches.size !== 1) continue
     const [post] = matches.values()
-    const address = { externalId: post!.externalId, ...(post!.url ? { url: post!.url } : {}) }
+    // LinkedIn's list gives the post's URN without a link; the link is made of it, as after publishing.
+    const url = post!.url ?? (channel.platform === 'linkedin' ? `https://www.linkedin.com/feed/update/${post!.externalId}/` : null)
+    const address = { externalId: post!.externalId, ...(url ? { url } : {}) }
     // Merged in place: the first comment's outcome may be written at the same time.
     const [updated] = await executor.update(jobs).set({ receipt: sql`${jobs.receipt} || ${JSON.stringify(address)}::jsonb`, updatedAt: now })
       .where(and(eq(jobs.id, job.id), eq(jobs.state, 'published'), unknownAddress)).returning({ id: jobs.id })

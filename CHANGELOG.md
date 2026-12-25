@@ -32,7 +32,7 @@
   Migration `0045_deleted_replies`
   ([docs/api.md](docs/api.md#deleting-a-reply)).
 - Browser accounts: a post that went out before the site gave it an address
-  (TikTok, while it processes a video) gets its `externalId` and `url` from the
+  (TikTok, while it processes a video; LinkedIn, without its notice) gets its `externalId` and `url` from the
   account's page later, so its comments are read. What an X, Threads or TikTok
   account reposted no longer counts as its own new post
   ([docs/api.md](docs/api.md#comments-and-direct-messages-of-browser-accounts)).
