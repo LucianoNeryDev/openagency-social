@@ -2,11 +2,6 @@
 
 ## Unreleased
 
-- Browser runner, publishing: a post goes out only while the site's composer
-  holds exactly the approved text; otherwise a person is asked. A post read
-  back from the profile must have been written by that action, by the time in
-  its ID: a pinned post, or TikTok's previous video while the new one is
-  processed, is no longer taken for it. Needs a new runner image.
 - Editing a post: `POST /v1/jobs/:id/edit` replaces the text of a post
   published from here on a Facebook Page, or a YouTube video's title and
   description (there with hidden comments, 10 a day per Google project). The
@@ -18,6 +13,11 @@
   a day per Google project). The job gets `deletedAt`, channels
   `deletesPosts`, and its comments go. Migration `0046_deleted_posts`
   ([docs/api.md](docs/api.md#deleting-a-post)).
+- Browser runner, publishing: a post goes out only while the site's composer
+  holds exactly the approved text; otherwise a person is asked. A post read
+  back from the profile must have been written by that action, by the time in
+  its ID: a pinned post, or TikTok's previous video while the new one is
+  processed, is no longer taken for it. Needs a new runner image.
 - Deleting a reply: `POST /v1/tenants/:org/replies/:requestKey/delete` takes a
   reply sent from here off Facebook, Instagram or YouTube (there with hidden
   comments, 10 a day per Google project). The reply gets `deletedAt`, channels
