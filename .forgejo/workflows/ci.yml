@@ -56,7 +56,7 @@ jobs:
     services:
       postgres:
         # Same pinned image as tests/fixtures/postgres.ts and .github/workflows/ci.yml.
-        image: postgres:17@sha256:e711be2c7ff64c9eb8883fc87571621be6caa2f943d825a49e5d20ac5b0221d7
+        image: postgres:17@sha256:6114b760ee2297b648beb51c25a7beb32c5096e4a7c20d9f74191a58f6206934
         env:
           POSTGRES_PASSWORD: ci-throwaway
         options: >-
