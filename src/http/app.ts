@@ -13,7 +13,7 @@ import { disableChannel, finishConnect, listChannels, readPublishing, setPublish
 import type { EngineContext } from '../context.js'
 import { databaseTimeoutOf, EngineError, invalid } from '../errors.js'
 import { eraseTenant } from '../erasure.js'
-import { cancelJobs, listJobs, reconcileJob, resolveJob, resolveJobSchema, restoreJobs, submitJobs } from '../jobs/service.js'
+import { cancelJobs, listJobs, reconcileJob, resolveJob, resolveJobSchema, restoreJobs, retryJob, retryJobSchema, submitJobs } from '../jobs/service.js'
 import { answeringHealth, publishingHealth } from '../jobs/health.js'
 import type { WorkerHealth } from '../jobs/worker.js'
 import { errorFields, log } from '../log.js'
@@ -344,6 +344,8 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'webhook')), z.uuid().parse(getRouterParam(event, 'delivery')))))
   router.post('/v1/jobs/:id/resolve', authed(async event => resolveJob(context, z.uuid().parse(getRouterParam(event, 'id')),
     resolveJobSchema.parse(await readJson(event)))))
+  router.post('/v1/jobs/:id/retry', authed(async event => retryJob(context, z.uuid().parse(getRouterParam(event, 'id')),
+    retryJobSchema.parse(await readJson(event)))))
   router.post('/v1/jobs/:id/reconcile', authed(async event => {
     const body = bodies.reconcileJob.parse(await readJson(event))
     return reconcileJob(context, body.organizationId, z.uuid().parse(getRouterParam(event, 'id')))

@@ -8,6 +8,11 @@
   `deletesReplies`, and what it taught the learned answers is forgotten.
   Migration `0045_deleted_replies`
   ([docs/api.md](docs/api.md#deleting-a-reply)).
+- Failed jobs carry the base `failureCode` and `failedAt` (when the job last
+  failed) beside `lastError`, returned by `GET /v1/jobs` and the job actions.
+  `POST /v1/jobs/:id/retry` sends one failed job again after a person's
+  approval, through the same checks as a submission; a job already queued,
+  running or uncertain is refused (`409 retry_pending`).
 - Hiding a comment: `PUT /v1/tenants/:org/responses/:response/hidden` hides
   someone's comment on a Facebook Page's or Instagram account's post, or under a
   YouTube video (held for review, 10 a day per Google project), or shows it

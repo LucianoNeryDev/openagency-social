@@ -1,6 +1,6 @@
 {
   "id": "bf782111-7abe-4a9a-b9fd-90abebb56b05",
-  "prevId": "3c56dc9a-a6af-4d64-9ca7-8e55b7f8a059",
+  "prevId": "53a8a1b2-e783-4927-b283-0d8b7870fab1",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2288,6 +2288,18 @@
         "last_error": {
           "name": "last_error",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "failure_code": {
+          "name": "failure_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "failed_at": {
+          "name": "failed_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },

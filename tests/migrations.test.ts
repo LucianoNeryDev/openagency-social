@@ -6,6 +6,14 @@ const migrations = readdirSync(migrationsFolder).filter(name => name.endsWith('.
   .map(name => ({ name, sql: readFileSync(`${migrationsFolder}/${name}`, 'utf8') }))
 
 describe('migrations', () => {
+  it('run in the order of their numbers: one dated before the last applied would be skipped without an error', () => {
+    const { entries } = JSON.parse(readFileSync(`${migrationsFolder}/meta/_journal.json`, 'utf8')) as { entries: Array<{ idx: number, when: number, tag: string }> }
+    expect(entries.map(entry => `${entry.tag}.sql`)).toEqual(migrations.map(migration => migration.name))
+    for (const [index, entry] of entries.entries()) {
+      if (index) expect(entry.when, `${entry.tag} is dated before ${entries[index - 1]!.tag}`).toBeGreaterThan(entries[index - 1]!.when)
+    }
+  })
+
   it('name no database or role: the operator names the roles in database settings', () => {
     expect(migrations.length).toBeGreaterThan(0)
     for (const { name, sql } of migrations) {

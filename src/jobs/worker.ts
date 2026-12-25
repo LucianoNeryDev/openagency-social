@@ -80,7 +80,8 @@ export async function claimNext(context: EngineContext, lanes: readonly JobLane[
       if (reason) {
         const state: JobState = reason === 'paused' ? 'cancelled' : 'failed'
         log(reason === 'paused' ? 'info' : 'warn', 'job not started', { jobId: job.id, channelId: job.channelId, reason })
-        const [updated] = await transaction.update(jobs).set({ state, lastError: reason, updatedAt: now }).where(eq(jobs.id, job.id)).returning()
+        const [updated] = await transaction.update(jobs).set({ state, lastError: reason,
+          ...(state === 'failed' ? { failureCode: reason, failedAt: now } : {}), updatedAt: now }).where(eq(jobs.id, job.id)).returning()
         await recordEvent(transaction, { organizationId: job.organizationId, kind: `job.${state}`, jobId: job.id, channelId: job.channelId, detail: { reason } })
         await emitJobOutcome(transaction, updated!, now)
         return 'skipped' as const
@@ -252,7 +253,7 @@ export async function settleAttempt(context: EngineContext, claimed: ClaimedJob,
     if (outcome.kind === 'published') {
       const firstComment = await firstCommentOnPublish(transaction, job, now)
       values = { state: 'published', receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'worker', ...(firstComment ? { firstComment } : {}) },
-        lastError: null }
+        lastError: null, failureCode: null, failedAt: null }
     } else if (outcome.kind === 'uncertain') {
       values = { state: 'uncertain', lastError: outcome.code }
     } else if (outcome.retryable && outcome.heldBack) {
@@ -260,13 +261,13 @@ export async function settleAttempt(context: EngineContext, claimed: ClaimedJob,
       // (`shareRetryAt`, by the database's clock), a wait counted apart. After `maxShareDeferrals` waits, or when the next try would come after
       // its last start, it is never queued again: the refusal counts and the job ends now.
       const at = shareRetryAt(outcome.retryInMs, now)
-      values = job.shareDeferrals >= maxShareDeferrals ? { state: 'failed', lastError: `retries_exhausted:${outcome.code}` }
-        : at.getTime() > job.publishAt.getTime() + lastStartMs ? { state: 'failed', lastError: outcome.code }
-          : { state: 'queued', notBefore: at, lastError: outcome.code, attemptCount: Math.max(job.attemptCount - 1, 0), shareDeferrals: job.shareDeferrals + 1 }
+      values = job.shareDeferrals >= maxShareDeferrals ? { state: 'failed', lastError: `retries_exhausted:${outcome.code}`, failureCode: outcome.code, failedAt: now }
+        : at.getTime() > job.publishAt.getTime() + lastStartMs ? { state: 'failed', lastError: outcome.code, failureCode: outcome.code, failedAt: now }
+          : { state: 'queued', notBefore: at, lastError: outcome.code, failureCode: null, failedAt: null, attemptCount: Math.max(job.attemptCount - 1, 0), shareDeferrals: job.shareDeferrals + 1 }
     } else if (outcome.retryable && job.attemptCount < maxAttempts) {
-      values = { state: 'queued', notBefore: retryAt(job, outcome, now), lastError: outcome.code }
+      values = { state: 'queued', notBefore: retryAt(job, outcome, now), lastError: outcome.code, failureCode: null, failedAt: null }
     } else {
-      values = { state: 'failed', lastError: outcome.retryable ? `retries_exhausted:${outcome.code}` : outcome.code }
+      values = { state: 'failed', lastError: outcome.retryable ? `retries_exhausted:${outcome.code}` : outcome.code, failureCode: outcome.code, failedAt: now }
     }
     const [updated] = await transaction.update(jobs).set({ ...values, updatedAt: now }).where(eq(jobs.id, job.id)).returning()
     await emitJobOutcome(transaction, updated!, now)

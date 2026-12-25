@@ -3,7 +3,7 @@ import { accountConnectSchema, accountSlotSchema } from '../vault.js'
 import { answeringPutSchema } from '../answering/settings.js'
 import { reviseSchema } from '../answering/revise.js'
 import { learnedListQuery, learnedScopeQuery, learnedUpdateSchema } from '../answering/learning.js'
-import { resolveJobSchema } from '../jobs/service.js'
+import { resolveJobSchema, retryJobSchema } from '../jobs/service.js'
 import { messageSubmissionSchema } from '../messages.js'
 import { replySubmissionSchema } from '../replies.js'
 import { engagementCommentSchema } from '../engagement.js'
@@ -115,6 +115,7 @@ export const operations: Operation[] = [
   { method: 'post', path: '/v1/tenants/:org/webhooks/:webhook/deliveries/:delivery/redeliver', tag: 'Webhooks', summary: 'Send a delivery again, same ID and body' },
   { method: 'post', path: '/v1/jobs/:id/resolve', tag: 'Jobs', summary: 'A person settles an uncertain job', body: resolveJobSchema },
   { method: 'post', path: '/v1/jobs/:id/reconcile', tag: 'Jobs', summary: 'Read the platform to settle an uncertain job', body: bodies.reconcileJob },
+  { method: 'post', path: '/v1/jobs/:id/retry', tag: 'Jobs', summary: 'Send one failed job again after approval', body: retryJobSchema },
 ]
 
 function jsonSchema(schema: Schema) {

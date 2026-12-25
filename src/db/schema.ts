@@ -246,6 +246,9 @@ export const jobs = pgTable('jobs', {
   shareDeferrals: integer('share_deferrals').notNull().default(0),
   receipt: jsonb('receipt').$type<JobReceipt>(),
   lastError: text('last_error'),
+  // Why the job failed (the base code, without the `retries_exhausted:` prefix) and when it was last marked failed (src/jobs/worker.ts).
+  failureCode: text('failure_code'),
+  failedAt: timestamp('failed_at', { withTimezone: true }),
   // The worker's looks at an uncertain job (src/jobs/auto-reconcile.ts): how many so far, and when the next is due (null: after the propagation window).
   autoReconcileCount: integer('auto_reconcile_count').notNull().default(0),
   autoReconcileAt: timestamp('auto_reconcile_at', { withTimezone: true }),
