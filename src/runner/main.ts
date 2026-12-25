@@ -57,13 +57,20 @@ const executor = new Executor({
     await fetch(config.RUNNER_NTFY_URL, { method: 'POST', body: message, signal: AbortSignal.timeout(10_000) })
   },
 })
-const wake = () => void executor.tick().catch(error => log('error', 'runner tick failed', errorFields(error)))
+let ready = false
+const wake = () => void (ready && executor.tick().catch(error => log('error', 'runner tick failed', errorFields(error))))
 const timer = setInterval(wake, 2_000)
 
 const server = createServer(toNodeListener(createRunnerApp(store, config.RUNNER_TOKEN, wake, profiles,
   { publicKey: runnerPublicKeyFor(config.RUNNER_PRIVATE_KEY), ...(config.RUNNER_TAKEOVER_URL ? { takeoverUrl: config.RUNNER_TAKEOVER_URL } : {}) })))
 server.requestTimeout = 30_000
-server.listen(config.RUNNER_PORT, config.RUNNER_HOST, () => log('info', 'runner listening', { host: config.RUNNER_HOST, port: config.RUNNER_PORT }))
+server.listen(config.RUNNER_PORT, config.RUNNER_HOST, () => {
+  // With the port ours, no other runner is at work here.
+  const cleared = profiles.clearStaleLocks()
+  if (cleared) log('warn', 'stale browser profile locks removed', { profiles: cleared })
+  ready = true
+  log('info', 'runner listening', { host: config.RUNNER_HOST, port: config.RUNNER_PORT })
+})
 
 async function shutdown(signal: string) {
   log('info', 'runner shutting down', { signal })

@@ -354,6 +354,12 @@ checks).
 | `RUNNER_TAKEOVER_URL` | Optional address of the noVNC screen as a person reaches it, shown by the control plane; the runner serves nothing there |
 | `RUNNER_DISPLAY` | X display, default `:47`; with host networking it must not collide with a host display |
 
+One runner at a time works on `RUNNER_DATA_DIR`: the start waits up to a
+minute for the lock on `.runner.lock`, then ends with a line in the log. A
+runner that starts removes the `Singleton*` locks a killed Chromium left in the
+profiles. Chromium does so itself unless the host was renamed meanwhile; then
+it refused the profile for good.
+
 Reach noVNC through an SSH forward to the port the runner was given in
 `RUNNER_NOVNC_PORT` (with 6081: `ssh -L 6081:127.0.0.1:6081 <host>`, then
 `http://127.0.0.1:6081/vnc.html`). Release the runner before the engine when
