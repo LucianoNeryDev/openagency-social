@@ -12,6 +12,7 @@ import { redditScripts } from '../src/runner/scripts/reddit.js'
 import { threadsScripts } from '../src/runner/scripts/threads.js'
 import { tiktokScripts } from '../src/runner/scripts/tiktok.js'
 import { xScripts } from '../src/runner/scripts/x.js'
+import { codeOf } from '../src/runner/social/sites/threads.js'
 
 // Runs each publish script against a fake copy of its platform's page, to
 // check the flow (typing, uploads, the visible step, the receipt). It cannot
@@ -20,6 +21,13 @@ const executablePath = process.env.RUNNER_TEST_CHROMIUM
 const accountId = '6b1f4c0e-8a52-4d3c-9b7e-2f1a3c4d5e6f'
 const png = join(mkdtempSync(join(tmpdir(), 'runner-scripts-')), '1.png')
 writeFileSync(png, Buffer.from('89504e470d0a1a0a', 'hex'))
+
+// IDs as each site gives them: they say when the post was written. `ago` in seconds.
+const tiktokId = (ago = 0) => ((BigInt(Math.floor(Date.now() / 1000) - ago) << 32n) + 7n).toString()
+const xId = (ago = 0) => ((BigInt(Date.now() - ago * 1000 - 1_288_834_974_657) << 22n) + 7n).toString()
+const threadsCode = (ago = 0) => codeOf(((BigInt(Date.now() - ago * 1000 - 1_314_220_021_721) << 23n) + 7n).toString())
+const day = 86_400
+const [newVideo, tourVideo, newPhoto, newTweet, newThread] = [tiktokId(-60), tiktokId(-61), tiktokId(-62), xId(-60), threadsCode(-60)]
 
 const page = (body: string, script = '') => `<!doctype html><html><body>${body}<script>${script}</script></body></html>`
 // Records what the script typed and uploaded, then plays the platform's success.
@@ -36,7 +44,10 @@ const fakes: Record<string, Record<string, string>> = {
       for (const b of document.querySelectorAll('[role=dialog] button')) b.onclick = () => document.querySelector('[data-floating-ui-portal]').remove()
       document.querySelector('[data-e2e=post_video_button]').onclick = () => { sessionStorage.result = JSON.stringify(window.posted()); location.href = '/tiktokstudio/content' }`),
     'https://www.tiktok.com/tiktokstudio/content': page('<p>Contenuti</p>'),
-    'https://www.tiktok.com/@bottega': page('<a href="/@bottega/video/7560000000000000001">v</a>', 'window.result = JSON.parse(sessionStorage.result)'),
+    'https://www.tiktok.com/@bottega': page(`<a href="/@bottega/video/${tiktokId(90 * day)}">fissato</a><a href="/@bottega/video/${tiktokId(day)}">ieri</a>`, `window.result = JSON.parse(sessionStorage.result)
+      // The new video shows from the second visit on.
+      if (sessionStorage.seen) document.querySelector('a').insertAdjacentHTML('afterend', '<a href="/@bottega/video/${newVideo}">nuovo</a>')
+      sessionStorage.seen = '1'`),
   },
   // TikTok Studio as on 2026-11-06, when a two-step feature tour covered the caption.
   tiktokTour: {
@@ -51,7 +62,7 @@ const fakes: Record<string, Record<string, string>> = {
         else { document.querySelector('#react-joyride-portal').remove(); document.querySelector('.__floater').remove() } }
       document.querySelector('[data-e2e=post_video_button]').onclick = () => { sessionStorage.result = JSON.stringify(window.posted()); location.href = '/tiktokstudio/content' }`),
     'https://www.tiktok.com/tiktokstudio/content': page('<p>Contenuti</p>'),
-    'https://www.tiktok.com/@bottega': page('<a href="/@bottega/video/7560000000000000002">v</a>', 'window.result = JSON.parse(sessionStorage.result)'),
+    'https://www.tiktok.com/@bottega': page(`<a href="/@altri/video/${tiktokId(-90)}">altri</a><a href="/@bottega/video/${tourVideo}">v</a>`, 'window.result = JSON.parse(sessionStorage.result)'),
   },
   x: {
     'https://x.com/compose/post': page(`<div role="dialog"><div data-testid="tweetTextarea_0" contenteditable="true"></div>
@@ -67,8 +78,9 @@ const fakes: Record<string, Record<string, string>> = {
       d.querySelector('[data-testid=addButton]').onclick = () => d.querySelector('[data-testid=addButton]').insertAdjacentHTML('beforebegin', '<div data-testid="tweetTextarea_' + n++ + '" contenteditable="true"></div>')
       d.querySelector('[data-testid=tweetButton]').onclick = () => {
         sessionStorage.result = JSON.stringify({ parts: [...d.querySelectorAll('[contenteditable]')].map(e => e.innerText), files: d.querySelector('input').files.length }); d.remove() }`),
-    'https://x.com/bottega': page(`<article data-testid="tweet">Terza parte <a href="/bottega/status/1850000000000000009">t</a></article>
-      <article data-testid="tweet">Prima parte <a href="/bottega/status/1850000000000000007">t</a></article>`, 'window.result = JSON.parse(sessionStorage.result)'),
+    'https://x.com/bottega': page(`<article data-testid="tweet">Fissato: Prima parte <a href="/bottega/status/${xId(30 * day)}">t</a></article>
+      <article data-testid="tweet">Terza parte <a href="/bottega/status/${xId(-61)}">t</a></article>
+      <article data-testid="tweet">Prima parte <a href="/bottega/status/${newTweet}">t</a></article>`, 'window.result = JSON.parse(sessionStorage.result)'),
   },
   // Threads' composer with "Add to thread".
   threadsThread: {
@@ -77,7 +89,8 @@ const fakes: Record<string, Record<string, string>> = {
       d.querySelector('#add').onclick = () => d.querySelector('#add').insertAdjacentHTML('beforebegin', '<div contenteditable="true"></div>')
       d.querySelector('[role=button]').onclick = () => {
         sessionStorage.result = JSON.stringify({ parts: [...d.querySelectorAll('[contenteditable]')].map(e => e.innerText), files: d.querySelector('input').files.length }); d.remove() }`),
-    'https://www.threads.com/@bottega': page(`<div data-pressable-container="true">Prima parte <a href="/@bottega/post/DQfirst1">p</a></div>`, 'window.result = JSON.parse(sessionStorage.result)'),
+    'https://www.threads.com/@bottega': page(`<div data-pressable-container="true">Prima parte <a href="/@bottega/post/${threadsCode(30 * day)}">p</a></div>
+      <div data-pressable-container="true">Prima parte <a href="/@bottega/post/${newThread}">p</a></div>`, 'window.result = JSON.parse(sessionStorage.result)'),
   },
   // TikTok Studio's upload page with a photo tab.
   tiktokPhoto: {
@@ -87,7 +100,7 @@ const fakes: Record<string, Record<string, string>> = {
       document.querySelector('input').onchange = () => { document.querySelector('[data-e2e=post_video_button]').disabled = false }
       document.querySelector('[data-e2e=post_video_button]').onclick = () => { sessionStorage.result = JSON.stringify({ ...window.posted(), tab }); location.href = '/tiktokstudio/content' }`),
     'https://www.tiktok.com/tiktokstudio/content': page('<p>Contenuti</p>'),
-    'https://www.tiktok.com/@bottega': page('<a href="/@bottega/photo/7560000000000000003">p</a>', 'window.result = JSON.parse(sessionStorage.result)'),
+    'https://www.tiktok.com/@bottega': page(`<a href="/@bottega/photo/${newPhoto}">p</a>`, 'window.result = JSON.parse(sessionStorage.result)'),
   },
   linkedin: {
     'https://www.linkedin.com/feed/?shareActive=true': page(`<a href="/feed/update/urn:li:activity:111/">someone else</a>
@@ -109,7 +122,7 @@ const fakes: Record<string, Record<string, string>> = {
       <div data-test-id="storyboard-description-field-container"><div contenteditable="true"></div></div><input id="WebsiteField">
       <button data-test-id="board-dropdown-select-button">Scegli una bacheca</button>
       <div id="picker" style="display:none"><input id="pickerSearchField"><div data-test-id="board-row-Siti web blog">Siti web blog</div><div data-test-id="board-row-Siti web">Siti web</div></div>
-      <div data-test-id="storyboard-creation-nav-done"><button>Pubblica</button></div>`,
+      <a href="/pin/111/">Un altro Pin</a><div data-test-id="storyboard-creation-nav-done"><button>Pubblica</button></div>`,
     `${record}; const picker = document.querySelector('[data-test-id=board-dropdown-select-button]'); picker.onclick = () => { document.querySelector('#picker').style.display = '' }
       for (const row of document.querySelectorAll('[data-test-id^=board-row-]')) row.onclick = () => { picker.innerText = row.innerText; document.querySelector('#picker').style.display = 'none' }
       document.querySelector('[data-test-id=storyboard-creation-nav-done] button').onclick = () => {
@@ -165,13 +178,13 @@ describe.skipIf(!executablePath)('runner scripts against fake pages', () => {
     }
   }
 
-  it('closes the TikTok content check offer, then posts and reads the video ID', async () => {
+  it('closes the TikTok content check offer, then posts and waits for the new video, not the pinned one or yesterday\'s', { timeout: 60_000 }, async () => {
     const mp4 = png.replace(/png$/, 'mp4')
     writeFileSync(mp4, Buffer.alloc(16))
     const { receipt, visible, result } = await run('tiktok', tiktokScripts, { media: [{ url: 'https://dash-api.example.com/m', mimeType: 'video/mp4' }] }, [mp4])
     expect(visible).toBe(true)
     expect(result).toMatchObject({ text: 'Ciao Brescia\nSiti web veloci' })
-    expect(receipt).toEqual({ externalId: '7560000000000000001', url: 'https://www.tiktok.com/@bottega/video/7560000000000000001' })
+    expect(receipt).toEqual({ externalId: newVideo, url: `https://www.tiktok.com/@bottega/video/${newVideo}` })
   })
 
   it('walks through the TikTok Studio feature tour before typing the caption', async () => {
@@ -179,7 +192,7 @@ describe.skipIf(!executablePath)('runner scripts against fake pages', () => {
     writeFileSync(mp4, Buffer.alloc(16))
     const { receipt, result } = await run('tiktokTour', tiktokScripts, { media: [{ url: 'https://dash-api.example.com/m', mimeType: 'video/mp4' }] }, [mp4])
     expect(result).toMatchObject({ text: 'Ciao Brescia\nSiti web veloci' })
-    expect(receipt).toEqual({ externalId: '7560000000000000002', url: 'https://www.tiktok.com/@bottega/video/7560000000000000002' })
+    expect(receipt).toEqual({ externalId: tourVideo, url: `https://www.tiktok.com/@bottega/video/${tourVideo}` })
   })
 
   it('posts on X with an image and reads the toast receipt', async () => {
@@ -218,14 +231,14 @@ describe.skipIf(!executablePath)('runner scripts against fake pages', () => {
     const { receipt, visible, result } = await run('xThread', xScripts, { content, format: 'thread' }, [png])
     expect(visible).toBe(true)
     expect(result).toEqual({ parts: ['Prima parte', 'Seconda parte', 'Terza parte'], files: 1 })
-    expect(receipt).toEqual({ externalId: '1850000000000000007', url: 'https://x.com/bottega/status/1850000000000000007' })
+    expect(receipt).toEqual({ externalId: newTweet, url: `https://x.com/bottega/status/${newTweet}` })
   })
 
   it('writes a Threads thread through "Add to thread"', async () => {
     const content = 'Prima parte\n---\nSeconda parte'
     const { receipt, result } = await run('threadsThread', threadsScripts, { content, format: 'thread' })
     expect(result).toEqual({ parts: ['Prima parte', 'Seconda parte'], files: 0 })
-    expect(receipt).toEqual({ externalId: 'DQfirst1', url: 'https://www.threads.com/@bottega/post/DQfirst1' })
+    expect(receipt).toEqual({ externalId: newThread, url: `https://www.threads.com/@bottega/post/${newThread}` })
   })
 
   it('posts TikTok photos in photo mode and reads the /photo/ receipt', async () => {
@@ -233,6 +246,21 @@ describe.skipIf(!executablePath)('runner scripts against fake pages', () => {
     writeFileSync(second, Buffer.from('89504e470d0a1a0a', 'hex'))
     const { receipt, result } = await run('tiktokPhoto', tiktokScripts, { format: 'photo' }, [png, second])
     expect(result).toMatchObject({ text: 'Ciao Brescia\nSiti web veloci', files: 2, tab: true })
-    expect(receipt).toEqual({ externalId: '7560000000000000003', url: 'https://www.tiktok.com/@bottega/photo/7560000000000000003' })
+    expect(receipt).toEqual({ externalId: newPhoto, url: `https://www.tiktok.com/@bottega/photo/${newPhoto}` })
+  })
+
+  // The list of hashtags takes the Enter after one, and puts in the first it suggests.
+  it.each([['x', xScripts, 'https://x.com/compose/post'], ['threads', threadsScripts, 'https://www.threads.com/intent/post'],
+    ['linkedin', linkedinScripts, 'https://www.linkedin.com/feed/?shareActive=true']] as const)('stops for a person before posting on %s when the site changed the text', { timeout: 60_000 }, async (platform, scripts, url) => {
+    const original = fakes[platform]![url]!
+    fakes[platform]![url] = original.replace('<script>', `<script>document.querySelector('[contenteditable]').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && /#\\w+$/.test(e.target.innerText.trimEnd())) { e.preventDefault(); document.execCommand('insertText', false, 'eventi ') } });`)
+    try {
+      const files = platform === 'linkedin' ? [png] : []
+      await expect(run(platform, scripts, { content: 'Ciao #brescia\nSiti web' }, files)).rejects.toThrow('needs a person: the composer does not hold exactly the approved text')
+      expect((await run(platform, scripts, { content: 'Ciao #brescia 👋🏼 e basta' }, files)).visible).toBe(true)
+    } finally {
+      fakes[platform]![url] = original
+    }
   })
 })

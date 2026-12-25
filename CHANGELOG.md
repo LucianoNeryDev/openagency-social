@@ -18,6 +18,13 @@
   a day per Google project). The job gets `deletedAt`, channels
   `deletesPosts`, and its comments go. Migration `0046_deleted_posts`
   ([docs/api.md](docs/api.md#deleting-a-post)).
+- Browser runner, publishing: a post goes out only while the site's composer
+  holds exactly the approved text; otherwise a person is asked. A post read
+  back from the profile must have been written by that action, by the time in
+  its ID: a pinned post, or TikTok's previous video while the new one is
+  processed, is no longer taken for it. A runner that is stopped at work says
+  so (`runner_restarted`), and what had not gone out is tried again. Needs a
+  new runner image.
 - Deleting a reply: `POST /v1/tenants/:org/replies/:requestKey/delete` takes a
   reply sent from here off Facebook, Instagram or YouTube (there with hidden
   comments, 10 a day per Google project). The reply gets `deletedAt`, channels

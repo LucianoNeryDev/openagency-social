@@ -75,6 +75,7 @@ server.listen(config.RUNNER_PORT, config.RUNNER_HOST, () => {
 async function shutdown(signal: string) {
   log('info', 'runner shutting down', { signal })
   clearInterval(timer)
+  executor.stop()
   server.close()
   await profiles.close()
   process.exit(0)
