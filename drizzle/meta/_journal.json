@@ -288,6 +288,13 @@
       "when": 1798050590382,
       "tag": "0040_browser_reading",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1798159138243,
+      "tag": "0041_job_failures",
+      "breakpoints": true
     }
   ]
 }
