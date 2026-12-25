@@ -13,7 +13,7 @@ on:
 # they do not sit in the runner queue. dev ships staging and master production,
 # so their runs are never cancelled (they queue behind the previous run of the
 # same branch instead). Forgejo evaluates the expression in `cancel-in-progress`
-# (v15.0.8; docs: https://forgejo.org/docs/latest/user/actions/reference/#concurrency).
+# (v15.0.8; see the Forgejo workflow reference: https://forgejo.org/docs/latest/user/actions/reference/#concurrency).
 concurrency:
   group: ci-${{ forgejo.workflow }}-${{ forgejo.ref }}
   cancel-in-progress: ${{ forgejo.ref != 'refs/heads/dev' && forgejo.ref != 'refs/heads/master' }}
