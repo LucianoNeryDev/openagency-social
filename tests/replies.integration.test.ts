@@ -16,9 +16,10 @@ import { claimNext, executeClaimed } from '../src/jobs/worker.js'
 import { pickOwnReply } from '../src/platforms/reply-match.js'
 import { replyAvailability } from '../src/reply-availability.js'
 import { deletePost } from '../src/post-deletion.js'
+import { editPost } from '../src/post-editing.js'
 import { deleteSentReply, setCommentHidden, youtubeModerationsPerDay } from '../src/moderation.js'
 import type {
-  ConnectedAccount, DeletePostInput, DeleteReplyInput, FindReplyInput, HideCommentInput, HideCommentOutcome, PlatformAdapter, PlatformResponse, PublishInput, ReplyInput, ReplyOutcome, ReplyTargetInput,
+  ConnectedAccount, DeletePostInput, EditPostInput, DeleteReplyInput, FindReplyInput, HideCommentInput, HideCommentOutcome, PlatformAdapter, PlatformResponse, PublishInput, ReplyInput, ReplyOutcome, ReplyTargetInput,
 } from '../src/platforms/types.js'
 import { pinProviderScopes, providerScopes } from '../src/provider-scopes.js'
 import {
@@ -55,6 +56,8 @@ class FakeReplyPlatform implements PlatformAdapter {
   deleteReply?: (app: unknown, input: DeleteReplyInput) => Promise<HideCommentOutcome>
   postDeletes: DeletePostInput[] = []
   deletePostWith: () => Promise<HideCommentOutcome> = async () => ({ kind: 'done' })
+  postEdits: EditPostInput[] = []
+  editPostWith: () => Promise<HideCommentOutcome> = async () => ({ kind: 'done' })
   /** Pages each look reads; every page after the first is charged to the caller. */
   findPages = 1
   /** Parents of comments older than the stored responses, as the platform knows them. */
@@ -71,8 +74,9 @@ class FakeReplyPlatform implements PlatformAdapter {
       return this.created.length < there ? { kind: 'done' } : { kind: 'failed', retryable: false, code: 'comment_gone', detail: 'gone' }
     }
   }
-  deletePostRules() { return { formats: this.platform === 'meta' ? ['post'] : ['video', 'short'], permission: 'publish_scope' } }
+  postChangeRules() { return { formats: this.platform === 'meta' ? ['post'] : ['video', 'short'], permission: 'publish_scope' } }
   async deletePost(_app: unknown, input: DeletePostInput) { this.postDeletes.push(input); return this.deletePostWith() }
+  async editPost(_app: unknown, input: EditPostInput) { this.postEdits.push(input); return this.editPostWith() }
   /** Taken off the platform, by whoever. */
   erase(id: string) { this.created = this.created.filter(value => value.id !== id) }
   authorizeUrl(_app: unknown, state: string) { return `https://example.test/oauth?state=${state}` }
@@ -1218,6 +1222,80 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
       expect(youtube.postDeletes).toHaveLength(0)
       await fixture.migrator.query(`update events set created_at = now() - interval '25 hours' where kind = 'comment.hide_requested'`)
       expect(await remove(job.id)).toMatchObject({ job: { deletedAt: now.toISOString(), receipt: { firstComment: { state: 'failed', code: 'post_deleted' } } } })
+    })
+  })
+
+  describe('editing a published post', () => {
+    const edit = (jobId: string, content = 'Corrected', extra: { title?: string, organizationId?: string } = {}) =>
+      editPost(context, jobId, { organizationId: org, byUserId: 'user-1', content, ...extra })
+    const stored = async (id: string) => (await db.select().from(jobs).where(eq(jobs.id, id)))[0]!
+
+    it('replaces its text on the platform and keeps what was approved', async () => {
+      const { job, channel } = await publishedPost(meta)
+      const { payload, payloadHash } = await stored(job.id)
+      expect((await listChannels(context, org))[0]).toMatchObject({ editsPosts: ['post'] })
+      await setPublishing(context, org, true, [])
+      expect(await edit(job.id)).toMatchObject({ job: { state: 'published', editedAt: now.toISOString() } })
+      expect(meta.postEdits).toEqual([{ channel: expect.objectContaining({ id: channel.id }), token: 'token-secret', postExternalId: job.receipt!.externalId, content: 'Corrected' }])
+      expect(await stored(job.id)).toMatchObject({ payload, payloadHash, edit: { content: 'Corrected', at: now.toISOString() } })
+      advance(hour)
+      await edit(job.id, 'Corrected again')
+      expect(await stored(job.id)).toMatchObject({ edit: { content: 'Corrected again', at: now.toISOString() } })
+      const logged = (await db.select().from(events)).filter(event => event.kind === 'job.edited')
+      expect(logged).toHaveLength(2)
+      expect(logged[0]).toMatchObject({ jobId: job.id, detail: { postId: job.postId, byUserId: 'user-1' } })
+      expect(JSON.stringify(logged)).not.toContain('Corrected')
+    })
+
+    it('stores nothing when the platform refused, did not answer or does not find the post', async () => {
+      const { job } = await publishedPost(meta)
+      await expect(edit(job.id, 'Corrected', { organizationId: 'other-org' })).rejects.toMatchObject({ status: 404 })
+      const refusals = [
+        [{ retryable: true, code: 'platform_error' }, { status: 503, code: 'platform_unavailable' }],
+        [{ retryable: false, code: 'post_gone' }, { status: 409, code: 'post_gone' }],
+        [{ retryable: false, code: 'not_allowed' }, { status: 409, code: 'platform_refused' }],
+      ] as const
+      for (const [answer, expected] of refusals) {
+        meta.editPostWith = async () => ({ kind: 'failed', detail: 'no', ...answer })
+        await expect(edit(job.id)).rejects.toMatchObject(expected)
+      }
+      expect(await stored(job.id)).toMatchObject({ edit: null })
+    })
+
+    it('takes only a post published from here and still there, of a kind the platform edits, with the grant for it', async () => {
+      const { job, channel } = await publishedPost(meta)
+      const { payload } = await stored(job.id)
+      const set = (values: Partial<typeof jobs.$inferInsert>) => db.update(jobs).set(values).where(eq(jobs.id, job.id))
+      await set({ origin: 'platform' })
+      await expect(edit(job.id)).rejects.toMatchObject({ code: 'not_published' })
+      await set({ origin: 'engine', payload: { ...payload, settings: { format: 'reel' } } })
+      await expect(edit(job.id)).rejects.toMatchObject({ code: 'not_supported' })
+      await set({ payload })
+      await db.update(channels).set({ grantedScopes: ['another'] }).where(eq(channels.id, channel.id))
+      await expect(edit(job.id)).rejects.toMatchObject({ code: 'missing_permission', detail: { permission: 'publish_scope' } })
+      expect((await listChannels(context, org))[0]).toMatchObject({ editsPosts: [] })
+      await db.update(channels).set({ grantedScopes: null }).where(eq(channels.id, channel.id))
+      await set({ deletedAt: now })
+      await expect(edit(job.id)).rejects.toMatchObject({ code: 'post_gone' })
+      expect(meta.postEdits).toHaveLength(0)
+    })
+
+    it('gives way to a deletion that ended first', async () => {
+      const { job } = await publishedPost(meta)
+      meta.editPostWith = async () => {
+        await deletePost(context, job.id, { organizationId: org, byUserId: 'user-2' })
+        return { kind: 'done' }
+      }
+      await expect(edit(job.id)).rejects.toMatchObject({ code: 'post_gone' })
+      expect(await stored(job.id)).toMatchObject({ edit: null, deletedAt: now })
+    })
+
+    it('counts with the hidden comments on YouTube, and takes a title there', async () => {
+      const { job } = await publishedPost(youtube)
+      for (let turn = 0; turn < youtubeModerationsPerDay; turn++) await edit(job.id, 'Corrected', { title: `Title ${turn}` })
+      expect(youtube.postEdits.at(-1)).toMatchObject({ content: 'Corrected', title: `Title ${youtubeModerationsPerDay - 1}` })
+      await expect(edit(job.id)).rejects.toMatchObject({ code: 'daily_limit' })
+      expect(youtube.postEdits).toHaveLength(youtubeModerationsPerDay)
     })
   })
 

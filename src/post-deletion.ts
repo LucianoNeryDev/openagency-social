@@ -3,15 +3,13 @@ import { z } from 'zod'
 import { channelTarget } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
 import { queueControlEvent } from './control-events.js'
-import { channels, jobs, postResponses } from './db/schema.js'
-import { deletablePosts } from './deletable-posts.js'
-import { conflict, notFound } from './errors.js'
+import { jobs, postResponses } from './db/schema.js'
+import { notFound } from './errors.js'
 import { dashboardIdentifier } from './exactly-once.js'
 import { jobView } from './jobs/service.js'
 import { log } from './log.js'
-import { driverFor, failure, refusal, takeYoutubeModeration } from './moderation.js'
-import { formatOf } from './platforms/formats.js'
-import { permissionName } from './reply-availability.js'
+import { driverFor, takeYoutubeModeration } from './moderation.js'
+import { assertChangeable, jobWithChannel, postRefusal } from './published-posts.js'
 
 export const deletePostSchema = z.strictObject({ organizationId: z.string().min(1).max(200), byUserId: dashboardIdentifier })
 
@@ -25,27 +23,17 @@ export const deletePostSchema = z.strictObject({ organizationId: z.string().min(
  * still delete.
  */
 export async function deletePost(context: EngineContext, jobId: string, input: z.infer<typeof deletePostSchema>) {
-  const [row] = await context.db.select({ job: jobs, channel: channels }).from(jobs).innerJoin(channels, eq(channels.id, jobs.channelId))
-    .where(and(eq(jobs.organizationId, input.organizationId), eq(jobs.id, jobId))).limit(1)
-  if (!row) throw notFound('Job')
+  const row = await jobWithChannel(context, jobId, input.organizationId)
   const { job, channel } = row
   if (job.deletedAt) return { job: jobView(job) }
-  if (job.origin !== 'engine' || job.state !== 'published' || !job.receipt) throw conflict('not_published', 'Only a post published from here can be deleted', { state: job.state })
-  const adapter = adapterFor(context, channel.platform)
-  const rules = adapter.deletePost && channel.providerAppId ? adapter.deletePostRules?.(channel.kind) : null
-  if (!adapter.deletePost || !rules || !rules.formats.includes(formatOf(job.payload.settings) ?? rules.formats[0]!)) {
-    throw conflict('not_supported', 'This post cannot be deleted from here')
-  }
-  if (!deletablePosts(context, channel)) throw refusal(channel.status === 'active' ? 'missing_permission' : 'channel_inactive', permissionName(rules.permission))
+  const postExternalId = assertChangeable(context, row, 'deletePost')
 
   const driver = await driverFor(context, channel)
   if (channel.platform === 'youtube') await takeYoutubeModeration(context, channel, 'job.delete_requested', { jobId: job.id })
-  const outcome = await adapter.deletePost(driver.app, { channel: channelTarget(channel), token: driver.token, postExternalId: job.receipt.externalId })
+  const outcome = await adapterFor(context, channel.platform).deletePost!(driver.app, { channel: channelTarget(channel), token: driver.token, postExternalId })
   if (outcome.kind === 'failed') {
     log('warn', 'post not deleted', { jobId: job.id, channelId: channel.id, code: outcome.code })
-    if (outcome.code === 'post_gone') throw conflict('post_gone', 'The platform does not find the post; it may already be deleted')
-    if (outcome.code === 'not_supported') throw conflict('not_supported', 'This post cannot be deleted from here')
-    throw failure(outcome.permission ? { ...outcome, permission: permissionName(outcome.permission) } : outcome)
+    throw postRefusal(outcome)
   }
 
   const now = clock(context)

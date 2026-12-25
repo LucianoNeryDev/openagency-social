@@ -6,7 +6,7 @@ import { mediaFileBytes } from '../../media.js'
 import {
   AttemptClosedError, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
   type PlatformPost, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
-  type CommentInput, type CommentOutcome, type DeletePostInput, type DeletePostOutcome, type DeletePostRules, type DeleteReplyInput, type DeleteReplyOutcome, type FindReplyInput, type FindReplyOutcome, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
+  type CommentInput, type CommentOutcome, type DeletePostInput, type DeletePostOutcome, type PostChangeRules, type EditPostInput, type EditPostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindReplyInput, type FindReplyOutcome, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
   type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp,
   type ResponsesInput, type ResponsesResult,
 } from '../types.js'
@@ -49,6 +49,10 @@ export const shortMaxMs = 180_000
 /** YouTube rejects angle brackets in titles and descriptions. */
 const plain = (value: string) => !/[<>]/.test(value)
 
+function checkDescription(content: string) {
+  if (!plain(content) || Buffer.byteLength(content) > 5_000) throw invalid('content_too_long', 'YouTube descriptions are up to 5,000 bytes, without < or >')
+}
+
 export const youtubeSettingsSchema = z.strictObject({
   // `short` asks for a Short: the video must be vertical or square and at most three minutes. `video` (or none) takes any video.
   format: z.enum(['video', 'short']).optional(),
@@ -83,6 +87,11 @@ const channelStatisticsSchema = z.object({ items: z.array(z.object({ statistics:
   viewCount: statisticSchema, subscriberCount: statisticSchema, hiddenSubscriberCount: z.boolean().optional(), videoCount: statisticSchema,
 }).optional() })).max(1).default([]) })
 const optionalText = z.string().optional().nullable()
+/** A video's snippet with everything an update of it can write (`editPost`); what else it says is left out. */
+const videoSnippetSchema = z.object({ items: z.array(z.object({ id: z.string(), snippet: z.object({
+  channelId: z.string(), title: z.string(), categoryId: z.string(), tags: z.array(z.string()).optional(),
+  defaultLanguage: z.string().optional(), defaultAudioLanguage: z.string().optional(),
+}) })).max(50) })
 const thumbnailSchema = z.object({ url: optionalText }).optional()
 const channelProfileSchema = z.object({ items: z.array(z.object({
   snippet: z.object({ title: optionalText, description: optionalText, customUrl: optionalText,
@@ -222,9 +231,7 @@ export class YoutubeAdapter implements PlatformAdapter {
     checkVideo(media[0]!, youtubeVideoRules)
     if (formatOf(settings) === 'short') checkShort(media[0]!)
     if (media[1] && media[1].sizeBytes > maxThumbnailBytes) throw invalid('unsupported_media', 'YouTube thumbnails may be up to 2 MB')
-    if (content !== undefined && (!plain(content) || Buffer.byteLength(content) > 5_000)) {
-      throw invalid('content_too_long', 'YouTube descriptions are up to 5,000 bytes, without < or >')
-    }
+    if (content !== undefined) checkDescription(content)
   }
 
   async publish(app: ResolvedProviderApp | null, input: PublishInput): Promise<PublishOutcome> {
@@ -511,7 +518,7 @@ export class YoutubeAdapter implements PlatformAdapter {
     return { kind: 'done' }
   }
 
-  deletePostRules(): DeletePostRules {
+  postChangeRules(): PostChangeRules {
     return { formats: ['video', 'short'], permission: youtubeReplyScope }
   }
 
@@ -522,6 +529,31 @@ export class YoutubeAdapter implements PlatformAdapter {
     } catch (error) {
       // YouTube has a reason of its own for a video that is not there, apart from one that is not the channel's.
       if (error instanceof GoogleError && error.failure.kind === 'http' && error.failure.reason === 'videoNotFound') return { kind: 'done' }
+      return switchRefusal(error)
+    }
+    return { kind: 'done' }
+  }
+
+  checkPostEdit(_kind: ChannelKind, text: { content: string, title?: string }) {
+    if (text.title !== undefined && !youtubeSettingsSchema.shape.title.safeParse(text.title).success) throw invalid('invalid_settings', 'YouTube needs a title of up to 100 characters, without < or >')
+    checkDescription(text.content)
+  }
+
+  /**
+   * `videos.update` of the snippet, 50 units, after `videos.list` (1 unit): YouTube clears what an update leaves out, so the tags,
+   * category and languages the video has now are sent back with the new title and description.
+   */
+  async editPost(app: ResolvedProviderApp | null, input: EditPostInput): Promise<EditPostOutcome> {
+    try {
+      const { items } = videoSnippetSchema.parse((await this.google.request('GET', `${api}/videos`, { app, token: input.token, query: { part: 'snippet', id: input.postExternalId } })).payload)
+      const video = items.find(item => item.id === input.postExternalId)
+      if (!video) return { kind: 'failed', retryable: false, code: 'post_gone', detail: 'The channel does not find the video' }
+      const { channelId, ...snippet } = video.snippet
+      if (channelId !== input.channel.externalId) return { kind: 'failed', retryable: false, code: 'not_supported', detail: 'The video is not the channel\'s' }
+      await this.google.request('PUT', `${api}/videos`, { app, token: input.token, query: { part: 'snippet' },
+        json: { id: video.id, snippet: { ...snippet, title: input.title ?? snippet.title, description: input.content } } })
+    } catch (error) {
+      if (error instanceof GoogleError && error.failure.kind === 'http' && error.failure.reason === 'videoNotFound') return { kind: 'failed', retryable: false, code: 'post_gone', detail: error.message }
       return switchRefusal(error)
     }
     return { kind: 'done' }

@@ -25,10 +25,10 @@ import { changeChannelStatus } from './webhooks.js'
 /**
  * On YouTube each one takes 50 units of the daily share that all the channels
  * of a Google project read their comments with (src/budget.ts), so a project
- * gets this many a Pacific day, of both kinds and whatever became of them.
+ * gets this many a Pacific day, with the posts deleted and edited (src/published-posts.ts), whatever became of them.
  */
 export const youtubeModerationsPerDay = 10
-const moderationRequests = ['comment.hide_requested', 'reply.delete_requested', 'job.delete_requested']
+const moderationRequests = ['comment.hide_requested', 'reply.delete_requested', 'job.delete_requested', 'job.edit_requested']
 
 export const hideCommentSchema = z.strictObject({ hidden: z.boolean(), byUserId: dashboardIdentifier })
 export const deleteReplySchema = z.strictObject({ byUserId: dashboardIdentifier })

@@ -330,6 +330,13 @@
       "when": 1798171272924,
       "tag": "0046_deleted_posts",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1798175671581,
+      "tag": "0047_edited_posts",
+      "breakpoints": true
     }
   ]
 }
