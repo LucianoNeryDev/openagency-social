@@ -82,6 +82,8 @@ const environmentSchema = z.object({
   // AI answers (ADR 0004). Without Anthropic no drafts are written; without Liquid every decision is `skipped` (a person decides).
   ANTHROPIC_API_KEY: z.preprocess(value => value === '' ? undefined : value, singleLine.optional()),
   LIQUID_API_KEY: z.preprocess(value => value === '' ? undefined : value, singleLine.optional()),
+  // X owned reads for our own posts (src/x-metrics.ts): a JSON token file outside the repo, mode 600.
+  X_METRICS_TOKEN_FILE: z.preprocess(value => value === '' ? undefined : value, singleLine.optional()),
   // Where the control plane hears that a pull is due (ADR 0005). Unset: no events, the control plane polls.
   CONTROL_PLANE_EVENTS_URL: z.preprocess(value => value === '' ? undefined : value, z.url().refine(value => controlPlaneUrlProblem(value) === null,
     'must be https, or http on a loopback address, without credentials or fragment').optional()),
@@ -128,6 +130,7 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env) {
     anthropicApiKey: value.ANTHROPIC_API_KEY,
     liquidApiKey: value.LIQUID_API_KEY,
     controlPlaneEventsUrl: value.CONTROL_PLANE_EVENTS_URL,
+    xMetrics: value.X_METRICS_TOKEN_FILE ? { tokenFile: value.X_METRICS_TOKEN_FILE } : undefined,
     worker: { enabled: value.WORKER_ENABLED, concurrency: value.WORKER_CONCURRENCY, slots: { video: value.WORKER_VIDEO_SLOTS, browser: value.WORKER_BROWSER_SLOTS }, pollMs: value.WORKER_POLL_MS, shutdownGraceMs: value.SHUTDOWN_GRACE_MS },
   }
 }

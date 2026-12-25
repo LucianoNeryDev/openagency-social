@@ -326,8 +326,13 @@ export const postMetricSamples = pgTable('post_metric_samples', {
   index('post_metric_samples_channel').on(table.channelId),
 ])
 
-/** The platform's own day numbers (YouTube Analytics): `watchTimeSeconds` is minutes watched x 60, `avgViewDurationSeconds` stays seconds. */
-export const dayMetricNames = ['views', 'likes', 'comments', 'shares', 'watchTimeSeconds', 'avgViewDurationSeconds'] as const
+/**
+ * The platform's own day numbers (YouTube Analytics; X's daily owned reads):
+ * `watchTimeSeconds` is minutes watched x 60, `avgViewDurationSeconds` stays
+ * seconds; X adds impressions, replies, reposts, quotes, bookmarks and URL clicks.
+ */
+export const dayMetricNames = ['views', 'likes', 'comments', 'shares', 'watchTimeSeconds', 'avgViewDurationSeconds',
+  'impressions', 'replies', 'reposts', 'quotes', 'bookmarks', 'urlClicks'] as const
 export type DayMetricName = typeof dayMetricNames[number]
 export type DayMetricValues = Partial<Record<DayMetricName, number>>
 
