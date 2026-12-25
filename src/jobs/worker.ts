@@ -10,6 +10,7 @@ import { errorFields, log } from '../log.js'
 import { loadMedia, publicMediaUrl } from '../media.js'
 import { CallBudget, maxShareDeferrals, shareRetryAt, YoutubeReadShare } from '../budget.js'
 import { collectDueChannelMetrics } from '../channel-metrics.js'
+import { collectXDayMetrics } from '../x-metrics.js'
 import { collectDueMetrics, metricsIntervalMs } from '../metrics.js'
 import { collectDueResponses, responsesIntervalMs } from '../responses.js'
 import { repliesIntervalMs, runReplies, sweepReplies } from '../replies.js'
@@ -332,6 +333,8 @@ export class Worker {
   private ticking = false
   private lastIdleRefresh = 0
   private lastMetrics = 0
+  private lastXMetricsDay = ''
+  private xMetrics: Promise<void> | undefined
   private lastResponses = 0
   private lastReplies = 0
   private lastConversations = 0
@@ -460,6 +463,14 @@ export class Worker {
           .then(result => { if (result && (result.collected || result.failed)) log('info', 'channel metrics collected', result) })
           .catch(error => log('error', 'channel metrics pass failed', errorFields(error)))
           .finally(() => { this.metrics = undefined })
+      }
+      const today = clock(this.context).toISOString().slice(0, 10)
+      if (!this.xMetrics && this.lastXMetricsDay !== today) {
+        this.lastXMetricsDay = today
+        this.xMetrics = collectXDayMetrics(this.context)
+          .then(result => { if (!result.skipped) log('info', 'x metrics collected', { ...result }) })
+          .catch(error => log('error', 'x metrics pass failed', errorFields(error)))
+          .finally(() => { this.xMetrics = undefined })
       }
       if (!this.responses && Date.now() - this.lastResponses >= responsesIntervalMs) {
         this.lastResponses = Date.now()

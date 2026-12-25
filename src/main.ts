@@ -60,6 +60,7 @@ const context: EngineContext = {
     ['youtube', new YoutubeAdapter({ ...(config.google.redirectUri ? { redirectUri: config.google.redirectUri } : {}), reserve: youtubeShare.reserver() })],
     ...(runner ? Object.values(browserRules).map(rules => [rules.platform, new BrowserAdapter(runner, rules)] as const) : []),
   ]),
+  ...(config.xMetrics ? { xMetrics: config.xMetrics } : {}),
   ...(config.liquidApiKey ? { decisionModel: new LiquidDecisionModel({ apiKey: config.liquidApiKey }) } : {}),
   ...(config.anthropicApiKey ? { draftModel: new AnthropicDraftModel({ apiKey: config.anthropicApiKey }) } : {}),
   ...(config.publicMediaUrl ? { publicMedia: { baseUrl: config.publicMediaUrl, key: publicMediaKey(config.serviceToken), lifetimeMs: 60 * 60_000 } } : {}),

@@ -20,9 +20,14 @@ export const maxHistoryDays = 400
 
 const dayMs = 86_400_000
 
-/** Platforms whose adapter reads account numbers. */
+/**
+ * Platforms whose account numbers the engine reads: the adapters with an
+ * account read, plus X when its owned reads are configured (src/x-metrics.ts,
+ * which writes X account numbers itself).
+ */
 function supportedPlatforms(context: EngineContext) {
-  return [...context.adapters].filter(([, adapter]) => adapter.accountMetrics).map(([platform]) => platform) as Platform[]
+  const platforms = [...context.adapters].filter(([, adapter]) => adapter.accountMetrics).map(([platform]) => platform) as Platform[]
+  return context.xMetrics ? [...new Set([...platforms, 'x' as const])] : platforms
 }
 
 /**
@@ -109,7 +114,8 @@ export async function readChannelMetrics(context: EngineContext, organizationId:
     .where(and(eq(channels.organizationId, organizationId), channelIds ? inArray(channels.id, channelIds) : undefined))
     .orderBy(channels.name, channels.id)
   const supported = new Set(supportedPlatforms(context))
-  const isSupported = (channel: typeof channels.$inferSelect) => supported.has(channel.platform) && channel.providerAppId !== null
+  // X channels are browser channels (a vault login, no provider app); everything else needs an OAuth app.
+  const isSupported = (channel: typeof channels.$inferSelect) => supported.has(channel.platform) && (channel.providerAppId !== null || channel.platform === 'x')
   const ids = rows.filter(row => isSupported(row.channel)).map(row => row.channel.id)
   const since = new Date(clock(context).getTime() - days * dayMs)
   const samples = ids.length ? await context.db.select().from(channelMetricSamples)

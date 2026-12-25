@@ -33,6 +33,8 @@ export interface EngineContext {
   draftModel?: DraftModel
   /** WhatsApp accounts linked by QR code (ADR 0007). */
   whatsappLinks?: WhatsAppLinks
+  /** X owned reads for our own posts (src/x-metrics.ts); absent without X_METRICS_TOKEN_FILE. */
+  xMetrics?: { tokenFile: string }
   now?: () => Date
   /** How long media, jobs and events are kept (src/retention.ts); the defaults where absent. */
   retention?: Partial<RetentionSettings>
