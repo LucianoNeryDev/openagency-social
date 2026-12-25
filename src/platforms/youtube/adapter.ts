@@ -6,7 +6,7 @@ import { mediaFileBytes } from '../../media.js'
 import {
   AttemptClosedError, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
   type PlatformPost, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
-  type CommentInput, type CommentOutcome, type FindReplyInput, type FindReplyOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
+  type CommentInput, type CommentOutcome, type FindReplyInput, type FindReplyOutcome, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
   type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp,
   type ResponsesInput, type ResponsesResult,
 } from '../types.js'
@@ -495,6 +495,22 @@ export class YoutubeAdapter implements PlatformAdapter {
       return classifyReply(error)
     }
     return { kind: 'sent', externalId: created.id, url: commentUrl(input.postExternalId, created.id) }
+  }
+
+  /**
+   * `comments.setModerationStatus`: 50 units, reserved like a reply's. Hidden is `heldForReview`, which takes the comment off the video
+   * and leaves it to be shown again; never `rejected`, which YouTube does not let anyone take back.
+   */
+  async hideComment(app: ResolvedProviderApp | null, input: HideCommentInput): Promise<HideCommentOutcome> {
+    try {
+      await this.google.request('POST', `${api}/comments/setModerationStatus`, { app, token: input.token,
+        query: { id: input.commentExternalId, moderationStatus: input.hidden ? 'heldForReview' : 'published' } })
+    } catch (error) {
+      const outcome = classifyReply(error)
+      if (outcome.kind === 'failed') return outcome.code === 'reply_not_allowed' || outcome.code === 'rejected' ? { ...outcome, code: 'not_allowed' } : outcome
+      return { kind: 'failed', retryable: true, code: 'platform_error', detail: outcome.kind === 'uncertain' ? outcome.detail : 'Unexpected answer' }
+    }
+    return { kind: 'done' }
   }
 
   /**

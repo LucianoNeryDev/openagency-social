@@ -324,6 +324,24 @@ describe('YouTube replies', () => {
     expect(JSON.parse(String(calls[0]!.body))).toEqual({ snippet: { parentId: 'Ug1', textOriginal: 'Grazie mille!' } })
   })
 
+  it('hides a comment by holding it for review, which can be taken back, and shows it again', async () => {
+    const { adapter, calls } = youtube([() => new Response(null, { status: 204 }), () => new Response(null, { status: 204 })])
+    const input = { channel: ytChannel, token: 'token-abc', commentExternalId: 'Ug1' }
+    expect(await adapter.hideComment(googleApp, { ...input, hidden: true })).toEqual({ kind: 'done' })
+    expect(await adapter.hideComment(googleApp, { ...input, hidden: false })).toEqual({ kind: 'done' })
+    expect(calls.map(call => [call.method, call.url.href])).toEqual(['heldForReview', 'published']
+      .map(status => ['POST', `https://www.googleapis.com/youtube/v3/comments/setModerationStatus?id=Ug1&moderationStatus=${status}`]))
+    const cases: Array<[Reply, Record<string, unknown>]> = [
+      [timeout, { retryable: true, code: 'platform_error' }],
+      [googleError(500, 'backendError'), { retryable: true, code: 'platform_error' }],
+      [googleError(403, 'quotaExceeded'), { retryable: false, code: 'quota_exceeded' }],
+      [googleError(403, 'insufficientPermissions'), { retryable: false, code: 'missing_permission', permission: youtubeReplyScope }],
+      [googleError(400, 'processingFailure'), { retryable: false, code: 'not_allowed' }],
+      [googleError(403, 'forbidden'), { retryable: false, code: 'not_allowed' }],
+    ]
+    for (const [answer, expected] of cases) expect(await youtube([answer]).adapter.hideComment(googleApp, { ...input, hidden: true })).toMatchObject({ kind: 'failed', ...expected })
+  })
+
   it('maps refusals, quota and lost answers', async () => {
     const cases: Array<[Reply, Record<string, unknown>]> = [
       [timeout, { kind: 'uncertain', code: 'response_lost' }],

@@ -551,6 +551,7 @@ against transport replays.
 | --- | --- |
 | Each read (`GET` under `/youtube/v3/`: channels, playlist items, videos, comment threads, comments) | 1 |
 | A reply (`comments.insert`; `commentThreads.insert` alike) | 50 |
+| Hiding a comment or showing it again (`comments.setModerationStatus`) | 50 |
 | A custom thumbnail (`thumbnails.set`) | 50 |
 | An upload (`videos.insert`, its session and chunks) | 0: Google counts it in a bucket of its own (1 unit a call, 100 calls a day, since June 2026), not in the 10,000 |
 | The OAuth token endpoint (code exchange, refresh) | 0: outside the Data API quota |
@@ -747,16 +748,23 @@ stored.
 
 `PUT /v1/tenants/:org/responses/:response/hidden` hides someone's comment on
 the platform, or shows it again, at once: `is_hidden` on a Facebook Page
-(its author and their friends still see it), `hide` on Instagram, with the
-permission replies need. Other platforms answer `409 not_supported`, and a
+(its author and their friends still see it), `hide` on Instagram,
+`comments.setModerationStatus` on YouTube, with the permission replies need.
+On YouTube a hidden comment is held for review, where YouTube Studio lists
+it: `rejected` is never used, as it cannot be taken back. Other platforms answer `409 not_supported`, and a
 channel says in `hidesComments` whether it can.
 
 It is a switch: asking twice changes nothing, so there is no request key, and
 `503 platform_unavailable` (a lost answer or a rate limit) can be asked again.
 Refusals are `409`: `own_comment`, `comment_gone`, `missing_permission`,
-`channel_inactive`, `platform_refused`. A paused tenant can still hide. The
+`channel_inactive`, `platform_refused`, `daily_limit`. A paused tenant can still hide. The
 engine drafts and sends no automatic answer to a hidden comment (one already
 drafted is refused as `guard_superseded`).
+
+On YouTube each request takes 50 units of the [daily read
+share](#youtubes-daily-read-share), so a Google project gets 10 a Pacific
+day, hiding and showing together, whatever became of them; past that, or
+with the share used up, it is `daily_limit`.
 
 `hidden` is what was last done here: a comment hidden or shown on the
 platform's own app is not noticed. The event log records `comment.hidden` and
