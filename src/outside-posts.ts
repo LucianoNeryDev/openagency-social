@@ -1,8 +1,10 @@
-import { and, desc, eq, gt, inArray, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, or, sql, type SQLWrapper } from 'drizzle-orm'
 import { clock, recordEvent, type EngineContext } from './context.js'
 import type { Executor } from './db/client.js'
-import { channels, jobs } from './db/schema.js'
+import { channels, jobs, replies } from './db/schema.js'
 import { jobLane, payloadHash } from './jobs/service.js'
+import { splitThread } from './platforms/formats.js'
+import { showsCaption, unknownAddress } from './post-addresses.js'
 import type { PlatformPost } from './platforms/types.js'
 
 // Posts made outside the engine, on the platform's own app or website
@@ -47,6 +49,20 @@ export function eligible(platform: string, post: PlatformPost, now: Date) {
 }
 
 /**
+ * What the engine wrote on the account beside the posts whose IDs it keeps: the
+ * posts of a thread (the receipt is its first), and the comment under its own
+ * post. X and Threads list both among the account's posts.
+ */
+async function alsoWritten(executor: Executor, sameAccount: SQLWrapper, now: Date) {
+  const rows = await executor.select({ publishAt: jobs.publishAt, payload: jobs.payload }).from(jobs)
+    .where(and(inArray(jobs.channelId, sameAccount), eq(jobs.origin, 'engine'), eq(jobs.lane, 'browser'), eq(jobs.state, 'published'),
+      gt(jobs.publishAt, new Date(now.getTime() - outsidePostWindowMs - unknownIdWindowMs)),
+      or(sql`${jobs.payload}->'settings'->>'format' = 'thread'`, sql`${jobs.payload}->'settings' ? 'firstComment'`)))
+  return rows.map(({ publishAt, payload: { content, settings } }) => ({ publishAt, texts: [
+    ...settings.format === 'thread' ? splitThread(content) : [], ...typeof settings.firstComment === 'string' ? [settings.firstComment] : []] }))
+}
+
+/**
  * Takes the posts of one read of the account that the engine did not make.
  * One of the engine's own whose fate or platform ID it does not know (a
  * publish under way or uncertain, or an ID the website never gave) keeps every
@@ -63,12 +79,19 @@ export async function takeOutsidePosts(executor: Executor, channel: typeof chann
     .where(and(eq(jobs.organizationId, channel.organizationId), inArray(jobs.channelId, sameAccount),
       or(inArray(externalId, candidates.map(post => post.externalId)),
         inArray(jobs.state, ['running', 'uncertain']), and(eq(jobs.state, 'queued'), gt(jobs.attemptCount, 0)),
-        and(eq(jobs.state, 'published'), sql`${externalId} like 'runner:%'`, gt(jobs.publishAt, new Date(now.getTime() - outsidePostWindowMs - unknownIdWindowMs))))))
+        and(eq(jobs.state, 'published'), unknownAddress, gt(jobs.publishAt, new Date(now.getTime() - outsidePostWindowMs - unknownIdWindowMs))))))
   const ids = new Set(known.map(job => job.externalId))
   const unknown = known.filter(job => job.state !== 'published' || job.externalId?.startsWith('runner:'))
   const couldBeOurs = (at: Date) => unknown.some(job => at.getTime() >= job.publishAt.getTime() - clockSlackMs
     && (job.state !== 'published' || at.getTime() < job.publishAt.getTime() + unknownIdWindowMs))
-  const taken = candidates.filter(post => !ids.has(post.externalId) && !couldBeOurs(post.publishedAt!))
+  const answers = new Set((await executor.select({ id: replies.platformReplyId }).from(replies)
+    .where(and(inArray(replies.channelId, sameAccount), inArray(replies.platformReplyId, candidates.map(post => post.externalId))))).map(row => row.id))
+  const written = await alsoWritten(executor, sameAccount, now)
+  const partOfOurs = (post: PlatformPost) => written.some(({ publishAt, texts }) => {
+    const after = post.publishedAt!.getTime() - publishAt.getTime()
+    return after >= -clockSlackMs && after < unknownIdWindowMs && texts.some(text => showsCaption(post.text, text))
+  })
+  const taken = candidates.filter(post => !ids.has(post.externalId) && !answers.has(post.externalId) && !couldBeOurs(post.publishedAt!) && !partOfOurs(post))
   if (!taken.length) return 0
   const rows = await executor.insert(jobs).values([...new Map(taken.map(post => [post.externalId, post])).values()].map(post => {
     const content = post.text ?? ''

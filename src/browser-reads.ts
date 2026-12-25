@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, not, or, sql } from 'drizzle-orm'
 import { accessUsable } from './access.js'
 import { browserDailyReads, jittered, recordBrowserProblem, spaceBrowserReads, takeBrowserRead } from './browser-pacing.js'
 import { collectChannelActivity } from './channel-activity.js'
@@ -12,6 +12,7 @@ import {
 } from './db/schema.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
+import { addressLookDue, unknownAddress } from './post-addresses.js'
 import { notPaused } from './pause.js'
 import { normalizeReplyText } from './platforms/reply-match.js'
 import { BrowserBlocked, type PlatformConversation, type PlatformMessage } from './platforms/types.js'
@@ -19,7 +20,8 @@ import { storeResponses } from './responses.js'
 import { watchedEventTypes } from './webhooks.js'
 
 // Reading browser accounts: comments on the engine's own posts, direct
-// message conversations and, while a webhook watches, the account's page.
+// message conversations and, while a webhook watches or a post's address is
+// still unknown (./post-addresses.ts), the account's page.
 // One read at a time across the engine, never while a browser post is due,
 // each counted against its account (./browser-pacing.ts). What is read is
 // untrusted: this module stores it and holds no sending code.
@@ -123,7 +125,7 @@ async function dueReads(context: EngineContext, channel: Channel, account: Accou
       .where(and(eq(jobs.channelId, channel.id), eq(jobs.state, 'published'), isNull(jobs.deletedAt), isNotNull(jobs.receipt),
         gt(jobs.publishAt, new Date(now.getTime() - browserCommentsWindowMs)), or(isNull(responseChecks.jobId), lte(responseChecks.nextCheckAt, now)),
         // Without the site's own ID there is no page to open.
-        sql`${jobs.receipt}->>'externalId' not like 'runner:%'`))
+        not(unknownAddress)))
       // Never read: newest first; then the longest overdue.
       .orderBy(sql`${responseChecks.nextCheckAt} asc nulls first`, desc(jobs.publishAt)).limit(1)
     if (post) due.push({ at: (post.check?.nextCheckAt ?? post.job.publishAt).getTime(), run: () => readComments(context, channel, post.job, post.check) })
@@ -132,9 +134,12 @@ async function dueReads(context: EngineContext, channel: Channel, account: Accou
   const watching = await watchedEventTypes(context.db, channel.organizationId, channel.id)
   const profile = watching.has('channel.profile.changed')
   const posts = watching.has('channel.post.created')
-  if (adapter.accountActivity && (profile || posts || readsOutsidePosts(context, channel))) {
-    const [activity] = await context.db.select({ updatedAt: channelActivity.updatedAt }).from(channelActivity).where(eq(channelActivity.channelId, channel.id)).limit(1)
-    const at = activity ? activity.updatedAt.getTime() + browserActivityIntervalMs : now.getTime()
+  if (adapter.accountActivity) {
+    const [activity] = await context.db.select().from(channelActivity).where(eq(channelActivity.channelId, channel.id)).limit(1)
+    const watched = profile || posts || readsOutsidePosts(context, channel)
+    // A row without `checkedAt` or a failure is of a read for a post's address only: nothing is remembered yet.
+    const watchedAt = !watched ? Infinity : activity && (activity.checkedAt || activity.failureCount) ? activity.updatedAt.getTime() + browserActivityIntervalMs : now.getTime()
+    const at = Math.min(watchedAt, await addressLookDue(context.db, channel, activity?.updatedAt ?? null, now) ?? Infinity)
     if (at <= now.getTime()) due.push({ at, run: async () => { await collectChannelActivity(context, channel, { profile, posts }) } })
   }
   return due

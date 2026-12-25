@@ -8,6 +8,7 @@ import { pauseForRateLimit, SlowDown } from './pause.js'
 import { BrowserBlocked, RateLimited, ReauthRequired, type ChannelProfile, type PlatformPost } from './platforms/types.js'
 import { emitWebhookEvents } from './webhooks.js'
 import { readsOutsidePosts, takeOutsidePosts } from './outside-posts.js'
+import { findPostAddresses } from './post-addresses.js'
 import { markNeedsReauth } from './token-check.js'
 
 /** Post IDs remembered per account: far more than one read returns, so a post never comes back as new. */
@@ -48,8 +49,9 @@ export function newPosts(seen: string[] | null, posts: PlatformPost[], previousC
 }
 
 /**
- * Reads the profile and newest posts of one channel a webhook watches, or whose
- * posts made elsewhere the engine reads (src/outside-posts.ts), and
+ * Reads the profile and newest posts of one channel a webhook watches, whose
+ * posts made elsewhere the engine reads (src/outside-posts.ts), or with a post
+ * whose address is still unknown (src/post-addresses.ts), and
  * queues `channel.profile.changed` and `channel.post.created` for what moved.
  * A failure is recorded on the activity row and never touches the channel;
  * a rate limit pauses the channel as the other reads do.
@@ -72,8 +74,12 @@ export async function collectChannelActivity(context: EngineContext, channel: ty
     const created = newPosts(previous?.seenPostIds ?? null, result.posts, previous?.checkedAt ?? null)
     const seen = [...new Set([...result.posts.map(post => post.externalId), ...(previous?.seenPostIds ?? [])])].slice(0, maxSeenPosts)
     await context.db.transaction(async transaction => {
-      const values = { profile, seenPostIds: seen, checkedAt: finished, failureCount: 0, lastError: null, updatedAt: finished }
+      // Read only for a post's address, the account stays unwatched: a webhook's first read must find nothing remembered.
+      const remembered = watched.profile || watched.posts || readsOutsidePosts(context, channel) ? { profile, seenPostIds: seen, checkedAt: finished } : {}
+      const values = { ...remembered, failureCount: 0, lastError: null, updatedAt: finished }
       await transaction.insert(channelActivity).values({ ...base, ...values }).onConflictDoUpdate({ target: channelActivity.channelId, set: values })
+      // First, so that a post found here is known as the engine's below.
+      if (channel.browserAccountId) await findPostAddresses(transaction, channel, result.posts, finished)
       const event = { name: channel.name, platform: channel.platform, kind: channel.kind, channelId: channel.id }
       if (watched.profile && changed.length) {
         await emitWebhookEvents(transaction, { organizationId: channel.organizationId, type: 'channel.profile.changed', channelId: channel.id, occurredAt: finished,

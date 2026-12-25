@@ -856,7 +856,10 @@ it, as for a post the engine published. Its numbers are read too.
   a publish that is under way or uncertain, or in the day after one whose
   platform ID a website never gave. Nor is a private or unlisted video, a post
   without a date, or a video of a Facebook Page, which Meta lists under
-  another ID than the one the engine keeps.
+  another ID than the one the engine keeps. What an X, Threads or TikTok
+  account reposted is somebody else's and is left out, and so are the later
+  posts of a thread the engine published, the first comment under its post and
+  the replies it sent.
 - Turned off, no more posts are taken; those already taken are read until they
   are 90 days old.
 
@@ -1913,7 +1916,17 @@ platforms (below), with these differences:
   for a week, then every 2 days until day 30; conversations every 3 hours, at
   most 3 opened per sync; the account's page every 12 hours while a webhook
   watches it. Opening a conversation marks it read on the site.
-- **Posts whose address the runner could not read** have no comments here.
+- **Posts whose address the runner could not read** (`externalId`
+  `runner:<action>`) have no comments here. On TikTok, X, Threads and LinkedIn the
+  engine looks for the address on the account's page 10 minutes, 1 hour, 6
+  hours and a day after the post went out: the one post made while it was
+  being published, with its text, that no other job holds. The job then gets
+  the site's `externalId` and `url`, and its comments are read; the event log
+  records `job.address_found`. When two posts could be it, or none is found,
+  it stays as it is.
+- **An uncertain publish** on those four is looked for the same way, and
+  becomes `published` (`settledBy: reconcile`) when its post is there. Not
+  seeing it proves nothing: it stays `uncertain` for a person.
 - **Times.** Many pages date nothing: a comment or a new message then carries
   the time it was first read, and a conversation's older history is filed
   before the channel was first read and announced by no webhook.

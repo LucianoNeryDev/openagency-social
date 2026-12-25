@@ -1,7 +1,7 @@
 import type { Page } from 'playwright-core'
 import type { Profiles } from '../browser.js'
 import type { Script, ScriptContext } from '../executor.js'
-import { mediaNumber } from '../social/sites/threads.js'
+import { postAddresses } from '../../platforms/browser/own-posts.js'
 import { answerTotp, clickable, codeInput, ensureLogin, findOwnPost, hasCookie, holdsText, linkMatching, need, open, postParts, typeInto, waitPressable, writtenSince } from './common.js'
 
 // Threads' web app, driven like a person would, without the API. An account
@@ -9,11 +9,7 @@ import { answerTotp, clickable, codeInput, ensureLogin, findOwnPost, hasCookie, 
 // Selectors follow threads.com as of 2026-10; when they drift the script stops
 // for a person before posting.
 const site = ['https://www.threads.com', 'https://www.threads.net']
-/** The number behind a post's code begins with the time it was made, in milliseconds since August 2011 (Instagram's IDs). */
-function writtenAt(code: string) {
-  const number = mediaNumber(code)
-  return number === null ? null : Number(BigInt(number) >> 23n) + 1_314_220_021_721
-}
+const { writtenAt } = postAddresses.threads
 const signedIn = (page: Page) => hasCookie(page, site, ['sessionid'])
 const postButton = /^(post|pubblica)$/i
 const addToThread = /^(add to thread|aggiungi al thread)$/i

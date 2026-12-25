@@ -1,4 +1,5 @@
 import type { Page } from 'playwright-core'
+import { postAddresses } from '../../../platforms/browser/own-posts.js'
 import type { ActivitySite } from '../activity.js'
 import { assertUsable } from '../checks.js'
 import { domComments, shownCount, type CommentSite, type PostContext } from '../comments.js'
@@ -39,10 +40,9 @@ async function pageName(page: Page, company: string) {
 // one `componentkey`, and a reply stands beside its comment, not in it.
 const keyed = '[componentkey^="replaceableComment_"]'
 const comment = `article.comments-comment-entity, article.comments-comment-item, article[data-id^="urn:li:comment:"], ${keyed}:not(${keyed} *)`
-/** LinkedIn's 19-digit IDs begin with the time they were made, in milliseconds. */
-function writtenAt(id: string) {
-  const digits = id.match(/:(\d{19})$/)?.[1]
-  return digits ? new Date(Number(BigInt(digits) >> 22n)).toISOString() : null
+const writtenAt = (id: string) => {
+  const at = postAddresses.linkedin.writtenAt(id)
+  return at === null ? null : new Date(at).toISOString()
 }
 
 const commentBox = '.comments-comment-box, .comments-reply-box'

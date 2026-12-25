@@ -6,7 +6,7 @@ import { collectDueChannelMetrics } from '../src/channel-metrics.js'
 import { finishConnect, setPublishing, startConnect } from '../src/channels.js'
 import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
-import { channelMetrics, channels, events, jobs, postResponses, providerApps, webhookDeliveries } from '../src/db/schema.js'
+import { channelMetrics, channels, events, jobs, postResponses, providerApps, replies, webhookDeliveries } from '../src/db/schema.js'
 import { claimNext, executeClaimed } from '../src/jobs/worker.js'
 import { reconcileJob, submitJobs } from '../src/jobs/service.js'
 import { eligible, listOutsidePosts, takeOutsidePosts } from '../src/outside-posts.js'
@@ -189,6 +189,34 @@ describe.skipIf(!required)('posts made outside the engine', () => {
     advance(30 * minute)
     await readAccount()
     expect(await outside()).toHaveLength(1)
+  })
+
+  it('never takes the rest of its own thread, or the comment under its own post', async () => {
+    const channel = await connect()
+    await submit(channel.id)
+    await publish()
+    const [job] = await db.select().from(jobs)
+    const write = (settings: Record<string, unknown>, content: string) =>
+      db.update(jobs).set({ lane: 'browser', payload: { ...job!.payload, content, settings } }).where(eq(jobs.id, job!.id))
+    adapter.posts = [post('ours-1', now, { text: 'Il pane di oggi' }), post('part-2', now, { text: 'E domani la focaccia' }),
+      post('note', now, { text: 'Il link: https://example.com' }), post('phone', now, { text: 'Scritto dal telefono' })]
+    advance(hour)
+    await write({ format: 'thread' }, 'Il pane di oggi\n---\nE domani la focaccia')
+    await db.insert(replies).values({ requestKey: 'a'.repeat(64), organizationId: org, channelId: channel.id, jobId: job!.id, replyId: 'r1', revision: 1, digest: 'b'.repeat(64),
+      parentExternalId: 'c1', targetExternalId: 'c1', text: 'Il link: https://example.com', approvedByUserId: 'user-1', approvedAt: now, sendAt: now, notBefore: now, state: 'sent', platformReplyId: 'note' } as never)
+    await readAccount()
+    expect((await outside()).map(row => row.receipt!.externalId)).toEqual(['phone'])
+    // Without the reply's receipt, the first comment is known by its text; a later post with the same words is a person's.
+    await db.delete(replies)
+    await db.delete(jobs).where(eq(jobs.origin, 'platform'))
+    await write({ firstComment: 'Il link: https://example.com' }, 'Il pane di oggi')
+    adapter.posts = [adapter.posts[0]!, adapter.posts[2]!]
+    await readAccount()
+    expect(await outside()).toHaveLength(0)
+    advance(3 * day)
+    adapter.posts = [post('again', ago(hour), { text: 'Il link: https://example.com' })]
+    await readAccount()
+    expect((await outside()).map(row => row.receipt!.externalId)).toEqual(['again'])
   })
 
   it('takes a post once for an account connected twice', async () => {

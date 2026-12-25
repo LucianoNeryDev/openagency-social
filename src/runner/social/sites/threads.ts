@@ -1,3 +1,4 @@
+import { codeOf, mediaNumber } from '../../../platforms/browser/own-posts.js'
 import type { ActivitySite } from '../activity.js'
 import type { Locator, Page } from 'playwright-core'
 import type { CommentSite, PostContext, SiteComment } from '../comments.js'
@@ -21,11 +22,6 @@ const body: Field[] = [{ selector: '[data-testid="post-text"]' }, { selector: 's
 // The icon's label is its `title` (seen on the live site in English and Italian on 2026-12-23), or an `aria-label`.
 const icon = (...names: string[]) => names.flatMap(name => [`[role="button"]:has(svg[title="${name}"])`, `[role="button"]:has(svg[aria-label="${name}"])`]).join(', ')
 const replyIcon = icon('Comment', 'Reply', 'Commenta', 'Rispondi')
-
-const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
-/** The number behind a post's code: its address says the code, a sent reply names the number. */
-export const mediaNumber = (code: string) => /^[A-Za-z0-9_-]{1,12}$/.test(code)
-  ? Array.from(code).reduce((number, letter) => number * 64n + BigInt(alphabet.indexOf(letter)), 0n).toString() : null
 
 function replyOf(value: unknown, parentId: string | null): WireComment | null {
   const code = string(at(value, 'code'))
@@ -130,14 +126,6 @@ export const threadsComments: CommentSite = {
     return repliesTo(body).map(codeOf)
   },
   replyUrl: (_context, id) => `https://www.threads.com/t/${id}`,
-}
-
-/** The code of a post's number: the reverse of `mediaNumber`. */
-export function codeOf(number: string) {
-  let rest = /^\d{1,20}$/.test(number) ? BigInt(number) : 0n
-  let code = ''
-  for (; rest > 0n; rest /= 64n) code = alphabet[Number(rest % 64n)]! + code
-  return code || '-'
 }
 
 export const threadsMessages: MessageSite = {
