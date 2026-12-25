@@ -1910,6 +1910,9 @@ platforms (below), with these differences:
   the site's `externalId` and `url`, and its comments are read; the event log
   records `job.address_found`. When two posts could be it, or none is found,
   it stays as it is.
+- **An uncertain publish** on those four is looked for the same way, and
+  becomes `published` (`settledBy: reconcile`) when its post is there. Not
+  seeing it proves nothing: it stays `uncertain` for a person.
 - **Times.** Many pages date nothing: a comment or a new message then carries
   the time it was first read, and a conversation's older history is filed
   before the channel was first read and announced by no webhook.

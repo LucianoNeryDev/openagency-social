@@ -33,7 +33,8 @@
   ([docs/api.md](docs/api.md#deleting-a-reply)).
 - Browser accounts: a post that went out before the site gave it an address
   (TikTok, while it processes a video; LinkedIn, without its notice) gets its `externalId` and `url` from the
-  account's page later, so its comments are read. What an X, Threads or TikTok
+  account's page later, so its comments are read; an uncertain publish whose
+  post is there becomes `published`. What an X, Threads or TikTok
   account reposted no longer counts as its own new post
   ([docs/api.md](docs/api.md#comments-and-direct-messages-of-browser-accounts)).
 - Failed jobs carry the base `failureCode` and `failedAt` (when the job last

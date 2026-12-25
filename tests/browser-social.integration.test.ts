@@ -329,6 +329,32 @@ describe.runIf(required)('browser accounts: reading and answering', () => {
       expect(await receipt(job.id)).toMatchObject({ externalId: urn(madeAt.getTime()), url: `https://www.linkedin.com/feed/update/${urn(madeAt.getTime())}/` })
     })
 
+    it('settles an uncertain publish as published when its post is there, and only then', async () => {
+      const { job, madeAt } = await published()
+      await db.update(jobs).set({ state: 'uncertain', receipt: null, lastError: 'no_confirmation' }).where(eq(jobs.id, job.id))
+      page(shown(videoId(new Date(madeAt.getTime() - hour))))
+      await readAll()
+      expect(runner.of('read_activity').length).toBeGreaterThan(0)
+      expect((await db.select().from(jobs))[0]).toMatchObject({ state: 'uncertain', lastError: 'no_confirmation' })
+      page(shown(videoId(madeAt)))
+      advance(6 * hour)
+      await readAll()
+      expect((await db.select().from(jobs))[0]).toMatchObject({ state: 'published', lastError: null, receipt: { externalId: videoId(madeAt), settledBy: 'reconcile' } })
+      expect(await db.select().from(events).where(eq(events.kind, 'job.reconciled.published'))).toHaveLength(1)
+    })
+
+    it('gives a post to neither of two jobs that could have made it', async () => {
+      const { job, madeAt, channelId } = await published()
+      const other = await publishedPost(channelId)
+      await db.update(jobs).set({ payload: job.payload, state: 'uncertain', receipt: null }).where(eq(jobs.id, other.id))
+      await db.insert(attempts).values({ jobId: other.id, startedAt: new Date(madeAt.getTime() - minute), finishedAt: now, outcome: 'uncertain' })
+      page(shown(videoId(madeAt)))
+      await readAll()
+      expect(runner.of('read_activity').length).toBeGreaterThan(0)
+      expect((await receipt(job.id)).externalId).toMatch(/^runner:/)
+      expect((await db.select().from(jobs).where(eq(jobs.id, other.id)))[0]!.state).toBe('uncertain')
+    })
+
     it('stays without when two posts could be it, or another job holds it', async () => {
       const { job, madeAt, channelId } = await published()
       page(shown(videoId(madeAt)), shown(videoId(madeAt, 1)))
