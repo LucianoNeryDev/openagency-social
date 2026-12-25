@@ -7,6 +7,11 @@
   `POST /v1/jobs/:id/retry` sends one failed job again after a person's
   approval, through the same checks as a submission; a job already queued,
   running or uncertain is refused (`409 retry_pending`).
+- Browser runner: a profile locked by a killed Chromium opens again. After the
+  host was renamed, Chromium took the old lock for another computer's and
+  every read and send of that account failed, through every restart. The runner
+  removes such locks when it starts, and holds a lock on its data directory so
+  that it never removes a live one's.
 - Browser runner: the start waits up to a minute for the display and the VNC
   port instead of one second. On a busy disk it gave up at once and ended the
   container without a line in the log; now it also says what is missing.
