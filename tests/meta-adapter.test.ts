@@ -459,17 +459,38 @@ describe('Meta metrics', () => {
     })
     expect(calls[1]!.url.searchParams.get('metric')).toBe('views,reach,likes,comments,shares,saved,ig_reels_avg_watch_time,ig_reels_video_view_total_time,total_interactions')
 
-    // A feed post asks no watch time, and a missing metric does not take the others down.
-    const feed = fakeGraph([json({ like_count: 41, comments_count: 5 }), graphError(400, 100), ...['views', 'reach', 'likes', 'comments', 'shares', 'saved', 'total_interactions'].map(name => json({ data: [{ name, values: [{ value: 1 }] }] }))])
+    // A feed post asks no watch time but the visits and follows it brought, and a missing metric does not take the others down.
+    const feed = fakeGraph([json({ like_count: 41, comments_count: 5 }), graphError(400, 100), ...['views', 'reach', 'likes', 'comments', 'shares', 'saved', 'total_interactions', 'profile_visits', 'follows'].map(name => json({ data: [{ name, values: [{ value: 1 }] }] }))])
     const result = await feed.adapter.metrics(app, { ...metricsInput('instagram_account', '1801'), format: 'feed' })
-    expect(result.values).toMatchObject({ views: 1, reach: 1, likes: 41, comments: 5, shares: 1, saves: 1, totalInteractions: 1 })
+    expect(result.values).toMatchObject({ views: 1, reach: 1, likes: 41, comments: 5, shares: 1, saves: 1, totalInteractions: 1, profileVisits: 1, follows: 1 })
     expect(result.unavailable).toEqual([])
-    expect(feed.calls.slice(2).map(call => call.url.searchParams.get('metric'))).toEqual(['views', 'reach', 'likes', 'comments', 'shares', 'saved', 'total_interactions'])
+    expect(feed.calls.slice(2).map(call => call.url.searchParams.get('metric'))).toEqual(['views', 'reach', 'likes', 'comments', 'shares', 'saved', 'total_interactions', 'profile_visits', 'follows'])
 
     const missing = fakeGraph([json({ like_count: 1, comments_count: 0 }), json({ data: [{ name: 'views', values: [{ value: 10 }] }] })])
     expect(await missing.adapter.metrics(app, { ...metricsInput('instagram_account', '1801'), format: 'reel' })).toMatchObject({
       values: { likes: 1, comments: 0, views: 10 }, unavailable: ['reach', 'shares', 'saves', 'igReelsAvgWatchTimeMs', 'igReelsVideoViewTotalTimeMs', 'totalInteractions'],
     })
+  })
+
+  it('tells a post without a format by its media type, and keeps the other numbers when Meta refuses the visits and follows', async () => {
+    const asked = async (media: Record<string, unknown>) => {
+      const { adapter, calls } = fakeGraph([json({ like_count: 1, comments_count: 0, ...media }), json({ data: [] })])
+      await adapter.metrics(app, metricsInput('instagram_account', '1801'))
+      expect(calls[0]!.url.searchParams.get('fields')).toBe('like_count,comments_count,media_type')
+      return calls[1]!.url.searchParams.get('metric')!.split(',').slice(6)
+    }
+    expect(await asked({ media_type: 'IMAGE' })).toEqual(['total_interactions', 'profile_visits', 'follows'])
+    expect(await asked({ media_type: 'CAROUSEL_ALBUM' })).toEqual(['total_interactions', 'profile_visits', 'follows'])
+    expect(await asked({ media_type: 'VIDEO' })).toEqual(['ig_reels_avg_watch_time', 'ig_reels_video_view_total_time', 'total_interactions'])
+    // Unknown: neither set, so nothing Meta would refuse.
+    expect(await asked({})).toEqual(['total_interactions'])
+    expect(await asked({ media_type: 7 })).toEqual(['total_interactions'])
+
+    const one = (name: string) => json({ data: [{ name, values: [{ value: 3 }] }] })
+    const refused = fakeGraph([json({ like_count: 3, comments_count: 3, media_type: 'IMAGE' }), graphError(400, 100),
+      ...['views', 'reach', 'likes', 'comments', 'shares', 'saved', 'total_interactions'].map(one), graphError(400, 100), graphError(400, 100)])
+    expect(await refused.adapter.metrics(app, metricsInput('instagram_account', '1801'))).toEqual({
+      values: { views: 3, reach: 3, likes: 3, comments: 3, shares: 3, saves: 3, totalInteractions: 3 }, unavailable: ['profileVisits', 'follows'] })
   })
 
   it('fails the read on errors other than a refused metric', async () => {

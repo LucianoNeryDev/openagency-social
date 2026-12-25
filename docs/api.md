@@ -480,7 +480,8 @@ never changes the job or the channel. Browser channels have none.
 | `GET /v1/tenants/:org/metrics?jobIds=a,b` | Up to 100 job IDs. Returns `{metrics: [{jobId, channelId, values, unavailable, collectedAt}]}` for the jobs read at least once. |
 
 `values` holds whichever of `views`, `reach`, `likes`, `comments`, `shares`,
-`saves` and `totalInteractions` the platform reports, and for Instagram reels
+`saves` and `totalInteractions` the platform reports, for an Instagram image
+or carousel the `profileVisits` and `follows` it brought, and for Instagram reels
 the watch time: `igReelsAvgWatchTimeMs` (average watch time) and
 `igReelsVideoViewTotalTimeMs` (total watch time, replays included), assumed
 to be in milliseconds (Meta's reference names no unit; not yet verified on
@@ -491,8 +492,8 @@ platform does not give for that post:
 | Channel | Without extra permission | Needs |
 | --- | --- | --- |
 | Facebook Page | likes (all reactions), comments, shares | `read_insights` for views (`post_media_view`) and reach (`post_total_media_view_unique`) |
-| Instagram (Page-linked) | likes, comments | `instagram_manage_insights` for views, reach, shares, saves |
-| Instagram (own login) | likes, comments | `instagram_business_manage_insights` for views, reach, shares, saves |
+| Instagram (Page-linked) | likes, comments | `instagram_manage_insights` for the others |
+| Instagram (own login) | likes, comments | `instagram_business_manage_insights` for the others |
 | YouTube | views, likes, comments (`youtube.readonly`) | |
 
 A channel connected before its app asked for an insights permission keeps
@@ -508,7 +509,12 @@ rest are `unavailable`, and the post is not read again. A bare code 100
 within the day is a failed read, counted like any other; without the
 insights permission the numbers are unavailable. An Instagram `reel` also
 reads `ig_reels_avg_watch_time` and `ig_reels_video_view_total_time`; a
-`feed`, `carousel` or `story` post does not ask for them. A Facebook `video` or
+`feed`, `carousel` or `story` post does not ask for them. A `feed` or
+`carousel` reads `profile_visits` and `follows`, which Meta gives for posts and
+stories but not reels
+([reference](https://developers.facebook.com/docs/instagram-platform/reference/instagram-media/insights),
+read 2026-12-24); a story is not asked for them. A post published without a
+`format` is told apart by its `media_type`: a video is a reel. A Facebook `video` or
 `reel` reports reactions and comments from the video, and views and reach from `video_insights`
 (`total_video_views` and `total_video_impressions_unique`; a reel's
 `blue_reels_play_count` and `post_impressions_unique`, with `read_insights`);
@@ -648,6 +654,8 @@ the two duration series.
 | `openagency_social_channel_access_expired` | `platform` | Enabled channels whose access has run out: the earlier of the token's end and Meta's data access end. |
 | `openagency_social_channel_access_expiring` | `platform` | Enabled channels whose access runs out within seven days and has not yet. |
 | `openagency_social_webhook_deliveries` | `state` | Webhook deliveries kept (30 days), by state. |
+| `openagency_social_browser_accounts_blocked` | `platform` (the six browser ones) | Browser accounts neither read nor sent from for now: the site pushed back or signed them out, or the runner is too old. |
+| `openagency_social_browser_channels_unread` | `platform`, `content` (`comments`, `messages`) | Active browser channels whose last read failed: of the comments of any post of the last 30 days, or of the messages. A site that changed its page shows here first. |
 | `openagency_social_ai_calls` | `kind` (`decision`, `draft`, `revision`), `outcome` (`ok`, `failed`; a revision is only `ok`) | Model calls in the last 24 hours: an item's decision and drafting calls, and the revisions a person asked for that the model answered. A failed revision writes no event, so it has no series. |
 | `openagency_social_ai_input_tokens` | `kind` (`draft`, `revision`) | Input tokens of those drafting calls, cached input included. |
 | `openagency_social_ai_output_tokens` | `kind` (`draft`, `revision`) | Output tokens of those drafting calls. |
@@ -1695,7 +1703,7 @@ A login's key is derived (HKDF-SHA256) from an X25519 exchange under the label
 | Route | Purpose |
 | --- | --- |
 | `GET /v1/browser-runner` | `{publicKey, takeoverUrl?}`: the key logins are sealed to, and where a person reaches the runner's screen. |
-| `GET /v1/tenants/:org/browser-accounts` | `{accounts: [{id, platform, handle, status, updatedAt, problem, blockedUntil}]}`. `problem` is `challenge`, `signed_out`, `rate_limited`, `runner_outdated`, `layout_changed` or null. |
+| `GET /v1/tenants/:org/browser-accounts` | `{accounts: [{id, platform, handle, status, updatedAt, problem, blockedUntil, reading}]}`. `problem` is what stops the whole account: `challenge`, `signed_out`, `rate_limited`, `runner_outdated` or null. `reading` says whether its comments and messages arrive, [below](#whether-an-account-is-being-read). |
 | `GET /v1/tenants/:org/browser-accounts/slot?platform=&handle=` | `{accountId, publicKey, exists}`: the ID a login for this handle must be sealed to. |
 | `POST /v1/tenants/:org/browser-accounts` | `{accountId, platform, handle, page?, name?, sealed?: {ephemeralPublicKey, nonce, ciphertext}}` (base64) → `{accountId, channelId, created}`, 201 when new. Adds the account and its channel, or replaces its login. `accountId` is the slot's (`409 account_changed` otherwise). Without `sealed`, a new account waits for a person to sign it in on the runner's screen; an existing one keeps its login. |
 | `POST /v1/tenants/:org/browser-accounts/:id/login` | Asks the runner to sign in → `{runnerActionId, state}`. A CAPTCHA or device check puts the action in `needs_human` until a person finishes it on noVNC. |
@@ -1741,6 +1749,18 @@ platforms (below), with these differences:
   week; after a sign-out, until someone signs it in again (the channel is
   `needs_reauth`). Submissions are refused with `409 account_blocked`. A
   successful login ends the wait.
+
+### Whether an account is being read
+
+`reading` in the accounts' list. A site that changed its page stops no
+account: its reads fail one by one, and this is where it shows.
+
+| Field | Meaning |
+| --- | --- |
+| `readsToday`, `readsPerDay` | Reads made today (UTC) and the daily limit, `BROWSER_DAILY_READS`. |
+| `nextReadAt` | Nothing is read before this, because of the spacing between reads or because the site pushed back; null when a read may happen now. |
+| `comments` | `{posts, failing, checkedAt}`: the posts of the last 30 days whose comments were tried, how many of them failed the last time, and the last read of the others. `posts: 0` when there was nothing to read yet. |
+| `messages` | `{failing, checkedAt}`: whether the last sync read none, and the last one that worked; `checkedAt: null` before the first. Null where messages are not read (X). One conversation that cannot be opened is not `failing`: the others are read. |
 
 ## Erasing a tenant
 

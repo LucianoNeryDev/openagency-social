@@ -265,7 +265,8 @@ export const jobs = pgTable('jobs', {
   index('jobs_settled_publish').on(table.publishAt).where(sql`state in ('published', 'failed', 'cancelled')`),
 ])
 
-export const metricNames = ['views', 'reach', 'likes', 'comments', 'shares', 'saves', 'igReelsAvgWatchTimeMs', 'igReelsVideoViewTotalTimeMs', 'totalInteractions'] as const
+export const metricNames = ['views', 'reach', 'likes', 'comments', 'shares', 'saves', 'igReelsAvgWatchTimeMs', 'igReelsVideoViewTotalTimeMs', 'totalInteractions',
+  'profileVisits', 'follows'] as const
 export type MetricName = typeof metricNames[number]
 export type MetricValues = Partial<Record<MetricName, number>>
 
