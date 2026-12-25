@@ -22,12 +22,14 @@ export const defaultWhatsAppScopes = ['whatsapp_business_management', whatsappMe
 /** WhatsApp's longest text message. */
 export const whatsappTextLimit = 4_096
 
-const whatsappMessageRules: MessageRules = {
+const whatsappTextRules: MessageRules = {
   platform: 'whatsapp', permission: whatsappMessagingScope, maxLength: whatsappTextLimit, unit: 'characters', inbound: 'webhook',
 }
+/** Photos up to 5 MB, WhatsApp's limit. */
+const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 } }
 
 /** A linked account holds no permissions: the linked device can message or it is gone. */
-const linkedMessageRules: MessageRules = { ...whatsappMessageRules, permission: 'linked_device' }
+const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device' }
 
 /** Business accounts and numbers read per connect. */
 const maxBusinessAccounts = 20
@@ -231,11 +233,12 @@ export class WhatsAppAdapter implements PlatformAdapter {
   }
 
   /**
-   * One text message inside the person's 24-hour window: `POST
+   * One text message or photo inside the person's 24-hour window: `POST
    * /{phone-number-id}/messages`, tagged with the engine's outgoing ID
    * (`biz_opaque_callback_data`), which every status report of it echoes.
    * Once Meta accepted it, the person's last message is marked as read; that
-   * second request never changes the outcome.
+   * second request never changes the outcome. Meta fetches a photo after it
+   * accepted the message; one it could not fetch comes back as a failed status.
    */
   async sendMessage(app: ResolvedProviderApp | null, input: SendMessageInput): Promise<SendMessageOutcome> {
     if (input.channel.kind === 'whatsapp_linked' && this.options.sendLinked) return this.options.sendLinked(input)
@@ -247,7 +250,8 @@ export class WhatsAppAdapter implements PlatformAdapter {
     let sent: z.infer<typeof sentSchema>
     try {
       sent = sentSchema.parse(await this.graph.request('POST', path, { ...call, json: {
-        messaging_product: 'whatsapp', recipient_type: 'individual', ...recipient, type: 'text', text: { body: input.text, preview_url: false },
+        messaging_product: 'whatsapp', recipient_type: 'individual', ...recipient,
+        ...(input.photoUrl ? { type: 'image', image: { link: input.photoUrl } } : { type: 'text', text: { body: input.text, preview_url: false } }),
         ...(input.outgoingId ? { biz_opaque_callback_data: input.outgoingId } : {}),
       } }))
     } catch (error) {

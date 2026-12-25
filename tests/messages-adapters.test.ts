@@ -55,6 +55,21 @@ describe('direct message keys, window and length', () => {
       .toBe(createHash('sha256').update(`["social-message-send-v1","org-a","msg-1",3,"${digest}"]`).digest('hex'))
   })
 
+  it('binds a photo in place of text, never both, and only by a person', () => {
+    const conversationId = '0d9c8b7a-6f5e-4d3c-8b2a-1f0e9d8c7b6a'
+    const mediaId = '7c1f0c55-0d6e-4b7a-9a51-0b6f1f4f2b11'
+    const digest = messageDigest({ conversationId, text: '', mediaId })
+    expect(digest).toBe(createHash('sha256').update(`["social-message-photo-v1","${conversationId}","${mediaId}"]`).digest('hex'))
+    const base = { requestKey: 'a'.repeat(64), messageId: 'msg-1', revision: 1, digest, conversationId, approvedByUserId: 'u', approvedAt: '2030-01-01T10:00:00Z',
+      sendAt: '2030-01-01T10:01:00Z' }
+    const accepts = (value: object) => messageSubmissionSchema.safeParse({ ...base, ...value }).success
+    expect(accepts({ text: '', mediaId })).toBe(true)
+    expect(accepts({ text: 'Ciao' })).toBe(true)
+    expect(accepts({ text: '' })).toBe(false)
+    expect(accepts({ text: 'Ciao', mediaId })).toBe(false)
+    expect(accepts({ text: '', mediaId, approvedVia: 'automation', draftId: mediaId })).toBe(false)
+  })
+
   it('keeps the window open 24 hours from the person\'s last message, closed when they never wrote', () => {
     const last = new Date('2030-01-01T10:00:00Z')
     expect(windowOpenUntil(last)).toEqual(new Date('2030-01-02T10:00:00Z'))
@@ -107,10 +122,11 @@ describe('direct message keys, window and length', () => {
 describe('Meta direct messages', () => {
   it('names what each kind needs', () => {
     const { adapter } = meta([])
-    expect(adapter.messageRules('facebook_page')).toEqual({ platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters' })
-    expect(adapter.messageRules('instagram_account')).toEqual({ platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes' })
+    const photo = { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 8 * 1024 * 1024 }
+    expect(adapter.messageRules('facebook_page')).toEqual({ platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo })
+    expect(adapter.messageRules('instagram_account')).toEqual({ platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo })
     expect(instagramLogin([]).adapter.messageRules('instagram_account'))
-      .toEqual({ platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes' })
+      .toEqual({ platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes', photo })
   })
 
   it('lists a Page\'s Messenger conversations with the other participant', async () => {
@@ -178,6 +194,31 @@ describe('Meta direct messages', () => {
     expect(body.get('appsecret_proof')).toMatch(/^[0-9a-f]{64}$/)
     expect(await adapter.sendMessage(metaApp, sendInput(igAccount))).toEqual({ kind: 'sent', externalId: 'aWdf9' })
     expect(calls[1]!.url.pathname).toBe('/v26.0/me/messages')
+  })
+
+  it('sends a photo by its link in place of text, and tells a link Meta could not use apart', async () => {
+    const photo = (channel: SendMessageInput['channel']) => ({ ...sendInput(channel), text: '', photoUrl: 'https://dash-api.example.com/m/1?signature=x' })
+    const { adapter, calls } = meta([json({ recipient_id: '24000000000000001', message_id: 'm_9' }), graphError(400, 100, { error_subcode: 2018008 }),
+      graphError(400, 10, { error_subcode: 2018278 }), timeout])
+    expect(await adapter.sendMessage(metaApp, photo(page))).toEqual({ kind: 'sent', externalId: 'm_9' })
+    expect(JSON.parse((calls[0]!.body as URLSearchParams).get('message')!))
+      .toEqual({ attachment: { type: 'image', payload: { url: 'https://dash-api.example.com/m/1?signature=x' } } })
+    expect(await adapter.sendMessage(metaApp, photo(page))).toMatchObject({ kind: 'failed', retryable: false, code: 'photo_refused' })
+    expect(await adapter.sendMessage(metaApp, photo(page))).toMatchObject({ kind: 'failed', code: 'outside_window' })
+    expect(await adapter.sendMessage(metaApp, photo(page))).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
+    expect(calls).toHaveLength(4)
+    const login = instagramLogin([json({ message_id: 'aWdf9' })])
+    expect(await login.adapter.sendMessage(instagramApp, photo(igAccount))).toEqual({ kind: 'sent', externalId: 'aWdf9' })
+    expect(JSON.parse((login.calls[0]!.body as URLSearchParams).get('message')!)).toMatchObject({ attachment: { type: 'image' } })
+  })
+
+  it('looks only at the brand\'s photos for an uncertain photo', async () => {
+    const thread = (data: unknown[]) => json({ messages: { data } })
+    const mine = { id: 'm_9', created_time: '2030-01-01T10:01:00+0000', from: { id: page.externalId }, message: '' }
+    const image = { attachments: { data: [{ mime_type: 'image/jpeg', image_data: { url: 'https://x.test' } }] } }
+    const look = (data: unknown[]) => meta([thread(data)]).adapter.findMessage(metaApp, findInput(page, { text: '', photo: true }))
+    expect(await look([mine, { ...mine, id: 'm_8', attachments: { data: [{ mime_type: 'audio/mp4' }] } }])).toEqual({ kind: 'not_found' })
+    expect(await look([{ ...mine, ...image }, { ...mine, ...image, id: 'm_8', from: { id: '2400' } }])).toEqual({ kind: 'found', externalId: 'm_9' })
   })
 
   it('is uncertain only when the message may exist, and tells the window, permissions and rate limits apart', async () => {

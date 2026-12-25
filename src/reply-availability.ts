@@ -1,5 +1,6 @@
 import type { EngineContext } from './context.js'
 import type { channels } from './db/schema.js'
+import type { PhotoRules } from './platforms/types.js'
 
 type Channel = typeof channels.$inferSelect
 type AvailabilityChannel = Pick<Channel, 'platform' | 'kind' | 'status' | 'providerAppId' | 'browserAccountId' | 'grantedScopes' | 'refusedScopes'>
@@ -12,8 +13,8 @@ export type ReplyAvailability =
   | { available: true, maxLength: number }
   | { available: false, reason: 'not_supported' | 'channel_inactive' | 'missing_permission', permission?: string }
 
-/** Whether people can send direct messages on a channel; Instagram's `maxLength` counts UTF-8 bytes. */
-export type MessageAvailability = ReplyAvailability
+/** Whether people can send direct messages on a channel; Instagram's `maxLength` counts UTF-8 bytes. `photo`: what a photo may be, where one can be sent. */
+export type MessageAvailability = Extract<ReplyAvailability, { available: false }> | (Extract<ReplyAvailability, { available: true }> & { photo?: PhotoRules })
 
 /**
  * Shared by replies and messages: the channel is active, no send was refused
@@ -44,5 +45,7 @@ export function messageAvailability(context: EngineContext, channel: Availabilit
   // A linked WhatsApp account has no provider app.
   const connected = channel.providerAppId || channel.browserAccountId || channel.kind === 'whatsapp_linked'
   const rules = connected && adapter?.sendMessage ? adapter.messageRules?.(channel.kind) ?? null : null
-  return availability(channel, rules, adapter?.replyRules?.(channel.kind)?.permission)
+  const result = availability(channel, rules, adapter?.replyRules?.(channel.kind)?.permission)
+  // The platform fetches a photo from its public link: without one there is no photo to send.
+  return result.available && rules?.photo && context.publicMedia ? { ...result, photo: rules.photo } : result
 }
