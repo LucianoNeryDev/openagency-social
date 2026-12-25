@@ -57,11 +57,20 @@ const unknownPage = new Set(['layout_changed', 'script_error', 'comment_not_foun
 /** Runs queued actions one at a time: one display, one person at the keyboard. */
 export class Executor {
   private busy = false
+  private stopping = false
 
   constructor(private readonly options: ExecutorOptions) {}
 
+  /**
+   * Starts nothing more. What is running ends with the browser, and says the
+   * runner restarted: nothing was sent, so the engine tries it again later.
+   */
+  stop() {
+    this.stopping = true
+  }
+
   async tick() {
-    if (this.busy) return
+    if (this.busy || this.stopping) return
     const action = this.options.store.next()
     if (!action) return
     this.busy = true
@@ -101,6 +110,7 @@ export class Executor {
         action, secret, files: downloaded.files,
         visible: () => {
           const current = store.get(action.id)!
+          if (this.stopping) throw new ScriptError('runner_restarted', 'The runner was stopped before the visible step')
           if (current.abandoned) throw new ScriptError('abandoned', 'The engine stopped waiting before the visible step')
           if (social && expired(current)) throw new ScriptError('too_late', 'The deadline passed before the visible step')
           store.update(action.id, { visibleAt: new Date().toISOString() })
@@ -114,8 +124,8 @@ export class Executor {
       store.update(action.id, { state: 'succeeded', ...(!outcome ? {} : 'result' in outcome ? { result: outcome.result } : { receipt: outcome }) })
     } catch (error) {
       const current = store.get(action.id)!
-      const code = error instanceof ScriptError ? error.code : 'script_error'
-      const detail = (error instanceof Error ? error.message : 'Script failed').slice(0, 500)
+      const code = this.stopping ? 'runner_restarted' : error instanceof ScriptError ? error.code : 'script_error'
+      const detail = this.stopping ? 'The runner was stopped' : (error instanceof Error ? error.message : 'Script failed').slice(0, 500)
       log('warn', 'runner action failed', { actionId: action.id, code, visible: Boolean(current.visibleAt), ...errorFields(error) })
       store.update(action.id, { state: current.visibleAt ? 'uncertain' : 'failed', error: { code, detail } })
       if (unknownPage.has(code)) await this.logOutline(action, code)

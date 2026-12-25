@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { runnerKeyPair, sealSecret } from '../src/crypto/sealed.js'
 import { ActionStore, actionRequestSchema, actionView, type ActionRequest } from '../src/runner/actions.js'
 import { Profiles } from '../src/runner/browser.js'
-import { Executor, ScriptError, type Script } from '../src/runner/executor.js'
+import { Executor, ScriptError, type Script, type ScriptContext } from '../src/runner/executor.js'
 import { screenOf } from '../src/runner/outline.js'
 import { totp } from '../src/runner/totp.js'
 
@@ -110,6 +110,23 @@ describe('runner actions', () => {
     const two = after.submit(request())
     await executor(after, async (context) => { context.visible(); throw new Error('lost') }).instance.tick()
     expect(after.get(two.id)).toMatchObject({ state: 'uncertain', error: { code: 'script_error' } })
+  })
+
+  it('says it restarted when it is stopped at work, and starts nothing more', async () => {
+    const stopped = async (script: (stop: () => void, context: ScriptContext) => void) => {
+      const store = new ActionStore(file())
+      const action = store.submit(request())
+      const next = store.submit(request({ actionId: 'attempt-2' }))
+      const { instance } = executor(store, async (context) => { script(() => instance.stop(), context) })
+      await instance.tick()
+      await instance.tick()
+      expect(store.get(next.id)!.state).toBe('queued')
+      return actionView(store.get(action.id)!)
+    }
+    expect(await stopped((stop) => { stop(); throw new Error('Target page, context or browser has been closed') }))
+      .toMatchObject({ state: 'failed', visible: false, error: { code: 'runner_restarted' } })
+    expect(await stopped((stop, context) => { stop(); context.visible() })).toMatchObject({ state: 'failed', visible: false, error: { code: 'runner_restarted' } })
+    expect(await stopped((stop, context) => { context.visible(); stop(); throw new Error('closed') })).toMatchObject({ state: 'uncertain', visible: true })
   })
 
   it('waits for a person and gives up after the takeover window', async () => {
