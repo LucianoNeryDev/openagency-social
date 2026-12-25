@@ -1,7 +1,7 @@
 import type { Page } from 'playwright-core'
 import type { Profiles } from '../browser.js'
 import { ScriptError, type Script, type ScriptContext } from '../executor.js'
-import { answerTotp, clickable, codeInput, ensureLogin, hasCookie, linkMatching, need, open, typeInto, waitPressable } from './common.js'
+import { answerTotp, clickable, codeInput, ensureLogin, hasCookie, holdsText, linkMatching, need, open, typeInto, waitPressable } from './common.js'
 
 // Pinterest's Pin creation tool, driven like a person would, without the API.
 // One image or video per Pin; the post text is the description, and the
@@ -42,10 +42,8 @@ export function pinterestScripts(profiles: Profiles): Record<'login' | 'publish_
 
       const title = text(action.settings.title)
       if (title) await (await need(context, page.locator('#storyboard-selector-title'), 'title field missing')).fill(title)
-      if (action.content) {
-        const description = await need(context, page.locator('[data-test-id="storyboard-description-field-container"] [contenteditable="true"], [data-test-id="editor-with-mentions"] [contenteditable="true"]'), 'description field missing')
-        await typeInto(page, description, action.content)
-      }
+      const description = page.locator('[data-test-id="storyboard-description-field-container"] [contenteditable="true"], [data-test-id="editor-with-mentions"] [contenteditable="true"]')
+      if (action.content) await typeInto(page, await need(context, description, 'description field missing'), action.content)
       const link = text(action.settings.link)
       if (link) await (await need(context, page.locator('#WebsiteField'), 'link field missing')).fill(link)
 
@@ -70,10 +68,13 @@ export function pinterestScripts(profiles: Profiles): Record<'login' | 'publish_
       await waitPressable(page, context, publish, 'publish button stays disabled (upload)')
 
       await clickable(context, publish, 'something covers the publish button')
+      if (action.content) await holdsText(context, [{ editor: description, text: action.content }])
+      const pins = page.locator('a[href*="/pin/"]')
+      const others = (await pins.evaluateAll(nodes => nodes.map(node => node.getAttribute('href') ?? ''))).flatMap(href => href.match(/\/pin\/(\d+)/)?.[1] ?? [])
       context.visible()
       await publish.first().click()
       // The confirmation offers a link to the new Pin.
-      const pin = await linkMatching(page.locator('a[href*="/pin/"]'), /\/pin\/(\d+)/, 90_000)
+      const pin = await linkMatching(pins, /\/pin\/(\d+)/, 90_000, others)
       if (pin) return { externalId: pin[1]!, url: `https://www.pinterest.com/pin/${pin[1]}/` }
       throw new ScriptError('no_confirmation', 'Pinterest showed no published Pin')
     },

@@ -1,7 +1,7 @@
 import type { Page } from 'playwright-core'
 import type { Profiles } from '../browser.js'
 import { ScriptError, type Script, type ScriptContext } from '../executor.js'
-import { answerTotp, clickIfVisible, clickable, codeInput, ensureLogin, hasCookie, need, open, typeInto, waitPressable } from './common.js'
+import { answerTotp, clickIfVisible, clickable, codeInput, ensureLogin, hasCookie, holdsText, need, open, typeInto, waitPressable } from './common.js'
 
 // Reddit's web app, driven like a person would, without the API. The channel
 // settings give the subreddit (or `u_<username>` for the account's profile)
@@ -42,8 +42,8 @@ export function redditScripts(profiles: Profiles): Record<'login' | 'publish_pos
         const input = await need(context, page.locator('input[type="file"]'), 'media input missing', { state: 'attached' })
         await input.setInputFiles(context.files)
       }
+      const body = page.locator('shreddit-composer [contenteditable="true"], [name="body"] [contenteditable="true"], div[contenteditable="true"][role="textbox"]')
       if (action.content.trim()) {
-        const body = page.locator('shreddit-composer [contenteditable="true"], [name="body"] [contenteditable="true"], div[contenteditable="true"][role="textbox"]')
         // Body text on image posts is a later field some subreddits hide; then a person decides.
         await clickIfVisible(page.getByRole('button', { name: /body text|testo del corpo/i }), 2_000)
         await typeInto(page, await need(context, body, 'body field missing'), action.content)
@@ -52,6 +52,7 @@ export function redditScripts(profiles: Profiles): Record<'login' | 'publish_pos
       await waitPressable(page, context, post, 'post button stays disabled (flair, upload or subreddit rules)')
 
       await clickable(context, post, 'something covers the post button')
+      if (action.content.trim()) await holdsText(context, [{ editor: body, text: action.content }])
       context.visible()
       await post.first().click()
       await page.waitForURL(/\/comments\/[a-z0-9]+\//, { timeout: 120_000 })

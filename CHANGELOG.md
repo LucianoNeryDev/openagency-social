@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Browser runner, publishing: a post goes out only while the site's composer
+  holds exactly the approved text; otherwise a person is asked. A post read
+  back from the profile must have been written by that action, by the time in
+  its ID: a pinned post, or TikTok's previous video while the new one is
+  processed, is no longer taken for it. Needs a new runner image.
 - Editing a post: `POST /v1/jobs/:id/edit` replaces the text of a post
   published from here on a Facebook Page, or a YouTube video's title and
   description (there with hidden comments, 10 a day per Google project). The

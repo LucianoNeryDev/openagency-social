@@ -1,7 +1,7 @@
 import type { Page } from 'playwright-core'
 import type { Profiles } from '../browser.js'
 import { ScriptError, type Script, type ScriptContext } from '../executor.js'
-import { answerTotp, clickIfVisible, clickable, codeInput, ensureLogin, hasCookie, linkMatching, need, open, typeInto, waitPressable } from './common.js'
+import { answerTotp, clickIfVisible, clickable, codeInput, ensureLogin, hasCookie, holdsText, linkMatching, need, open, typeInto, waitPressable } from './common.js'
 
 // LinkedIn's web app, driven like a person would, without the API. A channel
 // posts to the member's profile (`linkedin_profile`) or to a Page the member
@@ -70,6 +70,7 @@ export function linkedinScripts(profiles: Profiles): Record<'login' | 'publish_p
       await waitPressable(page, context, post, 'post button stays disabled')
 
       await clickable(context, post, 'something covers the post button')
+      await holdsText(context, [{ editor, text: action.content }])
       context.visible()
       await post.first().click()
       // The success toast links to the new post's update URN. Only the toast:
