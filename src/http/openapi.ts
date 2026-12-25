@@ -7,6 +7,7 @@ import { resolveJobSchema } from '../jobs/service.js'
 import { messageSubmissionSchema } from '../messages.js'
 import { replySubmissionSchema } from '../replies.js'
 import { engagementCommentSchema } from '../engagement.js'
+import { hideCommentSchema } from '../moderation.js'
 import { webhookCreateSchema, webhookUpdateSchema } from '../webhooks.js'
 import { whatsappConnectSchema } from '../whatsapp.js'
 import { bodies, organizationId, queries, requestKey, submitSchema } from './schemas.js'
@@ -69,6 +70,7 @@ export const operations: Operation[] = [
   { method: 'get', path: '/v1/tenants/:org/outside-posts', tag: 'Comments', summary: 'Posts made outside the engine whose comments it reads' },
   { method: 'get', path: '/v1/tenants/:org/responses', tag: 'Comments', summary: 'Comments on published posts, and how reading them goes', query: queries.responses },
   { method: 'post', path: '/v1/tenants/:org/responses/watch', tag: 'Comments', summary: 'Read these posts\' comments every 30 seconds for five minutes', body: bodies.watchResponses },
+  { method: 'put', path: '/v1/tenants/:org/responses/:response/hidden', tag: 'Comments', summary: 'Hide a comment on the platform, or show it again', body: hideCommentSchema },
   { method: 'post', path: '/v1/tenants/:org/replies', tag: 'Comments', summary: 'Submit an approved comment reply', body: replySubmissionSchema, status: 201, repeat: 200 },
   { method: 'get', path: '/v1/tenants/:org/replies', tag: 'Comments', summary: 'Read replies by request key', query: queries.replies },
   { method: 'post', path: '/v1/tenants/:org/replies/:key/cancel', tag: 'Comments', summary: 'Cancel a reply, or a submission still on its way' },

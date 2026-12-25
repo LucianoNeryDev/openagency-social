@@ -394,6 +394,8 @@ export const postResponses = pgTable('post_responses', {
   // Written by the channel's own account (the brand's replies). Says nothing about other commenters. Null for a
   // response stored before the engine told the brand's own comments apart, until it is read again.
   fromChannel: boolean('from_channel'),
+  // When it was hidden from here (src/moderation.ts); null when it was not, or was shown again. Reads do not change it.
+  hiddenAt: timestamp('hidden_at', { withTimezone: true }),
 }, table => [
   check('post_responses_text_length', sql`char_length(text) <= 5000`),
   // Also the channel index: the channel cascade and the disabled-channel sweep use its leading column.

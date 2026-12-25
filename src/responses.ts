@@ -268,7 +268,7 @@ export async function readResponses(context: EngineContext, organizationId: stri
       parentExternalId: response.parentExternalId, author: { name: response.authorName, handle: response.authorHandle }, text: response.text,
       likeCount: response.likeCount, replyCount: response.replyCount, publishedAt: response.publishedAt.toISOString(),
       firstSeenAt: response.firstSeenAt.toISOString(), updatedAt: response.updatedAt.toISOString(), url: response.url,
-      fromChannel: response.fromChannel, replyId,
+      fromChannel: response.fromChannel, replyId, hidden: response.hiddenAt !== null,
     })),
     status: await responseStatus(context, organizationId, statusJobIds),
     cursor,

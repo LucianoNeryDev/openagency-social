@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Hiding a comment: `PUT /v1/tenants/:org/responses/:response/hidden` hides
+  someone's comment on a Facebook Page's or Instagram account's post, or shows
+  it again. Responses carry `hidden`, channels `hidesComments`. A hidden comment
+  gets no draft and no automatic answer. Migration `0044_hidden_comments`
+  ([docs/api.md](docs/api.md#hiding-a-comment)).
 - Comments on posts made elsewhere ([docs/api.md](docs/api.md#posts-made-elsewhere)):
   with `OUTSIDE_POSTS=true` the engine also reads, and answers once approved,
   the comments of posts made on the platform's own app or before the account

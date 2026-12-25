@@ -302,6 +302,13 @@
       "when": 1798155128256,
       "tag": "0043_outside_posts",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1798164049676,
+      "tag": "0044_hidden_comments",
+      "breakpoints": true
     }
   ]
 }

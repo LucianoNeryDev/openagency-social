@@ -173,6 +173,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     await notFound('POST /v1/tenants/:org/messages', tenantB('/messages'), { body: { requestKey: messageRequestKey(b, 'message-b', 1, messageDigestB),
       messageId: 'message-b', revision: 1, digest: messageDigestB, conversationId: ids.conversation, text: 'Hijacked', approvedByUserId: 'user-b',
       approvedAt: now.toISOString(), sendAt: now.toISOString() } })
+    await notFound('PUT /v1/tenants/:org/responses/:response/hidden', tenantB(`/responses/${ids.response}/hidden`), { body: { hidden: true, byUserId: 'user-b' } })
     await notFound('POST /v1/tenants/:org/messages/:key/cancel', tenantB(`/messages/${ids.messageKey}/cancel`))
     await notFound('POST /v1/tenants/:org/messages/:key/resolve', tenantB(`/messages/${ids.messageKey}/resolve`), { body: { outcome: 'sent' } })
     await notFound('PATCH /v1/tenants/:org/learned-answers/:id', tenantB(`/learned-answers/${ids.learned}`), { body: { replyText: 'Changed' } })

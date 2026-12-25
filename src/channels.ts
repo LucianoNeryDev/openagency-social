@@ -34,6 +34,8 @@ export interface ChannelView {
   titleMaxLength?: number
   /** Whether people can reply to comments on it, and why not. */
   replies: ReplyAvailability
+  /** Whether comments on its posts can be hidden (src/moderation.ts): where the platform has it, while replies are available. */
+  hidesComments: boolean
   /** Whether direct messages can be sent on it, and why not. */
   messages: MessageAvailability
   /** When its access to the platform ends, and whether that is soon (src/access.ts). */
@@ -242,10 +244,12 @@ export async function listChannels(context: EngineContext, organizationId: strin
     .orderBy(channels.name)
   const now = clock(context)
   return rows.map(row => {
-    const limits = adapterFor(context, row.platform).limits(row.kind)
+    const adapter = adapterFor(context, row.platform)
+    const limits = adapter.limits(row.kind)
+    const replying = replyAvailability(context, row)
     return { id: row.id, platform: row.platform, kind: row.kind, name: row.name, externalId: row.externalId, status: row.status, ...limits,
       lengthUnit: limits.lengthUnit ?? 'characters',
-      replies: replyAvailability(context, row), messages: messageAvailability(context, row), access: accessView(row, now) }
+      replies: replying, hidesComments: Boolean(adapter.hideComment) && replying.available, messages: messageAvailability(context, row), access: accessView(row, now) }
   })
 }
 

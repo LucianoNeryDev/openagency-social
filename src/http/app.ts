@@ -25,6 +25,7 @@ import { readMetricDays, readMetricHistory, readMetrics } from '../metrics.js'
 import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
 import { listOutsidePosts } from '../outside-posts.js'
 import { readResponses, watchResponses } from '../responses.js'
+import { hideCommentSchema, setCommentHidden } from '../moderation.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
@@ -177,6 +178,11 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     const org = organizationId.parse(getRouterParam(event, 'org'))
     const body = bodies.watchResponses.parse(await readJson(event))
     return watchResponses(context, org, [...new Set(body.jobIds)])
+  }))
+  // Hides someone's comment on the platform, or shows it again. Repeating it changes nothing.
+  router.put('/v1/tenants/:org/responses/:response/hidden', authed(async event => {
+    const org = organizationId.parse(getRouterParam(event, 'org'))
+    return setCommentHidden(context, org, z.uuid().parse(getRouterParam(event, 'response')), hideCommentSchema.parse(await readJson(event)))
   }))
   // Approved comment replies, keyed by request key so a cancel reaches a submission whose answer was lost.
   router.post('/v1/tenants/:org/replies', authed(async event => {
