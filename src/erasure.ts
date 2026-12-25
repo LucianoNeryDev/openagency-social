@@ -7,7 +7,7 @@ import {
   answeringSettings, attempts, browserAccounts, browserPacing, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
   conversationChecks, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, oauthStates, outgoingMessageCancellations,
   outgoingMessages, postMetrics, postMetricDays, postMetricSamples, postResponses, providerApps, publishingControls, replies, replyCancellations, responseChecks,
-  runnerProfileRemovals, webhookDeliveries, webhooks, whatsappLinkKeys,
+  runnerProfileRemovals, webhookDeliveries, webhooks, whatsappLinkKeys, youtubeAppQuotaDays,
 } from './db/schema.js'
 import { conflict } from './errors.js'
 import { errorFields, log } from './log.js'
@@ -23,14 +23,14 @@ export const erasedTables = [
   'webhook_deliveries', 'webhooks', 'inbound_drafts', 'learned_answers', 'outgoing_messages', 'outgoing_message_cancellations', 'direct_messages',
   'conversations', 'conversation_checks', 'replies', 'reply_cancellations', 'post_responses', 'response_checks', 'post_metric_days', 'post_metric_samples', 'post_metrics',
   'channel_metric_samples', 'channel_metrics', 'channel_activity', 'attempts', 'jobs', 'media_chunks', 'media', 'channel_credentials', 'whatsapp_link_keys', 'channels',
-  'browser_pacing', 'browser_accounts', 'oauth_states', 'provider_apps', 'answering_settings', 'publishing_controls', 'control_events', 'events',
+  'browser_pacing', 'browser_accounts', 'oauth_states', 'youtube_app_quota_days', 'provider_apps', 'answering_settings', 'publishing_controls', 'control_events', 'events',
 ] as const
 export type ErasedTable = typeof erasedTables[number]
 
 /** Tables of src/db/schema.ts that hold no tenant data, and why. */
 export const notTenantTables: Record<string, string> = {
   runner_profile_removals: 'browser account IDs of erased tenants, without the organization, kept only until the runner confirms the removal',
-  youtube_quota_days: 'YouTube read units reserved per day for the engine\'s Google project, not counted per tenant',
+  youtube_quota_days: 'YouTube read units reserved per day before they were counted per provider app, not counted per tenant',
 }
 
 /** Unsettled work of a tenant, by kind; an empty object when nothing is about to go out. */
@@ -121,6 +121,9 @@ async function deleteTenantRows(transaction: Executor, organizationId: string) {
   const tenantJobs = transaction.select({ id: jobs.id }).from(jobs).where(ofTenant(jobs.organizationId))
   const tenantMedia = transaction.select({ id: media.id }).from(media).where(ofTenant(media.organizationId))
   const tenantChannels = transaction.select({ id: channels.id }).from(channels).where(ofTenant(channels.organizationId))
+  const ownUnusedApp = and(eq(providerApps.ownerOrganizationId, organizationId),
+    notExists(transaction.select({ id: channels.id }).from(channels).where(eq(channels.providerAppId, providerApps.id))),
+    notExists(transaction.select({ id: oauthStates.stateHash }).from(oauthStates).where(eq(oauthStates.providerAppId, providerApps.id))))
   const steps: Record<Exclude<ErasedTable, 'events'>, () => Promise<{ rowCount: number | null }>> = {
     webhook_deliveries: () => transaction.delete(webhookDeliveries).where(ofTenant(webhookDeliveries.organizationId)),
     webhooks: () => transaction.delete(webhooks).where(ofTenant(webhooks.organizationId)),
@@ -152,10 +155,11 @@ async function deleteTenantRows(transaction: Executor, organizationId: string) {
     browser_pacing: () => transaction.delete(browserPacing).where(ofTenant(browserPacing.organizationId)),
     browser_accounts: () => transaction.delete(browserAccounts).where(ofTenant(browserAccounts.organizationId)),
     oauth_states: () => transaction.delete(oauthStates).where(ofTenant(oauthStates.organizationId)),
+    // The YouTube units its own provider apps reserved per day.
+    youtube_app_quota_days: () => transaction.delete(youtubeAppQuotaDays).where(inArray(youtubeAppQuotaDays.providerAppId,
+      transaction.select({ id: providerApps.id }).from(providerApps).where(ownUnusedApp))),
     // A provider app the tenant owns; its secret stays in PROVIDER_APP_SECRETS until the operator removes it.
-    provider_apps: () => transaction.delete(providerApps).where(and(eq(providerApps.ownerOrganizationId, organizationId),
-      notExists(transaction.select({ id: channels.id }).from(channels).where(eq(channels.providerAppId, providerApps.id))),
-      notExists(transaction.select({ id: oauthStates.stateHash }).from(oauthStates).where(eq(oauthStates.providerAppId, providerApps.id))))),
+    provider_apps: () => transaction.delete(providerApps).where(ownUnusedApp),
     answering_settings: () => transaction.delete(answeringSettings).where(ofTenant(answeringSettings.organizationId)),
     publishing_controls: () => transaction.delete(publishingControls).where(ofTenant(publishingControls.organizationId)),
     control_events: () => transaction.delete(controlEvents).where(ofTenant(controlEvents.organizationId)),

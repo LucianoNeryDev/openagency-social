@@ -15,8 +15,9 @@ import { listJobs, submitJobs } from '../src/jobs/service.js'
 import { claimNext, executeClaimed } from '../src/jobs/worker.js'
 import { pickOwnReply } from '../src/platforms/reply-match.js'
 import { replyAvailability } from '../src/reply-availability.js'
+import { setCommentHidden, youtubeHidesPerDay } from '../src/moderation.js'
 import type {
-  ConnectedAccount, FindReplyInput, PlatformAdapter, PlatformResponse, PublishInput, ReplyInput, ReplyOutcome, ReplyTargetInput,
+  ConnectedAccount, FindReplyInput, HideCommentInput, HideCommentOutcome, PlatformAdapter, PlatformResponse, PublishInput, ReplyInput, ReplyOutcome, ReplyTargetInput,
 } from '../src/platforms/types.js'
 import { pinProviderScopes, providerScopes } from '../src/provider-scopes.js'
 import {
@@ -45,13 +46,18 @@ class FakeReplyPlatform implements PlatformAdapter {
   replyCalls: ReplyInput[] = []
   findCalls: FindReplyInput[] = []
   replyWith?: (input: ReplyInput) => Promise<ReplyOutcome>
+  hideCalls: HideCommentInput[] = []
+  hideWith: () => Promise<HideCommentOutcome> = async () => ({ kind: 'done' })
+  hideComment?: (app: unknown, input: HideCommentInput) => Promise<HideCommentOutcome>
   /** Pages each look reads; every page after the first is charged to the caller. */
   findPages = 1
   /** Parents of comments older than the stored responses, as the platform knows them. */
   threadParents: Record<string, string> = {}
   targetCalls: ReplyTargetInput[] = []
 
-  constructor(readonly platform: 'meta' | 'youtube', private readonly now: () => Date, private readonly permission: string) {}
+  constructor(readonly platform: 'meta' | 'youtube', private readonly now: () => Date, private readonly permission: string) {
+    this.hideComment = async (_app, input) => { this.hideCalls.push(input); return this.hideWith() }
+  }
   authorizeUrl(_app: unknown, state: string) { return `https://example.test/oauth?state=${state}` }
   async finishConnect() { return this.accounts }
   limits() { return { maxLength: 100, maxMedia: 2 } }
@@ -874,12 +880,12 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     await uncertain(page.job.id, 'Pagina')
     advance(minute)
     meta.findPages = 3
-    const budget = new CallBudget(1, 3, () => now.getTime(), { youtube: { hasUnitLeft: async () => false } })
+    const budget = new CallBudget(1, 3, () => now.getTime(), { youtube: { hasUnitLeft: async () => false, usedUp: async () => 'all' } })
     await reconcileDueReplies(context, budget)
     expect(youtube.findCalls).toHaveLength(0)
     expect(meta.findCalls).toHaveLength(1)
     // One token for the look and one for each further page: the minute's three are spent.
-    expect(budget.take()).toBe(false)
+    expect(budget.take({ providerAppId: 'meta-agency' })).toBe(false)
   })
 
   // Review N10.
@@ -970,6 +976,85 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
+  })
+
+  it('hides a comment and shows it again, and keeps that through later reads', async () => {
+    const { channel } = await publishedPost()
+    const stored = async () => (await readResponses(context, org, { limit: 50 })).responses.find(response => response.externalId === 'c1')!
+    const { id } = await stored()
+    expect((await stored()).hidden).toBe(false)
+    expect((await listChannels(context, org))[0]).toMatchObject({ hidesComments: true })
+
+    // A pause stops what goes out, not the clearing of abuse.
+    await setPublishing(context, org, true, [])
+    expect(await setCommentHidden(context, org, id, { hidden: true, byUserId: 'user-1' })).toEqual({ response: { id, hidden: true } })
+    expect(meta.hideCalls[0]).toMatchObject({ commentExternalId: 'c1', hidden: true, token: 'token-secret', channel: { id: channel.id } })
+    advance(hour)
+    meta.comments = [comment('c1', { likeCount: 3 })]
+    await collectDueResponses(context)
+    expect(await stored()).toMatchObject({ hidden: true, likeCount: 3 })
+    expect(await setCommentHidden(context, org, id, { hidden: false, byUserId: 'user-1' })).toEqual({ response: { id, hidden: false } })
+    expect((await stored()).hidden).toBe(false)
+    const logged = (await db.select().from(events)).filter(event => event.kind.startsWith('comment.'))
+    expect(logged.map(event => event.kind).sort()).toEqual(['comment.hidden', 'comment.shown'])
+    expect(JSON.stringify(logged)).not.toContain('text c1')
+  })
+
+  it('does not call a comment hidden when the platform did not hide it', async () => {
+    const { channel } = await publishedPost()
+    meta.comments.push(comment('mine', { fromChannel: true }))
+    advance(hour)
+    await collectDueResponses(context)
+    const all = (await readResponses(context, org, { limit: 50 })).responses
+    const id = all.find(response => response.externalId === 'c1')!.id
+    const hide = (responseId = id, organizationId = org) => setCommentHidden(context, organizationId, responseId, { hidden: true, byUserId: 'user-1' })
+    await expect(hide(all.find(response => response.externalId === 'mine')!.id)).rejects.toMatchObject({ status: 409, code: 'own_comment' })
+    await expect(hide(id, 'other-org')).rejects.toMatchObject({ status: 404 })
+    expect(meta.hideCalls).toHaveLength(0)
+
+    meta.hideWith = async () => ({ kind: 'failed', retryable: true, code: 'platform_error', detail: 'lost' })
+    await expect(hide()).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    meta.hideWith = async () => ({ kind: 'failed', retryable: false, code: 'comment_gone', detail: 'gone' })
+    await expect(hide()).rejects.toMatchObject({ status: 409, code: 'comment_gone' })
+    meta.hideWith = async () => ({ kind: 'failed', retryable: false, code: 'missing_permission', detail: 'no', permission: 'pages_manage_engagement' })
+    await expect(hide()).rejects.toMatchObject({ status: 409, code: 'missing_permission', detail: { permission: 'pages_manage_engagement' } })
+    // From here the channel says so, and nothing more is asked of the platform.
+    expect((await listChannels(context, org))[0]).toMatchObject({ hidesComments: false, replies: { reason: 'missing_permission' } })
+    await expect(hide()).rejects.toMatchObject({ code: 'missing_permission' })
+    expect(meta.hideCalls).toHaveLength(3)
+    expect((await readResponses(context, org, { limit: 50 })).responses.every(response => !response.hidden)).toBe(true)
+
+    await db.update(channels).set({ refusedScopes: [] }).where(eq(channels.id, channel.id))
+    meta.hideWith = async () => ({ kind: 'failed', retryable: false, code: 'channel_inactive', detail: 'code 190', reauth: true })
+    await expect(hide()).rejects.toMatchObject({ code: 'channel_inactive' })
+    expect((await listChannels(context, org))[0]).toMatchObject({ status: 'needs_reauth' })
+
+    // A platform with no such thing.
+    delete youtube.hideComment
+    await publishedPost(youtube)
+    const video = (await readResponses(context, org, { limit: 50 })).responses.find(response => response.platform === 'youtube')!
+    await expect(hide(video.id)).rejects.toMatchObject({ code: 'not_supported' })
+  })
+
+  it('hides so many YouTube comments a day, whatever became of each, as they share the quota comments are read with', async () => {
+    await publishedPost(youtube)
+    const { id } = (await readResponses(context, org, { limit: 50 })).responses.find(response => response.platform === 'youtube')!
+    const set = (hidden: boolean) => setCommentHidden(context, org, id, { hidden, byUserId: 'user-1' })
+    youtube.hideWith = async () => ({ kind: 'failed', retryable: true, code: 'platform_error', detail: 'lost' })
+    await expect(set(true)).rejects.toMatchObject({ code: 'platform_unavailable' })
+    // Google's own refusal, and that of the engine's share.
+    youtube.hideWith = async () => ({ kind: 'failed', retryable: false, code: 'quota_exceeded', detail: 'quota' })
+    await expect(set(true)).rejects.toMatchObject({ status: 409, code: 'daily_limit' })
+    youtube.hideWith = async () => ({ kind: 'failed', retryable: true, code: 'rate_limited', detail: 'share', heldBack: true })
+    await expect(set(true)).rejects.toMatchObject({ status: 409, code: 'daily_limit' })
+    youtube.hideWith = async () => ({ kind: 'done' })
+    const results = await Promise.allSettled(Array.from({ length: youtubeHidesPerDay }, () => set(true)))
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(youtubeHidesPerDay - 3)
+    expect(youtube.hideCalls).toHaveLength(youtubeHidesPerDay)
+    await expect(set(false)).rejects.toMatchObject({ code: 'daily_limit' })
+    // Those of another day do not count.
+    await fixture.migrator.query(`update events set created_at = now() - interval '25 hours' where kind = 'comment.hide_requested'`)
+    expect(await set(false)).toEqual({ response: { id, hidden: false } })
   })
 
   it('tells webhooks of sent and failed replies, and of a channel that needs a new login and comes back', async () => {

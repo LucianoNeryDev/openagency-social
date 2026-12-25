@@ -121,6 +121,33 @@ describe('Meta replies', () => {
     expect(await adapter.reply(metaApp, replyInput(igAccount))).toMatchObject({ code: 'missing_permission', permission: 'instagram_manage_comments' })
   })
 
+  it('hides a comment and shows it again, in each platform\'s words', async () => {
+    const { calls, adapter } = meta([json({ success: true }), json({ success: true })])
+    expect(await adapter.hideComment(metaApp, { channel: page, token: 'token-abc', commentExternalId: '1_2_3', hidden: true })).toEqual({ kind: 'done' })
+    expect(await adapter.hideComment(metaApp, { channel: igAccount, token: 'token-abc', commentExternalId: '17900', hidden: false })).toEqual({ kind: 'done' })
+    expect(calls.map(call => [call.method, call.url.pathname, String(call.body)])).toEqual([
+      ['POST', '/v26.0/1_2_3', expect.stringContaining('is_hidden=true')], ['POST', '/v26.0/17900', expect.stringContaining('hide=false')]])
+    const login = instagramLogin([json({ success: true })])
+    expect(await login.adapter.hideComment(instagramApp, { channel: igAccount, token: 'token-abc', commentExternalId: '17900', hidden: true })).toEqual({ kind: 'done' })
+    expect(login.calls[0]!.url.host).toBe('graph.instagram.com')
+  })
+
+  it('reports a hide that may not have happened as a failure to try again: twice is the same as once', async () => {
+    const requires = (permission: string) => ({ message: `(#200) Requires ${permission} permission` })
+    const cases: Array<[Reply, Record<string, unknown>]> = [
+      [timeout, { retryable: true, code: 'platform_error' }],
+      [json({ success: false }), { retryable: true, code: 'platform_error' }],
+      [graphError(400, 4), { retryable: true, code: 'rate_limited' }],
+      [graphError(403, 200), { retryable: false, code: 'not_allowed' }],
+      [graphError(403, 200, requires('pages_manage_engagement')), { retryable: false, code: 'missing_permission', permission: 'pages_manage_engagement' }],
+      [graphError(401, 190), { retryable: false, code: 'channel_inactive', reauth: true }],
+      [graphError(400, 100, { error_subcode: 33 }), { retryable: false, code: 'comment_gone' }],
+    ]
+    for (const [answer, expected] of cases) {
+      expect(await meta([answer]).adapter.hideComment(metaApp, { channel: page, token: 'token-abc', commentExternalId: '1_2_3', hidden: true })).toMatchObject({ kind: 'failed', ...expected })
+    }
+  })
+
   it('finds the Page\'s own reply under the comment for an uncertain send, across pages', async () => {
     const { adapter, calls } = meta([
       json({ data: [{ id: '1_2_8', message: 'Grazie mille!', created_time: '2030-01-01T10:01:00+0000', from: { id: '999' } }],
@@ -295,6 +322,24 @@ describe('YouTube replies', () => {
     expect(calls[0]!.method).toBe('POST')
     expect(calls[0]!.url.href).toBe('https://www.googleapis.com/youtube/v3/comments?part=snippet')
     expect(JSON.parse(String(calls[0]!.body))).toEqual({ snippet: { parentId: 'Ug1', textOriginal: 'Grazie mille!' } })
+  })
+
+  it('hides a comment by holding it for review, which can be taken back, and shows it again', async () => {
+    const { adapter, calls } = youtube([() => new Response(null, { status: 204 }), () => new Response(null, { status: 204 })])
+    const input = { channel: ytChannel, token: 'token-abc', commentExternalId: 'Ug1' }
+    expect(await adapter.hideComment(googleApp, { ...input, hidden: true })).toEqual({ kind: 'done' })
+    expect(await adapter.hideComment(googleApp, { ...input, hidden: false })).toEqual({ kind: 'done' })
+    expect(calls.map(call => [call.method, call.url.href])).toEqual(['heldForReview', 'published']
+      .map(status => ['POST', `https://www.googleapis.com/youtube/v3/comments/setModerationStatus?id=Ug1&moderationStatus=${status}`]))
+    const cases: Array<[Reply, Record<string, unknown>]> = [
+      [timeout, { retryable: true, code: 'platform_error' }],
+      [googleError(500, 'backendError'), { retryable: true, code: 'platform_error' }],
+      [googleError(403, 'quotaExceeded'), { retryable: false, code: 'quota_exceeded' }],
+      [googleError(403, 'insufficientPermissions'), { retryable: false, code: 'missing_permission', permission: youtubeReplyScope }],
+      [googleError(400, 'processingFailure'), { retryable: false, code: 'not_allowed' }],
+      [googleError(403, 'forbidden'), { retryable: false, code: 'not_allowed' }],
+    ]
+    for (const [answer, expected] of cases) expect(await youtube([answer]).adapter.hideComment(googleApp, { ...input, hidden: true })).toMatchObject({ kind: 'failed', ...expected })
   })
 
   it('maps refusals, quota and lost answers', async () => {

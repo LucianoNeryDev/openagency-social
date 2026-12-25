@@ -23,7 +23,9 @@ import { retryAfterSeconds } from '../pause.js'
 import { readChannelMetrics } from '../channel-metrics.js'
 import { readMetricDays, readMetricHistory, readMetrics } from '../metrics.js'
 import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
+import { listOutsidePosts } from '../outside-posts.js'
 import { readResponses, watchResponses } from '../responses.js'
+import { hideCommentSchema, setCommentHidden } from '../moderation.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
@@ -34,6 +36,7 @@ import { ackDraftOutbox, listDraftOutbox } from '../answering/drafts.js'
 import { reviseDraft, reviseSchema } from '../answering/revise.js'
 import { deleteLearnedAnswer, deleteLearnedAnswers, learnedListQuery, learnedScopeQuery, learnedUpdateSchema, listLearnedAnswers,
   updateLearnedAnswer } from '../answering/learning.js'
+import { browserReading } from '../browser-reading.js'
 import { accountConnectSchema, accountSlotSchema, browserAccountSlot, browserRunnerInfo, checkBrowserLogin, connectBrowserAccount, listBrowserAccounts,
   startBrowserLogin } from '../vault.js'
 import { createWebhook, deleteWebhook, listDeliveries, listWebhooks, redeliver, rotateWebhookSecret, testWebhook, updateWebhook, webhookCreateSchema,
@@ -108,9 +111,11 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     setResponseStatus(event, result.created ? 201 : 200)
     return result
   }))
-  router.get('/v1/tenants/:org/browser-accounts', authed(async event => ({
-    accounts: await listBrowserAccounts(context.db, organizationId.parse(getRouterParam(event, 'org'))),
-  })))
+  router.get('/v1/tenants/:org/browser-accounts', authed(async event => {
+    const org = organizationId.parse(getRouterParam(event, 'org'))
+    const [accounts, reading] = [await listBrowserAccounts(context.db, org), await browserReading(context, org)]
+    return { accounts: accounts.map(account => ({ ...account, reading: reading.get(account.id) ?? null })) }
+  }))
   router.post('/v1/tenants/:org/browser-accounts/:account/login', authed(async event => startBrowserLogin(context,
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'account')))))
   router.get('/v1/tenants/:org/browser-accounts/:account/login/:action', authed(async event => checkBrowserLogin(context,
@@ -167,10 +172,17 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     return readResponses(context, organizationId.parse(getRouterParam(event, 'org')),
       { jobIds: query.jobIds ? [...new Set(query.jobIds)] : undefined, after: query.after, limit: query.limit })
   }))
+  // Posts made outside the engine whose comments it reads.
+  router.get('/v1/tenants/:org/outside-posts', authed(async event => listOutsidePosts(context, organizationId.parse(getRouterParam(event, 'org')))))
   router.post('/v1/tenants/:org/responses/watch', authed(async event => {
     const org = organizationId.parse(getRouterParam(event, 'org'))
     const body = bodies.watchResponses.parse(await readJson(event))
     return watchResponses(context, org, [...new Set(body.jobIds)])
+  }))
+  // Hides someone's comment on the platform, or shows it again. Repeating it changes nothing.
+  router.put('/v1/tenants/:org/responses/:response/hidden', authed(async event => {
+    const org = organizationId.parse(getRouterParam(event, 'org'))
+    return setCommentHidden(context, org, z.uuid().parse(getRouterParam(event, 'response')), hideCommentSchema.parse(await readJson(event)))
   }))
   // Approved comment replies, keyed by request key so a cancel reaches a submission whose answer was lost.
   router.post('/v1/tenants/:org/replies', authed(async event => {

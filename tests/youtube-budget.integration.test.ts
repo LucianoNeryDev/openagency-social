@@ -38,10 +38,10 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
   }, 120_000)
   afterAll(async () => { await fixture?.cleanup() }, 30_000)
   beforeEach(async () => {
-    await fixture.migrator.query('truncate youtube_quota_days')
+    await fixture.migrator.query('truncate youtube_app_quota_days')
   })
 
-  const days = async () => (await fixture.migrator.query<{ day: string, units: number }>(`select to_char(day, 'YYYY-MM-DD') as day, units from youtube_quota_days order by day`)).rows
+  const days = async () => (await fixture.migrator.query<{ day: string, units: number }>(`select to_char(day, 'YYYY-MM-DD') as day, units from youtube_app_quota_days order by day`)).rows
 
   /**
    * A YouTube adapter on the given reservation whose fetch records every
@@ -83,6 +83,44 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     await expect(share.reserve(0.5, noon)).rejects.toThrow('whole number')
   })
 
+  it('counts each provider app on its own: one used up refuses only its own requests, and its rows go with it', async () => {
+    await fixture.db.insert(providerApps).values([
+      { id: 'google-one', platform: 'youtube', externalAppId: 'share-one', ownerKind: 'agency', secretRef: 'google-one' },
+      { id: 'google-two', platform: 'youtube', externalAppId: 'share-two', ownerKind: 'agency', secretRef: 'google-two' },
+    ])
+    try {
+      const share = new YoutubeReadShare(fixture.db)
+      expect(await share.usedUp()).toEqual([])
+      expect(await share.forApp('google-one').reserve(youtubeDailyReadUnits)).toMatchObject({ reserved: true })
+      expect(await share.usedUp()).toEqual(['google-one'])
+      expect([await share.hasUnitLeft('google-one'), await share.hasUnitLeft('google-two'), await share.hasUnitLeft(null)]).toEqual([false, true, true])
+      // Through the adapter, as the engine sends: the app the request is made for decides.
+      const { adapter, sent } = adapterOn(share.reserver())
+      const read = (id: string) => adapter.metrics({ id, platform: 'youtube', externalAppId: id, secret: 'fictional', settings: {} },
+        { channel, token: 'ya29.access', externalId: 'vid00000001' }).catch((error: unknown) => error)
+      expect(await read('google-one')).toBeInstanceOf(RateLimited)
+      expect(sent).toEqual([])
+      expect(await read('google-two')).toMatchObject({ values: { views: 1 } })
+      expect(sent).toEqual(['GET /youtube/v3/videos'])
+      const counts = async () => (await fixture.migrator.query('select provider_app_id as app, units from youtube_app_quota_days order by 1')).rows
+      expect(await counts()).toEqual([{ app: 'google-one', units: 2_500 }, { app: 'google-two', units: 1 }])
+      // Its own count is given back, not another app's.
+      const reserved = await share.forApp('google-two').reserve(5)
+      expect(reserved.reserved && await reserved.refund()).toBe(true)
+      expect(await counts()).toEqual([{ app: 'google-one', units: 2_500 }, { app: 'google-two', units: 1 }])
+      // Requests without an app share one count, which is not an app's to leave out.
+      expect(await share.reserve(youtubeDailyReadUnits)).toMatchObject({ reserved: true })
+      expect(await share.reserve(1)).toMatchObject({ reserved: false })
+      expect(await share.usedUp()).toEqual(['google-one'])
+      // Past the cut-off no app reads.
+      expect(await share.usedUp(new Date('2026-12-14T07:58:30Z'))).toBe('all')
+      await fixture.db.delete(providerApps).where(eq(providerApps.id, 'google-one'))
+      expect(await counts()).toEqual([{ app: 'google-two', units: 1 }, { app: null, units: 2_500 }])
+    } finally {
+      await fixture.migrator.query("delete from provider_apps where id in ('google-one', 'google-two')")
+    }
+  })
+
   it('keeps the count across a restart: a new process on the same database still refuses', async () => {
     const before = new YoutubeReadShare(fixture.db)
     expect(await before.reserve(youtubeDailyReadUnits)).toMatchObject({ reserved: true })
@@ -93,7 +131,7 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
       const after = new YoutubeReadShare(drizzle(pool, { schema }))
       expect(await after.reserve(1)).toMatchObject({ reserved: false })
       expect(await after.hasUnitLeft()).toBe(false)
-      expect(await new CallBudget(60, 10, Date.now, { youtube: after }).allows('youtube')).toBe(false)
+      expect(await new CallBudget(60, 10, Date.now, { youtube: after }).allows({ platform: 'youtube', providerAppId: null })).toBe(false)
       // And nothing is sent: a read through a new adapter is refused before its request.
       const { adapter, sent } = adapterOn(units => after.reserve(units))
       const refused = await adapter.metrics(null, { channel, token: 'ya29.access', externalId: 'vid00000001' }).catch((error: unknown) => error)
@@ -135,8 +173,8 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     expect(await share.reserve(1, new Date('2026-12-14T07:58:00.001Z'))).toEqual({ reserved: false, resetsAt: midnight, dayEndsInMs: 119_999 })
     // Readers leave YouTube out meanwhile, and a check says the same.
     expect(await share.check(1, ninetySecondsToMidnight)).toEqual({ reserved: false, resetsAt: midnight, dayEndsInMs: 90_000 })
-    expect(await share.hasUnitLeft(ninetySecondsToMidnight)).toBe(false)
-    expect(await share.hasUnitLeft(tenToMidnight)).toBe(true)
+    expect(await share.hasUnitLeft(null, ninetySecondsToMidnight)).toBe(false)
+    expect(await share.hasUnitLeft(null, tenToMidnight)).toBe(true)
     // A request that takes no unit (the token endpoint, an upload's chunks) adds nothing to either day, so it still goes.
     expect(await share.reserve(0, ninetySecondsToMidnight)).toMatchObject({ reserved: true })
     expect(await days()).toEqual([{ day: '2026-12-13', units: 2 }])
@@ -343,12 +381,13 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
 
   it('refuses every request when the reservation statement fails, and sends nothing', async () => {
     const share = new YoutubeReadShare(fixture.db)
-    await fixture.migrator.query(`revoke all on youtube_quota_days from ${runtimeRole}`)
+    await fixture.migrator.query(`revoke all on youtube_app_quota_days from ${runtimeRole}`)
     try {
       await expect(share.reserve(1)).rejects.toThrow()
       await expect(share.reserve(0)).rejects.toThrow()
       // The count is unknown: readers leave YouTube out.
       expect(await share.hasUnitLeft()).toBe(false)
+      expect(await share.usedUp()).toBe('all')
       const { adapter, sent } = adapterOn(units => share.reserve(units))
       const read = await adapter.metrics(null, { channel, token: 'ya29.access', externalId: 'vid00000001' }).catch((error: unknown) => error)
       expect(read).toBeInstanceOf(GoogleError)
@@ -358,7 +397,7 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
         .toMatchObject({ kind: 'failed', retryable: true, code: 'unreachable' })
       expect(sent).toEqual([])
     } finally {
-      await fixture.migrator.query(`grant select, insert, update on youtube_quota_days to ${runtimeRole}`)
+      await fixture.migrator.query(`grant select, insert, update, delete on youtube_app_quota_days to ${runtimeRole}`)
     }
   })
 
@@ -458,7 +497,7 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     expect(await second.refund()).toBe(false)
     expect(await days()).toEqual([{ day: '2026-12-13', units: 5 }])
     // A count lowered below the reservation's units (by hand) is left alone rather than taken below zero.
-    await fixture.migrator.query('update youtube_quota_days set units = 2')
+    await fixture.migrator.query('update youtube_app_quota_days set units = 2')
     expect(await first.refund()).toBe(false)
     expect(await days()).toEqual([{ day: '2026-12-13', units: 2 }])
     // A check spent nothing, so it gives nothing back.
@@ -515,10 +554,10 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     const resetsAt = async () => (await new YoutubeReadShare(fixture.db).check(0)).resetsAt.getTime()
 
     it('asks for a new authorization, with Retry-After until the Pacific midnight, when the share refuses the channel lookup', async () => {
-      // The day's share is used up by real reservations, in the database the engine reads.
-      const share = new YoutubeReadShare(fixture.db)
-      expect(await share.reserve(youtubeDailyReadUnits)).toMatchObject({ reserved: true })
       const { sent, finish, start, stored, close } = await engine()
+      // The day's share of the connecting app is used up by real reservations, in the database the engine reads.
+      const share = new YoutubeReadShare(fixture.db).forApp(providerAppId)
+      expect(await share.reserve(youtubeDailyReadUnits)).toMatchObject({ reserved: true })
       try {
         const state = await start()
         const refused = await finish(state)
@@ -625,7 +664,7 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
     it('says to start again, and that nothing was saved, when the lookup\'s reservation fails after the code was spent', async () => {
       // The database refuses the reservation of the lookup, once the code exchange is in flight.
       const { sent, finish, start, stored, close } = await engine({ onToken: async () => {
-        await fixture.migrator.query(`revoke update on youtube_quota_days from ${runtimeRole}`)
+        await fixture.migrator.query(`revoke update on youtube_app_quota_days from ${runtimeRole}`)
       } })
       try {
         const state = await start()
@@ -635,7 +674,7 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
         expect(sent).toEqual(['POST /token'])
         expect(await stored()).toEqual([])
       } finally {
-        await fixture.migrator.query(`grant update on youtube_quota_days to ${runtimeRole}`)
+        await fixture.migrator.query(`grant update on youtube_app_quota_days to ${runtimeRole}`)
         await close()
       }
       // A new authorization connects.

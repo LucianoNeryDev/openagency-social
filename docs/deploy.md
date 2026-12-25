@@ -70,6 +70,7 @@ database readiness; `/readyz` also reports whether publishing keeps up
 | `CONTROL_PLANE_EVENTS_URL` | Optional: the control plane's events route, `https:` or `http:` on loopback ([docs/api.md](api.md)) |
 | `WORKER_CONCURRENCY`, `WORKER_VIDEO_SLOTS`, `WORKER_BROWSER_SLOTS` | Optional, defaults 2, 1, 1: jobs at once for standard posts, video posts and browser jobs. Each lane has its own slots, so a few reels or a browser session cannot hold other posts past the one-hour lateness limit |
 | `BROWSER_DAILY_READS` | Optional, default 30, 0 to 200: reads of comments, messages and account pages per browser account per day. 0 turns reading off; approved answers still go out |
+| `OUTSIDE_POSTS` | Optional, `true` or `false` (default): also read the comments of posts made outside the engine ([posts made elsewhere](api.md#posts-made-elsewhere)). Turn it on once the control plane shows them. |
 | `SHUTDOWN_GRACE_MS` | Optional, default 25000: how long a stopping engine lets publishes finish (below) |
 | `DATABASE_POOL_MAX` | Optional, default 10: runtime connections in the pool (below) |
 | `DATABASE_STATEMENT_TIMEOUT_MS`, `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` | Optional: limits the pool sends over the database's for the runtime role (30 s and 60 s, [below](#database-timeouts)); 0 turns one off |
@@ -203,7 +204,7 @@ over it is refused with `413 storage_quota_exceeded`.
 
 The per-minute read budget and other quotas are counted in memory, so only
 one engine may run per database. YouTube's daily read units are counted in
-the database (`youtube_quota_days`, [api.md](api.md#youtubes-daily-read-share))
+the database (`youtube_app_quota_days`, [api.md](api.md#youtubes-daily-read-share))
 and survive a restart. At start the engine takes a
 PostgreSQL session advisory lock (`pg_try_advisory_lock`) on a connection of
 its own and holds it while it runs. When another engine holds it, the new one

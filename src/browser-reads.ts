@@ -3,6 +3,7 @@ import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from
 import { accessUsable } from './access.js'
 import { browserDailyReads, jittered, recordBrowserProblem, spaceBrowserReads, takeBrowserRead } from './browser-pacing.js'
 import { collectChannelActivity } from './channel-activity.js'
+import { readsOutsidePosts } from './outside-posts.js'
 import { channelTarget } from './channels.js'
 import { clock, type EngineContext } from './context.js'
 import { storeConversation } from './conversations.js'
@@ -131,7 +132,7 @@ async function dueReads(context: EngineContext, channel: Channel, account: Accou
   const watching = await watchedEventTypes(context.db, channel.organizationId, channel.id)
   const profile = watching.has('channel.profile.changed')
   const posts = watching.has('channel.post.created')
-  if (adapter.accountActivity && (profile || posts)) {
+  if (adapter.accountActivity && (profile || posts || readsOutsidePosts(context, channel))) {
     const [activity] = await context.db.select({ updatedAt: channelActivity.updatedAt }).from(channelActivity).where(eq(channelActivity.channelId, channel.id)).limit(1)
     const at = activity ? activity.updatedAt.getTime() + browserActivityIntervalMs : now.getTime()
     if (at <= now.getTime()) due.push({ at, run: async () => { await collectChannelActivity(context, channel, { profile, posts }) } })
@@ -155,7 +156,7 @@ async function readComments(context: EngineContext, channel: Channel, job: typeo
       return
     }
     await storeResponses(context, { id: job.id, organizationId: job.organizationId, postId: job.postId, channelId: channel.id, platform: channel.platform },
-      result.responses, clock(context))
+      result.responses, clock(context), { history: job.origin === 'platform' && !check?.checkedAt })
     await save({ state: 'ok', reason: null, checkedAt: clock(context), failureCount: 0, lastError: null,
       nextCheckAt: later(browserCommentInterval(job.publishAt, clock(context))) })
   } catch (error) {
@@ -184,7 +185,7 @@ async function syncConversations(context: EngineContext, channel: Channel, accou
     const input = { channel: channelTarget(channel), token, ...(browserAccount ? { browserAccount } : {}) }
     const listed = await adapter.conversations!(app, input)
     if (listed.kind === 'unavailable') {
-      await save({ lastError: listed.reason.slice(0, 500), nextCheckAt: new Date(clock(context).getTime() + jittered(unreadableRetryMs)) })
+      await save({ failureCount: check.failureCount + 1, lastError: listed.reason.slice(0, 500), nextCheckAt: new Date(clock(context).getTime() + jittered(unreadableRetryMs)) })
       return
     }
     const stored = await storedNewest(context, channel.id, listed.conversations.map(conversation => conversation.externalId))

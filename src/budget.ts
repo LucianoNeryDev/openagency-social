@@ -1,11 +1,14 @@
-import { sql } from 'drizzle-orm'
+import { and, isNotNull, isNull, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import type { Database } from './db/client.js'
+import { channels, type Platform } from './db/schema.js'
 import { errorFields, log } from './log.js'
 
 /**
- * The engine's share of the Google project's 10,000 daily YouTube Data API
- * units: its reads, comment replies and thumbnails keep to it, and the rest
- * of the project's units stay free.
+ * The engine's share of a Google project's 10,000 daily YouTube Data API
+ * units, for each provider app: the app's reads, comment replies and
+ * thumbnails keep to it, and the rest of its project's units stay free. Two
+ * provider apps of one Google project would each take a share of the same
+ * 10,000.
  */
 export const youtubeDailyReadUnits = 2_500
 
@@ -80,9 +83,10 @@ export type Reservation =
 /**
  * Reserves units before a request; the request is sent only on `reserved:
  * true`, and not at all when this throws. With `check`, nothing is spent:
- * the answer is whether the units would be reserved now.
+ * the answer is whether the units would be reserved now. `app` is the
+ * provider app whose share they come from; requests without one share one.
  */
-export type ReserveUnits = (units: number, options?: { check?: boolean }) => Promise<Reservation>
+export type ReserveUnits = (units: number, options?: { check?: boolean, app?: string | null }) => Promise<Reservation>
 
 type ReservationRow = { reserved: boolean, day: string, resets_at: Date | string, ms_left: number | string }
 
@@ -99,8 +103,10 @@ const pacificClock = (at: Date | undefined) => sql`clock as (select coalesce(${a
     ends.resets_at - ends.at < make_interval(secs => ${youtubeCutoffSeconds}) as closing from ends)`
 
 /**
- * YouTube's daily read share, counted in the database (`youtube_quota_days`,
- * one row per Pacific day) so that a restart cannot refill it. Every request
+ * YouTube's daily read share of one provider app, counted in the database
+ * (`youtube_app_quota_days`, one row per app and Pacific day) so that a
+ * restart cannot refill it and one app cannot use up another's. `app` is null
+ * for requests without a provider app, which share one count. Every request
  * to Google reserves its units first (src/platforms/youtube/google.ts) and is
  * sent only once the reservation has committed (the upload-status probe, which
  * takes none, makes no reservation). A reservation is given back
@@ -109,7 +115,12 @@ const pacificClock = (at: Date | undefined) => sql`clock as (select coalesce(${a
  * replay can hide a sent request.
  */
 export class YoutubeReadShare {
-  constructor(private readonly db: Database, readonly share = youtubeDailyReadUnits) {}
+  constructor(private readonly db: Database, readonly share = youtubeDailyReadUnits, readonly app: string | null = null) {}
+
+  /** The same share for another provider app. */
+  forApp(app: string | null) {
+    return app === this.app ? this : new YoutubeReadShare(this.db, this.share, app)
+  }
 
   /**
    * Adds `units` to today's count when they fit in the share, in one
@@ -124,13 +135,13 @@ export class YoutubeReadShare {
   async reserve(units: number, at?: Date): Promise<Reservation> {
     wholeUnits(units)
     const row = await this.db.transaction(async transaction => {
-      await transaction.execute(sql`with ${pacificClock(at)} insert into youtube_quota_days (day) select day from today on conflict (day) do nothing`)
+      await transaction.execute(sql`with ${pacificClock(at)} insert into youtube_app_quota_days (provider_app_id, day) select ${this.app}::text, day from today on conflict (provider_app_id, day) do nothing`)
       // A request that takes no unit is never refused by the share or the cut-off, only by a failed statement.
       const result = await transaction.execute<ReservationRow>(sql`with ${pacificClock(at)},
-        reserved as (update youtube_quota_days set units = youtube_quota_days.units + ${units} from span
-          where youtube_quota_days.day = span.day
-            and (${units}::integer = 0 or (not span.closing and youtube_quota_days.units + ${units}::integer <= ${this.share}::integer))
-          returning youtube_quota_days.day)
+        reserved as (update youtube_app_quota_days as counted set units = counted.units + ${units} from span
+          where counted.day = span.day and counted.provider_app_id is not distinct from ${this.app}::text
+            and (${units}::integer = 0 or (not span.closing and counted.units + ${units}::integer <= ${this.share}::integer))
+          returning counted.day)
         select exists (select from reserved) as reserved, span.day::text as day, span.resets_at, span.ms_left from span`)
       return result.rows[0]
     })
@@ -148,8 +159,8 @@ export class YoutubeReadShare {
     return async () => {
       if (used || units === 0) return false
       used = true
-      const result = await this.db.execute(sql`update youtube_quota_days set units = units - ${units}::integer
-        where day = ${day}::date and units >= ${units}::integer`)
+      const result = await this.db.execute(sql`update youtube_app_quota_days set units = units - ${units}::integer
+        where day = ${day}::date and provider_app_id is not distinct from ${this.app}::text and units >= ${units}::integer`)
       return result.rowCount === 1
     }
   }
@@ -158,7 +169,7 @@ export class YoutubeReadShare {
   async check(units: number, at?: Date): Promise<Reservation> {
     wholeUnits(units)
     const result = await this.db.execute<ReservationRow>(sql`with ${pacificClock(at)}
-      select (${units}::integer = 0 or (not span.closing and coalesce((select units from youtube_quota_days where day = span.day), 0) + ${units}::integer <= ${this.share}::integer)) as reserved,
+      select (${units}::integer = 0 or (not span.closing and coalesce((select units from youtube_app_quota_days where day = span.day and provider_app_id is not distinct from ${this.app}::text), 0) + ${units}::integer <= ${this.share}::integer)) as reserved,
         span.day::text as day, span.resets_at, span.ms_left from span`)
     // Nothing was spent, so there is nothing to give back.
     return reservation(result.rows[0], () => async () => false)
@@ -166,21 +177,42 @@ export class YoutubeReadShare {
 
   /** The share as the adapter takes it: `reserve`, or `check` when asked. */
   reserver(): ReserveUnits {
-    return (units, options) => options?.check ? this.check(units) : this.reserve(units)
+    return (units, options) => {
+      const share = this.forApp(options?.app ?? null)
+      return options?.check ? share.check(units) : share.reserve(units)
+    }
   }
 
   /**
-   * Whether a one-unit read still fits now (not past the cut-off either).
-   * Readers use it to leave YouTube out of a pass once the share is used up;
-   * only `reserve` lets a request go. Unknown (the statement failed) counts
-   * as no.
+   * Whether a one-unit read of `app` still fits now (not past the cut-off
+   * either). Readers use it to leave the app's channels out once its share is
+   * used up; only `reserve` lets a request go. Unknown (the statement failed)
+   * counts as no.
    */
-  async hasUnitLeft(at?: Date): Promise<boolean> {
+  async hasUnitLeft(app = this.app, at?: Date): Promise<boolean> {
     try {
-      return (await this.check(1, at)).reserved
+      return (await this.forApp(app).check(1, at)).reserved
     } catch (error) {
       log('warn', 'youtube read share could not be read; youtube reads wait', errorFields(error))
       return false
+    }
+  }
+
+  /**
+   * The provider apps whose share has no unit left today, for a pass to leave
+   * out; `all` past the cut-off, and when the statement failed. The count of
+   * requests without an app is not an app's, so it is not listed.
+   */
+  async usedUp(at?: Date): Promise<string[] | 'all'> {
+    try {
+      const result = await this.db.execute<{ closing: boolean, app: string | null }>(sql`with ${pacificClock(at)}
+        select span.closing, counted.provider_app_id as app from span
+        left join youtube_app_quota_days counted on counted.day = span.day and counted.units >= ${this.share}::integer`)
+      if (!result.rows.length || result.rows.some(row => row.closing)) return 'all'
+      return result.rows.flatMap(row => row.app === null ? [] : [row.app])
+    } catch (error) {
+      log('warn', 'youtube read share could not be read; youtube reads wait', errorFields(error))
+      return 'all'
     }
   }
 }
@@ -218,49 +250,61 @@ export function shareRetryAt(resetsInMs: number | undefined, now: Date) {
   return new Date(now.getTime() + Math.max(resetsInMs ?? 0, shareRetryDelayMs))
 }
 
-/** A daily share a reader checks before it starts a read. */
+/** A platform's daily share, counted per provider app, that a reader checks before it starts a read. */
 export interface DailyShare {
-  hasUnitLeft(): Promise<boolean>
+  hasUnitLeft(app: string | null): Promise<boolean>
+  /** The provider apps with no unit left today; `all` when no app may read now. */
+  usedUp(): Promise<string[] | 'all'>
+}
+
+/** The channel a read is for, as far as the budget needs it. */
+export interface BudgetChannel {
+  platform: string
+  providerAppId: string | null
 }
 
 /**
- * A token bucket for platform reads made by the collectors: about
- * `perMinute` calls a minute, with a short burst. One per worker process, in
- * memory. Platforms with a daily share (YouTube's, kept in the database)
+ * A token bucket for platform reads made by the collectors, for each
+ * provider app: about `perMinute` calls a minute, with a short burst, so one
+ * busy app does not use up another's reads. Channels without an app (browser
+ * accounts, linked WhatsApp numbers) share one. In memory, one set per worker
+ * process. Platforms with a daily share (YouTube's, kept in the database)
  * are also checked against it before a read starts.
  */
 export class CallBudget {
-  private tokens: number
-  private last: number
+  private readonly buckets = new Map<string | null, { tokens: number, last: number }>()
 
   constructor(private readonly perMinute = 60, private readonly burst = 10, private readonly now: () => number = Date.now,
-    private readonly dailyShares: Readonly<Record<string, DailyShare>> = {}) {
-    this.tokens = burst
-    this.last = now()
+    private readonly dailyShares: Readonly<Record<string, DailyShare>> = {}) {}
+
+  /** False once the daily share of the channel's app has no unit left: skip its channels until it resets. */
+  async allows(channel: BudgetChannel) {
+    const share = this.dailyShares[channel.platform]
+    return !share || share.hasUnitLeft(channel.providerAppId)
   }
 
-  /** False once the platform's daily share has no unit left: skip its channels until it resets. */
-  async allows(platform: string) {
-    const share = this.dailyShares[platform]
-    return !share || share.hasUnitLeft()
+  /**
+   * The provider apps that cannot start a read now (`null`: the channels
+   * without one), out of calls this minute or of their platform's daily
+   * share, and the platforms none of whose apps can.
+   */
+  async leftOut() {
+    const apps = new Set<string | null>()
+    const platforms: string[] = []
+    for (const app of this.buckets.keys()) if (this.bucket(app).tokens < 1) apps.add(app)
+    for (const [platform, share] of Object.entries(this.dailyShares)) {
+      const usedUp = await share.usedUp()
+      if (usedUp === 'all') platforms.push(platform)
+      else for (const app of usedUp) apps.add(app)
+    }
+    return { apps: [...apps], platforms }
   }
 
-  /** The given platforms whose daily share has no unit left. */
-  async usedUp<P extends string>(platforms: Iterable<P>) {
-    const checked = await Promise.all([...platforms].map(async platform => ({ platform, allowed: await this.allows(platform) })))
-    return checked.filter(entry => !entry.allowed).map(entry => entry.platform)
-  }
-
-  /** Every platform with a daily share that has no unit left: a pass leaves them out of its query, so others' due work is reached. */
-  async spentShares() {
-    return this.usedUp(Object.keys(this.dailyShares))
-  }
-
-  /** Spends one call if one is left in the minute bucket. */
-  take() {
-    this.refill()
-    if (this.tokens < 1) return false
-    this.tokens -= 1
+  /** Spends one call of the channel's app if one is left in its minute bucket. */
+  take(channel: Pick<BudgetChannel, 'providerAppId'>) {
+    const bucket = this.bucket(channel.providerAppId)
+    if (bucket.tokens < 1) return false
+    bucket.tokens -= 1
     return true
   }
 
@@ -269,14 +313,32 @@ export class CallBudget {
    * needs several requests finishes once started. The bucket may go into
    * debt, so the next `take` waits.
    */
-  spend() {
-    this.refill()
-    this.tokens -= 1
+  spend(channel: Pick<BudgetChannel, 'providerAppId'>) {
+    this.bucket(channel.providerAppId).tokens -= 1
   }
 
-  private refill() {
+  /** The app's bucket, filled up to now; a new app starts with a full burst. */
+  private bucket(app: string | null) {
     const now = this.now()
-    this.tokens = Math.min(this.burst, this.tokens + (now - this.last) * this.perMinute / 60_000)
-    this.last = now
+    let bucket = this.buckets.get(app)
+    if (!bucket) this.buckets.set(app, bucket = { tokens: this.burst, last: now })
+    bucket.tokens = Math.min(this.burst, bucket.tokens + (now - bucket.last) * this.perMinute / 60_000)
+    bucket.last = now
+    return bucket
   }
+}
+
+/**
+ * The channels a pass may read now, for its query: those of an app that is
+ * out of calls or of its daily share are left out, so that its due work does
+ * not fill the batch and hold up the others'. Undefined when none is.
+ */
+export async function withinBudget(budget: CallBudget | undefined): Promise<SQL | undefined> {
+  if (!budget) return undefined
+  const { apps, platforms } = await budget.leftOut()
+  const named = apps.filter(app => app !== null)
+  return and(
+    platforms.length ? notInArray(channels.platform, platforms as Platform[]) : undefined,
+    named.length ? or(isNull(channels.providerAppId), notInArray(channels.providerAppId, named)) : undefined,
+    apps.includes(null) ? isNotNull(channels.providerAppId) : undefined)
 }

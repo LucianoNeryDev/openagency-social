@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm'
 import { accessUsable } from './access.js'
 import { z } from 'zod'
-import type { CallBudget } from './budget.js'
+import { withinBudget, type CallBudget } from './budget.js'
 import { clock, type EngineContext } from './context.js'
 import { channelTarget } from './channels.js'
 import { channelMetrics, channels, jobs, postResponses, replies, responseChecks, type Platform, type ResponseCheckState } from './db/schema.js'
@@ -74,9 +74,11 @@ const clip = (value: string | null, length: number) => value === null ? null : A
 /**
  * Inserts new responses and refreshes changed ones. A response missing from
  * the page is never deleted: the read covers only the newest few hundred.
+ * `history`: the first read of a post made elsewhere, whose comments are not
+ * news to a webhook.
  */
 export async function storeResponses(context: EngineContext, job: { id: string, organizationId: string, postId: string, channelId: string, platform: Platform },
-  responses: PlatformResponse[], now: Date) {
+  responses: PlatformResponse[], now: Date, options: { history?: boolean } = {}) {
   const unique = new Map(responses.map(response => [response.externalId, response]))
   if (!unique.size) return
   const rows = [...unique.values()].map(response => ({
@@ -97,6 +99,7 @@ export async function storeResponses(context: EngineContext, job: { id: string, 
     }).returning({ id: postResponses.id, externalId: postResponses.externalId, parentExternalId: postResponses.parentExternalId,
       authorName: postResponses.authorName, authorHandle: postResponses.authorHandle, text: postResponses.text, publishedAt: postResponses.publishedAt,
       url: postResponses.url, fromChannel: postResponses.fromChannel, inserted: sql<boolean>`(xmax = 0)` })
+    if (options.history) return
     // Webhooks hear of each response the first time it is stored, oldest first; never of an update.
     const created = stored.filter(row => row.inserted).sort((a, b) => a.publishedAt.getTime() - b.publishedAt.getTime())
     await emitWebhookEvents(transaction, { organizationId: job.organizationId, type: 'comment.created', channelId: job.channelId, occurredAt: now,
@@ -121,8 +124,8 @@ export function pickDueChecks<T extends { channelId: string, watched: boolean }>
 }
 
 /**
- * Reads the comments of due posts, watched posts first, within the shared
- * call budget and YouTube's daily share. Unwatched posts get one check per
+ * Reads the comments of due posts, watched posts first, within each provider
+ * app's call budget and YouTube's daily share. Unwatched posts get one check per
  * channel per pass; checks run one after another, never two on a channel at
  * once. The text read here is untrusted and only stored.
  */
@@ -137,7 +140,7 @@ export async function collectDueResponses(context: EngineContext, budget?: CallB
     .leftJoin(channelMetrics, eq(channelMetrics.channelId, channels.id))
     .where(and(eq(jobs.state, 'published'), isNotNull(jobs.receipt), gt(jobs.publishAt, new Date(now.getTime() - responsesWindowMs)),
       eq(channels.status, 'active'), inArray(channels.platform, platforms), isNotNull(channels.providerAppId), accessUsable(now),
-      or(isNull(responseChecks.jobId), lte(responseChecks.nextCheckAt, now)), notPaused(now),
+      or(isNull(responseChecks.jobId), lte(responseChecks.nextCheckAt, now)), notPaused(now), await withinBudget(budget),
       // A story takes no comments.
       sql`${jobs.payload}->'settings'->>'format' is distinct from 'story'`))
     .orderBy(desc(watched), asc(sql`coalesce(${responseChecks.nextCheckAt}, ${now})`), desc(jobs.publishAt))
@@ -147,8 +150,7 @@ export async function collectDueResponses(context: EngineContext, budget?: CallB
   let checked = 0
   let failed = 0
   for (const { job, channel, check } of due) {
-    if (budget && !(await budget.allows(channel.platform))) continue
-    if (budget && !budget.take()) break
+    if (budget && (!(await budget.allows(channel)) || !budget.take(channel))) continue
     const base = { jobId: job.id, organizationId: job.organizationId, channelId: channel.id }
     const save = async (values: Partial<typeof responseChecks.$inferInsert> & { nextCheckAt: Date }, nextOnConflict?: SQL) => {
       const set = { ...values, updatedAt: clock(context) }
@@ -160,7 +162,7 @@ export async function collectDueResponses(context: EngineContext, budget?: CallB
       const slowDown = new SlowDown()
       const result = await context.adapters.get(channel.platform)!.responses!(app, {
         channel: channelTarget(channel), token, externalId: job.receipt!.externalId,
-        morePages: () => budget?.take() ?? true, slowDown: slowDown.note,
+        morePages: () => budget?.take(channel) ?? true, slowDown: slowDown.note,
       })
       const finished = clock(context)
       if (result.kind === 'unavailable') {
@@ -168,7 +170,7 @@ export async function collectDueResponses(context: EngineContext, budget?: CallB
           nextCheckAt: new Date(finished.getTime() + unavailableRetryMs) })
       } else {
         await storeResponses(context, { id: job.id, organizationId: job.organizationId, postId: job.postId, channelId: channel.id, platform: channel.platform },
-          result.responses, finished)
+          result.responses, finished, { history: job.origin === 'platform' && !check?.checkedAt })
         const next = nextResponseCheck(channel.platform, job.publishAt, finished, check?.watchUntil ?? null)
           ?? new Date(job.publishAt.getTime() + responsesWindowMs)
         // A watch call made while this check ran must not be overwritten by the slower cadence.
@@ -266,7 +268,7 @@ export async function readResponses(context: EngineContext, organizationId: stri
       parentExternalId: response.parentExternalId, author: { name: response.authorName, handle: response.authorHandle }, text: response.text,
       likeCount: response.likeCount, replyCount: response.replyCount, publishedAt: response.publishedAt.toISOString(),
       firstSeenAt: response.firstSeenAt.toISOString(), updatedAt: response.updatedAt.toISOString(), url: response.url,
-      fromChannel: response.fromChannel, replyId,
+      fromChannel: response.fromChannel, replyId, hidden: response.hiddenAt !== null,
     })),
     status: await responseStatus(context, organizationId, statusJobIds),
     cursor,

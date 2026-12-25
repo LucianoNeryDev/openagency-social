@@ -7,11 +7,43 @@
   `POST /v1/jobs/:id/retry` sends one failed job again after a person's
   approval, through the same checks as a submission; a job already queued,
   running or uncertain is refused (`409 retry_pending`).
+- Hiding a comment: `PUT /v1/tenants/:org/responses/:response/hidden` hides
+  someone's comment on a Facebook Page's or Instagram account's post, or under a
+  YouTube video (held for review, 10 a day per Google project), or shows it
+  again. Responses carry `hidden`, channels `hidesComments`. A hidden comment
+  gets no draft and no automatic answer. Migration `0044_hidden_comments`
+  ([docs/api.md](docs/api.md#hiding-a-comment)).
+- Comments on posts made elsewhere ([docs/api.md](docs/api.md#posts-made-elsewhere)):
+  with `OUTSIDE_POSTS=true` the engine also reads, and answers once approved,
+  the comments of posts made on the platform's own app or before the account
+  was connected. `GET /v1/tenants/:org/outside-posts` lists them. Off by
+  default, until Portal shows them. Migration `0043_outside_posts`.
+- Post metrics: an Instagram image or carousel also reports the profile
+  visits and the follows it brought (`profileVisits`, `follows`), and a reel
+  published without a `format` its watch time, which only a post marked as a
+  reel had ([docs/api.md](docs/api.md#post-metrics)). Not yet read from a
+  live account.
 - Browser runner: a profile locked by a killed Chromium opens again. After the
   host was renamed, Chromium took the old lock for another computer's and
   every read and send of that account failed, through every restart. The runner
   removes such locks when it starts, and holds a lock on its data directory so
   that it never removes a live one's.
+- Whether a browser account is being read: `GET /v1/tenants/:org/browser-accounts`
+  answers `reading` for each, with the reads of the day, the next one, and
+  whether comments and messages arrive
+  ([docs/api.md](docs/api.md#whether-an-account-is-being-read)). A site that
+  changed its page failed reads one by one and nothing said so. The engine's
+  metrics gain `openagency_social_browser_accounts_blocked` and
+  `openagency_social_browser_channels_unread`.
+- Read budgets per provider app: the minute budget of the collectors' reads
+  and YouTube's daily share of 2,500 units are counted for each provider app
+  instead of once for the engine, and a pass leaves out the apps that have
+  used theirs up, so one busy app no longer delays the comments, messages and
+  numbers of the others' channels. `GET /v1/engine/metrics` adds the YouTube
+  units left to the app with the fewest and the apps with none
+  ([docs/api.md](docs/api.md#youtubes-daily-read-share)). Migration
+  `0042_youtube_app_quota_days`; `youtube_quota_days` stays, unused, for the
+  release before it.
 - Browser runner: the start waits up to a minute for the display and the VNC
   port instead of one second. On a busy disk it gave up at once and ended the
   container without a line in the log; now it also says what is missing.
