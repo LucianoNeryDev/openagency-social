@@ -410,7 +410,7 @@ export class Worker {
   async stop(graceMs = 25_000) {
     this.stopping = true
     clearInterval(this.timer)
-    const background = [this.metrics, this.responses, this.replies, this.conversations, this.messages, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile,
+    const background = [this.metrics, this.xMetrics, this.responses, this.replies, this.conversations, this.messages, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile,
       this.firstComments, this.browser]
     const settled = (ms: number) => Promise.race([
       Promise.allSettled([...this.running.keys(), ...background]).then(() => true),

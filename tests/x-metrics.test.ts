@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { EngineContext } from '../src/context.js'
-import { collectXDayMetrics, mapTweetMetrics, parseXTokenFile, xHandle, XApiError } from '../src/x-metrics.js'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { collectXDayMetrics, mapTweetMetrics, parseXTokenFile, tokenNeedsRefresh, writeTokenFile, xHandle, XApiError } from '../src/x-metrics.js'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -41,6 +41,36 @@ describe('X day metric mapping', () => {
       const bad = join(dir, 'bad.json')
       await writeFile(bad, '{"accounts":{"x":{"userId":"1"}}}')
       await expect(collectXDayMetrics(context, { tokenFile: bad })).resolves.toMatchObject({ failed: 1, accounts: 0 })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('treats an unreadable expiry as expired and keeps a missing one as is', () => {
+    const now = new Date('2030-01-02T03:00:00Z')
+    expect(tokenNeedsRefresh({ userId: '1', accessToken: 'a' }, now)).toBe(false)
+    expect(tokenNeedsRefresh({ userId: '1', accessToken: 'a', expiresAt: 'garbage' }, now)).toBe(true)
+    expect(tokenNeedsRefresh({ userId: '1', accessToken: 'a', expiresAt: '2030-01-02T03:00:30Z' }, now)).toBe(true)
+    expect(tokenNeedsRefresh({ userId: '1', accessToken: 'a', expiresAt: '2030-01-02T05:00:00Z' }, now)).toBe(false)
+  })
+
+  it('names only the field when the token file is not JSON, never echoing its content', () => {
+    expect(() => parseXTokenFile('{"accounts": {"x": "secret-token')).toThrow('Invalid X token file: not valid JSON')
+    expect(() => parseXTokenFile('{"accounts": {"x": "secret-token')).not.toThrow(/secret-token/)
+  })
+
+  it('writes the token file as a mode-600 file and removes the temp file when the write fails', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'x-tokens-'))
+    try {
+      const path = join(dir, 'tokens.json')
+      const file = { clientId: 'c', accounts: { example: { userId: '1', accessToken: 'a' } } }
+      await writeTokenFile(path, file)
+      expect((await stat(path)).mode & 0o777).toBe(0o600)
+      expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(file)
+      expect((await readdir(dir)).filter(name => name.endsWith('.tmp'))).toEqual([])
+      await mkdir(join(dir, 'blocked'))
+      await expect(writeTokenFile(join(dir, 'blocked'), file)).rejects.toThrow()
+      expect((await readdir(dir)).filter(name => name.endsWith('.tmp'))).toEqual([])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

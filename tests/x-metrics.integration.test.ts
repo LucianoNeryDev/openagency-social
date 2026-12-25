@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { and, eq } from 'drizzle-orm'
@@ -156,6 +156,74 @@ describe.skipIf(!required)('X daily owned reads on PostgreSQL 17', () => {
     expect(saved.accounts.lucianonerydev).toMatchObject({ accessToken: 'tok-2', refreshToken: 'refresh-2' })
     expect(await db.select().from(postMetricDays).where(eq(postMetricDays.channelId, channel.id))).toHaveLength(2)
     expect(await db.select().from(postMetricSamples).where(eq(postMetricSamples.channelId, channel.id))).toHaveLength(2)
+  })
+
+  it('writes a refreshed token back before reading posts and refreshes an unreadable expiry', async () => {
+    await seed('org-x-immediate')
+    await writeFile(tokenFile, JSON.stringify({ clientId: 'client-1', accounts: { lucianonerydev: {
+      userId: '4242', accessToken: 'old', refreshToken: 'refresh-1', expiresAt: 'not-a-date' } } }), { mode: 0o600 })
+    const seen: Array<{ auth: string, saved: string }> = []
+    let tokenCalls = 0
+    const fetcher = (async (input: URL | string | Request, init?: RequestInit) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/oauth2/token')) {
+        tokenCalls++
+        return new Response(JSON.stringify({ access_token: 'tok-2', refresh_token: 'refresh-2', expires_in: 7200 }), { status: 200 })
+      }
+      seen.push({ auth: String((init?.headers as Record<string, string>).authorization ?? ''), saved: await readFile(tokenFile, 'utf8') })
+      return fakeFetch([])(input, init)
+    }) as typeof fetch
+    expect(await collectXDayMetrics(context, { fetcher })).toMatchObject({ accounts: 1, failed: 0 })
+    expect(tokenCalls).toBe(1)
+    expect(seen.length).toBeGreaterThan(0)
+    for (const call of seen) {
+      expect(call.auth).toBe('Bearer tok-2')
+      expect((JSON.parse(call.saved) as { accounts: Record<string, { refreshToken?: string }> }).accounts.lucianonerydev).toMatchObject({ accessToken: 'tok-2', refreshToken: 'refresh-2' })
+    }
+    expect((await stat(tokenFile)).mode & 0o777).toBe(0o600)
+    expect((await readdir(dir)).filter(name => name.endsWith('.tmp') || name.endsWith('.lock'))).toEqual([])
+  })
+
+  it('refreshes a shared account once when two passes run at the same time', async () => {
+    await seed('org-x-race-a')
+    await seed('org-x-race-b')
+    await writeFile(tokenFile, JSON.stringify({ clientId: 'client-1', accounts: { lucianonerydev: {
+      userId: '4242', accessToken: 'old', refreshToken: 'refresh-1', expiresAt: '2030-01-02T00:00:00Z' } } }), { mode: 0o600 })
+    let tokenCalls = 0
+    const fetcher = (async (input: URL | string | Request, init?: RequestInit) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/oauth2/token')) {
+        tokenCalls++
+        await new Promise(resolve => setTimeout(resolve, 50))
+        return new Response(JSON.stringify({ access_token: 'tok-2', refresh_token: 'refresh-2', expires_in: 7200 }), { status: 200 })
+      }
+      return fakeFetch([])(input, init)
+    }) as typeof fetch
+    const [first, second] = await Promise.all([collectXDayMetrics(context, { fetcher }), collectXDayMetrics(context, { fetcher })])
+    expect(first).toMatchObject({ failed: 0 })
+    expect(second).toMatchObject({ failed: 0 })
+    expect(tokenCalls).toBe(1)
+    expect((await readdir(dir)).filter(name => name.endsWith('.lock'))).toEqual([])
+  })
+
+  it('refreshes and retries once when X refuses an unexpired token with 401', async () => {
+    await seed('org-x-401')
+    await writeFile(tokenFile, JSON.stringify({ clientId: 'client-1', accounts: { lucianonerydev: {
+      userId: '4242', accessToken: 'tok-1', refreshToken: 'refresh-1' } } }), { mode: 0o600 })
+    let tokenCalls = 0
+    const fetcher = (async (input: URL | string | Request, init?: RequestInit) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/oauth2/token')) {
+        tokenCalls++
+        return new Response(JSON.stringify({ access_token: 'tok-2', refresh_token: 'refresh-2', expires_in: 7200 }), { status: 200 })
+      }
+      if (String((init?.headers as Record<string, string>).authorization) === 'Bearer tok-1') return new Response(JSON.stringify({ title: 'Unauthorized' }), { status: 401 })
+      return fakeFetch([])(input, init)
+    }) as typeof fetch
+    expect(await collectXDayMetrics(context, { fetcher })).toMatchObject({ accounts: 1, failed: 0 })
+    expect(tokenCalls).toBe(1)
+    const saved = JSON.parse(await readFile(tokenFile, 'utf8')) as { accounts: Record<string, { accessToken: string }> }
+    expect(saved.accounts.lucianonerydev?.accessToken).toBe('tok-2')
   })
 
   it('skips an account whose token is refused and still records the failure', async () => {
