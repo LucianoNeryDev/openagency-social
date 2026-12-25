@@ -13,6 +13,7 @@ import {
 } from '../types.js'
 import { browserFeatures } from './features.js'
 import type { RunnerComment, RunnerMessage, RunnerResult, SocialRequest } from './protocol.js'
+import { ownPost, postAddress } from './own-posts.js'
 import type { BrowserRules } from './rules.js'
 import { RunnerError, type RunnerAction, type RunnerClient } from './runner-client.js'
 
@@ -228,7 +229,11 @@ export class BrowserAdapter implements PlatformAdapter {
     const { profile, posts } = await this.read(input, 'read_activity', 'activity')
     return {
       profile: { name: profile.name, username: input.browserAccount!.handle, description: profile.description, website: null, category: null, pictureUrl: null },
-      posts: posts.map(post => ({ externalId: post.id, type: 'other', text: post.text, url: post.url, publishedAt: post.at ? new Date(post.at) : null })),
+      // The account's page also lists what it reposted: those are other people's posts.
+      posts: posts.filter(post => ownPost(this.platform, input.browserAccount!.handle, post.url)).map(post => {
+        const at = post.at ? Date.parse(post.at) : postAddress(this.platform)?.writtenAt(post.id) ?? null
+        return { externalId: post.id, type: 'other', text: post.text, url: post.url, publishedAt: at === null ? null : new Date(at) }
+      }),
     }
   }
 

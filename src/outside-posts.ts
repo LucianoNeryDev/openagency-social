@@ -3,6 +3,7 @@ import { clock, recordEvent, type EngineContext } from './context.js'
 import type { Executor } from './db/client.js'
 import { channels, jobs } from './db/schema.js'
 import { jobLane, payloadHash } from './jobs/service.js'
+import { unknownAddress } from './post-addresses.js'
 import type { PlatformPost } from './platforms/types.js'
 
 // Posts made outside the engine, on the platform's own app or website
@@ -63,7 +64,7 @@ export async function takeOutsidePosts(executor: Executor, channel: typeof chann
     .where(and(eq(jobs.organizationId, channel.organizationId), inArray(jobs.channelId, sameAccount),
       or(inArray(externalId, candidates.map(post => post.externalId)),
         inArray(jobs.state, ['running', 'uncertain']), and(eq(jobs.state, 'queued'), gt(jobs.attemptCount, 0)),
-        and(eq(jobs.state, 'published'), sql`${externalId} like 'runner:%'`, gt(jobs.publishAt, new Date(now.getTime() - outsidePostWindowMs - unknownIdWindowMs))))))
+        and(eq(jobs.state, 'published'), unknownAddress, gt(jobs.publishAt, new Date(now.getTime() - outsidePostWindowMs - unknownIdWindowMs))))))
   const ids = new Set(known.map(job => job.externalId))
   const unknown = known.filter(job => job.state !== 'published' || job.externalId?.startsWith('runner:'))
   const couldBeOurs = (at: Date) => unknown.some(job => at.getTime() >= job.publishAt.getTime() - clockSlackMs

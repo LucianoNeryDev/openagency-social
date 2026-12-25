@@ -1,14 +1,14 @@
 import type { Page } from 'playwright-core'
 import type { Profiles } from '../browser.js'
 import type { Script, ScriptContext } from '../executor.js'
+import { postAddresses } from '../../platforms/browser/own-posts.js'
 import { answerTotp, clickable, codeInput, ensureLogin, findOwnPost, hasCookie, holdsText, linkMatching, need, open, postParts, typeInto, waitPressable, writtenSince } from './common.js'
 
 // X's web app, driven like a person would, without the API. Selectors follow
 // x.com as of 2026-10 (its data-testid attributes are stable across
 // languages); when they drift the script stops for a person before posting.
 const site = ['https://x.com']
-/** X's IDs begin with the time they were made, in milliseconds since November 2010. */
-const writtenAt = (id: string) => Number(BigInt(id) >> 22n) + 1_288_834_974_657
+const { writtenAt } = postAddresses.x
 const signedIn = (page: Page) => hasCookie(page, site, ['auth_token'])
 
 async function login(page: Page, context: ScriptContext) {

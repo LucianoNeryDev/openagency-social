@@ -7,7 +7,7 @@ import type { EngineContext } from '../src/context.js'
 import { listConversations } from '../src/conversations.js'
 import { runnerKeyPair, sealSecret } from '../src/crypto/sealed.js'
 import type { Database } from '../src/db/client.js'
-import { browserPacing, channels, conversations, directMessages, jobs, postResponses, replies } from '../src/db/schema.js'
+import { attempts, browserPacing, channelActivity, channels, conversations, directMessages, events, jobs, postResponses, replies } from '../src/db/schema.js'
 import { messageDigest, messageRequestKey, runMessages, submitMessage } from '../src/messages.js'
 import { BrowserAdapter } from '../src/platforms/browser/adapter.js'
 import type { RunnerResult } from '../src/platforms/browser/protocol.js'
@@ -281,6 +281,71 @@ describe.runIf(required)('browser accounts: reading and answering', () => {
 
     // Another organization sees none of it.
     expect((await browserReading(context, 'another-org')).size).toBe(0)
+  })
+
+  describe('a post that went out before the site gave it an address', () => {
+    const caption = 'Pane fresco ogni mattina dalle sette, anche la domenica'
+    const videoId = (at: Date, extra = 0) => ((BigInt(Math.floor(at.getTime() / 1_000)) << 32n) + BigInt(extra)).toString()
+    const shown = (id: string, text = caption, handle = 'bottega') => ({ id, text, url: `https://www.tiktok.com/@${handle}/video/${id}`, at: null })
+    const page = (...posts: ReturnType<typeof shown>[]) => { runner.results.read_activity = { kind: 'activity', profile: { name: 'Bottega', description: null }, posts } }
+
+    /** A TikTok video published just now, whose receipt is the runner's own. */
+    async function published() {
+      const account = await connect()
+      await db.update(channels).set({ platform: 'tiktok', kind: 'tiktok_account' }).where(eq(channels.id, account.channelId))
+      context.adapters.set('tiktok', new BrowserAdapter(runner as unknown as RunnerClient, browserRules.tiktok, { pollMs: 0 }))
+      const job = await publishedPost(account.channelId)
+      const [updated] = await db.update(jobs).set({ payload: { ...job.payload, content: caption }, receipt: { externalId: `runner:${randomUUID()}`, settledBy: 'worker',
+        firstComment: { state: 'pending' } as never } }).where(eq(jobs.id, job.id)).returning()
+      const startedAt = now
+      advance(4 * minute)
+      await db.insert(attempts).values({ jobId: job.id, startedAt, finishedAt: now, outcome: 'succeeded' })
+      return { job: updated!, madeAt: new Date(startedAt.getTime() + minute), channelId: account.channelId }
+    }
+    const receipt = async (id: string) => (await db.select().from(jobs).where(eq(jobs.id, id)))[0]!.receipt!
+
+    it('gets it from the account\'s page, and then its comments are read', async () => {
+      const { job, madeAt, channelId } = await published()
+      const id = videoId(madeAt)
+      page(shown(videoId(new Date(madeAt.getTime() - hour))), shown(id), shown(videoId(madeAt, 1), caption, 'mario'))
+      runner.results.read_comments = { kind: 'comments', comments: [comment] }
+      await readAll()
+      expect(await receipt(job.id)).toEqual({ externalId: id, url: `https://www.tiktok.com/@bottega/video/${id}`, settledBy: 'worker', firstComment: { state: 'pending' } })
+      expect(runner.of('read_comments').map(action => action.request?.postId)).toEqual([id])
+      expect(await db.select().from(events).where(eq(events.kind, 'job.address_found'))).toEqual([expect.objectContaining({ jobId: job.id })])
+      // Found: the page is left alone, and nothing is remembered for a webhook nobody has.
+      expect(runner.of('read_activity')).toHaveLength(1)
+      expect(await db.select().from(channelActivity)).toEqual([expect.objectContaining({ channelId, seenPostIds: null, checkedAt: null })])
+    })
+
+    it('stays without when two posts could be it, or another job holds it', async () => {
+      const { job, madeAt, channelId } = await published()
+      page(shown(videoId(madeAt)), shown(videoId(madeAt, 1)))
+      runner.results.read_comments = { kind: 'comments', comments: [] }
+      runner.results.read_conversations = { kind: 'conversations', conversations: [] }
+      await readAll()
+      const looks = runner.of('read_activity').length
+      expect(looks).toBeGreaterThan(0)
+      expect((await receipt(job.id)).externalId).toMatch(/^runner:/)
+      const other = await publishedPost(channelId)
+      await db.update(jobs).set({ receipt: { externalId: videoId(madeAt), settledBy: 'operator' } }).where(eq(jobs.id, other.id))
+      page(shown(videoId(madeAt)))
+      advance(6 * hour)
+      await readAll()
+      expect(runner.of('read_activity').length).toBeGreaterThan(looks)
+      expect((await receipt(job.id)).externalId).toMatch(/^runner:/)
+    })
+
+    it('is looked for only a few times', async () => {
+      const { job } = await published()
+      page(shown(videoId(new Date(now.getTime() - 30 * hour)), 'Altro'))
+      for (let quarter = 0; quarter < 4 * 72; quarter++) {
+        await collectBrowserReads(context)
+        advance(15 * minute)
+      }
+      expect(runner.of('read_activity')).toHaveLength(4)
+      expect((await receipt(job.id)).externalId).toMatch(/^runner:/)
+    })
   })
 
   it('never sends to a conversation known only by a name', async () => {

@@ -1,6 +1,7 @@
 import type { Page } from 'playwright-core'
 import type { Profiles } from '../browser.js'
 import { ScriptError, type Script, type ScriptContext } from '../executor.js'
+import { postAddresses } from '../../platforms/browser/own-posts.js'
 import { totp } from '../totp.js'
 import { clickable, clickIfVisible, holdsText, writtenSince } from './common.js'
 
@@ -60,8 +61,7 @@ async function closeModals(page: Page) {
   }
 }
 
-/** TikTok's IDs begin with the time they were given, in seconds. */
-const writtenAt = (id: string) => Number(BigInt(id) >> 32n) * 1_000
+const { writtenAt } = postAddresses.tiktok
 
 /**
  * The newest video or photo post on the account's profile, if this action

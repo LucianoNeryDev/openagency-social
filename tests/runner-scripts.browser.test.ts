@@ -12,7 +12,7 @@ import { redditScripts } from '../src/runner/scripts/reddit.js'
 import { threadsScripts } from '../src/runner/scripts/threads.js'
 import { tiktokScripts } from '../src/runner/scripts/tiktok.js'
 import { xScripts } from '../src/runner/scripts/x.js'
-import { codeOf } from '../src/runner/social/sites/threads.js'
+import { codeOf } from '../src/platforms/browser/own-posts.js'
 
 // Runs each publish script against a fake copy of its platform's page, to
 // check the flow (typing, uploads, the visible step, the receipt). It cannot
