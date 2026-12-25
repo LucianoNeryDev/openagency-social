@@ -135,6 +135,8 @@ export interface ReplyView {
   attemptedAt: string | null
   settledAt: string | null
   settledBy: string | null
+  /** When a person had the sent reply deleted on the platform again. */
+  deletedAt: string | null
   /** The collected response the sent reply became. */
   responseId: string | null
   /** What a person said about it while uncertain; `not_sent` on a `sent` reply is a confirmation that overrode them. */
@@ -157,7 +159,7 @@ export function replyView(reply: Reply, responseId: string | null = null): Reply
     errorCode: reply.errorCode, permission: reply.permission ? permissionName(reply.permission) : null, platformReplyId: reply.platformReplyId,
     url: reply.url, attemptCount: reply.attemptCount, reconciling: reply.reconciling, sendAt: reply.sendAt.toISOString(),
     attemptedAt: reply.attemptedAt?.toISOString() ?? null, settledAt: reply.settledAt?.toISOString() ?? null, settledBy: reply.settledBy ?? null,
-    responseId, resolution: reply.resolution ?? null, notSentAllowed: notSentAllowed(reply), updatedAt: reply.updatedAt.toISOString(),
+    deletedAt: reply.deletedAt?.toISOString() ?? null, responseId, resolution: reply.resolution ?? null, notSentAllowed: notSentAllowed(reply), updatedAt: reply.updatedAt.toISOString(),
   }
 }
 
@@ -169,7 +171,7 @@ function tombstoneView(row: typeof replyCancellations.$inferSelect, input?: Repl
     jobId: input?.jobId ?? null, channelId: null, parentExternalId: input?.parentExternalId ?? null, targetExternalId: null,
     approvedVia: input ? input.approvedVia ?? 'person' : null, draftId: input?.draftId ?? null, state: 'cancelled',
     errorCode: 'cancelled_before_submit', permission: null, platformReplyId: null, url: null, attemptCount: 0, reconciling: false,
-    sendAt: input ? new Date(input.sendAt).toISOString() : null, attemptedAt: null, settledAt: at, settledBy: null, responseId: null, resolution: null,
+    sendAt: input ? new Date(input.sendAt).toISOString() : null, attemptedAt: null, settledAt: at, settledBy: null, deletedAt: null, responseId: null, resolution: null,
     notSentAllowed: false, updatedAt: at,
   }
 }

@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, lt, ne, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, isNull, lt, ne, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { clock, recordEvent, type EngineContext } from '../context.js'
 import type { Executor } from '../db/client.js'
@@ -118,13 +118,23 @@ export async function learnFromReply(executor: Executor, replyId: string, now: D
       lt(postResponses.publishedAt, reply.approvedAt))).limit(1)
   const [earlier] = await executor.select({ id: replies.id }).from(replies)
     .where(and(eq(replies.channelId, reply.channelId), eq(replies.parentExternalId, reply.parentExternalId), ne(replies.id, reply.id), eq(replies.state, 'sent'),
-      lt(replies.sendAt, reply.sendAt))).limit(1)
+      isNull(replies.deletedAt), lt(replies.sendAt, reply.sendAt))).limit(1)
   if (answered || earlier) return null
   const [draft] = await executor.select({ id: inboundDrafts.id, text: inboundDrafts.draftText, language: inboundDrafts.draftLanguage }).from(inboundDrafts)
     .where(and(eq(inboundDrafts.responseId, response.id), eq(inboundDrafts.kind, 'comment'))).limit(1)
   return learn(executor, { organizationId: reply.organizationId, channelId: reply.channelId, kind: 'comment', inboundText: response.text,
     inboundAt: row.publishAt, names: [response.authorName, response.authorHandle], replyText: reply.text, draft: draft ?? null,
     approvedByUserId: reply.approvedByUserId, approvedAt: reply.approvedAt }, now)
+}
+
+/** Forgets what a reply taught, once a person deleted that reply: the answer must not come back in a draft. One corrected since stays. */
+export async function unlearnReply(executor: Executor, reply: typeof replies.$inferSelect) {
+  const forgotten = await executor.delete(learnedAnswers).where(and(eq(learnedAnswers.channelId, reply.channelId), eq(learnedAnswers.kind, 'comment'),
+    eq(learnedAnswers.approvedAt, reply.approvedAt), eq(learnedAnswers.approvedByUserId, reply.approvedByUserId), eq(learnedAnswers.replyText, reply.text)))
+    .returning({ id: learnedAnswers.id })
+  if (!forgotten.length) return
+  await recordEvent(executor, { organizationId: reply.organizationId, kind: 'learned_answer.deleted', channelId: reply.channelId,
+    detail: { learnedAnswerIds: forgotten.map(row => row.id) } })
 }
 
 export type LearnedCandidate = Pick<LearnedRow, 'id' | 'fingerprint' | 'inboundText' | 'replyText' | 'language' | 'addressesPerson'> & { normalized: string }

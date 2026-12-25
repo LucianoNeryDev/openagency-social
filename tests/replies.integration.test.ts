@@ -15,9 +15,9 @@ import { listJobs, submitJobs } from '../src/jobs/service.js'
 import { claimNext, executeClaimed } from '../src/jobs/worker.js'
 import { pickOwnReply } from '../src/platforms/reply-match.js'
 import { replyAvailability } from '../src/reply-availability.js'
-import { setCommentHidden, youtubeHidesPerDay } from '../src/moderation.js'
+import { deleteSentReply, setCommentHidden, youtubeModerationsPerDay } from '../src/moderation.js'
 import type {
-  ConnectedAccount, FindReplyInput, HideCommentInput, HideCommentOutcome, PlatformAdapter, PlatformResponse, PublishInput, ReplyInput, ReplyOutcome, ReplyTargetInput,
+  ConnectedAccount, DeleteReplyInput, FindReplyInput, HideCommentInput, HideCommentOutcome, PlatformAdapter, PlatformResponse, PublishInput, ReplyInput, ReplyOutcome, ReplyTargetInput,
 } from '../src/platforms/types.js'
 import { pinProviderScopes, providerScopes } from '../src/provider-scopes.js'
 import {
@@ -49,6 +49,9 @@ class FakeReplyPlatform implements PlatformAdapter {
   hideCalls: HideCommentInput[] = []
   hideWith: () => Promise<HideCommentOutcome> = async () => ({ kind: 'done' })
   hideComment?: (app: unknown, input: HideCommentInput) => Promise<HideCommentOutcome>
+  deleteCalls: DeleteReplyInput[] = []
+  deleteWith?: () => Promise<HideCommentOutcome>
+  deleteReply?: (app: unknown, input: DeleteReplyInput) => Promise<HideCommentOutcome>
   /** Pages each look reads; every page after the first is charged to the caller. */
   findPages = 1
   /** Parents of comments older than the stored responses, as the platform knows them. */
@@ -57,7 +60,16 @@ class FakeReplyPlatform implements PlatformAdapter {
 
   constructor(readonly platform: 'meta' | 'youtube', private readonly now: () => Date, private readonly permission: string) {
     this.hideComment = async (_app, input) => { this.hideCalls.push(input); return this.hideWith() }
+    this.deleteReply = async (_app, input) => {
+      this.deleteCalls.push(input)
+      if (this.deleteWith) return this.deleteWith()
+      const there = this.created.length
+      this.erase(input.replyExternalId)
+      return this.created.length < there ? { kind: 'done' } : { kind: 'failed', retryable: false, code: 'comment_gone', detail: 'gone' }
+    }
   }
+  /** Taken off the platform, by whoever. */
+  erase(id: string) { this.created = this.created.filter(value => value.id !== id) }
   authorizeUrl(_app: unknown, state: string) { return `https://example.test/oauth?state=${state}` }
   async finishConnect() { return this.accounts }
   limits() { return { maxLength: 100, maxMedia: 2 } }
@@ -1036,6 +1048,98 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     await expect(hide(video.id)).rejects.toMatchObject({ code: 'not_supported' })
   })
 
+  describe('deleting a sent reply', () => {
+    const remove = (requestKey: string, organizationId = org) => deleteSentReply(context, organizationId, requestKey, { byUserId: 'user-1' })
+    async function sentReply(platform = meta) {
+      const published = await publishedPost(platform)
+      const input = replyFor(published.job.id, 'c1')
+      await submitReply(context, org, input)
+      advance(minute)
+      await runReplies(context)
+      expect(await view(input.requestKey)).toMatchObject({ state: 'sent', deletedAt: null })
+      return { ...published, input, id: platform.created.at(-1)!.id }
+    }
+    const readBack = (id: string) => comment(id, { parentExternalId: 'c1', fromChannel: true, text: 'Grazie mille!' })
+    const storedIds = async () => (await readResponses(context, org, { limit: 50 })).responses.map(response => response.externalId).sort()
+
+    it('takes it off the platform and out of the thread, once, and a read begun before does not bring it back', async () => {
+      const { input, id, channel } = await sentReply()
+      meta.comments.push(readBack(id))
+      advance(hour)
+      await collectDueResponses(context)
+      expect(await storedIds()).toEqual(['c1', 'c1-r1', id])
+      expect((await listChannels(context, org))[0]).toMatchObject({ deletesReplies: true })
+
+      await setPublishing(context, org, true, [])
+      expect(await remove(input.requestKey)).toMatchObject({ reply: { state: 'sent', deletedAt: now.toISOString(), responseId: null } })
+      expect(meta.deleteCalls).toEqual([expect.objectContaining({ replyExternalId: id, token: 'token-secret', channel: expect.objectContaining({ id: channel.id }) })])
+      expect(meta.created).toHaveLength(0)
+      expect(await storedIds()).toEqual(['c1', 'c1-r1'])
+      expect(await remove(input.requestKey)).toMatchObject({ reply: { deletedAt: now.toISOString() } })
+      expect(meta.deleteCalls).toHaveLength(1)
+
+      await setPublishing(context, org, false, [])
+      advance(hour)
+      expect(await collectDueResponses(context)).toMatchObject({ checked: 1 })
+      expect(await storedIds()).toEqual(['c1', 'c1-r1'])
+      // The same approval never sends again; another answer may.
+      expect(await submitReply(context, org, input)).toMatchObject({ created: false, reply: { state: 'sent' } })
+      await submitReply(context, org, replyFor(input.jobId, 'c1', { text: 'Grazie, a presto!' }))
+      advance(minute)
+      expect(await runReplies(context)).toMatchObject({ sent: 1 })
+      expect(meta.created.map(value => value.text)).toEqual(['Grazie, a presto!'])
+      const logged = (await db.select().from(events)).filter(event => event.kind === 'reply.deleted')
+      expect(logged).toHaveLength(1)
+      expect(JSON.stringify(logged)).not.toContain('Grazie')
+    })
+
+    it('says it is deleted only when the platform did it, or no longer has it under the comment', async () => {
+      const { input, id } = await sentReply()
+      await expect(remove(input.requestKey, 'other-org')).rejects.toMatchObject({ status: 404 })
+      const kept = async () => expect(await view(input.requestKey)).toMatchObject({ deletedAt: null })
+      // Meta says the same of a comment it does not show this grant: the reply is still there.
+      meta.deleteWith = async () => ({ kind: 'failed', retryable: false, code: 'comment_gone', detail: 'gone' })
+      await expect(remove(input.requestKey)).rejects.toMatchObject({ status: 409, code: 'comment_gone' })
+      await kept()
+      meta.findReply = async () => { throw new Error('unreadable') }
+      await expect(remove(input.requestKey)).rejects.toMatchObject({ code: 'comment_gone' })
+      await kept()
+      delete (meta as Partial<FakeReplyPlatform>).findReply
+      // The answer is lost after the platform deleted it: asked again, it finds nothing left.
+      meta.deleteWith = async () => { meta.erase(id); return { kind: 'failed', retryable: true, code: 'platform_error', detail: 'lost' } }
+      await expect(remove(input.requestKey)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+      await kept()
+      delete meta.deleteWith
+      expect(await remove(input.requestKey)).toMatchObject({ reply: { deletedAt: now.toISOString() } })
+    })
+
+    it('deletes only what was sent, where the platform told which reply it is and allows it', async () => {
+      const { input, job } = await sentReply()
+      const waiting = replyFor(job.id, 'c1-r1')
+      await submitReply(context, org, waiting)
+      await expect(remove(waiting.requestKey)).rejects.toMatchObject({ code: 'not_sent', detail: { state: 'queued' } })
+      await db.update(replies).set({ platformReplyId: null }).where(eq(replies.requestKey, input.requestKey))
+      await expect(remove(input.requestKey)).rejects.toMatchObject({ code: 'reply_unknown' })
+      await db.update(replies).set({ platformReplyId: 'reply-1' }).where(eq(replies.requestKey, input.requestKey))
+      expect(meta.deleteCalls).toHaveLength(0)
+      meta.deleteWith = async () => ({ kind: 'failed', retryable: false, code: 'missing_permission', detail: 'no', permission: 'pages_manage_engagement' })
+      await expect(remove(input.requestKey)).rejects.toMatchObject({ code: 'missing_permission', detail: { permission: 'pages_manage_engagement' } })
+      expect((await listChannels(context, org))[0]).toMatchObject({ deletesReplies: false })
+      delete meta.deleteReply
+      await expect(remove(input.requestKey)).rejects.toMatchObject({ code: 'not_supported' })
+    })
+
+    it('counts with the hidden comments on YouTube', async () => {
+      const { input } = await sentReply(youtube)
+      const { id } = (await readResponses(context, org, { limit: 50 })).responses.find(response => response.externalId === 'c1')!
+      for (let turn = 0; turn < youtubeModerationsPerDay; turn++) await setCommentHidden(context, org, id, { hidden: true, byUserId: 'user-1' })
+      await expect(remove(input.requestKey)).rejects.toMatchObject({ status: 409, code: 'daily_limit' })
+      expect(youtube.deleteCalls).toHaveLength(0)
+      await fixture.migrator.query(`update events set created_at = now() - interval '25 hours' where kind = 'comment.hide_requested'`)
+      expect(await remove(input.requestKey)).toMatchObject({ reply: { state: 'sent', deletedAt: now.toISOString() } })
+    })
+  })
+
   it('hides so many YouTube comments a day, whatever became of each, as they share the quota comments are read with', async () => {
     await publishedPost(youtube)
     const { id } = (await readResponses(context, org, { limit: 50 })).responses.find(response => response.platform === 'youtube')!
@@ -1048,9 +1152,9 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     youtube.hideWith = async () => ({ kind: 'failed', retryable: true, code: 'rate_limited', detail: 'share', heldBack: true })
     await expect(set(true)).rejects.toMatchObject({ status: 409, code: 'daily_limit' })
     youtube.hideWith = async () => ({ kind: 'done' })
-    const results = await Promise.allSettled(Array.from({ length: youtubeHidesPerDay }, () => set(true)))
-    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(youtubeHidesPerDay - 3)
-    expect(youtube.hideCalls).toHaveLength(youtubeHidesPerDay)
+    const results = await Promise.allSettled(Array.from({ length: youtubeModerationsPerDay }, () => set(true)))
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(youtubeModerationsPerDay - 3)
+    expect(youtube.hideCalls).toHaveLength(youtubeModerationsPerDay)
     await expect(set(false)).rejects.toMatchObject({ code: 'daily_limit' })
     // Those of another day do not count.
     await fixture.migrator.query(`update events set created_at = now() - interval '25 hours' where kind = 'comment.hide_requested'`)

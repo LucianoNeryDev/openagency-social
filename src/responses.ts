@@ -90,7 +90,12 @@ export async function storeResponses(context: EngineContext, job: { id: string, 
   const changed = ['parent_external_id', 'author_name', 'author_handle', 'text', 'like_count', 'reply_count', 'url', 'from_channel']
     .map(column => sql`${sql.identifier('post_responses')}.${sql.identifier(column)} is distinct from excluded.${sql.identifier(column)}`)
   await context.db.transaction(async transaction => {
-    const stored = await transaction.insert(postResponses).values(rows).onConflictDoUpdate({
+    // A read begun before a person deleted a reply still carries it: it does not come back.
+    const deleted = new Set((await transaction.select({ id: replies.platformReplyId }).from(replies)
+      .where(and(eq(replies.channelId, job.channelId), eq(replies.jobId, job.id), isNotNull(replies.deletedAt)))).map(row => row.id))
+    const kept = rows.filter(row => !deleted.has(row.externalId))
+    if (!kept.length) return
+    const stored = await transaction.insert(postResponses).values(kept).onConflictDoUpdate({
       target: [postResponses.channelId, postResponses.externalId],
       set: { parentExternalId: sql`excluded.parent_external_id`, authorName: sql`excluded.author_name`, authorHandle: sql`excluded.author_handle`,
         text: sql`excluded.text`, likeCount: sql`excluded.like_count`, replyCount: sql`excluded.reply_count`, url: sql`excluded.url`,

@@ -475,6 +475,15 @@ export type HideCommentOutcome =
   | { kind: 'done' }
   | Extract<ReplyOutcome, { kind: 'failed' }>
 
+export interface DeleteReplyInput {
+  channel: ChannelTarget
+  token: string
+  /** The reply, which this engine sent from the channel. */
+  replyExternalId: string
+}
+/** `comment_gone`: the platform no longer knows the reply, or does not say so apart from another refusal; the caller looks. */
+export type DeleteReplyOutcome = HideCommentOutcome
+
 /** What sending a direct message on a channel kind needs. */
 export interface MessageRules {
   platform: MessagingPlatform
@@ -643,6 +652,11 @@ export interface PlatformAdapter {
    * `replyRules`. Absent where the platform's API has no such thing.
    */
   hideComment?(app: ResolvedProviderApp | null, input: HideCommentInput): Promise<HideCommentOutcome>
+  /**
+   * Deletes a reply the channel itself wrote; nothing brings it back. Same
+   * permission as `replyRules`. Absent where the engine cannot.
+   */
+  deleteReply?(app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
   findReply?(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome>
   /** Reads up a deep thread to its top-level comment (where `ReplyRules.deepThreads`). Reads only. */

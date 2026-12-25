@@ -132,6 +132,25 @@ describe('Meta replies', () => {
     expect(login.calls[0]!.url.host).toBe('graph.instagram.com')
   })
 
+  it('deletes a reply by its ID', async () => {
+    const { calls, adapter } = meta([json({ success: true }), json({ success: true })])
+    expect(await adapter.deleteReply(metaApp, { channel: page, token: 'token-abc', replyExternalId: '1_2_3' })).toEqual({ kind: 'done' })
+    expect(await adapter.deleteReply(metaApp, { channel: igAccount, token: 'token-abc', replyExternalId: '17900' })).toEqual({ kind: 'done' })
+    expect(calls.map(call => [call.method, call.url.pathname])).toEqual([['DELETE', '/v26.0/1_2_3'], ['DELETE', '/v26.0/17900']])
+    const login = instagramLogin([json({ success: true })])
+    expect(await login.adapter.deleteReply(instagramApp, { channel: igAccount, token: 'token-abc', replyExternalId: '17900' })).toEqual({ kind: 'done' })
+    expect([login.calls[0]!.method, login.calls[0]!.url.host]).toEqual(['DELETE', 'graph.instagram.com'])
+    const cases: Array<[Reply, Record<string, unknown>]> = [
+      [timeout, { retryable: true, code: 'platform_error' }],
+      [json({ success: false }), { retryable: true, code: 'platform_error' }],
+      [graphError(403, 200), { retryable: false, code: 'not_allowed' }],
+      [graphError(400, 100, { error_subcode: 33 }), { retryable: false, code: 'comment_gone' }],
+    ]
+    for (const [answer, expected] of cases) {
+      expect(await meta([answer]).adapter.deleteReply(metaApp, { channel: page, token: 'token-abc', replyExternalId: '1_2_3' })).toMatchObject({ kind: 'failed', ...expected })
+    }
+  })
+
   it('reports a hide that may not have happened as a failure to try again: twice is the same as once', async () => {
     const requires = (permission: string) => ({ message: `(#200) Requires ${permission} permission` })
     const cases: Array<[Reply, Record<string, unknown>]> = [
@@ -322,6 +341,21 @@ describe('YouTube replies', () => {
     expect(calls[0]!.method).toBe('POST')
     expect(calls[0]!.url.href).toBe('https://www.googleapis.com/youtube/v3/comments?part=snippet')
     expect(JSON.parse(String(calls[0]!.body))).toEqual({ snippet: { parentId: 'Ug1', textOriginal: 'Grazie mille!' } })
+  })
+
+  it('deletes a reply of the channel, and tells a comment that is gone', async () => {
+    const { adapter, calls } = youtube([() => new Response(null, { status: 204 })])
+    const input = { channel: ytChannel, token: 'token-abc', replyExternalId: 'Ug1.r1' }
+    expect(await adapter.deleteReply(googleApp, input)).toEqual({ kind: 'done' })
+    expect([calls[0]!.method, calls[0]!.url.href]).toEqual(['DELETE', 'https://www.googleapis.com/youtube/v3/comments?id=Ug1.r1'])
+    const cases: Array<[Reply, Record<string, unknown>]> = [
+      [timeout, { retryable: true, code: 'platform_error' }],
+      [googleError(400, 'processingFailure'), { retryable: false, code: 'comment_gone' }],
+      [googleError(404, 'commentNotFound'), { retryable: false, code: 'comment_gone' }],
+      [googleError(403, 'forbidden'), { retryable: false, code: 'not_allowed' }],
+      [googleError(403, 'quotaExceeded'), { retryable: false, code: 'quota_exceeded' }],
+    ]
+    for (const [answer, expected] of cases) expect(await youtube([answer]).adapter.deleteReply(googleApp, input)).toMatchObject({ kind: 'failed', ...expected })
   })
 
   it('hides a comment by holding it for review, which can be taken back, and shows it again', async () => {

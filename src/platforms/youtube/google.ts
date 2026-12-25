@@ -112,7 +112,7 @@ export class GoogleClient {
     this.stopwatch = options.stopwatch ?? stopwatch
   }
 
-  request(method: 'GET' | 'POST' | 'PUT', target: string, call: GoogleRequest): Promise<GoogleResponse> {
+  request(method: 'GET' | 'POST' | 'PUT' | 'DELETE', target: string, call: GoogleRequest): Promise<GoogleResponse> {
     return this.send(method, target, call, false)
   }
 
@@ -125,7 +125,7 @@ export class GoogleClient {
     return this.send('PUT', session, { app: null, token, headers: { 'Content-Range': `bytes */${sizeBytes}` }, accept: [308] }, true)
   }
 
-  private async send(method: 'GET' | 'POST' | 'PUT', target: string, call: GoogleRequest, probe: boolean): Promise<GoogleResponse> {
+  private async send(method: 'GET' | 'POST' | 'PUT' | 'DELETE', target: string, call: GoogleRequest, probe: boolean): Promise<GoogleResponse> {
     const url = new URL(target)
     if (url.protocol !== 'https:' || !allowedHosts.has(url.hostname)) throw new Error('Invalid Google URL')
     for (const [key, value] of Object.entries(call.query ?? {})) url.searchParams.set(key, value)

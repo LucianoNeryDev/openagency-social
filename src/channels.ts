@@ -36,6 +36,8 @@ export interface ChannelView {
   replies: ReplyAvailability
   /** Whether comments on its posts can be hidden (src/moderation.ts): where the platform has it, while replies are available. */
   hidesComments: boolean
+  /** Whether a reply sent from it can be deleted again (src/moderation.ts), under the same conditions. */
+  deletesReplies: boolean
   /** Whether direct messages can be sent on it, and why not. */
   messages: MessageAvailability
   /** When its access to the platform ends, and whether that is soon (src/access.ts). */
@@ -249,7 +251,8 @@ export async function listChannels(context: EngineContext, organizationId: strin
     const replying = replyAvailability(context, row)
     return { id: row.id, platform: row.platform, kind: row.kind, name: row.name, externalId: row.externalId, status: row.status, ...limits,
       lengthUnit: limits.lengthUnit ?? 'characters',
-      replies: replying, hidesComments: Boolean(adapter.hideComment) && replying.available, messages: messageAvailability(context, row), access: accessView(row, now) }
+      replies: replying, hidesComments: Boolean(adapter.hideComment) && replying.available,
+      deletesReplies: Boolean(adapter.deleteReply) && replying.available, messages: messageAvailability(context, row), access: accessView(row, now) }
   })
 }
 

@@ -6,7 +6,7 @@ import { checkFormat, firstCommentSchema, formatOf, formatsOf } from '../formats
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import type {
   AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput, HideCommentInput, HideCommentOutcome,
-  ConversationsResult, FindMessageInput, FindReplyInput, FindReplyOutcome, MediaInfo, MessageRules, MetricsInput, MetricsResult, PlatformAdapter, PlatformMessage,
+  ConversationsResult, FindMessageInput, DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MessageRules, MetricsInput, MetricsResult, PlatformAdapter, PlatformMessage,
   PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyInput, ReplyOutcome, ReplyRules, ReplyTargetInput, ReplyTargetOutcome, ResolvedProviderApp,
   ResponsesInput, ResponsesResult, SendMessageInput, SendMessageOutcome,
 } from '../types.js'
@@ -17,7 +17,7 @@ import { facebookActivity, instagramActivity } from './activity.js'
 import { InstagramPublisher, maxCarouselItems, validateInstagram, type ContainerPoll } from './instagram.js'
 import { findDirectMessage, readConversationMessages, readConversations, sendDirectMessage } from './messages.js'
 import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics } from './metrics.js'
-import { facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramFindReply, instagramReply } from './replies.js'
+import { deleteReply, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramFindReply, instagramReply } from './replies.js'
 import { facebookResponses, instagramResponses } from './responses.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from './token-expiry.js'
 
@@ -465,6 +465,12 @@ export class MetaAdapter implements PlatformAdapter {
     const rules = metaReplyRules[input.channel.kind]
     if (!app || !rules) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
     return hideComment(this.graph, { token: input.token, appSecret: app.secret }, input, rules.permission)
+  }
+
+  async deleteReply(app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome> {
+    const rules = metaReplyRules[input.channel.kind]
+    if (!app || !rules) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    return deleteReply(this.graph, { token: input.token, appSecret: app.secret }, input, rules.permission)
   }
 
   /** A first comment as the Page (`POST /{post-or-video-id}/comments`, `pages_manage_engagement`) or the Instagram account. */

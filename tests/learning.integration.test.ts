@@ -14,7 +14,9 @@ import type { Database } from '../src/db/client.js'
 import {
   channels, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, outgoingMessages, postResponses, providerApps, type AnsweringSettings,
 } from '../src/db/schema.js'
+import { storeCredential } from '../src/credentials.js'
 import { createEngineApp } from '../src/http/app.js'
+import { deleteSentReply } from '../src/moderation.js'
 import { claimNextMessage, messageDigest, messageRequestKey, resolveMessage, settleMessage, submitMessage, type MessageSubmission } from '../src/messages.js'
 import type { PlatformAdapter } from '../src/platforms/types.js'
 import { claimNextReply, replyDigest, replyRequestKey, settleReply, submitReply, type ReplySubmission } from '../src/replies.js'
@@ -37,6 +39,7 @@ class FakePage implements PlatformAdapter {
   async reconcile() { return { kind: 'not_found' as const } }
   replyRules() { return { permission: 'pages_manage_engagement', maxLength: 200 } }
   async reply() { return { kind: 'sent' as const, externalId: 'reply-1' } }
+  async deleteReply() { return { kind: 'done' as const } }
   messageRules(kind: string) { return kind === 'facebook_page' ? { platform: 'messenger' as const, permission: 'pages_messaging', maxLength: 200, unit: 'characters' as const } : null }
   async sendMessage() { return { kind: 'sent' as const, externalId: 'sent-1' } }
 }
@@ -357,6 +360,24 @@ describe.skipIf(!required)('learned answers on PostgreSQL 17', { timeout: 60_000
     expect(await byResponse(again.id)).toMatchObject({ outcome: 'auto', reason: 'learned_answer', draftText: text, learnedSimilarity: 1 })
     expect(await byResponse(elsewhere.id)).toMatchObject({ reason: 'below_threshold', learnedAnswerId: null })
     expect(await draftOf(dm.id)).toMatchObject({ reason: 'below_threshold', learnedAnswerId: null })
+
+    // Deleted on the platform by a person, a reply teaches nothing more: not to the draft it already made, nor to a new one.
+    await storeCredential(context, db, page.id, { accessToken: 'page-token', expiresAt: null })
+    await deleteSentReply(context, org, input.requestKey, { byUserId: 'user-2' })
+    expect(await learned()).toEqual([])
+    const reused = await byResponse(again.id)
+    const automatic = randomUUID()
+    advance(3 * minute)
+    await expect(submitReply(context, org, { requestKey: replyRequestKey(org, automatic, 1, reused.draftDigest!), replyId: automatic, revision: 1, digest: reused.draftDigest!,
+      jobId: again.jobId, parentExternalId: again.externalId, text, approvedByUserId: 'automation', approvedAt: now.toISOString(),
+      sendAt: new Date(now.getTime() + 2 * minute).toISOString(), approvedVia: 'automation', draftId: reused.id })).rejects.toMatchObject({ code: 'guard_decision' })
+    // The comment has its decision: no second one is made for it, so nothing answers it by itself.
+    const before = (await db.select().from(inboundDrafts)).length
+    await runAnswering(context)
+    expect(await db.select().from(inboundDrafts)).toHaveLength(before)
+    const third = await comment(await post(page), 'What sizes do you have for this jacket?')
+    await runAnswering(context)
+    expect(await byResponse(third.id)).toMatchObject({ reason: 'below_threshold', learnedAnswerId: null })
   })
 
   it('serves the dashboard: list newest first in pages, edit, forget one or a scope, tenant by tenant', async () => {

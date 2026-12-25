@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Deleting a reply: `POST /v1/tenants/:org/replies/:requestKey/delete` takes a
+  reply sent from here off Facebook, Instagram or YouTube (there with hidden
+  comments, 10 a day per Google project). The reply gets `deletedAt`, channels
+  `deletesReplies`, and what it taught the learned answers is forgotten.
+  Migration `0045_deleted_replies`
+  ([docs/api.md](docs/api.md#deleting-a-reply)).
 - Hiding a comment: `PUT /v1/tenants/:org/responses/:response/hidden` hides
   someone's comment on a Facebook Page's or Instagram account's post, or under a
   YouTube video (held for review, 10 a day per Google project), or shows it

@@ -22,7 +22,7 @@ request cannot succeed later: it also answers `detail.restart: true`, and
 | --- | --- |
 | `POST /v1/connect/start` | `{organizationId, providerAppId}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. |
 | `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
-| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, formats?, replies, hidesComments, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
+| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, formats?, replies, hidesComments, deletesReplies, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `deletesReplies`: whether a reply sent from it can be deleted. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
 | `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?, timeZone?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in the organization's `timeZone`: an IANA name such as `America/New_York`, written exactly as the database lists it, `Europe/Rome` until one is set. A `PUT` without `maxPostsPerChannelPerDay` or `timeZone` keeps the stored one; `GET` and `PUT` answer both. Any other name, a UTC offset included, is refused (`invalid_time_zone`). The zone cannot change while any job of the tenant is `queued`, `running` or `uncertain` (`409 time_zone_has_queued_jobs`, nothing in the request is stored); a `PUT` that omits or repeats the stored zone still works. |
@@ -552,6 +552,7 @@ against transport replays.
 | Each read (`GET` under `/youtube/v3/`: channels, playlist items, videos, comment threads, comments) | 1 |
 | A reply (`comments.insert`; `commentThreads.insert` alike) | 50 |
 | Hiding a comment or showing it again (`comments.setModerationStatus`) | 50 |
+| Deleting a reply (`comments.delete`) | 50 |
 | A custom thumbnail (`thumbnails.set`) | 50 |
 | An upload (`videos.insert`, its session and chunks) | 0: Google counts it in a bucket of its own (1 unit a call, 100 calls a day, since June 2026), not in the 10,000 |
 | The OAuth token endpoint (code exchange, refresh) | 0: outside the Data API quota |
@@ -763,8 +764,9 @@ drafted is refused as `guard_superseded`).
 
 On YouTube each request takes 50 units of the [daily read
 share](#youtubes-daily-read-share), so a Google project gets 10 a Pacific
-day, hiding and showing together, whatever became of them; past that, or
-with the share used up, it is `daily_limit`.
+day, hiding, showing and [deleting replies](#deleting-a-reply) together,
+whatever became of them; past that, or with the share used up, it is
+`daily_limit`.
 
 `hidden` is what was last done here: a comment hidden or shown on the
 platform's own app is not noticed. The event log records `comment.hidden` and
@@ -836,12 +838,13 @@ requestKey = sha256(JSON.stringify(['social-reply-send-v1', organizationId, repl
 | `GET /v1/tenants/:org/replies?requestKeys=a,b` | 1-50 keys → `{replies}`, the tenant's replies with those keys. |
 | `POST /v1/tenants/:org/replies/:requestKey/cancel` | Withdraws a reply not yet claimed → `{reply}`; `409 too_late` (with `detail.state`) after. A key the engine has not received is remembered for 30 days as cancelled, so its submission is refused. |
 | `POST /v1/tenants/:org/replies/:requestKey/resolve` | `{outcome: 'sent' \| 'not_sent'}` for an `uncertain` reply → `{reply}`; `409 not_uncertain` otherwise. `not_sent` only once the 15-minute look found nothing or the looks stopped, else `409 still_checking`. Sends nothing. |
+| `POST /v1/tenants/:org/replies/:requestKey/delete` | `{byUserId}` → `{reply}`. Deletes a sent reply on the platform; see [Deleting a reply](#deleting-a-reply). |
 
 A reply: `{id, requestKey, replyId, revision, digest, jobId, channelId,
 parentExternalId, targetExternalId, approvedVia, draftId, state, errorCode, permission,
 platformReplyId, url, attemptCount, reconciling, sendAt, attemptedAt,
-settledAt, settledBy, responseId, resolution, notSentAllowed, updatedAt}`.
-A cancelled key the engine never received has `id: null` and only the
+settledAt, settledBy, deletedAt, responseId, resolution, notSentAllowed,
+updatedAt}`. A cancelled key the engine never received has `id: null` and only the
 fields its submission named. `resolution` is what a person said about an
 uncertain reply (`sent` or `not_sent`); a `sent` reply with `not_sent` was
 confirmed after they said it did not go out. `notSentAllowed` says whether
@@ -913,6 +916,31 @@ reply is sent, its post's responses are read within 30 seconds, so the
 reply comes back as a response with `fromChannel` and `replyId`.
 `fromChannel` is `null` when not known yet: responses stored before replies
 existed, until they are read again.
+
+### Deleting a reply
+
+`POST /v1/tenants/:org/replies/:requestKey/delete` deletes on the platform,
+at once and for good, a reply this engine sent: `DELETE /{comment-id}` on
+Meta, `comments.delete` on YouTube, with the permission replies need. A reply
+is named by its request key, so nothing else can be deleted. Other platforms
+answer `409 not_supported`, and a channel says in `deletesReplies` whether it
+can.
+
+The reply stays `sent`, with `deletedAt`; its [response](#responses) goes, a
+read begun before does not bring it back, and what it taught the [learned
+answers](#learned-answers) is forgotten, unless a person changed that answer
+since. The comment gets no new automatic answer; another reply can be
+submitted for it.
+
+Asking twice deletes once, so `503 platform_unavailable` (a lost answer or a
+rate limit) can be asked again: a reply the platform no longer knows counts
+as deleted once a look under the comment does not find it either, else it is
+`409 comment_gone`. The other refusals are `409`: `not_sent`
+(`detail.state`), `reply_unknown` (a person said it went out and the
+platform never told which reply it is), `missing_permission`,
+`channel_inactive`, `platform_refused`, and `daily_limit` on YouTube, where
+it counts with [hidden comments](#hiding-a-comment). A paused tenant can
+still delete. The event log records `reply.deleted` with IDs only.
 
 ## Engagement comments
 
