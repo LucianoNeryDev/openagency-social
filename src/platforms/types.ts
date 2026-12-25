@@ -493,8 +493,17 @@ export interface DeletePostInput {
 /** `done` also when the platform shows that the post is no longer there; `post_gone`: it does not find it, and nothing shows why. */
 export type DeletePostOutcome = HideCommentOutcome
 
-/** Which of a channel kind's posts can be deleted: the `settings.format`s, and the scope it takes. The first is a post that names none. */
-export interface DeletePostRules {
+export interface EditPostInput extends DeletePostInput {
+  /** The whole text the post has from now on (a video's description). */
+  content: string
+  /** A video's title; the one it has stays without it. */
+  title?: string
+}
+/** `done` also when the post said that already; `post_gone`: the platform does not find it. */
+export type EditPostOutcome = HideCommentOutcome
+
+/** Which of a channel kind's published posts can be deleted and edited: the `settings.format`s, and the scope it takes. The first is a post that names none. */
+export interface PostChangeRules {
   formats: readonly string[]
   permission: string
 }
@@ -672,10 +681,14 @@ export interface PlatformAdapter {
    * permission as `replyRules`. Absent where the engine cannot.
    */
   deleteReply?(app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome>
-  /** Which posts `deletePost` takes on this channel kind; null when none. */
-  deletePostRules?(kind: ChannelKind): DeletePostRules | null
+  /** Which posts `deletePost` and `editPost` take on this channel kind; null when none. */
+  postChangeRules?(kind: ChannelKind): PostChangeRules | null
   /** Deletes a post the engine published on the channel; nothing brings it back. Absent where the engine cannot. */
   deletePost?(app: ResolvedProviderApp | null, input: DeletePostInput): Promise<DeletePostOutcome>
+  /** Refuses (`EngineError`) a text the platform would not take in place of a published post's. */
+  checkPostEdit?(kind: ChannelKind, text: { content: string, title?: string }): void
+  /** Replaces the text of a post the engine published on the channel; its media stay. Absent where the engine cannot. */
+  editPost?(app: ResolvedProviderApp | null, input: EditPostInput): Promise<EditPostOutcome>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
   findReply?(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome>
   /** Reads up a deep thread to its top-level comment (where `ReplyRules.deepThreads`). Reads only. */

@@ -47,7 +47,7 @@ export function jobView(job: JobRow) {
   return { id: job.id, postId: job.postId, revision: job.revision, channelId: job.channelId, state: job.state,
     publishAt: job.publishAt.toISOString(), attemptCount: job.attemptCount, receipt: job.receipt,
     lastError: job.lastError, failureCode: job.failureCode, failedAt: job.failedAt ? job.failedAt.toISOString() : null,
-    deletedAt: job.deletedAt?.toISOString() ?? null,
+    deletedAt: job.deletedAt?.toISOString() ?? null, editedAt: job.edit?.at ?? null,
     updatedAt: job.updatedAt.toISOString() }
 }
 

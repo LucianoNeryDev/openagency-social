@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Editing a post: `POST /v1/jobs/:id/edit` replaces the text of a post
+  published from here on a Facebook Page, or a YouTube video's title and
+  description (there with hidden comments, 10 a day per Google project). The
+  job gets `editedAt`, channels `editsPosts`, and answers to comments go by the
+  new text. Migration `0047_edited_posts`
+  ([docs/api.md](docs/api.md#editing-a-post)).
 - Deleting a post: `POST /v1/jobs/:id/delete` takes a post published from here
   off a Facebook Page, or a video off YouTube (there with hidden comments, 10
   a day per Google project). The job gets `deletedAt`, channels

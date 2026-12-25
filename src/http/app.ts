@@ -26,6 +26,7 @@ import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
 import { listOutsidePosts } from '../outside-posts.js'
 import { readResponses, watchResponses } from '../responses.js'
 import { deletePost, deletePostSchema } from '../post-deletion.js'
+import { editPost, editPostSchema } from '../post-editing.js'
 import { deleteReplySchema, deleteSentReply, hideCommentSchema, setCommentHidden } from '../moderation.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
@@ -348,6 +349,9 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   // Deletes a post this engine published, on the platform. Repeating it changes nothing.
   router.post('/v1/jobs/:id/delete', authed(async event => deletePost(context, z.uuid().parse(getRouterParam(event, 'id')),
     deletePostSchema.parse(await readJson(event)))))
+  // Replaces the text of a post this engine published, on the platform. Repeating it changes nothing.
+  router.post('/v1/jobs/:id/edit', authed(async event => editPost(context, z.uuid().parse(getRouterParam(event, 'id')),
+    editPostSchema.parse(await readJson(event)))))
   router.post('/v1/jobs/:id/retry', authed(async event => retryJob(context, z.uuid().parse(getRouterParam(event, 'id')),
     retryJobSchema.parse(await readJson(event)))))
   router.post('/v1/jobs/:id/reconcile', authed(async event => {

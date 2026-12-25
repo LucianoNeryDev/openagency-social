@@ -155,6 +155,9 @@ export function channelMaxLength(context: EngineContext, channel: Pick<typeof ch
   return rules ? { value: rules.maxLength, unit: 'characters' } : null
 }
 
+/** What the post says now. */
+const postText = (job: Pick<typeof jobs.$inferSelect, 'payload' | 'edit'>) => job.edit?.content ?? job.payload.content
+
 /** The drafting input for an item; the same context serves a revision. */
 export async function draftInputFor(context: EngineContext, item: { kind: 'message', channel: typeof channels.$inferSelect, conversationId: string, upTo?: Date }
   | { kind: 'comment', channel: typeof channels.$inferSelect, response: typeof postResponses.$inferSelect, job: typeof jobs.$inferSelect },
@@ -162,7 +165,7 @@ settings: Pick<AnsweringSettings, 'voice' | 'replyContext'> | null, entries: Ans
   const base = { kind: item.kind, channel: { name: item.channel.name, platform: item.channel.platform }, voice: settings?.voice ?? '',
     replyContext: settings?.replyContext ?? '', context: entries, maxLength: channelMaxLength(context, item.channel, item.kind), requireDraft }
   if (item.kind === 'message') return { ...base, history: await conversationHistory(context.db, item.conversationId, item.upTo) }
-  return { ...base, post: item.job.payload.content, thread: await commentThread(context.db, item.response),
+  return { ...base, post: postText(item.job), thread: await commentThread(context.db, item.response),
     comment: { author: item.response.authorHandle ?? item.response.authorName, text: item.response.text, publishedAt: item.response.publishedAt } }
 }
 
@@ -224,7 +227,7 @@ async function decideAndDraft(context: EngineContext, candidate: Candidate): Pro
       attachments: candidate.message.attachments.map(value => value.type) }
     : { kind: 'comment', channel: { id: candidate.channel.id, name: candidate.channel.name, platform: candidate.channel.platform },
       author: { name: candidate.response.authorName, handle: candidate.response.authorHandle }, text: candidate.response.text, attachments: [],
-      post: candidate.job.payload.content }
+      post: postText(candidate.job) }
   const learned = settings.learning
     ? await findLearnedAnswer(context.db, { channelId: candidate.channel.id, kind: candidate.kind }, item.text, settings.learningSimilarity) : null
   // The call's figures stay in memory until the item's row is written: no write of their own.

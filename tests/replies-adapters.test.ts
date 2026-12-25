@@ -173,12 +173,36 @@ describe('Meta replies', () => {
     for (const [answers, expected] of cases) expect(await meta(answers).adapter.deletePost(metaApp, input)).toMatchObject({ kind: 'failed', ...expected })
   })
 
+  it('replaces the text of a Page\'s post', async () => {
+    const input = { channel: page, token: 'token-abc', postExternalId: `${page.externalId}_77`, content: 'New text' }
+    const { calls, adapter } = meta([json({ success: true })])
+    expect(await adapter.editPost(metaApp, input)).toEqual({ kind: 'done' })
+    expect(calls.map(call => [call.method, call.url.pathname])).toEqual([['POST', `/v26.0/${page.externalId}_77`]])
+    expect((calls[0]!.body as URLSearchParams).get('message')).toBe('New text')
+    const cases: Array<[Reply, Record<string, unknown>]> = [
+      [timeout, { retryable: true, code: 'platform_error' }],
+      [json({ success: false }), { retryable: true, code: 'platform_error' }],
+      [graphError(403, 200), { retryable: false, code: 'not_allowed' }],
+      [graphError(400, 100, { error_subcode: 33 }), { retryable: false, code: 'post_gone' }],
+    ]
+    for (const [answer, expected] of cases) expect(await meta([answer]).adapter.editPost(metaApp, input)).toMatchObject({ kind: 'failed', ...expected })
+    const none = meta([])
+    for (const [channel, postExternalId] of [[page, '998877'], [page, '555_77'], [igAccount, '17900']] as const) {
+      expect(await none.adapter.editPost(metaApp, { ...input, channel, postExternalId })).toMatchObject({ kind: 'failed', code: 'not_supported' })
+    }
+    expect(none.calls).toHaveLength(0)
+    expect(() => adapter.checkPostEdit('facebook_page', { content: 'Fine' })).not.toThrow()
+    expect(() => adapter.checkPostEdit('facebook_page', { content: '' })).toThrow('needs text')
+    expect(() => adapter.checkPostEdit('facebook_page', { content: 'Fine', title: 'T' })).toThrow('no title')
+    expect(() => adapter.checkPostEdit('facebook_page', { content: 'x'.repeat(63_207) })).toThrow('too long')
+  })
+
   it('never asks Meta to delete a video, another Page\'s post or an Instagram one', async () => {
     const { calls, adapter } = meta([])
     for (const [channel, postExternalId] of [[page, '998877'], [page, '555_77'], [igAccount, '17900']] as const) {
       expect(await adapter.deletePost(metaApp, { channel, token: 'token-abc', postExternalId })).toMatchObject({ kind: 'failed', code: 'not_supported' })
     }
-    expect(adapter.deletePostRules('instagram_account')).toBeNull()
+    expect(adapter.postChangeRules('instagram_account')).toBeNull()
     expect(calls).toHaveLength(0)
   })
 
@@ -402,6 +426,33 @@ describe('YouTube replies', () => {
       [googleError(403, 'quotaExceeded'), { retryable: false, code: 'quota_exceeded' }],
     ]
     for (const [answer, expected] of cases) expect(await youtube([answer]).adapter.deletePost(googleApp, input)).toMatchObject({ kind: 'failed', ...expected })
+  })
+
+  it('edits a video\'s title and description, sending back what YouTube would clear', async () => {
+    const input = { channel: ytChannel, token: 'token-abc', postExternalId: 'video1', content: 'New description' }
+    const snippet = { channelId: ytChannel.externalId, title: 'Old title', description: 'Old', categoryId: '22', tags: ['a', 'b'], defaultAudioLanguage: 'it', publishedAt: '2026-11-01T00:00:00Z' }
+    const found = json({ items: [{ id: 'video1', snippet }] })
+    const { adapter, calls } = youtube([found, json({ id: 'video1' }), found, json({ id: 'video1' })])
+    expect(await adapter.editPost(googleApp, input)).toEqual({ kind: 'done' })
+    expect(calls.map(call => [call.method, call.url.href])).toEqual([['GET', 'https://www.googleapis.com/youtube/v3/videos?part=snippet&id=video1'],
+      ['PUT', 'https://www.googleapis.com/youtube/v3/videos?part=snippet']])
+    const kept = { categoryId: '22', tags: ['a', 'b'], defaultAudioLanguage: 'it' }
+    expect(JSON.parse(String(calls[1]!.body))).toEqual({ id: 'video1', snippet: { ...kept, title: 'Old title', description: 'New description' } })
+    await adapter.editPost(googleApp, { ...input, title: 'New title' })
+    expect(JSON.parse(String(calls[3]!.body))).toMatchObject({ snippet: { title: 'New title' } })
+    const cases: Array<[Reply[], Record<string, unknown>]> = [
+      [[json({ items: [] })], { retryable: false, code: 'post_gone' }],
+      [[json({ items: [{ id: 'video1', snippet: { ...snippet, channelId: 'UCother' } }] })], { retryable: false, code: 'not_supported' }],
+      [[timeout], { retryable: true, code: 'platform_error' }],
+      [[found, timeout], { retryable: true, code: 'platform_error' }],
+      [[found, googleError(404, 'videoNotFound')], { retryable: false, code: 'post_gone' }],
+      [[found, googleError(403, 'forbidden')], { retryable: false, code: 'not_allowed' }],
+      [[found, googleError(403, 'quotaExceeded')], { retryable: false, code: 'quota_exceeded' }],
+    ]
+    for (const [answers, expected] of cases) expect(await youtube(answers).adapter.editPost(googleApp, input)).toMatchObject({ kind: 'failed', ...expected })
+    expect(() => adapter.checkPostEdit('youtube_channel', { content: '', title: 'Fine' })).not.toThrow()
+    expect(() => adapter.checkPostEdit('youtube_channel', { content: 'a < b' })).toThrow('without < or >')
+    expect(() => adapter.checkPostEdit('youtube_channel', { content: '', title: 'x'.repeat(101) })).toThrow('100 characters')
   })
 
   it('hides a comment by holding it for review, which can be taken back, and shows it again', async () => {

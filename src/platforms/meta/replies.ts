@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
-import type { DeletePostInput, DeletePostOutcome, DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, HideCommentInput, HideCommentOutcome, ReplyInput, ReplyOutcome, ReplyTargetInput, ReplyTargetOutcome } from '../types.js'
+import type { DeletePostInput, DeletePostOutcome, DeleteReplyInput, EditPostInput, EditPostOutcome, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, HideCommentInput, HideCommentOutcome, ReplyInput, ReplyOutcome, ReplyTargetInput, ReplyTargetOutcome } from '../types.js'
 import { rateLimited } from './classify.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
 
@@ -157,6 +157,12 @@ export async function deletePagePost(graph: GraphClient, call: GraphCall, input:
     const read = classifyReply(error, 'pages_read_engagement')
     return read.kind === 'failed' && read.code === 'comment_gone' ? { kind: 'done' } : gone
   }
+}
+
+/** Replaces the text of a Page's post: `POST /{page-post-id}` with `message`. */
+export async function editPagePost(graph: GraphClient, call: GraphCall, input: EditPostInput, permission: string): Promise<EditPostOutcome> {
+  const outcome = await switched(permission, () => graph.request('POST', `/${input.postExternalId}`, { ...call, form: { message: input.content } }))
+  return outcome.kind === 'failed' && outcome.code === 'comment_gone' ? { ...outcome, code: 'post_gone' } : outcome
 }
 
 /** A request that can be made twice with the same end: one that may have been carried out is a failure to try again. */
