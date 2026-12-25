@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Photos in direct messages: `POST /v1/tenants/:org/messages` takes `mediaId`
+  in place of text on Messenger, Instagram and WhatsApp business numbers;
+  channels say so in `messages.photo`. Sent once like any message; one whose
+  answer was lost waits for a person when the conversation shows a photo.
+  Migration `0048_message_photos` ([docs/api.md](docs/api.md#photos)).
 - Editing a post: `POST /v1/jobs/:id/edit` replaces the text of a post
   published from here on a Facebook Page, or a YouTube video's title and
   description (there with hidden comments, 10 a day per Google project). The

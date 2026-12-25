@@ -747,6 +747,8 @@ export const outgoingMessages = pgTable('outgoing_messages', {
   revision: integer('revision').notNull(),
   digest: text('digest').notNull(),
   text: text('text').notNull(),
+  // A photo in place of text. Not a reference: retention deletes the file later, and the message stays.
+  mediaId: uuid('media_id'),
   approvedByUserId: text('approved_by_user_id').notNull(),
   approvedAt: timestamp('approved_at', { withTimezone: true }).notNull(),
   // `automation`: the dashboard approved an engine draft automatically; the engine checked its own record of it (`draft_id`).
@@ -787,7 +789,7 @@ export const outgoingMessages = pgTable('outgoing_messages', {
   check('outgoing_messages_delivery_status', sql`delivery_status is null or delivery_status in ('sent', 'delivered', 'read', 'failed')`),
   check('outgoing_messages_revision', sql`revision > 0`),
   check('outgoing_messages_hashes', sql`request_key ~ '^[0-9a-f]{64}$' and digest ~ '^[0-9a-f]{64}$'`),
-  check('outgoing_messages_text_length', sql`char_length(text) between 1 and 5000`),
+  check('outgoing_messages_text_length', sql`case when media_id is null then char_length(text) between 1 and 5000 else text = '' and draft_id is null end`),
   check('outgoing_messages_counts', sql`attempt_count >= 0 and reconcile_count >= 0 and reconcile_misses >= 0`),
   check('outgoing_messages_settled_by', sql`settled_by is null or settled_by in ('worker', 'reconcile', 'operator')`),
   check('outgoing_messages_resolution', sql`resolution is null or resolution in ('sent', 'not_sent')`),
@@ -796,6 +798,8 @@ export const outgoingMessages = pgTable('outgoing_messages', {
   uniqueIndex('outgoing_messages_draft').on(table.draftId).where(sql`draft_id is not null`),
   unique('outgoing_messages_request_key').on(table.requestKey),
   unique('outgoing_messages_revision_unique').on(table.organizationId, table.messageId, table.revision),
+  // Retention asks which messages still need a file.
+  index('outgoing_messages_media').on(table.mediaId).where(sql`media_id is not null`),
   index('outgoing_messages_due').on(table.notBefore).where(sql`state = 'queued' or reconciling`),
   index('outgoing_messages_open').on(table.leaseUntil).where(sql`state = 'sending'`),
   // Limits count a channel's recent messages; stored messages link back by platform ID, which one outgoing message holds at most.

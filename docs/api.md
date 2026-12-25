@@ -1128,18 +1128,19 @@ hours, or null when the person never wrote.
 
 ```text
 digest     = sha256(JSON.stringify(['social-message-v1', conversationId, text]))
+             sha256(JSON.stringify(['social-message-photo-v1', conversationId, mediaId]))  (a photo)
 requestKey = sha256(JSON.stringify(['social-message-send-v1', organizationId, messageId, revision, digest]))
 ```
 
 | Route | Purpose |
 | --- | --- |
-| `POST /v1/tenants/:org/messages` | `{requestKey, messageId, revision, digest, conversationId, text, approvedByUserId, approvedAt, sendAt, approvedVia?, draftId?}` → `201 {message}` (`approvedVia` as for replies); the same key with the same fields returns the stored one (`200`), whatever the time. `sendAt` is at most an hour ahead; a new key more than five minutes past it is `409 too_late`. |
+| `POST /v1/tenants/:org/messages` | `{requestKey, messageId, revision, digest, conversationId, text, mediaId?, approvedByUserId, approvedAt, sendAt, approvedVia?, draftId?}` → `201 {message}` (`approvedVia` as for replies); the same key with the same fields returns the stored one (`200`), whatever the time. `sendAt` is at most an hour ahead; a new key more than five minutes past it is `409 too_late`. |
 | `GET /v1/tenants/:org/messages?conversationId=&state=&requestKeys=&limit=50` | `{messages}`, newest first. `requestKeys` is comma-separated or repeated, at most 100; a key cancelled before it arrived comes back as `cancelled`. |
 | `POST /v1/tenants/:org/messages/:requestKey/cancel` | Withdraws a message not yet claimed → `{message}`; `409 too_late` (with `detail.state`) after. An unknown key is remembered for 30 days as cancelled. |
 | `POST /v1/tenants/:org/messages/:requestKey/resolve` | `{outcome: 'sent' \| 'not_sent'}` for an `uncertain` message → `{message}`; as for replies (`409 not_uncertain`, `409 still_checking`). Sends nothing. |
 
 An outgoing message: `{id, requestKey, messageId, revision, digest,
-conversationId, channelId, approvedVia, draftId, state, errorCode, errorDetail, permission, platformMessageId,
+conversationId, channelId, mediaId, approvedVia, draftId, state, errorCode, errorDetail, permission, platformMessageId,
 url, attemptCount, reconciling, sendAt, attemptedAt, settledAt, settledBy,
 directMessageId, resolution, notSentAllowed, deliveryStatus, deliveryErrorCode,
 deliveryUpdatedAt, updatedAt}`, the reply's view with the conversation in place
@@ -1151,8 +1152,27 @@ only; null elsewhere); a `failed` delivery keeps the message `sent`, with
 (messages have no permalink); `directMessageId` is the stored message it
 became, once a read saw it.
 
+#### Photos
+
+A message is text or one photo, never both: `mediaId` names a JPEG or PNG
+from `POST /v1/tenants/:org/media`, and `text` is then empty. A channel whose
+`messages` has `photo` (`{mimeTypes, maxBytes}`) takes them: Messenger and
+Instagram up to 8 MB, WhatsApp business numbers up to 5 MB; linked WhatsApp
+accounts and browser accounts do not, and none does without
+`PUBLIC_MEDIA_URL`, since the platform fetches the file from a signed link
+that lasts an hour. A photo is always approved by a person (`approvedVia`
+`automation` is refused).
+
+Photos cannot be told apart in a conversation, so an `uncertain` one is never
+settled as sent by itself on Messenger and Instagram: once the account has a
+photo there since the attempt the looks stop (`ambiguous`) and a person
+decides. The file stays as long as a post's would: until the message is
+settled and `MEDIA_RETENTION_DAYS` past `sendAt`.
+
 Refusals of a submission: `400 text_too_long` (`detail.maxLength`,
-`detail.unit`: `characters` or `bytes`), `digest_mismatch`,
+`detail.unit`: `characters` or `bytes`), `photo_too_large`
+(`detail.maxBytes`), `unsupported_media` (not a JPEG or PNG), `409
+photo_not_supported`, `400 digest_mismatch`,
 `request_key_mismatch`, `invalid_send_at`; `404 not_found` (the
 conversation); `409 missing_permission` (`detail.permission`), `paused`,
 `channel_inactive`, `not_supported`, `recipient_unknown` (the platform named

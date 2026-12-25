@@ -525,6 +525,13 @@ export interface MessageRules {
   inbound?: 'read' | 'webhook' | 'browser'
   /** `false`: the platform has no 24-hour answering window. */
   window?: false
+  /** The photos a message may be, one each; none without it. */
+  photo?: PhotoRules
+}
+
+export interface PhotoRules {
+  mimeTypes: readonly string[]
+  maxBytes: number
 }
 
 export interface ConversationsInput {
@@ -581,7 +588,10 @@ export interface SendMessageInput {
   token: string
   /** The participant's PSID or IGSID; on WhatsApp their phone number (wa_id) or business-scoped user ID. */
   recipientExternalId: string
+  /** Empty when the message is a photo. */
   text: string
+  /** A photo in place of text: a signed, short-lived link the platform fetches. */
+  photoUrl?: string
   /** The engine's outgoing message, for platforms that echo a tag in their status reports (WhatsApp's `biz_opaque_callback_data`). */
   outgoingId?: string
   /** The person's newest stored message, which a platform with read receipts marks as read once the answer is accepted. */
@@ -607,6 +617,8 @@ export interface FindMessageInput {
   attemptId?: string
   conversationExternalId: string
   text: string
+  /** The message was a photo: look for the account's messages with an image and no text. */
+  photo?: true
   /** Only messages created at or after this instant. */
   since: Date
   /** Message IDs other outgoing messages of the channel already hold. */
@@ -699,7 +711,7 @@ export interface PlatformAdapter {
   conversations?(app: ResolvedProviderApp | null, input: ConversationsInput): Promise<ConversationsResult>
   /** The newest messages of one conversation (20 at most), newest first. Reads only. */
   conversationMessages?(app: ResolvedProviderApp | null, input: ConversationMessagesInput): Promise<PlatformMessage[]>
-  /** Sends one text message to the participant: a single platform request. */
+  /** Sends one text message, or one photo, to the participant: a single platform request. */
   sendMessage?(app: ResolvedProviderApp | null, input: SendMessageInput): Promise<SendMessageOutcome>
   /** Looks in the conversation for a message the channel's own account sent with this text, for an uncertain send. */
   findMessage?(app: ResolvedProviderApp | null, input: FindMessageInput): Promise<FindReplyOutcome>
