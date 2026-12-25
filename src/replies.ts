@@ -303,7 +303,7 @@ export async function submitReply(context: EngineContext, organizationId: string
     if (channel.browserAccountId && await browserAccountBlocked(transaction, channel.browserAccountId, now)) {
       throw conflict('account_blocked', 'The site pushed back on this account; sign it in again or wait')
     }
-    if (job.state !== 'published' || !job.receipt) throw conflict('comment_gone', 'The post is not published on this channel')
+    if (job.state !== 'published' || !job.receipt || job.deletedAt) throw conflict('comment_gone', 'The post is not published on this channel')
     let thread = await threadTop(transaction, channel.id, job.id, input.parentExternalId, rules.deepThreads ?? false)
     // A browser answers under the comment itself, as a person would.
     if (thread && rules.exactTarget) thread = { target: input.parentExternalId, resolved: true }

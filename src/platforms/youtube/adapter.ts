@@ -6,7 +6,7 @@ import { mediaFileBytes } from '../../media.js'
 import {
   AttemptClosedError, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
   type PlatformPost, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
-  type CommentInput, type CommentOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindReplyInput, type FindReplyOutcome, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
+  type CommentInput, type CommentOutcome, type DeletePostInput, type DeletePostOutcome, type DeletePostRules, type DeleteReplyInput, type DeleteReplyOutcome, type FindReplyInput, type FindReplyOutcome, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
   type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp,
   type ResponsesInput, type ResponsesResult,
 } from '../types.js'
@@ -506,6 +506,22 @@ export class YoutubeAdapter implements PlatformAdapter {
       await this.google.request('POST', `${api}/comments/setModerationStatus`, { app, token: input.token,
         query: { id: input.commentExternalId, moderationStatus: input.hidden ? 'heldForReview' : 'published' } })
     } catch (error) {
+      return switchRefusal(error)
+    }
+    return { kind: 'done' }
+  }
+
+  deletePostRules(): DeletePostRules {
+    return { formats: ['video', 'short'], permission: youtubeReplyScope }
+  }
+
+  /** `videos.delete`: 50 units, reserved like a reply's. */
+  async deletePost(app: ResolvedProviderApp | null, input: DeletePostInput): Promise<DeletePostOutcome> {
+    try {
+      await this.google.request('DELETE', `${api}/videos`, { app, token: input.token, query: { id: input.postExternalId } })
+    } catch (error) {
+      // YouTube has a reason of its own for a video that is not there, apart from one that is not the channel's.
+      if (error instanceof GoogleError && error.failure.kind === 'http' && error.failure.reason === 'videoNotFound') return { kind: 'done' }
       return switchRefusal(error)
     }
     return { kind: 'done' }

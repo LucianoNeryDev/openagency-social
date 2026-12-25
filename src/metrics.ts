@@ -65,7 +65,7 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
     .leftJoin(postMetrics, eq(postMetrics.jobId, jobs.id))
     .leftJoin(channelMetrics, eq(channelMetrics.channelId, channels.id))
     .leftJoin(lastDays, eq(lastDays.jobId, jobs.id))
-    .where(and(eq(jobs.state, 'published'), isNotNull(jobs.receipt), gt(jobs.publishAt, new Date(now.getTime() - metricsWindowMs)),
+    .where(and(eq(jobs.state, 'published'), isNull(jobs.deletedAt), isNotNull(jobs.receipt), gt(jobs.publishAt, new Date(now.getTime() - metricsWindowMs)),
       eq(channels.status, 'active'), inArray(channels.platform, platforms), isNotNull(channels.providerAppId), accessUsable(now),
       or(isNull(postMetrics.jobId), lte(postMetrics.nextCollectAt, now)), notPaused(now), await withinBudget(budget)))
     .orderBy(asc(sql`coalesce(${postMetrics.nextCollectAt}, ${jobs.publishAt})`))

@@ -28,7 +28,7 @@ import { changeChannelStatus } from './webhooks.js'
  * gets this many a Pacific day, of both kinds and whatever became of them.
  */
 export const youtubeModerationsPerDay = 10
-const moderationRequests = ['comment.hide_requested', 'reply.delete_requested']
+const moderationRequests = ['comment.hide_requested', 'reply.delete_requested', 'job.delete_requested']
 
 export const hideCommentSchema = z.strictObject({ hidden: z.boolean(), byUserId: dashboardIdentifier })
 export const deleteReplySchema = z.strictObject({ byUserId: dashboardIdentifier })
@@ -125,7 +125,7 @@ export async function deleteSentReply(context: EngineContext, organizationId: st
   })
 }
 
-async function driverFor(context: EngineContext, channel: typeof channels.$inferSelect) {
+export async function driverFor(context: EngineContext, channel: typeof channels.$inferSelect) {
   try {
     return await channelDriver(context, context.db, channel)
   } catch (error) {
@@ -150,7 +150,7 @@ async function recordRefusal(context: EngineContext, channel: typeof channels.$i
 }
 
 /** Counts the request before it is made, under the project's lock: two at once cannot both be the last. */
-async function takeYoutubeModeration(context: EngineContext, channel: typeof channels.$inferSelect, kind: string, detail: Record<string, unknown>) {
+export async function takeYoutubeModeration(context: EngineContext, channel: typeof channels.$inferSelect, kind: string, detail: Record<string, unknown>) {
   await context.db.transaction(async transaction => {
     await advisoryLock(transaction, `hide-app:${channel.providerAppId}`)
     const pacificDay = (value: unknown) => sql`(${value} at time zone 'America/Los_Angeles')::date`
@@ -166,7 +166,7 @@ async function takeYoutubeModeration(context: EngineContext, channel: typeof cha
 
 const dailyLimit = () => conflict('daily_limit', `YouTube takes ${youtubeModerationsPerDay} of these a day at most, within the day's quota`, { limit: youtubeModerationsPerDay })
 
-function refusal(reason: string, permission?: string) {
+export function refusal(reason: string, permission?: string) {
   if (reason === 'missing_permission') {
     return conflict('missing_permission', `This needs the ${permission} permission; connect the channel again`, permission ? { permission } : undefined)
   }
@@ -176,7 +176,7 @@ function refusal(reason: string, permission?: string) {
 
 const tryAgain = (message: string) => new EngineError(503, 'platform_unavailable', message, undefined, 60)
 
-function failure(outcome: Extract<HideCommentOutcome, { kind: 'failed' }>) {
+export function failure(outcome: Extract<HideCommentOutcome, { kind: 'failed' }>) {
   if (outcome.permission || outcome.code === 'channel_inactive') return refusal(outcome.permission ? 'missing_permission' : 'channel_inactive', outcome.permission)
   if (outcome.code === 'comment_gone') return conflict('comment_gone', 'The comment is no longer on the platform')
   // The project's quota, or the engine's share of it, starts over at midnight Pacific.

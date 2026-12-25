@@ -151,6 +151,37 @@ describe('Meta replies', () => {
     }
   })
 
+  it('deletes a Page\'s post, and counts one it does not find as gone only when it can read the Page\'s others', async () => {
+    const input = { channel: page, token: 'token-abc', postExternalId: `${page.externalId}_77` }
+    const { calls, adapter } = meta([json({ success: true })])
+    expect(await adapter.deletePost(metaApp, input)).toEqual({ kind: 'done' })
+    expect(calls.map(call => [call.method, call.url.pathname])).toEqual([['DELETE', `/v26.0/${page.externalId}_77`]])
+    const missing = graphError(400, 100, { error_subcode: 33 })
+    const list = json({ data: [] })
+    const looked = meta([missing, list, missing])
+    expect(await looked.adapter.deletePost(metaApp, input)).toEqual({ kind: 'done' })
+    expect(looked.calls.map(call => [call.method, call.url.pathname])).toEqual([['DELETE', `/v26.0/${page.externalId}_77`],
+      ['GET', `/v26.0/${page.externalId}/published_posts`], ['GET', `/v26.0/${page.externalId}_77`]])
+    const cases: Array<[Reply[], Record<string, unknown>]> = [
+      [[missing, graphError(403, 200)], { retryable: false, code: 'post_gone' }],
+      [[missing, list, json({ id: `${page.externalId}_77` })], { retryable: false, code: 'post_gone' }],
+      [[missing, list, timeout], { retryable: false, code: 'post_gone' }],
+      [[timeout], { retryable: true, code: 'platform_error' }],
+      [[json({ success: false })], { retryable: true, code: 'platform_error' }],
+      [[graphError(403, 200)], { retryable: false, code: 'not_allowed' }],
+    ]
+    for (const [answers, expected] of cases) expect(await meta(answers).adapter.deletePost(metaApp, input)).toMatchObject({ kind: 'failed', ...expected })
+  })
+
+  it('never asks Meta to delete a video, another Page\'s post or an Instagram one', async () => {
+    const { calls, adapter } = meta([])
+    for (const [channel, postExternalId] of [[page, '998877'], [page, '555_77'], [igAccount, '17900']] as const) {
+      expect(await adapter.deletePost(metaApp, { channel, token: 'token-abc', postExternalId })).toMatchObject({ kind: 'failed', code: 'not_supported' })
+    }
+    expect(adapter.deletePostRules('instagram_account')).toBeNull()
+    expect(calls).toHaveLength(0)
+  })
+
   it('reports a hide that may not have happened as a failure to try again: twice is the same as once', async () => {
     const requires = (permission: string) => ({ message: `(#200) Requires ${permission} permission` })
     const cases: Array<[Reply, Record<string, unknown>]> = [
@@ -356,6 +387,21 @@ describe('YouTube replies', () => {
       [googleError(403, 'quotaExceeded'), { retryable: false, code: 'quota_exceeded' }],
     ]
     for (const [answer, expected] of cases) expect(await youtube([answer]).adapter.deleteReply(googleApp, input)).toMatchObject({ kind: 'failed', ...expected })
+  })
+
+  it('deletes a video of the channel, one already gone included', async () => {
+    const { adapter, calls } = youtube([() => new Response(null, { status: 204 })])
+    const input = { channel: ytChannel, token: 'token-abc', postExternalId: 'video1' }
+    expect(await adapter.deletePost(googleApp, input)).toEqual({ kind: 'done' })
+    expect([calls[0]!.method, calls[0]!.url.href]).toEqual(['DELETE', 'https://www.googleapis.com/youtube/v3/videos?id=video1'])
+    expect(await youtube([googleError(404, 'videoNotFound')]).adapter.deletePost(googleApp, input)).toEqual({ kind: 'done' })
+    const cases: Array<[Reply, Record<string, unknown>]> = [
+      [timeout, { retryable: true, code: 'platform_error' }],
+      [googleError(404, 'notFound'), { retryable: false }],
+      [googleError(403, 'forbidden'), { retryable: false, code: 'not_allowed' }],
+      [googleError(403, 'quotaExceeded'), { retryable: false, code: 'quota_exceeded' }],
+    ]
+    for (const [answer, expected] of cases) expect(await youtube([answer]).adapter.deletePost(googleApp, input)).toMatchObject({ kind: 'failed', ...expected })
   })
 
   it('hides a comment by holding it for review, which can be taken back, and shows it again', async () => {

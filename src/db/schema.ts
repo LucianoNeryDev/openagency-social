@@ -249,6 +249,8 @@ export const jobs = pgTable('jobs', {
   // Why the job failed (the base code, without the `retries_exhausted:` prefix) and when it was last marked failed (src/jobs/worker.ts).
   failureCode: text('failure_code'),
   failedAt: timestamp('failed_at', { withTimezone: true }),
+  // When a person had the published post deleted on the platform again (src/post-deletion.ts); its state stays `published`, as it was.
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
   // The worker's looks at an uncertain job (src/jobs/auto-reconcile.ts): how many so far, and when the next is due (null: after the propagation window).
   autoReconcileCount: integer('auto_reconcile_count').notNull().default(0),
   autoReconcileAt: timestamp('auto_reconcile_at', { withTimezone: true }),
@@ -258,6 +260,7 @@ export const jobs = pgTable('jobs', {
   check('jobs_state', oneOf('state', jobStates)),
   check('jobs_action', oneOf('action', ['publish'])),
   check('jobs_origin', sql`origin = 'engine' or (origin = 'platform' and state = 'published')`),
+  check('jobs_deleted', sql`deleted_at is null or (state = 'published' and origin = 'engine')`),
   check('jobs_lane', oneOf('lane', jobLanes)),
   check('jobs_revision', sql`revision > 0`),
   check('jobs_payload_size', sql`pg_column_size(payload) <= 262144`),

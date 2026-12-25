@@ -1,0 +1,2 @@
+ALTER TABLE "jobs" ADD COLUMN "deleted_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "jobs" ADD CONSTRAINT "jobs_deleted" CHECK (deleted_at is null or (state = 'published' and origin = 'engine'));
