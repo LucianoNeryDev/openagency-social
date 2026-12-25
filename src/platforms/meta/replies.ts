@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
-import type { FindReplyInput, FindReplyOutcome, ReplyInput, ReplyOutcome, ReplyTargetInput, ReplyTargetOutcome } from '../types.js'
+import type { FindReplyInput, FindReplyOutcome, HideCommentInput, HideCommentOutcome, ReplyInput, ReplyOutcome, ReplyTargetInput, ReplyTargetOutcome } from '../types.js'
 import { rateLimited } from './classify.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
 
@@ -114,6 +114,24 @@ export async function instagramComment(graph: GraphClient, call: GraphCall, inpu
     return classifyReply(error, permission)
   }
   return { kind: 'sent', externalId: created.id }
+}
+
+const successSchema = z.object({ success: z.literal(true) })
+
+/**
+ * Hides a comment or shows it again: `POST /{comment-id}` with `is_hidden`
+ * on a Page's post, `hide` on Instagram media. Same permission as a reply.
+ */
+export async function hideComment(graph: GraphClient, call: GraphCall, input: HideCommentInput, permission: string): Promise<HideCommentOutcome> {
+  try {
+    successSchema.parse(await graph.request('POST', `/${input.commentExternalId}`, { ...call,
+      form: { [input.channel.kind === 'instagram_account' ? 'hide' : 'is_hidden']: String(input.hidden) } }))
+  } catch (error) {
+    const outcome = classifyReply(error, permission)
+    if (outcome.kind === 'failed') return outcome.code === 'reply_not_allowed' ? { ...outcome, code: 'not_allowed' } : outcome
+    return { kind: 'failed', retryable: true, code: 'platform_error', detail: outcome.kind === 'uncertain' ? outcome.detail : 'Unexpected answer' }
+  }
+  return { kind: 'done' }
 }
 
 const time = (value: string | undefined) => {

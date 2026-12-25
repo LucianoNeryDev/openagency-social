@@ -186,10 +186,17 @@ async function automationState(executor: Executor, organizationId: string, draft
   if (!settings?.enabled || !settings.drafts || !settings.kinds[kind === 'message' ? 'messages' : 'comments']) {
     return refuse('guard_settings', 'Automatic answering is off for this tenant or this kind')
   }
+  if (draft.responseId && await commentHidden(executor, draft.responseId)) return refuse('guard_superseded', 'A person hid the comment')
   if (kind === 'message' && await answeredOnPhone(executor, draft)) return refuse('guard_superseded', 'A person already answered from the phone')
   const hosts = draft.draftText ? await draftForeignLinks(executor, draft, stored!) : []
   if (hosts.length) return refuse('guard_foreign_link', `The draft links to hosts that are not the brand's: ${hosts.join(', ')}`, hosts)
   return { refusal: null, settings }
+}
+
+/** Whether a person hid the drafted comment since. */
+async function commentHidden(executor: Executor, responseId: string) {
+  const [row] = await executor.select({ hiddenAt: postResponses.hiddenAt }).from(postResponses).where(eq(postResponses.id, responseId)).limit(1)
+  return Boolean(row?.hiddenAt)
 }
 
 /**

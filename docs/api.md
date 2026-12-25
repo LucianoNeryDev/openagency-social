@@ -22,7 +22,7 @@ request cannot succeed later: it also answers `detail.restart: true`, and
 | --- | --- |
 | `POST /v1/connect/start` | `{organizationId, providerAppId}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. |
 | `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
-| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, formats?, replies, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
+| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, formats?, replies, hidesComments, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
 | `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?, timeZone?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in the organization's `timeZone`: an IANA name such as `America/New_York`, written exactly as the database lists it, `Europe/Rome` until one is set. A `PUT` without `maxPostsPerChannelPerDay` or `timeZone` keeps the stored one; `GET` and `PUT` answer both. Any other name, a UTC offset included, is refused (`invalid_time_zone`). The zone cannot change while any job of the tenant is `queued`, `running` or `uncertain` (`409 time_zone_has_queued_jobs`, nothing in the request is stored); a `PUT` that omits or repeats the stored zone still works. |
@@ -53,7 +53,7 @@ for time-based access). Each channel's `access` says when:
 - `checkedAt`: when they were last learned or proved.
 
 How it is learned, per platform, always on a call the engine makes anyway
-or on the daily token check, from the shared read budget:
+or on the daily token check, from the read budget of the channel's app:
 
 | Platform | At connect | Daily token check | Renewal |
 | --- | --- | --- | --- |
@@ -424,7 +424,7 @@ receipt, or `failed` with `not_found_on_platform`, the same events with
 `detail.automatic: true`, and the same outcome). An `ambiguous` answer, or a
 read that fails, leaves the job `uncertain` and records
 `job.reconcile_undecided`; the worker looks again 15 minutes, 1, 6 and 24
-hours later (five looks in all, from the shared read budget), then leaves
+hours later (five looks in all, from the read budget of the channel's app), then leaves
 it to a person. A read the platform's limit refuses is not a look: the job
 waits until the limit ends. The route and resolve keep working at any time. A receipt's `settledBy` is `worker`, `reconcile` or
 `operator`.
@@ -524,10 +524,12 @@ unavailable). Stories are not read for comments.
 ### YouTube's daily read share
 
 A Google project has 10,000 YouTube Data API units a day; the engine keeps
-its requests to a share of 2,500 units per Pacific day, the day Google's
-quota resets on. Every request to Google reserves its units in the database
-(`youtube_quota_days`) first and is sent only once the reservation has
-committed. The one exception is the read of an upload session's status after
+the requests of each provider app to a share of 2,500 units per Pacific day,
+the day Google's quota resets on. An app that uses up its share pauses its
+own channels only. The share assumes one provider app per Google project:
+two apps of the same project each take one from its 10,000. Every request to
+Google reserves its units in the database (`youtube_app_quota_days`) first
+and is sent only once the reservation has committed. The one exception is the read of an upload session's status after
 a lost response: it takes no units and makes no reservation, so a database
 failure does not stop it. A restart does not refill the day. A unit is given back only when
 no request was made: it was refused before it was sent (see near midnight,
@@ -550,11 +552,12 @@ against transport replays.
 | --- | --- |
 | Each read (`GET` under `/youtube/v3/`: channels, playlist items, videos, comment threads, comments) | 1 |
 | A reply (`comments.insert`; `commentThreads.insert` alike) | 50 |
+| Hiding a comment or showing it again (`comments.setModerationStatus`) | 50 |
 | A custom thumbnail (`thumbnails.set`) | 50 |
 | An upload (`videos.insert`, its session and chunks) | 0: Google counts it in a bucket of its own (1 unit a call, 100 calls a day, since June 2026), not in the 10,000 |
 | The OAuth token endpoint (code exchange, refresh) | 0: outside the Data API quota |
 
-A request that would go past the share is not sent: YouTube's channels
+A request that would go past the share is not sent: the app's channels
 pause until midnight Pacific time, as for Google's own `quotaExceeded`. A
 reply the share refuses fails that try as `rate_limited`, which counts as
 one of its three tries and is retried with the usual backoff (see
@@ -641,7 +644,7 @@ It also answers what the model calls of the last 24 hours did and cost. Every
 figure is a gauge, all read in one transaction. No label holds a name, an ID
 or content: labels are the enumerated kinds, outcomes, platforms, statuses and
 states below, and every series is present, at 0 when nothing has it, except
-the two duration series.
+the two duration series and, without a YouTube provider app, the units left.
 
 | Series | Labels | Meaning |
 | --- | --- | --- |
@@ -656,6 +659,8 @@ the two duration series.
 | `openagency_social_webhook_deliveries` | `state` | Webhook deliveries kept (30 days), by state. |
 | `openagency_social_browser_accounts_blocked` | `platform` (the six browser ones) | Browser accounts neither read nor sent from for now: the site pushed back or signed them out, or the runner is too old. |
 | `openagency_social_browser_channels_unread` | `platform`, `content` (`comments`, `messages`) | Active browser channels whose last read failed: of the comments of any post of the last 30 days, or of the messages. A site that changed its page shows here first. |
+| `openagency_social_youtube_units_left_least` | | Units of [YouTube's daily read share](#youtubes-daily-read-share) left today (Pacific time) to the provider app that has the fewest. |
+| `openagency_social_youtube_apps_used_up` | | YouTube provider apps with no unit of it left today. |
 | `openagency_social_ai_calls` | `kind` (`decision`, `draft`, `revision`), `outcome` (`ok`, `failed`; a revision is only `ok`) | Model calls in the last 24 hours: an item's decision and drafting calls, and the revisions a person asked for that the model answered. A failed revision writes no event, so it has no series. |
 | `openagency_social_ai_input_tokens` | `kind` (`draft`, `revision`) | Input tokens of those drafting calls, cached input included. |
 | `openagency_social_ai_output_tokens` | `kind` (`draft`, `revision`) | Output tokens of those drafting calls. |
@@ -727,7 +732,8 @@ or username, counts, times and the comment's link are stored.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/tenants/:org/responses?jobIds=a,b&after=<cursor>&limit=50` | `jobIds` optional (at most 50), `limit` 1-200. Without `after`, the newest responses, newest first; with it, those first seen after the cursor, oldest first. `{responses: [{id, jobId, channelId, platform, externalId, parentExternalId, author: {name, handle}, text, likeCount, replyCount, publishedAt, firstSeenAt, updatedAt, url, fromChannel, replyId}], status: [{jobId, state, reason, checkedAt, nextCheckAt}], cursor}`. `fromChannel`: written by the channel's own account. `fromChannel` is `null` until a read says. `replyId`: the dashboard reply it came from, once a sent reply is read back. `status` covers the requested jobs; without `jobIds`, the newest 500 posts by publish time with stored responses or checked in the last 90 days, newest first. |
+| `GET /v1/tenants/:org/responses?jobIds=a,b&after=<cursor>&limit=50` | `jobIds` optional (at most 50), `limit` 1-200. Without `after`, the newest responses, newest first; with it, those first seen after the cursor, oldest first. `{responses: [{id, jobId, channelId, platform, externalId, parentExternalId, author: {name, handle}, text, likeCount, replyCount, publishedAt, firstSeenAt, updatedAt, url, fromChannel, replyId, hidden}], status: [{jobId, state, reason, checkedAt, nextCheckAt}], cursor}`. `fromChannel`: written by the channel's own account. `fromChannel` is `null` until a read says. `replyId`: the dashboard reply it came from, once a sent reply is read back. `hidden`: see [Hiding a comment](#hiding-a-comment). `status` covers the requested jobs; without `jobIds`, the newest 500 posts by publish time with stored responses or checked in the last 90 days, newest first. |
+| `PUT /v1/tenants/:org/responses/:response/hidden` | `{hidden, byUserId}` → `{response: {id, hidden}}`. See [Hiding a comment](#hiding-a-comment). |
 | `POST /v1/tenants/:org/responses/watch` | `{jobIds}` (1-20) → `{watchUntil}`. Watches those published posts for five minutes. |
 
 `state` is `ok`, `unavailable` (with the missing permission or the reason in
@@ -738,6 +744,63 @@ login); YouTube needs only `youtube.readonly`. To mark the brand's own
 comments, the reads also ask Facebook for the author's ID and Instagram for
 `user`, and YouTube returns the author's channel ID; none of these IDs is
 stored.
+
+### Hiding a comment
+
+`PUT /v1/tenants/:org/responses/:response/hidden` hides someone's comment on
+the platform, or shows it again, at once: `is_hidden` on a Facebook Page
+(its author and their friends still see it), `hide` on Instagram,
+`comments.setModerationStatus` on YouTube, with the permission replies need.
+On YouTube a hidden comment is held for review, where YouTube Studio lists
+it: `rejected` is never used, as it cannot be taken back. Other platforms answer `409 not_supported`, and a
+channel says in `hidesComments` whether it can.
+
+It is a switch: asking twice changes nothing, so there is no request key, and
+`503 platform_unavailable` (a lost answer or a rate limit) can be asked again.
+Refusals are `409`: `own_comment`, `comment_gone`, `missing_permission`,
+`channel_inactive`, `platform_refused`, `daily_limit`. A paused tenant can still hide. The
+engine drafts and sends no automatic answer to a hidden comment (one already
+drafted is refused as `guard_superseded`).
+
+On YouTube each request takes 50 units of the [daily read
+share](#youtubes-daily-read-share), so a Google project gets 10 a Pacific
+day, hiding and showing together, whatever became of them; past that, or
+with the share used up, it is `daily_limit`.
+
+`hidden` is what was last done here: a comment hidden or shown on the
+platform's own app is not noticed. The event log records `comment.hidden` and
+`comment.shown` with IDs only. Nothing is ever deleted.
+
+### Posts made elsewhere
+
+With `OUTSIDE_POSTS=true` (off by default) the engine also reads the comments
+of posts made on the platform's own app or website, or before the account was
+connected: Instagram, YouTube, Facebook Pages and browser channels. It lists
+an account's newest posts with the account's numbers, every six hours (every
+half hour while a webhook watches the account; browser channels at their own
+pace), and takes those of the last 30 days, from a quarter of an hour after
+they came out.
+
+`GET /v1/tenants/:org/outside-posts` answers `{posts}`, the newest 200 of the
+last 90 days: `jobId`, `postId` (`platform:<platform ID>`), `channelId`,
+`platform`, `externalId`, `url`, `text`, `publishedAt` and `foundAt` (when the
+engine took it: comments older than that were there already). A comment on one
+carries that `jobId` in [responses](#responses), and a [reply](#replies) names
+it, as for a post the engine published. Its numbers are read too.
+
+- It is a job the engine did not make (`origin` in `jobs`): never queued,
+  outside the daily limit, Instagram's publishing limit and the engine's
+  metrics of jobs.
+- No AI answer is drafted on its comments; a person writes and approves them.
+- The comments found at its first read are history: `comment.created` is sent
+  for those that come later.
+- A post that could be the engine's own is not taken: one on the account since
+  a publish that is under way or uncertain, or in the day after one whose
+  platform ID a website never gave. Nor is a private or unlisted video, a post
+  without a date, or a video of a Facebook Page, which Meta lists under
+  another ID than the one the engine keeps.
+- Turned off, no more posts are taken; those already taken are read until they
+  are 90 days old.
 
 ## Replies
 
@@ -948,7 +1011,7 @@ Each channel that can message is read every 30 minutes, and at once (at most
 once a minute) when it connects, when the dashboard asks, or when the
 dashboard's Meta webhook receiver forwards a notification. A read takes the
 newest 25 conversations, and the newest 20 messages of each one that changed
-since it was stored. Reads share the collectors' call budget. A rate limit
+since it was stored. Reads spend from the call budget of the channel's app. A rate limit
 holds the channel back 15 minutes, doubling to 4 hours; a refused read (a
 missing permission) is tried again a day later.
 
@@ -1616,7 +1679,7 @@ the account is read every 30 minutes (otherwise every six hours). The profile
 and newest posts are read only while a webhook takes those events: two more
 requests on each account read (two quota units on YouTube; the uploads
 playlist, not a search). Comments keep their cadence (every 2 minutes in a post's
-first day). All reads still share the call budget and YouTube's daily share.
+first day). All reads still spend from the app's call budget and YouTube's daily share.
 
 | Route | Purpose |
 | --- | --- |
@@ -1680,7 +1743,7 @@ a platform refuses a renewal, the channel becomes `needs_reauth` and its due
 job fails; a renewal that fails in transit is retried with the job.
 
 Once a day the worker proves each connected OAuth channel's token with one
-cheap read from the shared read budget (Meta: the Page, Instagram account or
+cheap read from the read budget of the channel's app (Meta: the Page, Instagram account or
 WhatsApp number by ID; Instagram's login: `/me`; YouTube: `channels.list`,
 one unit), so a login revoked on the platform is found before a post is due.
 On Meta and WhatsApp a second call, `debug_token`, reads when the grant ends

@@ -1,6 +1,6 @@
 import { and, asc, eq, isNotNull, isNull, lt, or } from 'drizzle-orm'
 import { recordAccess } from './access.js'
-import type { CallBudget } from './budget.js'
+import { withinBudget, type CallBudget } from './budget.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
 import { channels } from './db/schema.js'
 import { EngineError } from './errors.js'
@@ -40,7 +40,7 @@ export async function markNeedsReauth(context: EngineContext, channel: Pick<Chan
  * The daily token check: one cheap read per connected OAuth channel a day,
  * so a revoked or expired login is found before a post is due, and, on Meta
  * and WhatsApp, one `debug_token` for when the grant ends (src/access.ts),
- * both from the shared read budget. A refusal
+ * both from the read budget of the channel's app. A refusal
  * marks the channel `needs_reauth`; a refresh token the platform refuses does
  * the same on the way (src/credentials.ts). Transient errors are tried again
  * at the next pass.
@@ -63,7 +63,7 @@ export async function checkDueTokens(context: EngineContext, budget?: CallBudget
   const now = clock(context)
   const due = await context.db.select().from(channels)
     .where(and(eq(channels.status, 'active'), isNotNull(channels.providerAppId), isNull(channels.browserAccountId),
-      or(isNull(channels.tokenCheckedAt), lt(channels.tokenCheckedAt, new Date(now.getTime() - tokenCheckEveryMs)))))
+      or(isNull(channels.tokenCheckedAt), lt(channels.tokenCheckedAt, new Date(now.getTime() - tokenCheckEveryMs))), await withinBudget(budget)))
     .orderBy(asc(channels.tokenCheckedAt)).limit(perPass)
   let valid = 0
   let refused = 0
@@ -74,12 +74,11 @@ export async function checkDueTokens(context: EngineContext, budget?: CallBudget
       await context.db.update(channels).set({ tokenCheckedAt: now }).where(eq(channels.id, channel.id))
       continue
     }
-    if (budget && !(await budget.allows(channel.platform))) continue
-    if (budget && !budget.take()) break
+    if (budget && (!(await budget.allows(channel)) || !budget.take(channel))) continue
     try {
       const driver = await channelDriver(context, context.db, channel)
       const expiry = await adapter.checkCredential(driver.app, { channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token: driver.token,
-        ...(budget ? { spendCall: () => budget.spend() } : {}) })
+        ...(budget ? { spendCall: () => budget.spend(channel) } : {}) })
       // The grant works: its ends as the platform gave them, or, where it gives none, the ones already known, proved now.
       await context.db.transaction(async transaction => {
         const checkedAt = clock(context)

@@ -1,0 +1,1 @@
+ALTER TABLE "post_responses" ADD COLUMN "hidden_at" timestamp with time zone;

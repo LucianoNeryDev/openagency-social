@@ -59,30 +59,47 @@ describe('response check cadence', () => {
 })
 
 describe('call budget', () => {
+  const meta = { platform: 'meta', providerAppId: 'meta-agency' }
   it('allows a burst, then about one call a second', () => {
     let now = 0
     const budget = new CallBudget(60, 10, () => now)
-    expect(Array.from({ length: 12 }, () => budget.take()).filter(Boolean)).toHaveLength(10)
+    expect(Array.from({ length: 12 }, () => budget.take(meta)).filter(Boolean)).toHaveLength(10)
     now += 1_000
-    expect(budget.take()).toBe(true)
-    expect(budget.take()).toBe(false)
+    expect(budget.take(meta)).toBe(true)
+    expect(budget.take(meta)).toBe(false)
     now += 60_000
-    expect(Array.from({ length: 20 }, () => budget.take()).filter(Boolean)).toHaveLength(10)
+    expect(Array.from({ length: 20 }, () => budget.take(meta)).filter(Boolean)).toHaveLength(10)
   })
 
   it('spends the further requests of a read even past zero, so the next read waits', () => {
     let now = 0
     const budget = new CallBudget(60, 10, () => now)
-    expect(budget.take()).toBe(true)
+    expect(budget.take(meta)).toBe(true)
     // A five-request read: the first was taken, four more are spent.
-    for (let call = 0; call < 4; call++) budget.spend()
-    expect(Array.from({ length: 10 }, () => budget.take()).filter(Boolean)).toHaveLength(5)
-    for (let call = 0; call < 3; call++) budget.spend()
+    for (let call = 0; call < 4; call++) budget.spend(meta)
+    expect(Array.from({ length: 10 }, () => budget.take(meta)).filter(Boolean)).toHaveLength(5)
+    for (let call = 0; call < 3; call++) budget.spend(meta)
     // Three calls of debt: about four seconds before the next call.
     now += 3_500
-    expect(budget.take()).toBe(false)
+    expect(budget.take(meta)).toBe(false)
     now += 600
-    expect(budget.take()).toBe(true)
+    expect(budget.take(meta)).toBe(true)
+  })
+
+  it('counts each provider app on its own, and the channels without one together', async () => {
+    let now = 0
+    const budget = new CallBudget(60, 2, () => now)
+    const other = { platform: 'meta', providerAppId: 'meta-client' }
+    const browser = { platform: 'x', providerAppId: null }
+    expect(await budget.leftOut()).toEqual({ apps: [], platforms: [] })
+    expect([budget.take(meta), budget.take(meta), budget.take(meta)]).toEqual([true, true, false])
+    expect(await budget.leftOut()).toEqual({ apps: ['meta-agency'], platforms: [] })
+    expect([budget.take(other), budget.take(browser), budget.take(browser), budget.take({ providerAppId: null })]).toEqual([true, true, true, false])
+    expect(await budget.leftOut()).toEqual({ apps: ['meta-agency', null], platforms: [] })
+    // Debt is the app's own too.
+    budget.spend(meta)
+    now += 1_000
+    expect([budget.take(meta), budget.take(browser), budget.take(other)]).toEqual([false, true, true])
   })
 })
 
@@ -100,6 +117,7 @@ describe('YouTube daily share', () => {
     expect(youtubeCost('POST', google('/upload/youtube/v3/thumbnails/set'))).toEqual({ method: 'thumbnails.set', bucket: 'share', units: 50 })
     expect(youtubeShareUnits('POST', google('/youtube/v3/comments'))).toBe(50)
     expect(youtubeShareUnits('POST', google('/upload/youtube/v3/thumbnails/set'))).toBe(50)
+    expect(youtubeShareUnits('POST', google('/youtube/v3/comments/setModerationStatus'))).toBe(50)
     // Any other Data API write is charged as one, so nothing goes uncounted.
     expect(youtubeShareUnits('PUT', google('/youtube/v3/videos'))).toBe(50)
     // videos.insert has its own bucket at Google (1 a call, 100 calls a day): nothing from the share, for the insert or its session.
@@ -121,14 +139,22 @@ describe('YouTube daily share', () => {
 
   it('leaves out only a platform whose daily share has no unit left', async () => {
     let left = true
-    const budget = new CallBudget(1_000_000, 1_000_000, () => 0, { youtube: { hasUnitLeft: async () => left } })
-    expect(await budget.allows('youtube')).toBe(true)
+    const youtube = { platform: 'youtube', providerAppId: 'google-agency' }
+    const budget = new CallBudget(1_000_000, 1_000_000, () => 0, { youtube: { hasUnitLeft: async () => left, usedUp: async () => left ? [] : 'all' } })
+    expect(await budget.allows(youtube)).toBe(true)
     left = false
-    expect(await budget.allows('youtube')).toBe(false)
+    expect(await budget.allows(youtube)).toBe(false)
     // Other platforms are not held back by YouTube's share, and the minute bucket is untouched by the check.
-    expect(await budget.allows('meta')).toBe(true)
-    expect(await budget.usedUp(['meta', 'youtube', 'instagram'])).toEqual(['youtube'])
-    expect(budget.take()).toBe(true)
+    expect(await budget.allows({ platform: 'meta', providerAppId: 'meta-agency' })).toBe(true)
+    expect(await budget.leftOut()).toEqual({ apps: [], platforms: ['youtube'] })
+    expect(budget.take(youtube)).toBe(true)
+  })
+
+  it('asks the daily share of the channel\'s own app', async () => {
+    const budget = new CallBudget(60, 10, () => 0, { youtube: { hasUnitLeft: async app => app !== 'google-agency', usedUp: async () => ['google-agency'] } })
+    expect(await budget.allows({ platform: 'youtube', providerAppId: 'google-agency' })).toBe(false)
+    expect(await budget.allows({ platform: 'youtube', providerAppId: 'google-client' })).toBe(true)
+    expect(await budget.leftOut()).toEqual({ apps: ['google-agency'], platforms: [] })
   })
 })
 

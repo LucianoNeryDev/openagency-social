@@ -463,6 +463,18 @@ export interface FirstCommentInput {
   text: string
 }
 
+export interface HideCommentInput {
+  channel: ChannelTarget
+  token: string
+  /** The comment, someone else's, on the channel's own post. */
+  commentExternalId: string
+  hidden: boolean
+}
+/** Setting it twice changes nothing, so an answer that was lost is a failure worth trying again, never `uncertain`. */
+export type HideCommentOutcome =
+  | { kind: 'done' }
+  | Extract<ReplyOutcome, { kind: 'failed' }>
+
 /** What sending a direct message on a channel kind needs. */
 export interface MessageRules {
   platform: MessagingPlatform
@@ -625,6 +637,12 @@ export interface PlatformAdapter {
    * the engine does not comment on others' posts.
    */
   comment?(app: ResolvedProviderApp | null, input: CommentInput): Promise<CommentOutcome>
+  /**
+   * Hides someone's comment on the channel's own post from everyone but its
+   * author and their friends, or shows it again. Same permission as
+   * `replyRules`. Absent where the platform's API has no such thing.
+   */
+  hideComment?(app: ResolvedProviderApp | null, input: HideCommentInput): Promise<HideCommentOutcome>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
   findReply?(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome>
   /** Reads up a deep thread to its top-level comment (where `ReplyRules.deepThreads`). Reads only. */

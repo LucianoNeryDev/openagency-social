@@ -1096,7 +1096,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect((await listJobs(context, org, metaPost.postId)).jobs[0]).toMatchObject({ state: 'uncertain' })
 
       // YouTube's share is spent: one pass reaches the Meta job.
-      const spent = new CallBudget(60, 20, () => now.getTime(), { youtube: { hasUnitLeft: async () => false } })
+      const spent = new CallBudget(60, 20, () => now.getTime(), { youtube: { hasUnitLeft: async () => false, usedUp: async () => 'all' } })
       adapter.reconcileOutcome = { kind: 'published', externalId: 'meta-found' }
       expect(await autoReconcileJobs(context, spent)).toEqual({ checked: 1, published: 1, failed: 0, undecided: 0 })
       expect((await listJobs(context, org, metaPost.postId)).jobs[0]).toMatchObject({ state: 'published', receipt: { externalId: 'meta-found' } })
@@ -1745,13 +1745,32 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
 
     it('leaves out a platform whose daily share has no unit left, as it does YouTube\'s', async () => {
       await published(['One', 'Two'])
-      const usedUp = new CallBudget(1_000, 1_000, () => 0, { meta: { hasUnitLeft: async () => false } })
+      const usedUp = new CallBudget(1_000, 1_000, () => 0, { meta: { hasUnitLeft: async () => false, usedUp: async () => 'all' } })
       expect(await collectDueMetrics(context, 20, usedUp)).toEqual({ collected: 0, failed: 0 })
       expect(await collectDueChannelMetrics(context, usedUp)).toEqual({ collected: 0, failed: 0 })
       expect(adapter.metricsCalls).toHaveLength(0)
       expect(adapter.accountCalls).toHaveLength(0)
       // Nothing was read, so the minute bucket is untouched.
-      expect(Array.from({ length: 1_000 }, () => usedUp.take()).every(Boolean)).toBe(true)
+      expect(Array.from({ length: 1_000 }, () => usedUp.take({ providerAppId: 'meta-agency' })).every(Boolean)).toBe(true)
+    })
+
+    it('keeps reading for one provider app while another is out of calls, however much of its work is due', async () => {
+      const { channels: connected } = await published(['One', 'Two', 'Three'])
+      const [one, two, other] = connected.map(channel => channel.id)
+      await db.update(channels).set({ providerAppId: 'meta-tenant' }).where(eq(channels.id, other!))
+      // The busy app's channels come first in every pass, and a pass of one would only ever reach them.
+      await db.update(channels).set({ createdAt: new Date(now.getTime() - 60 * minute) }).where(inArray(channels.id, [one!, two!]))
+      await db.update(jobs).set({ publishAt: new Date(now.getTime() - 90 * minute) }).where(inArray(jobs.channelId, [one!, two!]))
+      const budget = new CallBudget(60, 3, () => 0)
+      for (let call = 0; call < 3; call++) expect(budget.take({ providerAppId: 'meta-agency' })).toBe(true)
+      expect(await collectDueMetrics(context, 1, budget)).toEqual({ collected: 1, failed: 0 })
+      expect(await collectDueChannelMetrics(context, budget, 1)).toEqual({ collected: 1, failed: 0 })
+      expect(await collectDueResponses(context, budget, 1)).toEqual({ checked: 1, failed: 0 })
+      const read = [adapter.metricsCalls, adapter.accountCalls, adapter.responseCalls].map(calls => calls.map(call => call.channel.id))
+      expect(read).toEqual([[other], [other], [other]])
+      // The other app is out of calls now too; the first one's work was never lost.
+      expect(await collectDueMetrics(context, 20, budget)).toEqual({ collected: 0, failed: 0 })
+      expect(await collectDueMetrics(context, 20, new CallBudget(60, 3, () => 0))).toEqual({ collected: 2, failed: 0 })
     })
 
     it('pauses every read on a rate-limited channel for an hour', async () => {
@@ -1785,7 +1804,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       // This reader does not say whether the brand wrote a response: it stays unknown.
       expect(initial.responses[0]).toEqual({ id: expect.any(String), jobId: job!.id, channelId: channel!.id, platform: 'meta', externalId: expect.any(String),
         parentExternalId: null, author: { name: 'Mario Rossi', handle: null }, text: expect.any(String), likeCount: 0, replyCount: 0,
-        publishedAt: firstSeen.toISOString(), firstSeenAt: firstSeen.toISOString(), updatedAt: firstSeen.toISOString(), url: null, fromChannel: null, replyId: null })
+        publishedAt: firstSeen.toISOString(), firstSeenAt: firstSeen.toISOString(), updatedAt: firstSeen.toISOString(), url: null, fromChannel: null, replyId: null, hidden: false })
       expect(initial.status).toEqual([{ jobId: job!.id, state: 'ok', reason: null, checkedAt: firstSeen.toISOString(),
         nextCheckAt: new Date(firstSeen.getTime() + 2 * minute).toISOString() }])
       expect(initial.cursor).toEqual(expect.any(String))

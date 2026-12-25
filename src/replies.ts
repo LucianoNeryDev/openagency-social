@@ -1,8 +1,8 @@
-import { and, asc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, notInArray, or, sql } from 'drizzle-orm'
+import { and, asc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, or, sql } from 'drizzle-orm'
 import { accessState } from './access.js'
 import { z } from 'zod'
 import { browserAccountBlocked, browserSendsPerDay, browserSendsPerHour, recordBrowserProblem, takeBrowserLook } from './browser-pacing.js'
-import type { CallBudget } from './budget.js'
+import { withinBudget, type CallBudget } from './budget.js'
 import { channelTarget, lockControls, readPublishing } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
 import { TransientCredentialError } from './credentials.js'
@@ -664,19 +664,18 @@ async function rivalFor(executor: Executor, reply: Reply) {
  * as sent (overriding a person's "not sent", which stays recorded). Several,
  * or a rival reply, stop the checks (`ambiguous`); after the last check it
  * waits for a person. Never sends. Each page read is charged to the budget;
- * a platform out of its daily share is left out without holding up others.
+ * an app out of calls or of its daily share is left out without holding up others.
  */
 export async function reconcileDueReplies(context: EngineContext, budget?: CallBudget, limit = reconcilesPerPass, scope?: SendScope) {
   const now = clock(context)
-  const blocked = budget ? await budget.usedUp(context.adapters.keys()) : []
   const due = await context.db.select({ reply: replies, channel: channels, receipt: jobs.receipt }).from(replies)
     .innerJoin(channels, eq(channels.id, replies.channelId)).innerJoin(jobs, eq(jobs.id, replies.jobId))
-    .where(and(lookingFor, lte(replies.notBefore, now), blocked.length ? notInArray(channels.platform, blocked) : undefined, inScope(context, scope)))
+    .where(and(lookingFor, lte(replies.notBefore, now), await withinBudget(budget), inScope(context, scope)))
     .orderBy(asc(replies.notBefore)).limit(limit)
   let found = 0
   for (const { reply, channel, receipt } of due) {
-    // The minute bucket is shared by every platform: when it is empty, the rest wait for the next pass.
-    if (budget && !budget.take()) break
+    // Another app's channels may still be read; this one's wait for a later pass.
+    if (budget && !budget.take(channel)) continue
     const check = reply.reconcileCount + 1
     const attempted = (reply.attemptedAt ?? reply.updatedAt).getTime()
     const nextDelay = replyReconcileDelaysMs[check]
@@ -697,7 +696,7 @@ export async function reconcileDueReplies(context: EngineContext, budget?: CallB
       const result = await adapter.findReply(driver.app, { channel: channelTarget(channel), token: driver.token, postExternalId: receipt.externalId,
         targetExternalId: reply.targetExternalId, text: reply.text, since: new Date(attempted - replyReconcileSkewMs),
         ...(driver.browserAccount ? { browserAccount: driver.browserAccount, attemptId: `${reply.id}-${reply.attemptCount}` } : {}),
-        excludeExternalIds: others.flatMap(row => row.id ? [row.id] : []), ...(budget ? { spendCall: () => budget.spend() } : {}) })
+        excludeExternalIds: others.flatMap(row => row.id ? [row.id] : []), ...(budget ? { spendCall: () => budget.spend(channel) } : {}) })
       if (await recordLook(context, reply, result, nextDelay === undefined)) found++
     } catch (error) {
       if (error instanceof BrowserBlocked) await recordBrowserProblem(context, channel, error.code)

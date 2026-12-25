@@ -46,6 +46,7 @@ const context: EngineContext = {
   db,
   ...(runner ? { runner } : {}),
   browserDailyReads: config.browserDailyReads,
+  outsidePosts: config.outsidePosts,
   keyring: config.keyring,
   retention: config.retention,
   mediaQuotaBytes: config.mediaQuotaBytes,
