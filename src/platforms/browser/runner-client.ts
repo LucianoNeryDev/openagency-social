@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { xResponse, type XRequest } from '../../x-comment.js'
 import { runnerResultSchema } from './protocol.js'
 
 const actionSchema = z.object({
@@ -35,6 +36,19 @@ export class RunnerClient {
 
   constructor(private readonly options: RunnerOptions) {
     this.fetcher = options.fetch ?? fetch
+  }
+
+  async xComment(input: XRequest) {
+    const response = await this.fetcher(new URL('/v1/x-comment', this.options.url), {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20_000),
+      headers: { Authorization: `Bearer ${this.options.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
+      return { code: response.status === 429 ? 'rate_limited' as const : 'send_uncertain' as const }
+    }
+    return xResponse.parse(await response.json())
   }
 
   submit(body: unknown) {

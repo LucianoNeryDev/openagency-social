@@ -428,3 +428,27 @@ password (given together or not at all), the login waits for a person to sign
 in on noVNC, and only the browser profile keeps the session. The control plane can
 do the same through the API, sealing the login where it is typed. The login itself starts
 from the API ([docs/api.md](api.md), browser accounts).
+
+## X engagement client
+
+The optional runner on the owner's host accepts a single authenticated
+`POST /v1/x-comment` from the engine per accepted X comment. It does not
+use the vault, browser login automation, the runner queue or its disk store.
+The owner binds one X account on that runner with `X_COMMENT_CHANNEL_ID`
+(the existing channel UUID), `X_COMMENT_HANDLE` (without @), and
+`X_COMMENT_CLIENT` (absolute executable path to the owner's unofficial
+client or its wrapper). A missing or mismatched binding refuses the send.
+Keep one channel per account. Deploy the runner before the engine.
+
+The executable receives one line of JSON on stdin containing `channelId`,
+`handle`, `targetUrl`, and `text`. Only PATH and the owner's `X_CLIENT_*`
+environment variables are inherited. Keep all X credentials there on the
+owner's machine. The executable must check the signed-in identity, send
+once without login or retries, and return a single JSON object on stdout.
+Success returns `{ "url": "https://x.com/example/status/2012345678901234568" }`
+for the bound handle. A refusal returns a `code` of `login_challenge`,
+`captcha`, `two_factor`, `rate_limited`, `needs_owner`, `client_unavailable`,
+`target_too_old` or `rejected`. Return `send_uncertain` when unsure.
+A timeout (15 seconds), invalid response or unconfirmed write is uncertain.
+No diagnostic output is forwarded. No X credentials belong on the engine
+or dashboard.
