@@ -356,10 +356,15 @@ checks).
 | `RUNNER_DISPLAY` | X display, default `:47`; with host networking it must not collide with a host display |
 
 One runner at a time works on `RUNNER_DATA_DIR`: the start waits up to a
-minute for the lock on `.runner.lock`, then ends with a line in the log. A
-runner that starts removes the `Singleton*` locks a killed Chromium left in the
-profiles. Chromium does so itself unless the host was renamed meanwhile; then
-it refused the profile for good.
+minute for the lock on `.runner.lock`, then ends with a line in the log. The
+runner removes the `Singleton*` locks a killed Chromium left in the profiles:
+at start, and again before each launch while no browser is open. Chromium
+clears a dead process's lock itself unless the host was renamed meanwhile; in
+the image it cannot ask about a lock it is unsure of (no dialog tool), so it
+exits 21 and the launch fails with `script_error`. Profile work (launch,
+close, remove) runs one operation at a time, closing the open browser before
+the next launch, so a watchdog closing a browser under a running script never
+meets the next one.
 
 Reach noVNC through an SSH forward to the port the runner was given in
 `RUNNER_NOVNC_PORT` (with 6081: `ssh -L 6081:127.0.0.1:6081 <host>`, then
