@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { and, eq, ne, sql } from 'drizzle-orm'
 import { recordAccess } from './access.js'
 import { clock, recordEvent, type EngineContext } from './context.js'
@@ -9,10 +9,12 @@ import { channels, conversations, directMessages, whatsappLinkKeys } from './db/
 import { EngineError, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import {
-  linkedMessageId, linkedRecipientPattern, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedMessage, type LinkedSocket,
-  type LinkedStatus, type LinkedTransport,
+  linkedMessageId, linkedRecipientPattern, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedSocket,
+  type LinkedStatus, type LinkedTransport, type LinkedUpload,
 } from './platforms/whatsapp/linked.js'
-import type { SendMessageInput, SendMessageOutcome } from './platforms/types.js'
+import { byteLimit } from './platforms/whatsapp/adapter.js'
+import { applyChanges } from './message-changes.js'
+import type { DeleteMessageInput, DeleteMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
 import { applyStatuses, findConversation, storeChange } from './whatsapp.js'
 
@@ -28,11 +30,27 @@ const defaultPairingMs = 3 * 60_000
 const pairingMemoryMs = 10 * 60_000
 const maxPendingPairings = 10
 const sendTimeoutMs = 30_000
+const uploadTimeoutMs = 60_000
+const downloadTimeoutMs = 5 * 60_000
+/** The name, among the session's keys, of the secret that seals the references to received files. */
+const mediaSecretName = 'media-secret'
+const mediaKeyring = (secret: string) => ({ activeKeyId: mediaSecretName, keys: new Map([[mediaSecretName, Buffer.from(secret, 'base64')]]) })
+/** A person is waiting for the answer to a reaction or a deletion. */
+const reactTimeoutMs = 10_000
 const maxBackoffMs = 5 * 60_000
 /** A session that connected elsewhere is not fought for: it is tried again later. */
 const replacedDelayMs = 5 * 60_000
 /** Messages written this long before the link are the person's history, which the engine leaves alone. */
 const historySlackMs = 60_000
+
+async function inTime<T>(work: Promise<T>, ms: number) {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('No answer from WhatsApp in time')), ms) })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 export type PairingState = 'starting' | 'qr' | 'connected' | 'failed' | 'expired'
 
@@ -203,7 +221,7 @@ export class WhatsAppLinks {
     return { cancelled: true }
   }
 
-  /** One text message from a linked account. */
+  /** One text message, or one photo, from a linked account. */
   async send(input: SendMessageInput): Promise<SendMessageOutcome> {
     if (!linkedRecipientPattern.test(input.recipientExternalId)) {
       return { kind: 'failed', retryable: false, code: 'recipient_unknown', detail: 'Not a WhatsApp address' }
@@ -212,20 +230,95 @@ export class WhatsAppLinks {
     const socket = connection?.open ? connection.socket : null
     if (!socket) return { kind: 'failed', retryable: true, code: 'unreachable', detail: 'WhatsApp is not connected' }
     const messageId = linkedMessageId(input.outgoingId ?? randomUUID())
-    let timer: NodeJS.Timeout | undefined
+    let upload: LinkedUpload | null = null
+    if (input.photo) {
+      try {
+        upload = await inTime(socket.upload(input.photo), uploadTimeoutMs)
+      } catch (error) {
+        // Nothing was sent yet: an upload alone reaches nobody.
+        return { kind: 'failed', retryable: true, code: 'photo_upload_failed', detail: error instanceof Error ? error.message : 'Upload failed' }
+      }
+    }
     try {
-      await Promise.race([
-        socket.send(input.recipientExternalId, input.text, messageId),
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('No answer from WhatsApp in time')), sendTimeoutMs) }),
-      ])
+      await inTime(upload ? upload.deliver(input.recipientExternalId, messageId) : socket.send(input.recipientExternalId, input.text, messageId), sendTimeoutMs)
     } catch (error) {
       // It may have left: never sent again by itself.
       return { kind: 'uncertain', code: 'response_lost', detail: error instanceof Error ? error.message : 'Send failed' }
-    } finally {
-      clearTimeout(timer)
     }
     if (input.readExternalId) await socket.markRead(input.recipientExternalId, input.readExternalId).catch(() => undefined)
     return { kind: 'sent', externalId: messageId }
+  }
+
+  /** A linked account's reaction to a message. */
+  async react(input: MessageReactionInput): Promise<MessageReactionOutcome> {
+    return this.act(input, socket => socket.react(input.recipientExternalId, input.messageExternalId, input.reaction))
+  }
+
+  /** Deletes for everyone a message the linked account sent. */
+  async revoke(input: DeleteMessageInput): Promise<DeleteMessageOutcome> {
+    return this.act(input, socket => socket.revoke(input.recipientExternalId, input.messageExternalId))
+  }
+
+  /** What changes nothing when done twice, so a lost answer can be tried again. */
+  private async act(input: Pick<MessageReactionInput, 'channel' | 'recipientExternalId'>, action: (socket: LinkedSocket) => Promise<void>): Promise<MessageReactionOutcome> {
+    if (!linkedRecipientPattern.test(input.recipientExternalId)) {
+      return { kind: 'failed', retryable: false, code: 'recipient_unknown', detail: 'Not a WhatsApp address' }
+    }
+    const connection = this.connections.get(input.channel.id)
+    const socket = connection?.open ? connection.socket : null
+    if (!socket) return { kind: 'failed', retryable: true, code: 'unreachable', detail: 'WhatsApp is not connected' }
+    try {
+      await inTime(action(socket), reactTimeoutMs)
+    } catch (error) {
+      return { kind: 'failed', retryable: true, code: 'response_lost', detail: error instanceof Error ? error.message : 'WhatsApp did not answer' }
+    }
+    return { kind: 'done' }
+  }
+
+  /** A message's file, read from WhatsApp on request: the engine keeps only where it is and its key, sealed. */
+  async download(input: MediaDownloadInput): Promise<MediaDownloadResult> {
+    const connection = this.connections.get(input.channel.id)
+    const socket = connection?.open ? connection.socket : null
+    if (!connection || !socket) throw new EngineError(503, 'platform_unavailable', 'WhatsApp is not connected; try again', undefined, 60)
+    const media = await this.openMedia(connection.store, input.linkedMedia, input.messageExternalId)
+    if (!media) return { kind: 'unavailable', reason: 'gone' }
+    let body
+    try {
+      body = await socket.download(media, AbortSignal.timeout(downloadTimeoutMs))
+    } catch (error) {
+      log('warn', 'whatsapp file not read', { channelId: input.channel.id, ...errorFields(error) })
+      throw new EngineError(503, 'platform_unavailable', 'WhatsApp did not hand over the file; try again', undefined, 60)
+    }
+    return body ? { kind: 'ok', mimeType: media.mimeType, sizeBytes: null, body: body.pipeThrough(byteLimit(input.maxBytes)) } : { kind: 'unavailable', reason: 'gone' }
+  }
+
+  /**
+   * The reference to a message's file, sealed with a secret of the session's
+   * own: it is kept with the session's keys, so it is sealed again with them
+   * when the token key changes, and unlinking the account leaves nothing that
+   * opens the files.
+   */
+  private async sealMedia(store: SessionStore, media: LinkedMedia, messageExternalId: string) {
+    let secret = await store.get(mediaSecretName)
+    if (!secret) {
+      secret = randomBytes(32).toString('base64')
+      await store.set([[mediaSecretName, secret]])
+    }
+    const sealed = sealToken(mediaKeyring(secret), JSON.stringify(media), `linked-media:${messageExternalId}`)
+    return `${sealed.nonce.toString('base64')}.${sealed.ciphertext.toString('base64')}`
+  }
+
+  private async openMedia(store: SessionStore, sealed: string | undefined, messageExternalId: string | undefined): Promise<LinkedMedia | null> {
+    const secret = await store.get(mediaSecretName)
+    const [nonce, ciphertext] = sealed?.split('.') ?? []
+    if (!secret || !nonce || !ciphertext || !messageExternalId) return null
+    try {
+      return JSON.parse(openToken(mediaKeyring(secret), { keyId: mediaSecretName, nonce: Buffer.from(nonce, 'base64'), ciphertext: Buffer.from(ciphertext, 'base64') },
+        `linked-media:${messageExternalId}`)) as LinkedMedia
+    } catch {
+      // Sealed for a session that has since been linked again.
+      return null
+    }
   }
 
   /** A channel was disconnected or erased: the device is removed from the account and its session forgotten. */
@@ -275,6 +368,7 @@ export class WhatsAppLinks {
         closed: reason => then(() => this.closed(connection, pairing, reason)),
         messages: found => then(() => this.received(connection, found)),
         statuses: found => then(() => this.reported(connection, found)),
+        changes: found => then(() => this.changed(connection, found)),
       })
       if (!current()) {
         await socket.close().catch(() => undefined)
@@ -387,7 +481,11 @@ export class WhatsAppLinks {
   private async received(connection: Connection, found: LinkedMessage[]) {
     const channel = await this.channelOf(connection)
     if (!channel) return
-    const recent = found.filter(message => message.sentAt.getTime() >= channel.createdAt.getTime() - historySlackMs)
+    const recent: LinkedMessage[] = []
+    for (const { media, ...message } of found) {
+      if (message.sentAt.getTime() < channel.createdAt.getTime() - historySlackMs) continue
+      recent.push({ ...message, ...(media ? { linkedMedia: await this.sealMedia(connection.store, media, message.externalId) } : {}) })
+    }
     const inbound = recent.filter(message => !message.fromMe)
     if (inbound.length) {
       await storeChange(this.context, channel, { businessAccountId: '', phoneNumberId: channel.externalId, messages: inbound, statuses: [] })
@@ -406,7 +504,7 @@ export class WhatsAppLinks {
       if (!conversation) return
       const inserted = await transaction.insert(directMessages).values({ organizationId: channel.organizationId, channelId: channel.id,
         conversationId: conversation.id, externalId: message.externalId, direction: 'out', text: message.text, attachments: message.attachments,
-        sentAt: message.sentAt, firstSeenAt: now })
+        linkedMedia: message.linkedMedia ?? null, sentAt: message.sentAt, firstSeenAt: now })
         .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning({ id: directMessages.id })
       if (!inserted.length) return
       await transaction.update(conversations).set({ lastMessageAt: sql`greatest(${conversations.lastMessageAt}, ${message.sentAt}::timestamptz)`, updatedAt: now })
@@ -420,6 +518,11 @@ export class WhatsAppLinks {
     if (!channel) return
     await applyStatuses(this.context, channel, found.map(status => ({ ...status, outgoingId: null,
       errorCode: status.status === 'failed' ? 'delivery_failed' : null })))
+  }
+
+  private async changed(connection: Connection, found: LinkedChange[]) {
+    const channel = await this.channelOf(connection)
+    if (channel) await applyChanges(this.context, channel, found)
   }
 
   private async drop(connection: Connection) {

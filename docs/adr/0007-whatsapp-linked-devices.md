@@ -33,6 +33,8 @@ offers to third parties.
   channels are ignored, and past chats are never requested.
 - **A reply written on the phone counts.** It is stored in the thread, and an
   automatic answer for what it answered is refused (`guard_superseded`).
+- **What its writer changes, changes here.** An edited message shows its new
+  text, and the text of a deleted one is not kept.
 - The 24-hour answering window and the per-channel send limits apply as for
   the Cloud API, though this protocol would not enforce a window.
 
@@ -47,6 +49,8 @@ offers to third parties.
   and every one-to-one chat from the link onward reaches the engine,
   including private ones when a personal number is linked. With answering
   on, their text goes to the decision and drafting models.
-- Received media is shown as its kind only; it cannot be downloaded yet.
-- Sends are text only. An uncertain one is left to a person: there is no
+- Received files are read from WhatsApp when someone opens them. The engine
+  keeps where each is and its key, sealed with a secret of the session, for as
+  long as the message; one WhatsApp no longer has is gone.
+- Sends are one text or one photo. An uncertain one is left to a person: there is no
   conversation to read back.

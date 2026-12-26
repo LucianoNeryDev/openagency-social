@@ -179,6 +179,17 @@ describe('WhatsApp sends', () => {
     expect(await whatsapp([]).adapter.sendMessage(app, sendInput({ recipientExternalId: 'nobody' }))).toMatchObject({ kind: 'failed', code: 'recipient_unknown' })
   })
 
+  it('sends a reaction as a message of its own kind, empty to take it away', async () => {
+    const { calls, adapter } = whatsapp([json({ messages: [{ id: 'wamid.R1' }] }), json({ messages: [{ id: 'wamid.R2' }] }), graphError(400, 131047)])
+    const react = (reaction: '👍' | null) => adapter.reactToMessage(app, { channel: sendInput().channel, token: 'token-abc', recipientExternalId: '393401234567',
+      messageExternalId: 'wamid.IN1', reaction })
+    expect(await react('👍')).toEqual({ kind: 'done' })
+    expect(await react(null)).toEqual({ kind: 'done' })
+    expect(calls.map(bodyOf)).toEqual(['👍', ''].map(emoji => ({ messaging_product: 'whatsapp', recipient_type: 'individual', to: '393401234567', type: 'reaction',
+      reaction: { message_id: 'wamid.IN1', emoji } })))
+    expect(await react('👍')).toMatchObject({ kind: 'failed', code: 'outside_window' })
+  })
+
   it('never lets a failed read receipt change a sent message', async () => {
     const { adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT3' }] }), graphError(500, 131000)])
     expect(await adapter.sendMessage(app, sendInput({ readExternalId: 'wamid.IN1' }))).toEqual({ kind: 'sent', externalId: 'wamid.OUT3' })
@@ -207,7 +218,7 @@ describe('WhatsApp sends', () => {
     expect(classifyWhatsAppSend(new GraphError({ kind: 'lost' }, 'lost'))).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
   })
 
-  it('sends a photo by its link, never from a linked account', async () => {
+  it('sends a photo by its link, and from a linked account as its bytes', async () => {
     const { calls, adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT4' }] })])
     expect(await adapter.sendMessage(app, sendInput({ text: '', photoUrl: 'https://dash-api.example.com/m/1?signature=x', outgoingId: 'out-1' })))
       .toEqual({ kind: 'sent', externalId: 'wamid.OUT4' })
@@ -215,7 +226,8 @@ describe('WhatsApp sends', () => {
     expect(body).toMatchObject({ type: 'image', image: { link: 'https://dash-api.example.com/m/1?signature=x' }, biz_opaque_callback_data: 'out-1' })
     expect(body.text).toBeUndefined()
     const linked = new WhatsAppAdapter({ version: 'v26.0', redirectUri: 'https://dash-api.example.com/cb', sendLinked: async () => ({ kind: 'sent', externalId: 'x' }) })
-    expect(linked.messageRules('whatsapp_linked')).not.toHaveProperty('photo')
+    expect(linked.messageRules('whatsapp_linked')).toMatchObject({ photo: { maxBytes: 5 * 1024 * 1024 }, photoBytes: true })
+    expect(linked.messageRules('whatsapp_number')).not.toHaveProperty('photoBytes')
   })
 
   it('keeps Meta\'s code, subcode and message in the detail of a refusal, and maps the account and payment errors', async () => {
@@ -247,7 +259,7 @@ describe('WhatsApp sends', () => {
       .toEqual({ kind: 'not_found' })
     expect(() => adapter.validateSettings()).toThrow(/direct messages only/)
     expect(adapter.messageRules('whatsapp_number')).toEqual({ platform: 'whatsapp', permission: 'whatsapp_business_messaging', maxLength: 4_096,
-      unit: 'characters', inbound: 'webhook', photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 } })
+      unit: 'characters', inbound: 'webhook', photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 }, reactions: true })
     expect(adapter.messageRules('facebook_page')).toBeNull()
     expect(calls).toHaveLength(0)
   })

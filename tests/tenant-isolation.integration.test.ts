@@ -174,6 +174,10 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     await notFound('POST /v1/tenants/:org/conversations/sync', tenantB('/conversations/sync'), { body: { channelId: ids.channel } })
     await notFound('GET /v1/tenants/:org/conversations/:conversation', tenantB(`/conversations/${ids.conversation}`))
     await notFound('GET /v1/tenants/:org/conversations/:conversation/messages', tenantB(`/conversations/${ids.conversation}/messages`))
+    await notFound('PUT /v1/tenants/:org/conversations/:conversation/messages/:message/reaction',
+      tenantB(`/conversations/${ids.conversation}/messages/${ids.directMessage}/reaction`), { body: { reaction: '👍', byUserId: 'user-b' } })
+    await notFound('POST /v1/tenants/:org/conversations/:conversation/messages/:message/delete',
+      tenantB(`/conversations/${ids.conversation}/messages/${ids.directMessage}/delete`), { body: { byUserId: 'user-b' } })
     await notFound('GET /v1/tenants/:org/conversations/:conversation/messages/:message/attachments/:index',
       tenantB(`/conversations/${ids.conversation}/messages/${ids.directMessage}/attachments/0`))
     await notFound('POST /v1/tenants/:org/whatsapp/numbers', tenantB('/whatsapp/numbers'), { body: { providerAppId: 'tenant-a-wa', businessAccountId: '1',
@@ -183,6 +187,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
       messageId: 'message-b', revision: 1, digest: messageDigestB, conversationId: ids.conversation, text: 'Hijacked', approvedByUserId: 'user-b',
       approvedAt: now.toISOString(), sendAt: now.toISOString() } })
     await notFound('PUT /v1/tenants/:org/responses/:response/hidden', tenantB(`/responses/${ids.response}/hidden`), { body: { hidden: true, byUserId: 'user-b' } })
+    await notFound('PUT /v1/tenants/:org/responses/:response/liked', tenantB(`/responses/${ids.response}/liked`), { body: { liked: true, byUserId: 'user-b' } })
     await notFound('POST /v1/tenants/:org/messages/:key/cancel', tenantB(`/messages/${ids.messageKey}/cancel`))
     await notFound('POST /v1/tenants/:org/messages/:key/resolve', tenantB(`/messages/${ids.messageKey}/resolve`), { body: { outcome: 'sent' } })
     await notFound('PATCH /v1/tenants/:org/learned-answers/:id', tenantB(`/learned-answers/${ids.learned}`), { body: { replyText: 'Changed' } })

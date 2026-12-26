@@ -117,7 +117,7 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
           participantUsername: customer.username, updatedTime: newest, lastInboundAt: null, lastMessageAt: newest, createdAt: now, updatedAt: now })
           .onConflictDoUpdate({ target: [conversations.channelId, conversations.externalId], set: { updatedAt: now } }).returning()
       const inserted = await transaction.insert(directMessages).values(messages.map(message => ({ organizationId: channel.organizationId, channelId: channel.id,
-        conversationId: conversation!.id, externalId: message.externalId, direction: 'in' as const, text: message.text, attachments: message.attachments,
+        conversationId: conversation!.id, externalId: message.externalId, direction: 'in' as const, text: message.text, attachments: message.attachments, linkedMedia: message.linkedMedia ?? null,
         sentAt: message.sentAt, firstSeenAt: now })))
         .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning()
       if (!inserted.length) return 0
@@ -213,7 +213,7 @@ export async function connectWhatsAppNumber(context: EngineContext, organization
 export const maxAttachmentBytes = 100 * 1024 * 1024
 
 /**
- * The bytes of a received attachment that kept a media ID (WhatsApp), read
+ * The bytes of an attachment that kept a media ID (WhatsApp), read
  * from the platform on request: the engine never stores them.
  */
 export async function readAttachment(context: EngineContext, organizationId: string, conversationId: string, messageId: string, index: number) {
@@ -226,6 +226,7 @@ export async function readAttachment(context: EngineContext, organizationId: str
   if (!adapter.downloadMedia) throw notFound('Attachment')
   const driver = await channelDriver(context, context.db, row.channel)
   const result = await adapter.downloadMedia(driver.app, { channel: channelTarget(row.channel), token: driver.token, mediaId: attachment.mediaId,
+    ...(row.message.linkedMedia ? { linkedMedia: row.message.linkedMedia } : {}), messageExternalId: row.message.externalId,
     maxBytes: maxAttachmentBytes })
   if (result.kind === 'unavailable') {
     if (result.reason === 'too_large') throw new EngineError(413, 'too_large', 'The attachment is larger than 100 MB')

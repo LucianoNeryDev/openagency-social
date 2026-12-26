@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- On linked WhatsApp accounts, a message the sender edits or deletes changes
+  here too (`editedAt`, `deletedAt`), and an automatic answer to what it said
+  before is held back. A message the account sent can be deleted for everyone
+  for two days (`POST …/messages/:message/delete`, channels say
+  `messages.deletes`). Migration `0051_message_changes`
+  ([docs/api.md](docs/api.md#deleting-a-message)).
+- Photos, videos, voice messages and documents received on a linked WhatsApp
+  account can be opened, as on business numbers. Migration `0050_linked_media`
+  ([docs/api.md](docs/api.md#whatsapp)).
+- Photos in messages from linked WhatsApp accounts, JPEG or PNG up to 5 MB
+  ([docs/api.md](docs/api.md#photos)).
+- Liking a comment on a Facebook Page's post
+  (`PUT …/responses/:response/liked`, channels say `likesComments`), and
+  reacting to a message on Messenger, Instagram and WhatsApp, linked accounts
+  included (`PUT …/messages/:message/reaction`, channels say
+  `messages.reactions`).
+  Migration `0049_likes_and_reactions` ([docs/api.md](docs/api.md#liking-a-comment)).
 - A post its owner deleted on YouTube, a Facebook Page or Instagram itself
   gets `deletedAt` after four reads in a row that no longer find it, and is
   not read again. `GET /v1/tenants/:org/deleted-posts?since=` lists the posts

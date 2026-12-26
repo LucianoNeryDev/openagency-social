@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { bigserial, boolean, check, customType, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import type { MessageReaction } from '../platforms/types.js'
 
 const bytea = customType<{ data: Buffer, driverData: Buffer }>({ dataType: () => 'bytea' })
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
@@ -417,6 +418,8 @@ export const postResponses = pgTable('post_responses', {
   fromChannel: boolean('from_channel'),
   // When it was hidden from here (src/moderation.ts); null when it was not, or was shown again. Reads do not change it.
   hiddenAt: timestamp('hidden_at', { withTimezone: true }),
+  // When the account liked it from here (src/reactions.ts); null when it did not, or took it back. Reads do not change it.
+  likedAt: timestamp('liked_at', { withTimezone: true }),
 }, table => [
   check('post_responses_text_length', sql`char_length(text) <= 5000`),
   // Also the channel index: the channel cascade and the disabled-channel sweep use its leading column.
@@ -701,7 +704,7 @@ export interface MessageAttachment {
    */
   type: string
   name?: string
-  /** WhatsApp only: Meta's media ID, read on request (it expires there after about 30 days). Never a URL. */
+  /** WhatsApp only, read on request: Meta's media ID (it expires there after about 30 days), or `linked` for a linked account's `linkedMedia`. Never a URL. */
   mediaId?: string
   mimeType?: string
 }
@@ -718,7 +721,15 @@ export const directMessages = pgTable('direct_messages', {
   attachments: jsonb('attachments').$type<MessageAttachment[]>().notNull().default([]),
   sentAt: timestamp('sent_at', { withTimezone: true }).notNull(),
   firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull(),
+  // The account's reaction to it, set from here (src/reactions.ts); reads do not change it.
+  reaction: text('reaction').$type<MessageReaction>(),
+  // A linked WhatsApp account: where the message's media is and its key, sealed with the session's own secret (src/whatsapp-links.ts). Never returned.
+  linkedMedia: text('linked_media'),
+  // Its writer changed it, or it was deleted for everyone (src/message-changes.ts): the text is then the new one, or empty.
+  editedAt: timestamp('edited_at', { withTimezone: true }),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
 }, table => [
+  check('direct_messages_linked_media_length', sql`char_length(linked_media) <= 4000`),
   check('direct_messages_direction', oneOf('direction', ['in', 'out'])),
   check('direct_messages_text_length', sql`char_length(text) <= 5000`),
   check('direct_messages_attachments_size', sql`pg_column_size(attachments) <= 8192`),

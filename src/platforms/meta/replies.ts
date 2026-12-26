@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
-import type { DeletePostInput, DeletePostOutcome, DeleteReplyInput, EditPostInput, EditPostOutcome, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, HideCommentInput, HideCommentOutcome, ReplyInput, ReplyOutcome, ReplyTargetInput, ReplyTargetOutcome } from '../types.js'
+import type { DeletePostInput, DeletePostOutcome, DeleteReplyInput, EditPostInput, EditPostOutcome, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome, ReplyInput, ReplyOutcome, ReplyTargetInput, ReplyTargetOutcome } from '../types.js'
 import { rateLimited } from './classify.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
 
@@ -117,6 +117,7 @@ export async function instagramComment(graph: GraphClient, call: GraphCall, inpu
 }
 
 const successSchema = z.object({ success: z.literal(true) })
+const likedSchema = z.object({ user_likes: z.boolean() })
 
 /**
  * Hides a comment or shows it again: `POST /{comment-id}` with `is_hidden`
@@ -125,6 +126,24 @@ const successSchema = z.object({ success: z.literal(true) })
 export async function hideComment(graph: GraphClient, call: GraphCall, input: HideCommentInput, permission: string): Promise<HideCommentOutcome> {
   return switched(permission, () => graph.request('POST', `/${input.commentExternalId}`, { ...call,
     form: { [input.channel.kind === 'instagram_account' ? 'hide' : 'is_hidden']: String(input.hidden) } }))
+}
+
+/**
+ * Likes a comment on a Page's post as the Page, or takes the like back:
+ * `POST` or `DELETE /{comment-id}/likes`
+ * (https://developers.facebook.com/docs/graph-api/reference/object/likes/).
+ * Graph refuses a like that is already there and the removal of one that is
+ * not, so a refusal is checked against `user_likes`. Instagram has no such call.
+ */
+export async function likeComment(graph: GraphClient, call: GraphCall, input: LikeCommentInput, permission: string): Promise<LikeCommentOutcome> {
+  const outcome = await switched(permission, () => graph.request(input.liked ? 'POST' : 'DELETE', `/${input.commentExternalId}/likes`, call))
+  if (outcome.kind === 'done' || outcome.retryable || outcome.permission || outcome.reauth) return outcome
+  try {
+    const comment = likedSchema.parse(await graph.request('GET', `/${input.commentExternalId}`, { ...call, query: { fields: 'user_likes' } }))
+    return comment.user_likes === input.liked ? { kind: 'done' } : outcome
+  } catch {
+    return outcome
+  }
 }
 
 /**

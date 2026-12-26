@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { linkedMessage } from '../src/platforms/whatsapp/baileys.js'
+import { WAMessageStubType, type proto } from 'baileys'
+import { linkedChange, linkedMessage } from '../src/platforms/whatsapp/baileys.js'
 import { linkedMessageId, linkedRecipientPattern } from '../src/platforms/whatsapp/linked.js'
 
 const own = new Set(['393200000001'])
@@ -27,6 +28,33 @@ describe('messages of a linked WhatsApp', () => {
     expect(linkedMessage({ ...base, message: { pollCreationMessage: { name: 'x' } } }, own)).toMatchObject({ text: '', attachments: [{ type: 'unsupported' }] })
   })
 
+  it('keeps where a file is and its key apart from the attachment', () => {
+    const mediaKey = new Uint8Array(32).fill(7)
+    const file = { mimetype: 'application/pdf; charset=x', fileName: 'listino.pdf', directPath: '/v/t62/file', mediaKey }
+    expect(linkedMessage({ ...base, message: { documentMessage: file } }, own)).toMatchObject({
+      attachments: [{ type: 'file', name: 'listino.pdf', mediaId: 'linked', mimeType: 'application/pdf' }],
+      media: { type: 'document', directPath: '/v/t62/file', mediaKey: Buffer.from(mediaKey).toString('base64'), mimeType: 'application/pdf' } })
+    // A key of another length, or a path that is no path, leaves the kind alone.
+    for (const broken of [{ ...file, mediaKey: new Uint8Array(3) }, { ...file, directPath: 'https://example.com/x' },
+      { ...file, directPath: `/${'é'.repeat(1_500)}` }, { ...file, directPath: `/${'"'.repeat(1_500)}` }, { ...file, directPath: `/${'a'.repeat(2_000)}` }]) {
+      const message = linkedMessage({ ...base, message: { documentMessage: broken } }, own)!
+      expect(message.attachments).toEqual([{ type: 'file', name: 'listino.pdf' }])
+      expect(message.media).toBeUndefined()
+    }
+    expect(linkedMessage({ ...base, message: { audioMessage: { ...file, mimetype: '<script>' } } }, own)!.media!.mimeType).toBe('application/octet-stream')
+  })
+
+  it('shows only the kind of what may be opened once', () => {
+    const imageMessage = { mimetype: 'image/jpeg', directPath: '/v/t62/file', mediaKey: new Uint8Array(32) }
+    for (const message of [{ viewOnceMessage: { message: { imageMessage } } }, { viewOnceMessageV2: { message: { imageMessage } } },
+      { ephemeralMessage: { message: { viewOnceMessageV2: { message: { imageMessage } } } } }, { imageMessage: { ...imageMessage, viewOnce: true } }]) {
+      const found = linkedMessage({ ...base, message }, own)!
+      expect(found.attachments).toEqual([{ type: 'image' }])
+      expect(found.media).toBeUndefined()
+    }
+    expect(linkedMessage({ ...base, message: { ephemeralMessage: { message: { imageMessage } } } }, own)!.media).toBeDefined()
+  })
+
   it.each([
     ['a group', '120363000000000000@g.us'],
     ['a status', 'status@broadcast'],
@@ -34,6 +62,19 @@ describe('messages of a linked WhatsApp', () => {
     ['the chat with itself', '393200000001@s.whatsapp.net'],
   ])('ignores %s', (_name, remoteJid) => {
     expect(linkedMessage({ ...base, key: { ...key, remoteJid }, message: { conversation: 'x' } }, own)).toBeNull()
+  })
+
+  it('reads an edit and a deletion as changes of the earlier message', () => {
+    const customer = { userId: null, phone: '393401234567', name: null, username: null }
+    const edited = (message: proto.IMessage) => ({ message: { editedMessage: { message } } })
+    expect(linkedChange({ key, update: edited({ conversation: 'Alle 6' }) }, own)).toEqual({ externalId: 'ABC', fromMe: false, customer, text: 'Alle 6' })
+    expect(linkedChange({ key, update: edited({ imageMessage: { caption: 'Questo' } }) }, own)).toMatchObject({ text: 'Questo' })
+    expect(linkedChange({ key: { ...key, fromMe: true }, update: { message: null, messageStubType: WAMessageStubType.REVOKE } }, own))
+      .toEqual({ externalId: 'ABC', fromMe: true, customer, text: null })
+    // A delivery report, an edit of something unknown, and anything from a group change nothing.
+    expect(linkedChange({ key, update: { status: 3 } }, own)).toBeNull()
+    expect(linkedChange({ key, update: edited({ pollCreationMessage: { name: 'x' } }) }, own)).toBeNull()
+    expect(linkedChange({ key: { ...key, remoteJid: '120363000000000000@g.us' }, update: { messageStubType: WAMessageStubType.REVOKE } }, own)).toBeNull()
   })
 
   it('ignores reactions and protocol traffic', () => {

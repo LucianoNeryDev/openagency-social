@@ -15,10 +15,10 @@ import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { advisoryLock, dashboardIdentifier, hex64, isUniqueViolation, sendRetryDelayMs, sha256Json } from './exactly-once.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
-import { loadMediaInfo, publicMediaUrl } from './media.js'
+import { loadMediaInfo, messagePhoto, publicMediaUrl } from './media.js'
 import { isSyntheticId } from './platforms/browser/protocol.js'
 import { normalizeReplyText } from './platforms/reply-match.js'
-import { BrowserBlocked, RateLimited, type FindReplyOutcome, type MessageRules, type SendMessageOutcome } from './platforms/types.js'
+import { BrowserBlocked, RateLimited, type FindReplyOutcome, type MessagePhoto, type MessageRules, type SendMessageOutcome } from './platforms/types.js'
 import { messageAvailability, permissionName } from './reply-availability.js'
 import { changeChannelStatus, emitMessageOutcome } from './webhooks.js'
 import { messageDigest } from './digests.js'
@@ -489,7 +489,12 @@ async function sendClaimed(context: EngineContext, claimed: ClaimedMessage): Pro
     return { kind: 'failed', retryable: false, code: 'channel_inactive', detail: error instanceof Error ? error.message : 'Channel unavailable' }
   }
   let photoUrl: string | undefined
-  if (message.mediaId) {
+  let photo: MessagePhoto | undefined
+  if (message.mediaId && adapter.messageRules?.(channel.kind)?.photoBytes) {
+    const file = await messagePhoto(context.db, message.organizationId, message.mediaId)
+    if (!file) return { kind: 'failed', retryable: false, code: 'photo_gone', detail: 'The photo is no longer stored' }
+    photo = file
+  } else if (message.mediaId) {
     if (!context.publicMedia) return { kind: 'failed', retryable: false, code: 'photo_not_supported', detail: 'No public address for the photo' }
     const [file] = await context.db.select({ id: media.id }).from(media).where(and(eq(media.organizationId, message.organizationId), eq(media.id, message.mediaId))).limit(1)
     if (!file) return { kind: 'failed', retryable: false, code: 'photo_gone', detail: 'The photo is no longer stored' }
@@ -510,7 +515,7 @@ async function sendClaimed(context: EngineContext, claimed: ClaimedMessage): Pro
       .where(and(eq(outgoingMessages.id, claimed.id), eq(outgoingMessages.state, 'sending'), eq(outgoingMessages.attemptedAt, claimed.attemptedAt)))
   }
   return adapter.sendMessage(driver.app, { channel: channelTarget(channel), token: driver.token, recipientExternalId: conversation.participantExternalId,
-    text: message.text, ...(photoUrl ? { photoUrl } : {}), outgoingId: message.id, ...(newest ? { readExternalId: newest.externalId } : {}),
+    text: message.text, ...(photoUrl ? { photoUrl } : {}), ...(photo ? { photo } : {}), outgoingId: message.id, ...(newest ? { readExternalId: newest.externalId } : {}),
     ...(driver.browserAccount ? { browserAccount: driver.browserAccount, conversationExternalId: conversation.externalId,
       attemptId: `${message.id}-${message.attemptCount}`, heartbeat,
       deadlineInMs: () => message.sendAt.getTime() + maxMessageLatenessMs - clock(context).getTime() } : {}) })

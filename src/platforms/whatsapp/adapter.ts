@@ -3,9 +3,10 @@ import type { ChannelKind } from '../../db/schema.js'
 import { EngineError, invalid } from '../../errors.js'
 import { guardRateLimit, rateLimited } from '../meta/classify.js'
 import { GraphClient, GraphError, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
+import { reactionRefusal } from '../meta/messages.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from '../meta/token-expiry.js'
 import type {
-  ChannelLimits, ChannelTarget, ConnectedAccount, FindReplyOutcome, MediaDownloadInput, MediaDownloadResult, MessageRules, PlatformAdapter,
+  ChannelLimits, ChannelTarget, ConnectedAccount, FindReplyOutcome, DeleteMessageInput, DeleteMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, MessageRules, PlatformAdapter,
   PublishOutcome, ReconcileOutcome, ResolvedProviderApp, SendMessageInput, SendMessageOutcome,
 } from '../types.js'
 import { bsuidPattern, waIdPattern, whatsappErrorCode } from './webhook.js'
@@ -26,10 +27,11 @@ const whatsappTextRules: MessageRules = {
   platform: 'whatsapp', permission: whatsappMessagingScope, maxLength: whatsappTextLimit, unit: 'characters', inbound: 'webhook',
 }
 /** Photos up to 5 MB, WhatsApp's limit. */
-const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 } }
+const whatsappPhoto = { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 }
+const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: whatsappPhoto, reactions: true }
 
 /** A linked account holds no permissions: the linked device can message or it is gone. */
-const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device' }
+const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device', photo: whatsappPhoto, photoBytes: true }
 
 /** Business accounts and numbers read per connect. */
 const maxBusinessAccounts = 20
@@ -101,8 +103,14 @@ export class WhatsAppAdapter implements PlatformAdapter {
   private readonly graph: GraphClient
   private readonly fetcher: typeof fetch
 
-  /** `sendLinked` sends from an account linked by QR code (src/whatsapp-links.ts), which has no provider app. */
-  constructor(private readonly options: GraphOptions & { redirectUri: string, sendLinked?: (input: SendMessageInput) => Promise<SendMessageOutcome> }) {
+  /** `sendLinked`, `reactLinked`, `deleteLinked` and `downloadLinked` act from an account linked by QR code (src/whatsapp-links.ts), which has no provider app. */
+  constructor(private readonly options: GraphOptions & {
+    redirectUri: string
+    sendLinked?: (input: SendMessageInput) => Promise<SendMessageOutcome>
+    reactLinked?: (input: MessageReactionInput) => Promise<MessageReactionOutcome>
+    deleteLinked?: (input: DeleteMessageInput) => Promise<DeleteMessageOutcome>
+    downloadLinked?: (input: MediaDownloadInput) => Promise<MediaDownloadResult>
+  }) {
     this.graph = new GraphClient(options)
     this.fetcher = options.fetch ?? fetch
   }
@@ -227,8 +235,10 @@ export class WhatsAppAdapter implements PlatformAdapter {
     return { kind: 'not_found' }
   }
 
-  messageRules(kind: ChannelKind) {
-    if (kind === 'whatsapp_linked') return this.options.sendLinked ? linkedMessageRules : null
+  messageRules(kind: ChannelKind): MessageRules | null {
+    if (kind === 'whatsapp_linked') {
+      return this.options.sendLinked ? { ...linkedMessageRules, ...(this.options.reactLinked ? { reactions: true } : {}), ...(this.options.deleteLinked ? { deletes: true } : {}) } : null
+    }
     return kind === 'whatsapp_number' ? whatsappMessageRules : null
   }
 
@@ -264,6 +274,26 @@ export class WhatsAppAdapter implements PlatformAdapter {
   }
 
   /**
+   * A reaction is a message of its own to WhatsApp, inside the same 24 hours;
+   * an empty emoji takes it away
+   * (https://developers.facebook.com/docs/whatsapp/cloud-api/messages/reaction-messages).
+   */
+  async reactToMessage(app: ResolvedProviderApp | null, input: MessageReactionInput): Promise<MessageReactionOutcome> {
+    if (input.channel.kind === 'whatsapp_linked' && this.options.reactLinked) return this.options.reactLinked(input)
+    const recipient = recipientField(input.recipientExternalId)
+    if (!app || input.channel.kind !== 'whatsapp_number' || !recipient) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    try {
+      sentSchema.parse(await this.graph.request('POST', `/${input.channel.externalId}/messages`, { token: input.token, appSecret: app.secret, json: {
+        messaging_product: 'whatsapp', recipient_type: 'individual', ...recipient, type: 'reaction',
+        reaction: { message_id: input.messageExternalId, emoji: input.reaction ?? '' },
+      } }))
+    } catch (error) {
+      return reactionRefusal(classifyWhatsAppSend(error))
+    }
+    return { kind: 'done' }
+  }
+
+  /**
    * WhatsApp has no API to read a conversation back. An uncertain send is
    * settled by its status reports instead (they carry the engine's outgoing
    * ID); until one arrives, every look finds nothing.
@@ -272,8 +302,15 @@ export class WhatsAppAdapter implements PlatformAdapter {
     return { kind: 'not_found' }
   }
 
+  /** Linked accounts only: the Cloud API cannot take a message back. */
+  async deleteMessage(_app: ResolvedProviderApp | null, input: DeleteMessageInput): Promise<DeleteMessageOutcome> {
+    if (input.channel.kind === 'whatsapp_linked' && this.options.deleteLinked) return this.options.deleteLinked(input)
+    return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+  }
+
   /** `GET /{media-id}` for a short-lived URL, then the bytes from Meta's CDN with the same token. */
   async downloadMedia(app: ResolvedProviderApp | null, input: MediaDownloadInput): Promise<MediaDownloadResult> {
+    if (input.channel.kind === 'whatsapp_linked' && this.options.downloadLinked) return this.options.downloadLinked(input)
     if (!app || !/^\d{1,40}$/.test(input.mediaId)) return { kind: 'unavailable', reason: 'gone' }
     let info: z.infer<typeof mediaInfoSchema>
     try {
@@ -311,7 +348,7 @@ function graphCodes(error: unknown): { metaCode?: number, metaSubcode?: number }
 }
 
 /** Errors the stream once more than `max` bytes went through, whatever the headers said. */
-function byteLimit(max: number) {
+export function byteLimit(max: number) {
   let seen = 0
   return new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {

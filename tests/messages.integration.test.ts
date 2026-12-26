@@ -21,9 +21,10 @@ import {
 import { publicMediaKey, storeMedia } from '../src/media.js'
 import { pickOwnReply } from '../src/platforms/reply-match.js'
 import {
-  RateLimited, type ConnectedAccount, type ConversationMessagesInput, type ConversationsResult, type FindMessageInput, type PlatformAdapter,
+  RateLimited, type ConnectedAccount, type ConversationMessagesInput, type ConversationsResult, type FindMessageInput, type MessageReactionInput, type MessageReactionOutcome, type PlatformAdapter,
   type PlatformConversation, type PlatformMessage, type SendMessageInput, type SendMessageOutcome,
 } from '../src/platforms/types.js'
+import { setMessageReaction } from '../src/reactions.js'
 import { applyRetention } from '../src/retention.js'
 import { createWebhook } from '../src/webhooks.js'
 import { postgresFixture } from './fixtures/postgres.js'
@@ -58,7 +59,7 @@ class FakeMessenger implements PlatformAdapter {
   replyRules() { return { permission: 'pages_manage_engagement', maxLength: 50 } }
   async reply() { return { kind: 'sent' as const, externalId: 'reply-1' } }
   messageRules(kind: string) { return kind === 'facebook_page' ? { platform: 'messenger' as const, permission: 'pages_messaging', maxLength: 50, unit: 'characters' as const,
-    photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 1_000 } } : null }
+    photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 1_000 }, reactions: true as const } : null }
 
   /** The person writes in their conversation (the first one by default). */
   inbound(text: string, conversation = 't_1') {
@@ -94,6 +95,9 @@ class FakeMessenger implements PlatformAdapter {
     if (this.sendWith) return this.sendWith(input)
     return { kind: 'sent', externalId: this.create(input.text, 't_1', input.photoUrl ? [{ type: 'image' }] : []).externalId }
   }
+  reactionCalls: MessageReactionInput[] = []
+  reactWith: () => Promise<MessageReactionOutcome> = async () => ({ kind: 'done' })
+  async reactToMessage(_app: unknown, input: MessageReactionInput) { this.reactionCalls.push(input); return this.reactWith() }
   async findMessage(_app: unknown, input: FindMessageInput) {
     this.findCalls.push(input)
     const messages = (await this.conversationMessages(null, input)).filter(message => !input.photo || message.attachments.some(value => value.type === 'image'))
@@ -258,7 +262,7 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     const { channel, conversation } = await conversationWithInbound()
     // Without a public address the platform could not fetch it.
     const input = await photoFor(conversation.id)
-    expect((await listChannels(context, org))[0]!.messages).toEqual({ available: true, maxLength: 50 })
+    expect((await listChannels(context, org))[0]!.messages).toEqual({ available: true, maxLength: 50, reactions: expect.any(Array) })
     await expect(submitMessage(context, org, input)).rejects.toMatchObject({ code: 'photo_not_supported' })
     context.publicMedia = publicMedia()
     expect((await listChannels(context, org))[0]!.messages).toMatchObject({ available: true, photo: { maxBytes: 1_000 } })
@@ -489,6 +493,45 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     await submitMessage(context, org, messageFor(conversation.id))
     await expect(submitMessage(context, org, messageFor(conversation.id))).rejects.toMatchObject({ code: 'rate_limited', detail: { limit: 60 } })
     expect(meta.sendCalls).toEqual([])
+  })
+
+  it('reacts to what the person wrote within their window, and keeps the reaction through later reads', async () => {
+    const { conversation } = await conversationWithInbound()
+    expect((await listChannels(context, org))[0]).toMatchObject({ messages: { reactions: ['❤️', '👍', '😂', '😮', '😢', '🙏'] } })
+    const read = async () => (await listConversationMessages(context, org, conversation.id, { limit: 10 })).messages
+    const [message] = await read()
+    expect(message).not.toHaveProperty('reaction')
+    const react = (reaction: '❤️' | '👍' | null, messageId = message!.id, organizationId = org) =>
+      setMessageReaction(context, organizationId, conversation.id, messageId, { reaction, byUserId: 'user-1' })
+    expect(await react('❤️')).toEqual({ message: { id: message!.id, reaction: '❤️' } })
+    expect(meta.reactionCalls).toMatchObject([{ recipientExternalId: person, messageExternalId: 'm_1', reaction: '❤️', token: 'token-secret' }])
+    await expect(react('👍', message!.id, 'other-org')).rejects.toMatchObject({ status: 404 })
+
+    // Read again after more was written, by both: it stays, and the account's own message takes none.
+    const input = messageFor(conversation.id)
+    await submitMessage(context, org, input)
+    advance(minute)
+    await runMessages(context)
+    await requestConversationSync(context, org)
+    await collectDueConversations(context)
+    expect((await read()).map(value => [value.direction, value.reaction])).toEqual([['out', undefined], ['in', '❤️']])
+    await expect(react('👍', (await read())[0]!.id)).rejects.toMatchObject({ code: 'own_message' })
+
+    meta.reactWith = async () => ({ kind: 'failed', retryable: true, code: 'platform_error', detail: 'lost' })
+    await expect(react('👍')).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    expect((await read())[1]).toMatchObject({ reaction: '❤️' })
+    meta.reactWith = async () => ({ kind: 'done' })
+    await setPublishing(context, org, true, [])
+    await expect(react('👍')).rejects.toMatchObject({ status: 409, code: 'paused' })
+    await setPublishing(context, org, false, [])
+    advance(day)
+    await expect(react('👍')).rejects.toMatchObject({ status: 409, code: 'outside_window' })
+    expect(meta.reactionCalls).toHaveLength(2)
+    expect(await react(null)).toEqual({ message: { id: message!.id, reaction: null } })
+    expect((await read())[1]).not.toHaveProperty('reaction')
+    const logged = (await db.select().from(events)).filter(event => event.kind.includes('reacted'))
+    expect(logged.map(event => event.kind).sort()).toEqual(['message.reacted', 'message.unreacted'])
+    expect(JSON.stringify(logged)).not.toContain('domenica')
   })
 
   it('tells messages availability from the grant and from refused sends, apart from replies', async () => {

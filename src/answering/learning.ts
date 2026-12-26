@@ -83,7 +83,8 @@ export async function learnFromMessage(executor: Executor, outgoingId: string, n
   const [message] = await executor.select().from(outgoingMessages).where(eq(outgoingMessages.id, outgoingId)).limit(1)
   if (!message || message.state !== 'sent' || message.approvedVia !== 'person') return null
   const [inbound] = await executor.select().from(directMessages)
-    .where(and(eq(directMessages.conversationId, message.conversationId), eq(directMessages.direction, 'in'), sql`${directMessages.sentAt} <= ${message.approvedAt}`))
+    .where(and(eq(directMessages.conversationId, message.conversationId), eq(directMessages.direction, 'in'), isNull(directMessages.deletedAt),
+      sql`${directMessages.sentAt} <= ${message.approvedAt}`))
     .orderBy(desc(directMessages.sentAt), desc(directMessages.id)).limit(1)
   if (!inbound || inbound.attachments.length) return null
   const [answered] = await executor.select({ id: directMessages.id }).from(directMessages)
@@ -128,8 +129,13 @@ export async function learnFromReply(executor: Executor, replyId: string, now: D
 }
 
 /** Forgets what a reply taught, once a person deleted that reply: the answer must not come back in a draft. One corrected since stays. */
-export async function unlearnReply(executor: Executor, reply: typeof replies.$inferSelect) {
-  const forgotten = await executor.delete(learnedAnswers).where(and(eq(learnedAnswers.channelId, reply.channelId), eq(learnedAnswers.kind, 'comment'),
+export const unlearnReply = (executor: Executor, reply: typeof replies.$inferSelect) => unlearn(executor, 'comment', reply)
+
+/** The same for a direct message a person deleted. */
+export const unlearnMessage = (executor: Executor, message: typeof outgoingMessages.$inferSelect) => unlearn(executor, 'message', message)
+
+async function unlearn(executor: Executor, kind: DraftKind, reply: Pick<typeof replies.$inferSelect, 'organizationId' | 'channelId' | 'approvedAt' | 'approvedByUserId' | 'text'>) {
+  const forgotten = await executor.delete(learnedAnswers).where(and(eq(learnedAnswers.channelId, reply.channelId), eq(learnedAnswers.kind, kind),
     eq(learnedAnswers.approvedAt, reply.approvedAt), eq(learnedAnswers.approvedByUserId, reply.approvedByUserId), eq(learnedAnswers.replyText, reply.text)))
     .returning({ id: learnedAnswers.id })
   if (!forgotten.length) return

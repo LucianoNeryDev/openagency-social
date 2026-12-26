@@ -286,6 +286,7 @@ export async function listConversations(context: EngineContext, organizationId: 
     .orderBy(desc(conversations.lastMessageAt), desc(conversations.id)).limit(options.limit)
   const newest = rows.length ? await context.db.selectDistinctOn([directMessages.conversationId], {
     conversationId: directMessages.conversationId, direction: directMessages.direction, text: directMessages.text, sentAt: directMessages.sentAt,
+    deletedAt: directMessages.deletedAt,
   }).from(directMessages).where(inArray(directMessages.conversationId, rows.map(row => row.id)))
     .orderBy(directMessages.conversationId, desc(directMessages.sentAt), desc(directMessages.id)) : []
   const last = new Map(newest.map(row => [row.conversationId, row]))
@@ -301,7 +302,7 @@ export async function getConversation(context: EngineContext, organizationId: st
   const [row] = await context.db.select().from(conversations)
     .where(and(eq(conversations.organizationId, organizationId), eq(conversations.id, conversationId))).limit(1)
   if (!row) throw notFound('Conversation')
-  const [message] = await context.db.select({ direction: directMessages.direction, text: directMessages.text, sentAt: directMessages.sentAt }).from(directMessages)
+  const [message] = await context.db.select({ direction: directMessages.direction, text: directMessages.text, sentAt: directMessages.sentAt, deletedAt: directMessages.deletedAt }).from(directMessages)
     .where(eq(directMessages.conversationId, row.id)).orderBy(desc(directMessages.sentAt), desc(directMessages.id)).limit(1)
   return { conversation: conversationView(row, message ?? null) }
 }
@@ -311,7 +312,7 @@ export function participantPhone(row: Pick<typeof conversations.$inferSelect, 'p
   return row.platform === 'whatsapp' && row.participantExternalId && /^\d{5,20}$/.test(row.participantExternalId) ? `+${row.participantExternalId}` : null
 }
 
-function conversationView(row: typeof conversations.$inferSelect, message: { direction: 'in' | 'out', text: string, sentAt: Date } | null) {
+function conversationView(row: typeof conversations.$inferSelect, message: { direction: 'in' | 'out', text: string, sentAt: Date, deletedAt: Date | null } | null) {
   const phone = participantPhone(row)
   // Sites reached through a browser have no 24-hour answering window.
   const window = ['messenger', 'instagram', 'whatsapp'].includes(row.platform)
@@ -321,7 +322,8 @@ function conversationView(row: typeof conversations.$inferSelect, message: { dir
     windowOpenUntil: window ? windowOpenUntil(row.lastInboundAt)?.toISOString() ?? null : null, ...(window ? {} : { window: false as const }),
     // Known only by a display name (the site gives nothing that identifies the person): read, never answered.
     ...(isSyntheticId(row.externalId) ? { sendable: false as const } : {}),
-    lastMessage: message ? { direction: message.direction, text: message.text, sentAt: message.sentAt.toISOString() } : null }
+    lastMessage: message ? { direction: message.direction, text: message.text, sentAt: message.sentAt.toISOString(),
+      ...(message.deletedAt ? { deletedAt: message.deletedAt.toISOString() } : {}) } : null }
 }
 
 /** One conversation's stored messages, newest first; `before` continues from the previous page. `outgoingKey` names the engine's send. */
@@ -339,7 +341,8 @@ export async function listConversationMessages(context: EngineContext, organizat
   const end = rows.at(-1)
   return {
     messages: rows.map(({ message, outgoingKey }) => ({ id: message.id, direction: message.direction, text: message.text, attachments: message.attachments,
-      sentAt: message.sentAt.toISOString(), ...(outgoingKey ? { outgoingKey } : {}) })),
+      sentAt: message.sentAt.toISOString(), ...(outgoingKey ? { outgoingKey } : {}), ...(message.reaction ? { reaction: message.reaction } : {}),
+      ...(message.editedAt ? { editedAt: message.editedAt.toISOString() } : {}), ...(message.deletedAt ? { deletedAt: message.deletedAt.toISOString() } : {}) })),
     next: end && rows.length === options.limit ? encodeCursor(end.message.sentAt, end.message.id) : null,
   }
 }

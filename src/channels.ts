@@ -257,6 +257,7 @@ export async function listChannels(context: EngineContext, organizationId: strin
     return { id: row.id, platform: row.platform, kind: row.kind, name: row.name, externalId: row.externalId, status: row.status, ...limits,
       lengthUnit: limits.lengthUnit ?? 'characters',
       replies: replying, hidesComments: Boolean(adapter.hideComment) && replying.available,
+      likesComments: Boolean(adapter.likeComment && adapter.likesComments?.(row.kind)) && replying.available,
       deletesReplies: Boolean(adapter.deleteReply) && replying.available, deletesPosts: [...changeablePosts(context, row, 'deletePost')?.formats ?? []],
       editsPosts: [...changeablePosts(context, row, 'editPost')?.formats ?? []], messages: messageAvailability(context, row), access: accessView(row, now) }
   })

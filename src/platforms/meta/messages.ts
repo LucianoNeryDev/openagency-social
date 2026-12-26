@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { MessageAttachment, MessagingPlatform } from '../../db/schema.js'
 import { pickOwnReply } from '../reply-match.js'
 import type {
-  ChannelTarget, ConversationsResult, FindMessageInput, FindReplyOutcome, MessageParticipant, PhotoRules, PlatformMessage, SendMessageOutcome,
+  ChannelTarget, ConversationsResult, FindMessageInput, FindReplyOutcome, MessageParticipant, MessageReactionInput, MessageReactionOutcome, PhotoRules, PlatformMessage, SendMessageOutcome,
 } from '../types.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
 import { classifyReply } from './replies.js'
@@ -177,6 +177,33 @@ export async function sendDirectMessage(graph: GraphClient, call: GraphCall, inp
     return input.photoUrl && outcome.kind === 'failed' && outcome.code === 'rejected' ? { ...outcome, code: 'photo_refused' } : outcome
   }
   return { kind: 'sent', externalId: sent.message_id }
+}
+
+const reactedSchema = z.object({ recipient_id: z.string().max(200) })
+
+/**
+ * Reacts to a message, or takes the reaction away: `sender_action` `react`
+ * or `unreact` on the same path as a message
+ * (https://developers.facebook.com/docs/messenger-platform/send-messages/sender-actions).
+ * It can be asked twice with the same end, so a lost answer is a failure to try again.
+ */
+export async function reactToDirectMessage(graph: GraphClient, call: GraphCall, input: MessageReactionInput & { path: string, permission: string }):
+Promise<MessageReactionOutcome> {
+  try {
+    reactedSchema.parse(await graph.request('POST', input.path, { ...call, form: {
+      recipient: JSON.stringify({ id: input.recipientExternalId }), sender_action: input.reaction ? 'react' : 'unreact',
+      payload: JSON.stringify({ message_id: input.messageExternalId, ...(input.reaction ? { reaction: input.reaction } : {}) }),
+    } }))
+  } catch (error) {
+    return reactionRefusal(classifyMessage(error, input.permission))
+  }
+  return { kind: 'done' }
+}
+
+/** A refused reaction, from the outcome a refused message has. */
+export function reactionRefusal(outcome: SendMessageOutcome): MessageReactionOutcome {
+  if (outcome.kind === 'failed') return outcome
+  return { kind: 'failed', retryable: true, code: 'platform_error', detail: outcome.kind === 'uncertain' ? outcome.detail : 'Unexpected answer' }
 }
 
 /** The channel's own message with this text (or a photo of its own) in the conversation's newest 20, for an uncertain send. */

@@ -107,6 +107,8 @@ export interface WhatsAppInbound {
   sentAt: Date
   text: string
   attachments: MessageAttachment[]
+  /** A linked account's sealed media reference, stored beside the message. */
+  linkedMedia?: string
 }
 
 export interface WhatsAppStatus {
