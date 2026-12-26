@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Videos are read in parts** (`Range` on `GET …/media/:id`): iPhones and
+  Safari play no video without it, and no browser could skip ahead. The
+  dashboard has to pass the header on.
 - **Tagging people in an Instagram photo, reel or story** (`settings.userTags`),
   on a photo at the point they are. Channels that take it say `maxUserTags`
   ([docs](docs/api.md#people-tagged-on-instagram)). Not yet tried on a live

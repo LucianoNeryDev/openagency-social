@@ -17,7 +17,7 @@ import { cancelJobs, listJobs, reconcileJob, resolveJob, resolveJobSchema, resto
 import { answeringHealth, publishingHealth } from '../jobs/health.js'
 import type { WorkerHealth } from '../jobs/worker.js'
 import { errorFields, log } from '../log.js'
-import { maxMediaBytes, readMedia, storeMedia } from '../media.js'
+import { byteRange, maxMediaBytes, readMedia, storeMedia } from '../media.js'
 import { RateLimited } from '../platforms/types.js'
 import { retryAfterSeconds } from '../pause.js'
 import { readChannelMetrics } from '../channel-metrics.js'
@@ -99,12 +99,20 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     setResponseStatus(event, 201)
     return storeMedia(context, org, name, String(getRequestHeader(event, 'content-type') ?? '').split(';')[0]!.trim(), event.node.req)
   }))
-  // Bytes for the dashboard's signed public media route.
+  // Bytes for the dashboard's previews and its signed public media route, whole or the part a video player asks for.
   router.get('/v1/tenants/:org/media/:media', authed(async event => {
     const file = await readMedia(context.db, organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'media')))
-    setResponseHeaders(event, { 'content-type': file.mimeType, 'content-length': file.sizeBytes, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+    const range = byteRange(getRequestHeader(event, 'range'), file.sizeBytes)
+    setResponseHeaders(event, { 'content-type': file.mimeType, 'accept-ranges': 'bytes', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+    if (range === 'unsatisfiable') {
+      setResponseStatus(event, 416)
+      setResponseHeaders(event, { 'content-range': `bytes */${file.sizeBytes}` })
+      return ''
+    }
+    if (range) setResponseStatus(event, 206)
+    setResponseHeaders(event, { 'content-length': range ? range.end - range.start + 1 : file.sizeBytes, ...(range ? { 'content-range': `bytes ${range.start}-${range.end}/${file.sizeBytes}` } : {}) })
     // A failure part way through closes the connection, so the reader sees a short file.
-    await pipeline(Readable.from(file.chunks()), event.node.res).catch(() => undefined)
+    await pipeline(Readable.from(range ? file.part(range) : file.chunks()), event.node.res).catch(() => undefined)
   }))
 
   // Browser accounts: adding one and signing it in. A login arrives sealed to the runner's key, never in the clear.

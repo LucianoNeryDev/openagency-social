@@ -111,6 +111,9 @@ it again.
 
 `GET /v1/tenants/:org/media/:id` streams the raw bytes. The dashboard API uses
 it to serve signed public URLs, because Instagram fetches images from a URL.
+A `Range` of bytes is answered with `206` and that part alone, one past the end
+with `416`; several ranges get the whole file. iPhones and Safari play a video
+only from a server with ranges, and no browser skips ahead without them.
 
 ### Signed public URLs
 

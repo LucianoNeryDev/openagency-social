@@ -596,6 +596,39 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect(row).toEqual({ data: null, sha256: createHash('sha256').update(whole).digest('hex') })
     })
 
+    it('serves the part of a video a player asks for, across stored chunks too', async () => {
+      const whole = Buffer.concat([mp4Head, randomBytes(mediaChunkBytes + 1_000)])
+      const video = await storeMedia(context, org, 'long.mp4', 'video/mp4', pieces(whole))
+      // Rows of before chunks hold the bytes themselves.
+      const [old] = await db.insert(media).values({ organizationId: org, name: 'old.png', mimeType: 'image/png', sizeBytes: 10, sha256: 'x', data: Buffer.from('0123456789') }).returning({ id: media.id })
+      const token = 'engine-token'
+      const server = createServer(toNodeListener(createEngineApp(context, token)))
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+      try {
+        const read = async (id: string, range?: string) => {
+          const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/tenants/${org}/media/${id}`,
+            { headers: { authorization: `Bearer ${token}`, ...(range ? { range } : {}) } })
+          return { status: response.status, range: response.headers.get('content-range'), length: response.headers.get('content-length'), accept: response.headers.get('accept-ranges'), body: Buffer.from(await response.arrayBuffer()) }
+        }
+        const size = whole.length
+        for (const [start, end] of [[0, 1], [mediaChunkBytes - 3, mediaChunkBytes + 4], [mediaChunkBytes, mediaChunkBytes], [size - 20, size - 1]] as const) {
+          const part = await read(video.id, `bytes=${start}-${end}`)
+          expect(part).toMatchObject({ status: 206, range: `bytes ${start}-${end}/${size}`, length: String(end - start + 1), accept: 'bytes' })
+          expect(part.body.equals(whole.subarray(start, end + 1))).toBe(true)
+        }
+        const rest = await read(video.id, 'bytes=100-')
+        expect(rest).toMatchObject({ status: 206, range: `bytes 100-${size - 1}/${size}` })
+        expect(rest.body.equals(whole.subarray(100))).toBe(true)
+        expect(await read(video.id, `bytes=${size}-`)).toMatchObject({ status: 416, range: `bytes */${size}`, body: Buffer.alloc(0) })
+        const full = await read(video.id)
+        expect(full).toMatchObject({ status: 200, range: null, length: String(size), accept: 'bytes' })
+        expect(full.body.equals(whole)).toBe(true)
+        expect(await read(old!.id, 'bytes=3-5')).toMatchObject({ status: 206, range: 'bytes 3-5/10', body: Buffer.from('345') })
+      } finally {
+        await new Promise(resolve => server.close(resolve))
+      }
+    })
+
     it('reads a video\'s length and codecs at upload, even with moov after a chunk of media data, and hands them to submit checks', async () => {
       const whole = mp4({ moovLast: true, mdatBytes: mediaChunkBytes + 1_000, durationMs: 95_000, width: 1920, height: 1080, rotate: true, videoCodec: 'hvc1' })
       const stored = await storeMedia(context, org, 'reel.mp4', 'video/mp4', pieces(whole.subarray(0, 100), whole.subarray(100, mediaChunkBytes + 7), whole.subarray(mediaChunkBytes + 7)))
