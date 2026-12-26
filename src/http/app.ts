@@ -27,6 +27,7 @@ import { listOutsidePosts } from '../outside-posts.js'
 import { readResponses, watchResponses } from '../responses.js'
 import { deletePost, deletePostSchema, listDeletedPosts } from '../post-deletion.js'
 import { editPost, editPostSchema } from '../post-editing.js'
+import { likeCommentSchema, messageReactionSchema, setCommentLiked, setMessageReaction } from '../reactions.js'
 import { deleteReplySchema, deleteSentReply, hideCommentSchema, setCommentHidden } from '../moderation.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
@@ -191,6 +192,11 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     const org = organizationId.parse(getRouterParam(event, 'org'))
     return setCommentHidden(context, org, z.uuid().parse(getRouterParam(event, 'response')), hideCommentSchema.parse(await readJson(event)))
   }))
+  // Likes someone's comment as the account, or takes the like back. Repeating it changes nothing.
+  router.put('/v1/tenants/:org/responses/:response/liked', authed(async event => {
+    const org = organizationId.parse(getRouterParam(event, 'org'))
+    return setCommentLiked(context, org, z.uuid().parse(getRouterParam(event, 'response')), likeCommentSchema.parse(await readJson(event)))
+  }))
   // Approved comment replies, keyed by request key so a cancel reaches a submission whose answer was lost.
   router.post('/v1/tenants/:org/replies', authed(async event => {
     const org = organizationId.parse(getRouterParam(event, 'org'))
@@ -274,6 +280,12 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   }))
   router.delete('/v1/tenants/:org/whatsapp/links/:link', authed(async event => links().cancelPairing(
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'link')))))
+  // Reacts to a message the person sent, or takes the reaction away. Repeating it changes nothing.
+  router.put('/v1/tenants/:org/conversations/:conversation/messages/:message/reaction', authed(async event => {
+    const org = organizationId.parse(getRouterParam(event, 'org'))
+    return setMessageReaction(context, org, z.uuid().parse(getRouterParam(event, 'conversation')), z.uuid().parse(getRouterParam(event, 'message')),
+      messageReactionSchema.parse(await readJson(event)))
+  }))
   // A received attachment's bytes, read from the platform on request (WhatsApp keeps media IDs, never URLs).
   router.get('/v1/tenants/:org/conversations/:conversation/messages/:message/attachments/:index', authed(async event => {
     const file = await readAttachment(context, organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'conversation')),

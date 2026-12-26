@@ -22,7 +22,7 @@ request cannot succeed later: it also answers `detail.restart: true`, and
 | --- | --- |
 | `POST /v1/connect/start` | `{organizationId, providerAppId}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. |
 | `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
-| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, formats?, replies, hidesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
+| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, formats?, replies, hidesComments, likesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
 | `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?, timeZone?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in the organization's `timeZone`: an IANA name such as `America/New_York`, written exactly as the database lists it, `Europe/Rome` until one is set. A `PUT` without `maxPostsPerChannelPerDay` or `timeZone` keeps the stored one; `GET` and `PUT` answer both. Any other name, a UTC offset included, is refused (`invalid_time_zone`). The zone cannot change while any job of the tenant is `queued`, `running` or `uncertain` (`409 time_zone_has_queued_jobs`, nothing in the request is stored); a `PUT` that omits or repeats the stored zone still works. |
@@ -800,8 +800,9 @@ or username, counts, times and the comment's link are stored.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/tenants/:org/responses?jobIds=a,b&after=<cursor>&limit=50` | `jobIds` optional (at most 50), `limit` 1-200. Without `after`, the newest responses, newest first; with it, those first seen after the cursor, oldest first. `{responses: [{id, jobId, channelId, platform, externalId, parentExternalId, author: {name, handle}, text, likeCount, replyCount, publishedAt, firstSeenAt, updatedAt, url, fromChannel, replyId, hidden}], status: [{jobId, state, reason, checkedAt, nextCheckAt}], cursor}`. `fromChannel`: written by the channel's own account. `fromChannel` is `null` until a read says. `replyId`: the dashboard reply it came from, once a sent reply is read back. `hidden`: see [Hiding a comment](#hiding-a-comment). `status` covers the requested jobs; without `jobIds`, the newest 500 posts by publish time with stored responses or checked in the last 90 days, newest first. |
+| `GET /v1/tenants/:org/responses?jobIds=a,b&after=<cursor>&limit=50` | `jobIds` optional (at most 50), `limit` 1-200. Without `after`, the newest responses, newest first; with it, those first seen after the cursor, oldest first. `{responses: [{id, jobId, channelId, platform, externalId, parentExternalId, author: {name, handle}, text, likeCount, replyCount, publishedAt, firstSeenAt, updatedAt, url, fromChannel, replyId, hidden, liked}], status: [{jobId, state, reason, checkedAt, nextCheckAt}], cursor}`. `fromChannel`: written by the channel's own account. `fromChannel` is `null` until a read says. `replyId`: the dashboard reply it came from, once a sent reply is read back. `hidden`: see [Hiding a comment](#hiding-a-comment); `liked`: see [Liking a comment](#liking-a-comment). `status` covers the requested jobs; without `jobIds`, the newest 500 posts by publish time with stored responses or checked in the last 90 days, newest first. |
 | `PUT /v1/tenants/:org/responses/:response/hidden` | `{hidden, byUserId}` → `{response: {id, hidden}}`. See [Hiding a comment](#hiding-a-comment). |
+| `PUT /v1/tenants/:org/responses/:response/liked` | `{liked, byUserId}` → `{response: {id, liked}}`. See [Liking a comment](#liking-a-comment). |
 | `POST /v1/tenants/:org/responses/watch` | `{jobIds}` (1-20) → `{watchUntil}`. Watches those published posts for five minutes. |
 
 `state` is `ok`, `unavailable` (with the missing permission or the reason in
@@ -840,6 +841,23 @@ whatever became of them; past that, or with the share used up, it is
 `hidden` is what was last done here: a comment hidden or shown on the
 platform's own app is not noticed. The event log records `comment.hidden` and
 `comment.shown` with IDs only. Nothing is ever deleted.
+
+### Liking a comment
+
+`PUT /v1/tenants/:org/responses/:response/liked` (`{liked, byUserId}`) likes
+someone's comment as the account, or takes the like back, at once: `POST` or
+`DELETE /{comment-id}/likes` on a Facebook Page's posts, with the permission
+replies need. Instagram and YouTube have no such call; a channel says in
+`likesComments` whether it can, the others answer `409 not_supported`.
+
+It is a switch, like hiding: no request key, and `503 platform_unavailable`
+can be asked again. Meta refuses a like that is already there, so a refusal is
+checked against the comment before it is one. Refusals are `409`:
+`own_comment`, `comment_gone`, `missing_permission`, `channel_inactive`,
+`platform_refused`, and `paused` for a new like; taking one back works during
+a pause. `liked` on a comment is what was last done here. A like is not an
+answer: drafts and automatic answers go on. The event log records
+`comment.liked` and `comment.unliked` with IDs only.
 
 ### Posts made elsewhere
 
@@ -1126,7 +1144,7 @@ since it was stored. Reads spend from the call budget of the channel's app. A ra
 holds the channel back 15 minutes, doubling to 4 hours; a refused read (a
 missing permission) is tried again a day later.
 
-Messages are stored once and never changed. A received attachment keeps its
+Messages are stored once and never changed, but for the account's own reaction. A received attachment keeps its
 type (`image`, `video`, `audio`, `file` or `other`) and file name, never its
 URL. A message the channel's own account sent, through the engine or
 anywhere else, has `direction: 'out'`. Conversations and messages are
@@ -1138,7 +1156,7 @@ channel is disabled.
 | --- | --- |
 | `GET /v1/tenants/:org/conversations?channelId=&after=&limit=25` | Newest first by last message: `{conversations, next}`. `next` is the cursor for the following page, or null. |
 | `GET /v1/tenants/:org/conversations/:id` | `{conversation}`, the same item as in the list. |
-| `GET /v1/tenants/:org/conversations/:id/messages?before=&limit=20` | Newest first: `{messages: [{id, direction, text, attachments, sentAt, outgoingKey?}], next}`. `outgoingKey` is the request key of the engine's send that became this message. |
+| `GET /v1/tenants/:org/conversations/:id/messages?before=&limit=20` | Newest first: `{messages: [{id, direction, text, attachments, sentAt, outgoingKey?, reaction?}], next}`. `outgoingKey` is the request key of the engine's send that became this message; `reaction` the account's own, [put from here](#reacting-to-a-message). |
 | `POST /v1/tenants/:org/conversations/sync` | `{channelId?}` → `{channelIds}`, the channels made due. |
 | `POST /v1/meta/notifications` | `{objects: [{object: 'page' \| 'instagram', id}]}` (1-100), from the dashboard's verified Meta webhook receiver, not tenant-scoped → `{channelIds}`. Only the IDs are read: the matching channels are read again. |
 
@@ -1228,6 +1246,26 @@ text. Failure codes include `outside_window`, `missing_permission`,
 own code and a short message (`Meta 131047/2494010 (HTTP 400): …`), with
 phone numbers, email addresses and links replaced, at most 300 characters;
 it is logged the same way, and null once a message is sent.
+
+### Reacting to a message
+
+`PUT /v1/tenants/:org/conversations/:conversation/messages/:message/reaction`
+(`{reaction, byUserId}`) puts one of ❤️ 👍 😂 😮 😢 🙏 on a message the person
+sent, in place of the account's earlier one, or takes it away (`reaction:
+null`), at once: `sender_action: react` on Messenger and Instagram, a
+`reaction` message on WhatsApp business numbers. A channel that can lists them
+in `messages.reactions`. Linked WhatsApp accounts and browser accounts cannot
+yet.
+
+A message holds one reaction of the account's, so asking twice changes
+nothing: no request key, and `503 platform_unavailable` can be asked again.
+Refusals are `409`: `own_message`, `outside_window` (24 hours from the
+person's last message, as for a message), `paused`, `recipient_unknown`,
+`recipient_unavailable`, `missing_permission`, `channel_inactive`,
+`not_supported`, `platform_refused`; taking one away is not stopped by a pause.
+`reaction` on a stored message is what was last done here, never one put in
+the platform's app. The event log records `message.reacted` and
+`message.unreacted` with IDs only.
 
 ### WhatsApp
 

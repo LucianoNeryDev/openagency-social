@@ -3,9 +3,10 @@ import type { ChannelKind } from '../../db/schema.js'
 import { EngineError, invalid } from '../../errors.js'
 import { guardRateLimit, rateLimited } from '../meta/classify.js'
 import { GraphClient, GraphError, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
+import { reactionRefusal } from '../meta/messages.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from '../meta/token-expiry.js'
 import type {
-  ChannelLimits, ChannelTarget, ConnectedAccount, FindReplyOutcome, MediaDownloadInput, MediaDownloadResult, MessageRules, PlatformAdapter,
+  ChannelLimits, ChannelTarget, ConnectedAccount, FindReplyOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, MessageRules, PlatformAdapter,
   PublishOutcome, ReconcileOutcome, ResolvedProviderApp, SendMessageInput, SendMessageOutcome,
 } from '../types.js'
 import { bsuidPattern, waIdPattern, whatsappErrorCode } from './webhook.js'
@@ -26,7 +27,7 @@ const whatsappTextRules: MessageRules = {
   platform: 'whatsapp', permission: whatsappMessagingScope, maxLength: whatsappTextLimit, unit: 'characters', inbound: 'webhook',
 }
 /** Photos up to 5 MB, WhatsApp's limit. */
-const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 } }
+const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 }, reactions: true }
 
 /** A linked account holds no permissions: the linked device can message or it is gone. */
 const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device' }
@@ -261,6 +262,25 @@ export class WhatsAppAdapter implements PlatformAdapter {
       await this.graph.request('POST', path, { ...call, json: { messaging_product: 'whatsapp', status: 'read', message_id: input.readExternalId } }).catch(() => undefined)
     }
     return { kind: 'sent', externalId: sent.messages[0]!.id }
+  }
+
+  /**
+   * A reaction is a message of its own to WhatsApp, inside the same 24 hours;
+   * an empty emoji takes it away
+   * (https://developers.facebook.com/docs/whatsapp/cloud-api/messages/reaction-messages).
+   */
+  async reactToMessage(app: ResolvedProviderApp | null, input: MessageReactionInput): Promise<MessageReactionOutcome> {
+    const recipient = recipientField(input.recipientExternalId)
+    if (!app || input.channel.kind !== 'whatsapp_number' || !recipient) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    try {
+      sentSchema.parse(await this.graph.request('POST', `/${input.channel.externalId}/messages`, { token: input.token, appSecret: app.secret, json: {
+        messaging_product: 'whatsapp', recipient_type: 'individual', ...recipient, type: 'reaction',
+        reaction: { message_id: input.messageExternalId, emoji: input.reaction ?? '' },
+      } }))
+    } catch (error) {
+      return reactionRefusal(classifyWhatsAppSend(error))
+    }
+    return { kind: 'done' }
   }
 
   /**

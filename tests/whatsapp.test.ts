@@ -179,6 +179,17 @@ describe('WhatsApp sends', () => {
     expect(await whatsapp([]).adapter.sendMessage(app, sendInput({ recipientExternalId: 'nobody' }))).toMatchObject({ kind: 'failed', code: 'recipient_unknown' })
   })
 
+  it('sends a reaction as a message of its own kind, empty to take it away', async () => {
+    const { calls, adapter } = whatsapp([json({ messages: [{ id: 'wamid.R1' }] }), json({ messages: [{ id: 'wamid.R2' }] }), graphError(400, 131047)])
+    const react = (reaction: '👍' | null) => adapter.reactToMessage(app, { channel: sendInput().channel, token: 'token-abc', recipientExternalId: '393401234567',
+      messageExternalId: 'wamid.IN1', reaction })
+    expect(await react('👍')).toEqual({ kind: 'done' })
+    expect(await react(null)).toEqual({ kind: 'done' })
+    expect(calls.map(bodyOf)).toEqual(['👍', ''].map(emoji => ({ messaging_product: 'whatsapp', recipient_type: 'individual', to: '393401234567', type: 'reaction',
+      reaction: { message_id: 'wamid.IN1', emoji } })))
+    expect(await react('👍')).toMatchObject({ kind: 'failed', code: 'outside_window' })
+  })
+
   it('never lets a failed read receipt change a sent message', async () => {
     const { adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT3' }] }), graphError(500, 131000)])
     expect(await adapter.sendMessage(app, sendInput({ readExternalId: 'wamid.IN1' }))).toEqual({ kind: 'sent', externalId: 'wamid.OUT3' })
@@ -247,7 +258,7 @@ describe('WhatsApp sends', () => {
       .toEqual({ kind: 'not_found' })
     expect(() => adapter.validateSettings()).toThrow(/direct messages only/)
     expect(adapter.messageRules('whatsapp_number')).toEqual({ platform: 'whatsapp', permission: 'whatsapp_business_messaging', maxLength: 4_096,
-      unit: 'characters', inbound: 'webhook', photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 } })
+      unit: 'characters', inbound: 'webhook', photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 }, reactions: true })
     expect(adapter.messageRules('facebook_page')).toBeNull()
     expect(calls).toHaveLength(0)
   })

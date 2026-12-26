@@ -339,7 +339,7 @@ export async function listConversationMessages(context: EngineContext, organizat
   const end = rows.at(-1)
   return {
     messages: rows.map(({ message, outgoingKey }) => ({ id: message.id, direction: message.direction, text: message.text, attachments: message.attachments,
-      sentAt: message.sentAt.toISOString(), ...(outgoingKey ? { outgoingKey } : {}) })),
+      sentAt: message.sentAt.toISOString(), ...(outgoingKey ? { outgoingKey } : {}), ...(message.reaction ? { reaction: message.reaction } : {}) })),
     next: end && rows.length === options.limit ? encodeCursor(end.message.sentAt, end.message.id) : null,
   }
 }

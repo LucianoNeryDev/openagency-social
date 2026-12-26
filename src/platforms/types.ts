@@ -483,6 +483,31 @@ export type HideCommentOutcome =
   | { kind: 'done' }
   | Extract<ReplyOutcome, { kind: 'failed' }>
 
+export interface LikeCommentInput {
+  channel: ChannelTarget
+  token: string
+  /** The comment, someone else's, on the channel's own post. */
+  commentExternalId: string
+  liked: boolean
+}
+export type LikeCommentOutcome = HideCommentOutcome
+
+/** What a message can be answered with in one tap: the reactions Messenger, Instagram and WhatsApp all offer first. */
+export const messageReactions = ['❤️', '👍', '😂', '😮', '😢', '🙏'] as const
+export type MessageReaction = typeof messageReactions[number]
+
+export interface MessageReactionInput {
+  channel: ChannelTarget
+  token: string
+  recipientExternalId: string
+  /** The message, which the person sent to the channel. */
+  messageExternalId: string
+  /** Null takes the reaction away. */
+  reaction: MessageReaction | null
+}
+/** A message holds one reaction of the account's, so setting it twice changes nothing: never `uncertain`. */
+export type MessageReactionOutcome = HideCommentOutcome
+
 export interface DeleteReplyInput {
   channel: ChannelTarget
   token: string
@@ -535,6 +560,8 @@ export interface MessageRules {
   window?: false
   /** The photos a message may be, one each; none without it. */
   photo?: PhotoRules
+  /** The channel can react to a message (`reactToMessage`). */
+  reactions?: true
 }
 
 export interface PhotoRules {
@@ -696,6 +723,10 @@ export interface PlatformAdapter {
    * `replyRules`. Absent where the platform's API has no such thing.
    */
   hideComment?(app: ResolvedProviderApp | null, input: HideCommentInput): Promise<HideCommentOutcome>
+  /** Whether this kind's comments can be liked by the account (`likeComment`). */
+  likesComments?(kind: ChannelKind): boolean
+  /** Likes a comment as the account, or takes the like back; the permission is the one replies need. */
+  likeComment?(app: ResolvedProviderApp | null, input: LikeCommentInput): Promise<LikeCommentOutcome>
   /**
    * Deletes a reply the channel itself wrote; nothing brings it back. Same
    * permission as `replyRules`. Absent where the engine cannot.
@@ -721,6 +752,8 @@ export interface PlatformAdapter {
   conversationMessages?(app: ResolvedProviderApp | null, input: ConversationMessagesInput): Promise<PlatformMessage[]>
   /** Sends one text message, or one photo, to the participant: a single platform request. */
   sendMessage?(app: ResolvedProviderApp | null, input: SendMessageInput): Promise<SendMessageOutcome>
+  /** Reacts to a message the person sent, replacing the account's earlier reaction, or takes it away. */
+  reactToMessage?(app: ResolvedProviderApp | null, input: MessageReactionInput): Promise<MessageReactionOutcome>
   /** Looks in the conversation for a message the channel's own account sent with this text, for an uncertain send. */
   findMessage?(app: ResolvedProviderApp | null, input: FindMessageInput): Promise<FindReplyOutcome>
   /** Reads a received attachment's bytes by its media ID, where attachments keep one (WhatsApp). Reads only. */

@@ -3,7 +3,7 @@ import { InstagramLoginAdapter } from '../src/platforms/instagram/adapter.js'
 import { accountScopes, defaultMetaScopes, MetaAdapter } from '../src/platforms/meta/adapter.js'
 import { defaultTimeoutMs } from '../src/platforms/meta/graph.js'
 import { normalizeReplyText, pickOwnReply } from '../src/platforms/reply-match.js'
-import { RateLimited, type FindReplyInput, type ReplyInput, type ResolvedProviderApp } from '../src/platforms/types.js'
+import { RateLimited, type FindReplyInput, type LikeCommentInput, type ReplyInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { defaultYoutubeScopes, YoutubeAdapter, youtubeReplyScope } from '../src/platforms/youtube/adapter.js'
 import { granted } from './fixtures/reservation.js'
 
@@ -130,6 +130,26 @@ describe('Meta replies', () => {
     const login = instagramLogin([json({ success: true })])
     expect(await login.adapter.hideComment(instagramApp, { channel: igAccount, token: 'token-abc', commentExternalId: '17900', hidden: true })).toEqual({ kind: 'done' })
     expect(login.calls[0]!.url.host).toBe('graph.instagram.com')
+  })
+
+  it('likes a comment as the Page, and believes the comment itself when Graph refuses what is already so', async () => {
+    const like = (adapter: ReturnType<typeof meta>['adapter'], liked = true, channel: LikeCommentInput['channel'] = page) =>
+      adapter.likeComment(metaApp, { channel, token: 'token-abc', commentExternalId: '1_2_3', liked })
+    const { calls, adapter } = meta([json({ success: true }), json({ success: true })])
+    expect(await like(adapter)).toEqual({ kind: 'done' })
+    expect(await like(adapter, false)).toEqual({ kind: 'done' })
+    expect(calls.map(call => [call.method, call.url.pathname])).toEqual([['POST', '/v26.0/1_2_3/likes'], ['DELETE', '/v26.0/1_2_3/likes']])
+    const already = meta([graphError(400, 3501), json({ id: '1_2_3', user_likes: true })])
+    expect(await like(already.adapter)).toEqual({ kind: 'done' })
+    expect(already.calls[1]!.url.searchParams.get('fields')).toBe('user_likes')
+    expect(await like(meta([graphError(400, 3501), json({ id: '1_2_3', user_likes: false })]).adapter)).toMatchObject({ kind: 'failed', retryable: false })
+    expect(await like(meta([graphError(400, 100, { error_subcode: 33 }), graphError(400, 100, { error_subcode: 33 })]).adapter)).toMatchObject({ code: 'comment_gone' })
+    // A lost answer or a missing permission asks nothing more.
+    expect(await like(meta([timeout]).adapter)).toMatchObject({ retryable: true, code: 'platform_error' })
+    expect(await like(meta([graphError(403, 200, { message: 'Requires pages_manage_engagement permission' })]).adapter)).toMatchObject({ code: 'missing_permission' })
+    // Instagram has no such call.
+    expect(adapter.likesComments('instagram_account')).toBe(false)
+    expect(await like(meta([]).adapter, true, igAccount)).toMatchObject({ code: 'not_supported' })
   })
 
   it('deletes a reply by its ID', async () => {

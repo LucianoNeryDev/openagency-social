@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { bigserial, boolean, check, customType, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import type { MessageReaction } from '../platforms/types.js'
 
 const bytea = customType<{ data: Buffer, driverData: Buffer }>({ dataType: () => 'bytea' })
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
@@ -417,6 +418,8 @@ export const postResponses = pgTable('post_responses', {
   fromChannel: boolean('from_channel'),
   // When it was hidden from here (src/moderation.ts); null when it was not, or was shown again. Reads do not change it.
   hiddenAt: timestamp('hidden_at', { withTimezone: true }),
+  // When the account liked it from here (src/reactions.ts); null when it did not, or took it back. Reads do not change it.
+  likedAt: timestamp('liked_at', { withTimezone: true }),
 }, table => [
   check('post_responses_text_length', sql`char_length(text) <= 5000`),
   // Also the channel index: the channel cascade and the disabled-channel sweep use its leading column.
@@ -718,6 +721,8 @@ export const directMessages = pgTable('direct_messages', {
   attachments: jsonb('attachments').$type<MessageAttachment[]>().notNull().default([]),
   sentAt: timestamp('sent_at', { withTimezone: true }).notNull(),
   firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull(),
+  // The account's reaction to it, set from here (src/reactions.ts); reads do not change it.
+  reaction: text('reaction').$type<MessageReaction>(),
 }, table => [
   check('direct_messages_direction', oneOf('direction', ['in', 'out'])),
   check('direct_messages_text_length', sql`char_length(text) <= 5000`),

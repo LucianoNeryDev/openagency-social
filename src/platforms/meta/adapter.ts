@@ -6,7 +6,8 @@ import { mediaFileBytes, maxVideoBytes } from '../../media.js'
 import { checkFormat, firstCommentSchema, formatOf, formatsOf } from '../formats.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import type {
-  AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput, HideCommentInput, HideCommentOutcome,
+  AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome,
+  MessageReactionInput, MessageReactionOutcome,
   ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MessageRules, MetricsInput, MetricsResult, PlatformAdapter, PlatformMessage,
   PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyInput, ReplyOutcome, ReplyRules, ReplyTargetInput, ReplyTargetOutcome, ResolvedProviderApp,
   ResponsesInput, ResponsesResult, SendMessageInput, SendMessageOutcome,
@@ -16,9 +17,9 @@ import { pickPost, pickStory, type PostCandidate } from '../post-match.js'
 import { GraphClient, graphTime, spendAfterFirst, type GraphOptions } from './graph.js'
 import { facebookActivity, instagramActivity } from './activity.js'
 import { InstagramPublisher, maxCarouselItems, validateInstagram, type ContainerPoll } from './instagram.js'
-import { findDirectMessage, metaMessagePhoto, readConversationMessages, readConversations, sendDirectMessage } from './messages.js'
+import { findDirectMessage, metaMessagePhoto, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage } from './messages.js'
 import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics, orGone } from './metrics.js'
-import { deletePagePost, deleteReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramFindReply, instagramReply } from './replies.js'
+import { deletePagePost, deleteReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramFindReply, instagramReply, likeComment } from './replies.js'
 import { facebookResponses, instagramResponses } from './responses.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from './token-expiry.js'
 
@@ -39,8 +40,8 @@ const metaReplyRules: Partial<Record<ChannelKind, ReplyRules>> = {
  * engine allows 2,000 characters. Instagram's is 1,000 UTF-8 bytes.
  */
 const metaMessageRules: Partial<Record<ChannelKind, MessageRules>> = {
-  facebook_page: { platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo: metaMessagePhoto },
-  instagram_account: { platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo: metaMessagePhoto },
+  facebook_page: { platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo: metaMessagePhoto, reactions: true },
+  instagram_account: { platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo: metaMessagePhoto, reactions: true },
 }
 
 const tokenSchema = z.object({ access_token: z.string().min(1), expires_in: z.number().optional() })
@@ -472,6 +473,16 @@ export class MetaAdapter implements PlatformAdapter {
     return hideComment(this.graph, { token: input.token, appSecret: app.secret }, input, rules.permission)
   }
 
+  likesComments(kind: ChannelKind) {
+    return kind === 'facebook_page'
+  }
+
+  async likeComment(app: ResolvedProviderApp | null, input: LikeCommentInput): Promise<LikeCommentOutcome> {
+    const rules = metaReplyRules[input.channel.kind]
+    if (!app || !rules || !this.likesComments(input.channel.kind)) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    return likeComment(this.graph, { token: input.token, appSecret: app.secret }, input, rules.permission)
+  }
+
   async deleteReply(app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome> {
     const rules = metaReplyRules[input.channel.kind]
     if (!app || !rules) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
@@ -561,6 +572,13 @@ export class MetaAdapter implements PlatformAdapter {
     return sendDirectMessage(this.graph, { token: input.token, appSecret: app.secret },
       { path: `/${messagingNode(input.channel)}/messages`, recipientExternalId: input.recipientExternalId, text: input.text, photoUrl: input.photoUrl,
         permission: rules.permission })
+  }
+
+  async reactToMessage(app: ResolvedProviderApp | null, input: MessageReactionInput): Promise<MessageReactionOutcome> {
+    const rules = this.messageRules(input.channel.kind)
+    if (!app || !rules) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    return reactToDirectMessage(this.graph, { token: input.token, appSecret: app.secret },
+      { ...input, path: `/${messagingNode(input.channel)}/messages`, permission: rules.permission })
   }
 
   async findMessage(app: ResolvedProviderApp | null, input: FindMessageInput): Promise<FindReplyOutcome> {

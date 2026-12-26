@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Liking a comment on a Facebook Page's post
+  (`PUT …/responses/:response/liked`, channels say `likesComments`), and
+  reacting to a message on Messenger, Instagram and WhatsApp business numbers
+  (`PUT …/messages/:message/reaction`, channels say `messages.reactions`).
+  Migration `0049_likes_and_reactions` ([docs/api.md](docs/api.md#liking-a-comment)).
 - A post its owner deleted on YouTube, a Facebook Page or Instagram itself
   gets `deletedAt` after four reads in a row that no longer find it, and is
   not read again. `GET /v1/tenants/:org/deleted-posts?since=` lists the posts

@@ -1,6 +1,6 @@
 import type { EngineContext } from './context.js'
 import type { channels } from './db/schema.js'
-import type { PhotoRules } from './platforms/types.js'
+import { messageReactions, type MessageReaction, type PhotoRules } from './platforms/types.js'
 
 type Channel = typeof channels.$inferSelect
 type AvailabilityChannel = Pick<Channel, 'platform' | 'kind' | 'status' | 'providerAppId' | 'browserAccountId' | 'grantedScopes' | 'refusedScopes'>
@@ -13,8 +13,8 @@ export type ReplyAvailability =
   | { available: true, maxLength: number }
   | { available: false, reason: 'not_supported' | 'channel_inactive' | 'missing_permission', permission?: string }
 
-/** Whether people can send direct messages on a channel; Instagram's `maxLength` counts UTF-8 bytes. `photo`: what a photo may be, where one can be sent. */
-export type MessageAvailability = Extract<ReplyAvailability, { available: false }> | (Extract<ReplyAvailability, { available: true }> & { photo?: PhotoRules })
+/** Whether people can send direct messages on a channel; Instagram's `maxLength` counts UTF-8 bytes. `photo`: what a photo may be, where one can be sent; `reactions`: what a message can be answered with in one tap. */
+export type MessageAvailability = Extract<ReplyAvailability, { available: false }> | (Extract<ReplyAvailability, { available: true }> & { photo?: PhotoRules, reactions?: readonly MessageReaction[] })
 
 /**
  * Shared by replies and messages: the channel is active, no send was refused
@@ -47,5 +47,6 @@ export function messageAvailability(context: EngineContext, channel: Availabilit
   const rules = connected && adapter?.sendMessage ? adapter.messageRules?.(channel.kind) ?? null : null
   const result = availability(channel, rules, adapter?.replyRules?.(channel.kind)?.permission)
   // The platform fetches a photo from its public link: without one there is no photo to send.
-  return result.available && rules?.photo && context.publicMedia ? { ...result, photo: rules.photo } : result
+  if (!result.available) return result
+  return { ...result, ...(rules?.photo && context.publicMedia ? { photo: rules.photo } : {}), ...(rules?.reactions && adapter?.reactToMessage ? { reactions: messageReactions } : {}) }
 }

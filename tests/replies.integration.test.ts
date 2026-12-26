@@ -19,7 +19,7 @@ import { deletePost } from '../src/post-deletion.js'
 import { editPost } from '../src/post-editing.js'
 import { deleteSentReply, setCommentHidden, youtubeModerationsPerDay } from '../src/moderation.js'
 import type {
-  ConnectedAccount, DeletePostInput, EditPostInput, DeleteReplyInput, FindReplyInput, HideCommentInput, HideCommentOutcome, PlatformAdapter, PlatformResponse, PublishInput, ReplyInput, ReplyOutcome, ReplyTargetInput,
+  ConnectedAccount, DeletePostInput, EditPostInput, DeleteReplyInput, FindReplyInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, PlatformAdapter, PlatformResponse, PublishInput, ReplyInput, ReplyOutcome, ReplyTargetInput,
 } from '../src/platforms/types.js'
 import { pinProviderScopes, providerScopes } from '../src/provider-scopes.js'
 import {
@@ -27,6 +27,7 @@ import {
   replyReconcileDelaysMs, replyRequestKey, replyRetryDelayMs, resolveReply, runReplies, settleReply, submitReply, sweepReplies, type ReplySubmission,
 } from '../src/replies.js'
 import { YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
+import { setCommentLiked } from '../src/reactions.js'
 import { granted } from './fixtures/reservation.js'
 import { collectDueResponses, readResponses, storeResponses } from '../src/responses.js'
 import { applyRetention } from '../src/retention.js'
@@ -51,6 +52,10 @@ class FakeReplyPlatform implements PlatformAdapter {
   hideCalls: HideCommentInput[] = []
   hideWith: () => Promise<HideCommentOutcome> = async () => ({ kind: 'done' })
   hideComment?: (app: unknown, input: HideCommentInput) => Promise<HideCommentOutcome>
+  likeCalls: LikeCommentInput[] = []
+  likeWith: () => Promise<HideCommentOutcome> = async () => ({ kind: 'done' })
+  likesComments = () => false
+  async likeComment(_app: unknown, input: LikeCommentInput) { this.likeCalls.push(input); return this.likeWith() }
   deleteCalls: DeleteReplyInput[] = []
   deleteWith?: () => Promise<HideCommentOutcome>
   deleteReply?: (app: unknown, input: DeleteReplyInput) => Promise<HideCommentOutcome>
@@ -1018,6 +1023,39 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     expect((await stored()).hidden).toBe(false)
     const logged = (await db.select().from(events)).filter(event => event.kind.startsWith('comment.'))
     expect(logged.map(event => event.kind).sort()).toEqual(['comment.hidden', 'comment.shown'])
+    expect(JSON.stringify(logged)).not.toContain('text c1')
+  })
+
+  it('likes a comment once asked, takes the like back during a pause, and says so only when the platform did it', async () => {
+    const { channel } = await publishedPost()
+    meta.comments.push(comment('mine', { fromChannel: true }))
+    advance(hour)
+    await collectDueResponses(context)
+    const stored = async (externalId = 'c1') => (await readResponses(context, org, { limit: 50 })).responses.find(response => response.externalId === externalId)!
+    const { id, liked } = await stored()
+    expect(liked).toBe(false)
+    const like = (value: boolean, responseId = id, organizationId = org) => setCommentLiked(context, organizationId, responseId, { liked: value, byUserId: 'user-1' })
+    // The platform's adapter says for which kinds.
+    expect((await listChannels(context, org))[0]).toMatchObject({ likesComments: false })
+    await expect(like(true)).rejects.toMatchObject({ code: 'not_supported' })
+    meta.likesComments = () => true
+    expect((await listChannels(context, org))[0]).toMatchObject({ likesComments: true })
+
+    expect(await like(true)).toEqual({ response: { id, liked: true } })
+    expect(meta.likeCalls).toMatchObject([{ commentExternalId: 'c1', liked: true, token: 'token-secret', channel: { id: channel.id } }])
+    expect((await stored()).liked).toBe(true)
+    await expect(like(true, (await stored('mine')).id)).rejects.toMatchObject({ code: 'own_comment' })
+    await expect(like(true, id, 'other-org')).rejects.toMatchObject({ status: 404 })
+    await setPublishing(context, org, true, [])
+    await expect(like(true)).rejects.toMatchObject({ status: 409, code: 'paused' })
+    meta.likeWith = async () => ({ kind: 'failed', retryable: true, code: 'platform_error', detail: 'lost' })
+    await expect(like(false)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    expect((await stored()).liked).toBe(true)
+    meta.likeWith = async () => ({ kind: 'done' })
+    expect(await like(false)).toEqual({ response: { id, liked: false } })
+    expect((await stored()).liked).toBe(false)
+    const logged = (await db.select().from(events)).filter(event => event.kind.startsWith('comment.'))
+    expect(logged.map(event => event.kind).sort()).toEqual(['comment.liked', 'comment.unliked'])
     expect(JSON.stringify(logged)).not.toContain('text c1')
   })
 
