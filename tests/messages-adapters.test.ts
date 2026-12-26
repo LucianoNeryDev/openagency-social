@@ -351,3 +351,43 @@ describe('opening a received attachment', () => {
     await expect(new Response((result as { body: ReadableStream }).body).text()).rejects.toThrow('Media larger than allowed')
   })
 })
+
+describe('the story an Instagram message is about', () => {
+  const read = { channel: igAccount, token: 'token-abc', conversationExternalId: 'aWdfZAG06' }
+  const messages = (...values: object[]) => json({ messages: { data: values.map((value, index) => ({ id: `m_${index}`, created_time: '2030-01-01T10:05:00+0000', from: { id: '24' }, ...value })) } })
+  const link = 'https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1&signature=x'
+
+  it('is kept as an attachment after the message\'s own, without its address', async () => {
+    const { adapter, calls } = instagramLogin([messages({ message: 'Quanto costa?', story: { reply_to: { link, id: '17' } } }, { message: '', story: { mention: { link, id: '18' } } },
+      { message: 'Bella', story: { link, id: '19' } }, { message: 'Vista ieri', story: { id: '20' } }, { message: 'Ciao', attachments: { data: [{ mime_type: 'image/png' }] }, story: { reply_to: { link } } }, { message: 'Ok' }, { message: 'Ok', story: {} })])
+    const result = await adapter.conversationMessages(instagramApp, read)
+    const story = { type: 'story', mediaId: 'story' }
+    expect(result.map(message => message.attachments)).toEqual([[story], [story], [story], [{ type: 'story' }], [{ type: 'image' }, story], [], []])
+    expect(JSON.stringify(result)).not.toContain('lookaside')
+    expect(calls[0]!.url.searchParams.get('fields')).toBe('messages.limit(20){id,created_time,from,to,message,attachments,story}')
+  })
+
+  it('never keeps messages from being read: a refusal is asked again without it, and it is not asked for after that', async () => {
+    const { adapter, calls } = instagramLogin([graphError(400, 100), messages({ message: 'Ciao' }), messages({ message: 'Ciao' })])
+    for (let time = 0; time < 2; time++) expect(await adapter.conversationMessages(instagramApp, read)).toMatchObject([{ text: 'Ciao', attachments: [] }])
+    expect(calls.map(call => call.url.searchParams.get('fields')!.includes('story'))).toEqual([true, false, false])
+    // A conversation that cannot be read either way says so, and says nothing about the field.
+    const gone = instagramLogin([graphError(400, 100), graphError(400, 100), messages({ message: 'Ciao' })])
+    await expect(gone.adapter.conversationMessages(instagramApp, read)).rejects.toThrow()
+    await gone.adapter.conversationMessages(instagramApp, read)
+    expect(gone.calls[2]!.url.searchParams.get('fields')).toContain('story')
+    // Another refusal is not about the field.
+    const refusedRead = instagramLogin([graphError(403, 10)])
+    await expect(refusedRead.adapter.conversationMessages(instagramApp, read)).rejects.toThrow()
+    expect(refusedRead.calls).toHaveLength(1)
+  })
+
+  it('opens like a received file', async () => {
+    const input: MediaDownloadInput = { channel: igAccount, token: 'token-abc', mediaId: 'story', messageExternalId: 'm_1', index: 1, maxBytes: 100 }
+    const { adapter, calls } = instagramLogin([json({ story: { reply_to: { link, id: '17' } } }), () => new Response('mp4', { headers: { 'content-type': 'video/mp4' } })])
+    expect(await adapter.downloadMedia(instagramApp, input)).toMatchObject({ kind: 'ok', mimeType: 'video/mp4' })
+    expect(calls[0]!.url.searchParams.get('fields')).toBe('story')
+    expect(calls[1]!.url.href).toBe(link)
+    expect(await instagramLogin([json({ story: { id: '17' } })]).adapter.downloadMedia(instagramApp, input)).toEqual({ kind: 'unavailable', reason: 'gone' })
+  })
+})

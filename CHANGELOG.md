@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The story an Instagram message is about**: a message that answers a story,
+  or names the account in one, says so and opens it while Instagram still has
+  it. Before, "Quanto costa?" came without what it asked about and a mention as
+  an empty message. Meta refusing the field never stops messages from being
+  read ([docs](docs/api.md#received-attachments)). Not yet tried on a live account.
 - **Photos, videos and other files received on Messenger and
   Instagram can be opened**, as WhatsApp's can: the engine asks Meta for the
   file when a person opens it and stores nothing. For messages read from now
