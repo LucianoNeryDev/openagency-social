@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Photos, videos, voice messages and documents received on a linked WhatsApp
+  account can be opened, as on business numbers. Migration `0050_linked_media`
+  ([docs/api.md](docs/api.md#whatsapp)).
 - Photos in messages from linked WhatsApp accounts, JPEG or PNG up to 5 MB
   ([docs/api.md](docs/api.md#photos)).
 - Liking a comment on a Facebook Page's post

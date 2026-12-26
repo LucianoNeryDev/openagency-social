@@ -103,11 +103,12 @@ export class WhatsAppAdapter implements PlatformAdapter {
   private readonly graph: GraphClient
   private readonly fetcher: typeof fetch
 
-  /** `sendLinked` and `reactLinked` act from an account linked by QR code (src/whatsapp-links.ts), which has no provider app. */
+  /** `sendLinked`, `reactLinked` and `downloadLinked` act from an account linked by QR code (src/whatsapp-links.ts), which has no provider app. */
   constructor(private readonly options: GraphOptions & {
     redirectUri: string
     sendLinked?: (input: SendMessageInput) => Promise<SendMessageOutcome>
     reactLinked?: (input: MessageReactionInput) => Promise<MessageReactionOutcome>
+    downloadLinked?: (input: MediaDownloadInput) => Promise<MediaDownloadResult>
   }) {
     this.graph = new GraphClient(options)
     this.fetcher = options.fetch ?? fetch
@@ -302,6 +303,7 @@ export class WhatsAppAdapter implements PlatformAdapter {
 
   /** `GET /{media-id}` for a short-lived URL, then the bytes from Meta's CDN with the same token. */
   async downloadMedia(app: ResolvedProviderApp | null, input: MediaDownloadInput): Promise<MediaDownloadResult> {
+    if (input.channel.kind === 'whatsapp_linked' && this.options.downloadLinked) return this.options.downloadLinked(input)
     if (!app || !/^\d{1,40}$/.test(input.mediaId)) return { kind: 'unavailable', reason: 'gone' }
     let info: z.infer<typeof mediaInfoSchema>
     try {
@@ -339,7 +341,7 @@ function graphCodes(error: unknown): { metaCode?: number, metaSubcode?: number }
 }
 
 /** Errors the stream once more than `max` bytes went through, whatever the headers said. */
-function byteLimit(max: number) {
+export function byteLimit(max: number) {
   let seen = 0
   return new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {

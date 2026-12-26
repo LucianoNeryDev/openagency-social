@@ -1,11 +1,12 @@
+import { Readable } from 'node:stream'
 import makeWASocket, {
-  BufferJSON, DisconnectReason, initAuthCreds, isJidGroup, isJidNewsletter, isLidUser, isPnUser, jidDecode, jidNormalizedUser,
+  BufferJSON, DisconnectReason, downloadContentFromMessage, initAuthCreds, isJidGroup, isJidNewsletter, isLidUser, isPnUser, jidDecode, jidNormalizedUser,
   makeCacheableSignalKeyStore, normalizeMessageContent, prepareWAMessageMedia, proto, toNumber, WAMessageStatus, type AuthenticationCreds, type SignalDataSet,
   type SignalDataTypeMap, type SignalKeyStore, type WAMessage,
 } from 'baileys'
 import type { DeliveryStatus, MessageAttachment } from '../../db/schema.js'
 import { errorFields, log } from '../../log.js'
-import type { LinkAuthStore, LinkCloseReason, LinkedMessage, LinkedStatus, LinkedTransport } from './linked.js'
+import { linkedMediaId, type LinkAuthStore, type LinkCloseReason, type LinkedMedia, type LinkedMessage, type LinkedStatus, type LinkedTransport } from './linked.js'
 
 // The linked-device protocol, through Baileys. It is not an official WhatsApp
 // API (ADR 0007). Everything received here is untrusted third-party content.
@@ -54,25 +55,51 @@ async function authState(store: LinkAuthStore) {
 
 const clip = (value: string, length: number) => Array.from(value).slice(0, length).join('').trim()
 
+interface MediaFields { directPath?: string | null, mediaKey?: Uint8Array | null, mimetype?: string | null }
+
+/** Where a file is and the key that opens it, as the sender's phone wrote them; null for one that cannot be read. */
+function mediaReference(type: LinkedMedia['type'], fields: MediaFields): LinkedMedia | null {
+  const { directPath, mediaKey } = fields
+  // Written by the sender: plain ASCII without what JSON escapes, so the sealed reference always fits its column.
+  if (!directPath || !/^\/[!#-[\]-~]{1,1999}$/.test(directPath) || mediaKey?.length !== 32) return null
+  const mimeType = /^[\w.+-]{1,100}\/[\w.+-]{1,100}(?=;|$)/.exec(fields.mimetype ?? '')?.[0] ?? 'application/octet-stream'
+  return { type, directPath, mediaKey: Buffer.from(mediaKey).toString('base64'), mimeType }
+}
+
+/** Whether the sender let it be opened once: only their kind is shown, as WhatsApp's own linked devices do. */
+function viewOnce(message: WAMessage['message']) {
+  const content = normalizeMessageContent(message)
+  return Boolean(message?.viewOnceMessage || message?.viewOnceMessageV2 || message?.viewOnceMessageV2Extension
+    || message?.ephemeralMessage?.message?.viewOnceMessage || message?.ephemeralMessage?.message?.viewOnceMessageV2
+    || content?.imageMessage?.viewOnce || content?.videoMessage?.viewOnce || content?.audioMessage?.viewOnce)
+}
+
 /** The text and the kinds of anything else in a message; null for what is not a message to the person (reactions, edits, key exchanges). */
-export function messageContent(message: WAMessage['message']): { text: string, attachments: MessageAttachment[] } | null {
+export function messageContent(message: WAMessage['message']): { text: string, attachments: MessageAttachment[], media?: LinkedMedia } | null {
   const content = normalizeMessageContent(message)
   if (!content || content.protocolMessage || content.reactionMessage || content.pollUpdateMessage) return null
   const text = content.conversation ?? content.extendedTextMessage?.text ?? content.imageMessage?.caption ?? content.videoMessage?.caption
     ?? content.documentMessage?.caption ?? ''
   const attachments: MessageAttachment[] = []
-  if (content.imageMessage) attachments.push({ type: 'image' })
-  if (content.videoMessage || content.ptvMessage) attachments.push({ type: 'video' })
-  if (content.audioMessage) attachments.push({ type: 'audio' })
-  if (content.documentMessage) {
-    attachments.push({ type: 'file', ...(content.documentMessage.fileName ? { name: clip(content.documentMessage.fileName, maxNameLength) } : {}) })
+  const readable = !viewOnce(message)
+  let media: LinkedMedia | undefined
+  // A message carries one file at most.
+  const attach = (type: string, kind: LinkedMedia['type'], fields: MediaFields, name?: string | null) => {
+    const found = readable && !media ? mediaReference(kind, fields) : null
+    if (found) media = found
+    attachments.push({ type, ...(name ? { name: clip(name, maxNameLength) } : {}), ...(found ? { mediaId: linkedMediaId, mimeType: found.mimeType } : {}) })
   }
-  if (content.stickerMessage) attachments.push({ type: 'sticker' })
+  if (content.imageMessage) attach('image', 'image', content.imageMessage)
+  if (content.videoMessage) attach('video', 'video', content.videoMessage)
+  else if (content.ptvMessage) attach('video', 'video', content.ptvMessage)
+  if (content.audioMessage) attach('audio', 'audio', content.audioMessage)
+  if (content.documentMessage) attach('file', 'document', content.documentMessage, content.documentMessage.fileName)
+  if (content.stickerMessage) attach('sticker', 'sticker', content.stickerMessage)
   if (content.locationMessage || content.liveLocationMessage) attachments.push({ type: 'location' })
   if (content.contactMessage || content.contactsArrayMessage) attachments.push({ type: 'contacts' })
   // Anything unrecognised is shown as such, and flags the message for a person.
   if (!text && !attachments.length) attachments.push({ type: 'unsupported' })
-  return { text: clip(text, maxTextLength), attachments }
+  return { text: clip(text, maxTextLength), attachments, ...(media ? { media } : {}) }
 }
 
 /** A message of a one-to-one chat; null for groups, statuses, channels and the account's chat with itself. */
@@ -168,6 +195,17 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
           remember(messageId, message)
           await socket.relayMessage(address(recipient), message, { messageId })
         },
+      }
+    },
+    async download(media, signal) {
+      try {
+        // Baileys reads from WhatsApp's own media hosts only, whatever the sender wrote.
+        const stream = await downloadContentFromMessage({ directPath: media.directPath, mediaKey: Buffer.from(media.mediaKey, 'base64') }, media.type, { options: { signal } })
+        return Readable.toWeb(stream) as ReadableStream<Uint8Array>
+      } catch (error) {
+        const status = (error as { output?: { statusCode?: number } }).output?.statusCode
+        if (status === 403 || status === 404 || status === 410) return null
+        throw error
       }
     },
     async markRead(recipient, messageId) {

@@ -704,7 +704,7 @@ export interface MessageAttachment {
    */
   type: string
   name?: string
-  /** WhatsApp only: Meta's media ID, read on request (it expires there after about 30 days). Never a URL. */
+  /** WhatsApp only, read on request: Meta's media ID (it expires there after about 30 days), or `linked` for a linked account's `linkedMedia`. Never a URL. */
   mediaId?: string
   mimeType?: string
 }
@@ -723,7 +723,10 @@ export const directMessages = pgTable('direct_messages', {
   firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull(),
   // The account's reaction to it, set from here (src/reactions.ts); reads do not change it.
   reaction: text('reaction').$type<MessageReaction>(),
+  // A linked WhatsApp account: where the message's media is and its key, sealed with the session's own secret (src/whatsapp-links.ts). Never returned.
+  linkedMedia: text('linked_media'),
 }, table => [
+  check('direct_messages_linked_media_length', sql`char_length(linked_media) <= 4000`),
   check('direct_messages_direction', oneOf('direction', ['in', 'out'])),
   check('direct_messages_text_length', sql`char_length(text) <= 5000`),
   check('direct_messages_attachments_size', sql`pg_column_size(attachments) <= 8192`),

@@ -1,0 +1,2 @@
+ALTER TABLE "direct_messages" ADD COLUMN "linked_media" text;--> statement-breakpoint
+ALTER TABLE "direct_messages" ADD CONSTRAINT "direct_messages_linked_media_length" CHECK (char_length(linked_media) <= 4000);

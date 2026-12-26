@@ -1289,13 +1289,17 @@ to read conversations: the engine knows only what the dashboard forwards.
 | --- | --- |
 | `POST /v1/whatsapp/notifications` | The body of Meta's webhook request, unchanged (`application/json`, at most 1.1 MB), with its `X-Hub-Signature-256` header, from the dashboard's receiver; not tenant-scoped → `{stored, statuses, ignored}`. The engine checks the signature with the secret of the app each named number was connected through, and ignores the changes of numbers it does not hold, of another WABA, or not signed by their app. Inbound messages are stored once (by `wamid`); statuses update outgoing messages. A `5xx` means nothing was stored: the dashboard answers Meta with an error so Meta delivers it again. |
 | `POST /v1/tenants/:org/whatsapp/numbers` | `{providerAppId, businessAccountId, phoneNumberId, token}` → `201 {channels}`: an operator connects one number with a token they hold (a system user's). The number must be in that WABA (`400 number_not_in_account`) and the app's subscription to it must succeed. The token is sealed and never returned. |
-| `GET /v1/tenants/:org/conversations/:id/messages/:message/attachments/:index` | The bytes of a received attachment that has a `mediaId` (WhatsApp), read from Meta now, with its `content-type` (and `x-attachment-name`, URL-encoded, when it has a file name); at most 100 MB. `404 not_found`, `410 media_gone` (Meta keeps media about 30 days), `413 too_large`, `409 missing_permission`. |
+| `GET /v1/tenants/:org/conversations/:id/messages/:message/attachments/:index` | The bytes of an attachment that has a `mediaId` (WhatsApp), read from Meta now, with its `content-type` (and `x-attachment-name`, URL-encoded, when it has a file name); at most 100 MB. `404 not_found`, `410 media_gone` (Meta keeps media about 30 days), `413 too_large`, `409 missing_permission`, and on a linked account `503 platform_unavailable` while it is not connected. |
 
 A WhatsApp conversation is keyed by the person's business-scoped user ID, or
 by their phone number when Meta gives no ID; a send goes to the phone number
 when known, else to the user ID. Its window runs from the person's newest
 message, like the others. Received media keep `{type, name?, mediaId,
-mimeType}`, never a URL. Messages of other types are stored with an
+mimeType}`, never a URL. On a linked account `mediaId` is `linked`: where the
+file is and the key that opens it are kept beside the message, sealed with a
+secret of that session, and never returned. Linking the account again makes
+earlier files unreadable (`410 media_gone`); a file that may be opened once
+has its kind only. Messages of other types are stored with an
 attachment that names them and no text, or the text the person chose:
 `location` (its name and address, or coordinates, as `name`), `contacts`
 (the names), `reaction` (the emoji), `interactive` (a button or list reply;

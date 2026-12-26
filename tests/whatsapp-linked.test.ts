@@ -27,6 +27,33 @@ describe('messages of a linked WhatsApp', () => {
     expect(linkedMessage({ ...base, message: { pollCreationMessage: { name: 'x' } } }, own)).toMatchObject({ text: '', attachments: [{ type: 'unsupported' }] })
   })
 
+  it('keeps where a file is and its key apart from the attachment', () => {
+    const mediaKey = new Uint8Array(32).fill(7)
+    const file = { mimetype: 'application/pdf; charset=x', fileName: 'listino.pdf', directPath: '/v/t62/file', mediaKey }
+    expect(linkedMessage({ ...base, message: { documentMessage: file } }, own)).toMatchObject({
+      attachments: [{ type: 'file', name: 'listino.pdf', mediaId: 'linked', mimeType: 'application/pdf' }],
+      media: { type: 'document', directPath: '/v/t62/file', mediaKey: Buffer.from(mediaKey).toString('base64'), mimeType: 'application/pdf' } })
+    // A key of another length, or a path that is no path, leaves the kind alone.
+    for (const broken of [{ ...file, mediaKey: new Uint8Array(3) }, { ...file, directPath: 'https://example.com/x' },
+      { ...file, directPath: `/${'é'.repeat(1_500)}` }, { ...file, directPath: `/${'"'.repeat(1_500)}` }, { ...file, directPath: `/${'a'.repeat(2_000)}` }]) {
+      const message = linkedMessage({ ...base, message: { documentMessage: broken } }, own)!
+      expect(message.attachments).toEqual([{ type: 'file', name: 'listino.pdf' }])
+      expect(message.media).toBeUndefined()
+    }
+    expect(linkedMessage({ ...base, message: { audioMessage: { ...file, mimetype: '<script>' } } }, own)!.media!.mimeType).toBe('application/octet-stream')
+  })
+
+  it('shows only the kind of what may be opened once', () => {
+    const imageMessage = { mimetype: 'image/jpeg', directPath: '/v/t62/file', mediaKey: new Uint8Array(32) }
+    for (const message of [{ viewOnceMessage: { message: { imageMessage } } }, { viewOnceMessageV2: { message: { imageMessage } } },
+      { ephemeralMessage: { message: { viewOnceMessageV2: { message: { imageMessage } } } } }, { imageMessage: { ...imageMessage, viewOnce: true } }]) {
+      const found = linkedMessage({ ...base, message }, own)!
+      expect(found.attachments).toEqual([{ type: 'image' }])
+      expect(found.media).toBeUndefined()
+    }
+    expect(linkedMessage({ ...base, message: { ephemeralMessage: { message: { imageMessage } } } }, own)!.media).toBeDefined()
+  })
+
   it.each([
     ['a group', '120363000000000000@g.us'],
     ['a status', 'status@broadcast'],

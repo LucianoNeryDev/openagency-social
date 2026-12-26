@@ -20,11 +20,23 @@ export interface LinkedAccount {
   name: string | null
 }
 
+/** Where a message's file is on WhatsApp's servers, encrypted, and the key that opens it. */
+export interface LinkedMedia {
+  type: 'image' | 'video' | 'audio' | 'document' | 'sticker'
+  directPath: string
+  /** Base64. */
+  mediaKey: string
+  mimeType: string
+}
+
+/** The `mediaId` of an attachment whose reference is the message's `linkedMedia`. */
+export const linkedMediaId = 'linked'
+
 /**
  * One message of a one-to-one chat. For `fromMe` (written on the phone or
  * another linked device) `customer` is the person it went to.
  */
-export type LinkedMessage = WhatsAppInbound & { fromMe: boolean }
+export type LinkedMessage = WhatsAppInbound & { fromMe: boolean, media?: LinkedMedia }
 
 export interface LinkedStatus {
   externalId: string
@@ -59,6 +71,8 @@ export interface LinkedSocket {
   send(recipient: string, text: string, messageId: string): Promise<void>
   /** Uploads a photo to WhatsApp, encrypted; nobody sees it until `deliver` sends it. */
   upload(photo: MessagePhoto): Promise<LinkedUpload>
+  /** The file, decrypted as it is read; null when WhatsApp no longer has it. */
+  download(media: LinkedMedia, signal: AbortSignal): Promise<ReadableStream<Uint8Array> | null>
   markRead(recipient: string, messageId: string): Promise<void>
   /** Puts an emoji on a message the person sent, in place of an earlier one; null takes it away. */
   react(recipient: string, messageId: string, emoji: string | null): Promise<void>

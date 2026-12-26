@@ -676,6 +676,9 @@ export interface MediaDownloadInput {
   token: string
   /** The platform's media ID from a stored attachment. */
   mediaId: string
+  /** The message it came with, and a linked account's sealed reference to the file. */
+  messageExternalId?: string
+  linkedMedia?: string
   /** Larger files are refused before they are read. */
   maxBytes: number
 }

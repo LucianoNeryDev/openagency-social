@@ -19,7 +19,8 @@ import { createEngineApp } from '../src/http/app.js'
 import { storeMedia } from '../src/media.js'
 import { messageDigest, messageRequestKey, runMessages, submitMessage, type MessageSubmission } from '../src/messages.js'
 import { WhatsAppAdapter } from '../src/platforms/whatsapp/adapter.js'
-import { linkedMessageId, type LinkAuthStore, type LinkedEvents, type LinkedMessage, type LinkedTransport } from '../src/platforms/whatsapp/linked.js'
+import { linkedMessageId, type LinkAuthStore, type LinkedEvents, type LinkedMedia, type LinkedMessage, type LinkedTransport } from '../src/platforms/whatsapp/linked.js'
+import { readAttachment } from '../src/whatsapp.js'
 import { WhatsAppLinks } from '../src/whatsapp-links.js'
 import { setMessageReaction } from '../src/reactions.js'
 import { applyRetention } from '../src/retention.js'
@@ -38,6 +39,9 @@ interface FakeSocket {
   reads: string[]
   photos: Array<{ recipient: string, id: string, mimeType: string, bytes: Buffer, width: number | null, height: number | null }>
   uploadFails: boolean
+  /** What WhatsApp answers for a file: its bytes, null when it is gone, or an error. */
+  file: Buffer | null | Error
+  downloads: LinkedMedia[]
   reactions: Array<{ recipient: string, id: string, emoji: string | null }>
   loggedOut: boolean
   closed: boolean
@@ -47,7 +51,7 @@ interface FakeSocket {
 function fakeTransport() {
   const sockets: FakeSocket[] = []
   const transport: LinkedTransport = async (store, events) => {
-    const socket: FakeSocket = { store, events, sent: [], reads: [], photos: [], uploadFails: false, reactions: [], loggedOut: false, closed: false, sendFails: false }
+    const socket: FakeSocket = { store, events, sent: [], reads: [], photos: [], uploadFails: false, file: null, downloads: [], reactions: [], loggedOut: false, closed: false, sendFails: false }
     sockets.push(socket)
     return {
       async send(recipient, text, id) {
@@ -60,6 +64,11 @@ function fakeTransport() {
           if (socket.sendFails) throw new Error('connection closed')
           socket.photos.push({ recipient, id, ...photo })
         } }
+      },
+      async download(media) {
+        socket.downloads.push(media)
+        if (socket.file instanceof Error) throw socket.file
+        return socket.file && new Blob([new Uint8Array(socket.file)]).stream()
       },
       async markRead(_recipient, id) { socket.reads.push(id) },
       async react(recipient, id, emoji) {
@@ -96,7 +105,7 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     fake = fakeTransport()
     context = { db, providerSecrets: new Map(), keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) }, now: () => now,
       adapters: new Map([['whatsapp', new WhatsAppAdapter({ version: 'v26.0', redirectUri: 'https://dash-api.example.com/cb',
-        sendLinked: input => links.send(input), reactLinked: input => links.react(input) })]]) }
+        sendLinked: input => links.send(input), reactLinked: input => links.react(input), downloadLinked: input => links.download(input) })]]) }
     links = new WhatsAppLinks(context, fake.transport)
     context.whatsappLinks = links
     enableControlEvents(true)
@@ -201,6 +210,42 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     const { message: lost } = await submitMessage(context, org, photo())
     await runMessages(context)
     expect((await db.select().from(outgoingMessages).where(eq(outgoingMessages.id, lost.id!)))[0]).toMatchObject({ state: 'uncertain', errorCode: 'response_lost' })
+  })
+
+  it('reads a received file from WhatsApp on request, and keeps its key sealed', async () => {
+    const { socket, pairing } = await link()
+    const media: LinkedMedia = { type: 'document', directPath: '/v/t62/listino', mediaKey: Buffer.alloc(32, 7).toString('base64'), mimeType: 'application/pdf' }
+    await deliver(socket, message('', { attachments: [{ type: 'file', name: 'listino.pdf', mediaId: 'linked', mimeType: 'application/pdf' }], media }))
+    const [stored] = await db.select().from(directMessages)
+    expect(stored!.linkedMedia).toBeTruthy()
+    for (const secret of [media.directPath, media.mediaKey]) expect(JSON.stringify(stored)).not.toContain(secret)
+    // What the dashboard reads names the file and nothing that opens it.
+    const { messages } = await listConversationMessages(context, org, stored!.conversationId, { limit: 10 })
+    expect(messages[0]!.attachments).toEqual([{ type: 'file', name: 'listino.pdf', mediaId: 'linked', mimeType: 'application/pdf' }])
+    expect(JSON.stringify(messages)).not.toContain(stored!.linkedMedia!)
+
+    const read = (organizationId = org) => readAttachment(context, organizationId, stored!.conversationId, stored!.id, 0)
+    socket.file = Buffer.from('%PDF-1.7')
+    const file = await read()
+    expect(file).toMatchObject({ mimeType: 'application/pdf', name: 'listino.pdf', sizeBytes: null })
+    expect(await new Response(file.body).text()).toBe('%PDF-1.7')
+    expect(socket.downloads).toEqual([media])
+    await expect(read('someone-else')).rejects.toMatchObject({ status: 404 })
+
+    socket.file = null
+    await expect(read()).rejects.toMatchObject({ status: 410, code: 'media_gone' })
+    socket.file = new Error('socket hang up')
+    await expect(read()).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    // Copied onto another message, the reference does not open.
+    await db.update(directMessages).set({ externalId: 'OTHER' }).where(eq(directMessages.id, stored!.id))
+    await expect(read()).rejects.toMatchObject({ status: 410 })
+    await db.update(directMessages).set({ externalId: stored!.externalId }).where(eq(directMessages.id, stored!.id))
+
+    // Unlinked and linked again: the old session's secret is gone, and with it what it opened.
+    await links.unlink(pairing.channelId!)
+    const again = await link()
+    again.socket.file = Buffer.from('%PDF-1.7')
+    await expect(read()).rejects.toMatchObject({ status: 410 })
   })
 
   it('never sends twice a message whose fate is unknown', async () => {

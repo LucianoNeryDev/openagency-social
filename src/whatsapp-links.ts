@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { and, eq, ne, sql } from 'drizzle-orm'
 import { recordAccess } from './access.js'
 import { clock, recordEvent, type EngineContext } from './context.js'
@@ -9,10 +9,11 @@ import { channels, conversations, directMessages, whatsappLinkKeys } from './db/
 import { EngineError, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import {
-  linkedMessageId, linkedRecipientPattern, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedMessage, type LinkedSocket,
+  linkedMessageId, linkedRecipientPattern, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedMedia, type LinkedMessage, type LinkedSocket,
   type LinkedStatus, type LinkedTransport, type LinkedUpload,
 } from './platforms/whatsapp/linked.js'
-import type { MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
+import { byteLimit } from './platforms/whatsapp/adapter.js'
+import type { MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
 import { applyStatuses, findConversation, storeChange } from './whatsapp.js'
 
@@ -29,6 +30,10 @@ const pairingMemoryMs = 10 * 60_000
 const maxPendingPairings = 10
 const sendTimeoutMs = 30_000
 const uploadTimeoutMs = 60_000
+const downloadTimeoutMs = 5 * 60_000
+/** The name, among the session's keys, of the secret that seals the references to received files. */
+const mediaSecretName = 'media-secret'
+const mediaKeyring = (secret: string) => ({ activeKeyId: mediaSecretName, keys: new Map([[mediaSecretName, Buffer.from(secret, 'base64')]]) })
 /** A person is waiting for the answer to a reaction. */
 const reactTimeoutMs = 10_000
 const maxBackoffMs = 5 * 60_000
@@ -259,6 +264,52 @@ export class WhatsAppLinks {
     return { kind: 'done' }
   }
 
+  /** A message's file, read from WhatsApp on request: the engine keeps only where it is and its key, sealed. */
+  async download(input: MediaDownloadInput): Promise<MediaDownloadResult> {
+    const connection = this.connections.get(input.channel.id)
+    const socket = connection?.open ? connection.socket : null
+    if (!connection || !socket) throw new EngineError(503, 'platform_unavailable', 'WhatsApp is not connected; try again', undefined, 60)
+    const media = await this.openMedia(connection.store, input.linkedMedia, input.messageExternalId)
+    if (!media) return { kind: 'unavailable', reason: 'gone' }
+    let body
+    try {
+      body = await socket.download(media, AbortSignal.timeout(downloadTimeoutMs))
+    } catch (error) {
+      log('warn', 'whatsapp file not read', { channelId: input.channel.id, ...errorFields(error) })
+      throw new EngineError(503, 'platform_unavailable', 'WhatsApp did not hand over the file; try again', undefined, 60)
+    }
+    return body ? { kind: 'ok', mimeType: media.mimeType, sizeBytes: null, body: body.pipeThrough(byteLimit(input.maxBytes)) } : { kind: 'unavailable', reason: 'gone' }
+  }
+
+  /**
+   * The reference to a message's file, sealed with a secret of the session's
+   * own: it is kept with the session's keys, so it is sealed again with them
+   * when the token key changes, and unlinking the account leaves nothing that
+   * opens the files.
+   */
+  private async sealMedia(store: SessionStore, media: LinkedMedia, messageExternalId: string) {
+    let secret = await store.get(mediaSecretName)
+    if (!secret) {
+      secret = randomBytes(32).toString('base64')
+      await store.set([[mediaSecretName, secret]])
+    }
+    const sealed = sealToken(mediaKeyring(secret), JSON.stringify(media), `linked-media:${messageExternalId}`)
+    return `${sealed.nonce.toString('base64')}.${sealed.ciphertext.toString('base64')}`
+  }
+
+  private async openMedia(store: SessionStore, sealed: string | undefined, messageExternalId: string | undefined): Promise<LinkedMedia | null> {
+    const secret = await store.get(mediaSecretName)
+    const [nonce, ciphertext] = sealed?.split('.') ?? []
+    if (!secret || !nonce || !ciphertext || !messageExternalId) return null
+    try {
+      return JSON.parse(openToken(mediaKeyring(secret), { keyId: mediaSecretName, nonce: Buffer.from(nonce, 'base64'), ciphertext: Buffer.from(ciphertext, 'base64') },
+        `linked-media:${messageExternalId}`)) as LinkedMedia
+    } catch {
+      // Sealed for a session that has since been linked again.
+      return null
+    }
+  }
+
   /** A channel was disconnected or erased: the device is removed from the account and its session forgotten. */
   async unlink(channelId: string) {
     const connection = this.connections.get(channelId)
@@ -418,7 +469,11 @@ export class WhatsAppLinks {
   private async received(connection: Connection, found: LinkedMessage[]) {
     const channel = await this.channelOf(connection)
     if (!channel) return
-    const recent = found.filter(message => message.sentAt.getTime() >= channel.createdAt.getTime() - historySlackMs)
+    const recent: LinkedMessage[] = []
+    for (const { media, ...message } of found) {
+      if (message.sentAt.getTime() < channel.createdAt.getTime() - historySlackMs) continue
+      recent.push({ ...message, ...(media ? { linkedMedia: await this.sealMedia(connection.store, media, message.externalId) } : {}) })
+    }
     const inbound = recent.filter(message => !message.fromMe)
     if (inbound.length) {
       await storeChange(this.context, channel, { businessAccountId: '', phoneNumberId: channel.externalId, messages: inbound, statuses: [] })
@@ -437,7 +492,7 @@ export class WhatsAppLinks {
       if (!conversation) return
       const inserted = await transaction.insert(directMessages).values({ organizationId: channel.organizationId, channelId: channel.id,
         conversationId: conversation.id, externalId: message.externalId, direction: 'out', text: message.text, attachments: message.attachments,
-        sentAt: message.sentAt, firstSeenAt: now })
+        linkedMedia: message.linkedMedia ?? null, sentAt: message.sentAt, firstSeenAt: now })
         .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning({ id: directMessages.id })
       if (!inserted.length) return
       await transaction.update(conversations).set({ lastMessageAt: sql`greatest(${conversations.lastMessageAt}, ${message.sentAt}::timestamptz)`, updatedAt: now })
