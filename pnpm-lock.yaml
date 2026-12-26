@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       baileys:
-        specifier: 7.2.4
-        version: 7.2.4
+        specifier: 7.3.0
+        version: 7.3.0
       drizzle-orm:
         specifier: 0.45.4
         version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
@@ -886,8 +886,8 @@ packages:
     resolution: {integrity: sha512-drQflkpZlOfcmvOfJLNknQFncbo5grCFRPPIk4uSD4tmZ1JSCoSeWHbbVmBNgj2ScT59YPRvC9N0xsatrqLutg==}
     engines: {node: '>=20.0.0'}
 
-  baileys@7.2.4:
-    resolution: {integrity: sha512-4uw+0ZRzDiaJAuFtdDBqXTPObv1WvuPAXg7u1W+G4fApugXCbR0x8HJOtgkx78kpzuL87M39Ikkp0QNKgoM/vg==}
+  baileys@7.3.0:
+    resolution: {integrity: sha512-fLsudQfDQfe1hbI4wj/eagE+oIg1Y27d5n7nb9Rzhe+6ZaZTxmgTMMYSxEq5Uoa45SjY/tYgmLi1iKGu5QgVOw==}
     engines: {node: '>=20.0.0'}
     peerDependencies:
       audio-decode: ^2.1.3 || ^3.0.0 || ^4.0.0
@@ -2294,7 +2294,7 @@ snapshots:
 
   baileys-core@0.6.1: {}
 
-  baileys@7.2.4:
+  baileys@7.3.0:
     dependencies:
       '@cacheable/node-cache': 1.7.6
       '@hapi/boom': 9.1.4
