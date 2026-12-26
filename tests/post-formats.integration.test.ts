@@ -6,6 +6,7 @@ import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
 import { channels, events, jobs, postMetrics, providerApps } from '../src/db/schema.js'
 import { firstCommentMaxTries, firstCommentStaleMs, firstCommentVideoDelayMs, firstCommentVideoProcessingMs, postFirstComments } from '../src/jobs/first-comment.js'
+import { retryFollowUp } from '../src/jobs/follow-ups.js'
 import { reconcileJob, resolveJob, submitJobs, type SubmitInput } from '../src/jobs/service.js'
 import { claimNext, executeClaimed } from '../src/jobs/worker.js'
 import { storeMedia } from '../src/media.js'
@@ -243,6 +244,30 @@ describe.skipIf(!required)('post formats on PostgreSQL 17', () => {
     expect(await postFirstComments(context)).toMatchObject({ posted: 0, failed: 1 })
     expect((await read(id)).receipt!.firstComment).toMatchObject({ state: 'failed', code: 'too_late' })
     expect(adapter.comments).toHaveLength(0)
+  })
+
+  it('posts a failed comment when a person asks again, even weeks later, and gives that up after a day too', async () => {
+    const id = await published()
+    await setPublishing(context, org, true, [])
+    advance(20 * 24 * 60 * 60_000)
+    await postFirstComments(context)
+    await setPublishing(context, org, false, [])
+    const retry = () => retryFollowUp(context, id, { organizationId: org, approvedByUserId: 'user-2', approvedAt: now.toISOString() })
+    await retry()
+    await setPublishing(context, org, true, [])
+    advance(25 * 60 * 60_000)
+    expect(await postFirstComments(context)).toMatchObject({ posted: 0, failed: 1 })
+    expect((await read(id)).receipt!.firstComment).toMatchObject({ state: 'failed', code: 'too_late' })
+    await setPublishing(context, org, false, [])
+    expect(await retry()).toMatchObject({ job: { followUpRetry: false } })
+    // A refusal that may pass keeps the new day through its tries.
+    adapter.commentOutcomes = [{ kind: 'failed', retryable: true, code: 'rate_limited', detail: 'slow down' }]
+    expect(await postFirstComments(context)).toMatchObject({ retried: 1 })
+    advance(10 * 60_000)
+    expect(await postFirstComments(context)).toMatchObject({ posted: 1 })
+    await retry()
+    await postFirstComments(context)
+    expect(adapter.comments).toHaveLength(2)
   })
 
   it('settles a stale sending claim past the week\'s lookback as uncertain', async () => {

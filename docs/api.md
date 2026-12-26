@@ -470,6 +470,24 @@ reconciled job can never send it again. It is asked for when the job becomes
 settled comment records `job.first_comment` (`detail` `{state, code?}`) and
 sends Portal `jobs.changed`.
 
+### Trying a follow-up again
+
+A first comment or a thread that failed for sure can be asked for again by a
+person: `POST /v1/jobs/:id/follow-up/retry` with `{organizationId,
+approvedByUserId, approvedAt}` gives `{job}`. A job says `followUpRetry: true`
+while it can. The approved text is then written as the first time: the comment
+from the start, the thread from the post where it stopped, with three new tries
+and 24 hours from now (`retriedAt` on the receipt) instead of from `publishAt`.
+
+Never for `uncertain`, which may be out (`409 follow_up_uncertain`), nor where
+asking again cannot help (`post_deleted`, `post_gone`, `comment_gone`,
+`not_supported`, `invalid_settings`, `invalid_thread`) or nothing failed:
+`409 nothing_to_retry`. `409 paused` while publishing is paused and
+`409 channel_inactive` until the channel is reconnected. Asking again while it
+is waiting, on its way or done changes nothing and gives the job as it is. It
+records `job.follow_up_retried` (`detail` `{followUp, code,
+approvedByUserId}`).
+
 ### Text length
 
 Each channel's text is checked against its kind's `maxLength`, counted the
@@ -602,10 +620,11 @@ ordinary video.
 | --- | --- |
 | `POST /v1/jobs/cancel` | `{organizationId, postId, revision}` → per job `cancelled`, or `too_late` with its current state. |
 | `POST /v1/jobs/restore` | `{organizationId, postId, revision}` brings back the jobs a pause cancelled (`cancelled` with `lastError` `paused`), for Portal's "Ripristina" once the pause is lifted → per job `{jobId, channelId, state, result}`. `result` is `restored` (queued again, `lastError` null, to start now or at `publishAt` if still ahead), `paused` (publishing is still paused for its channel), `too_late` (more than 59 minutes past `publishAt`: submit a new revision), `channel_inactive`, `channel_access_expired`, `daily_limit` (the channel's day filled up meanwhile) or `not_cancelled_by_pause` (any other state, or cancelled by a person). Unknown post: `404`. |
-| `GET /v1/jobs?organizationId=&postId=` | Jobs with state, attempt count, receipt, last error, the base `failureCode` and `failedAt` (the instant the job last failed; both null unless it failed), `deletedAt` once a person had it [deleted](#deleting-a-post) and `editedAt` once one [edited](#editing-a-post) it. |
+| `GET /v1/jobs?organizationId=&postId=` | Jobs with state, attempt count, receipt, last error, the base `failureCode` and `failedAt` (the instant the job last failed; both null unless it failed), `deletedAt` once a person had it [deleted](#deleting-a-post) and `editedAt` once one [edited](#editing-a-post) it; `followUpRetry` while its first comment or thread can be [tried again](#trying-a-follow-up-again). |
 | `POST /v1/jobs/:id/reconcile` | `{organizationId}`. Reads the platform for an `uncertain` job: `published`, `failed`, `ambiguous` or `too_early`. A post matches when its caption equals the job's once both are normalised (Unicode NFKC, emoji variation selectors and zero-width characters removed, whitespace collapsed), or, when none does, when the first 60 characters of a caption of 20 or more agree and the post appeared within 30 minutes of the attempt (Meta may trim a caption or change its hashtags and emojis). Posts other jobs hold are skipped. On Facebook, posts the Page hid or made with `unpublished` are found in the feed (`include_hidden`) when the published posts have no match. A Facebook `video` or `reel` is looked for among the Page's videos or reels (`/{page-id}/videos`, `/{page-id}/video_reels`) by its description. A `story`, which has no text, is the one story made within 30 minutes of the attempt that no other job holds (`/{page-id}/stories`, Instagram's `/{ig-user-id}/stories`); two are `ambiguous`, and a story with no readable time is not taken. Stories are listed for 24 hours only, so a story not found a day or more after its attempt is `ambiguous` (a person decides with `resolve`), never `failed`. |
 | `POST /v1/jobs/:id/resolve` | A person settles an `uncertain` job: `{organizationId, outcome: "published", externalId, url?, resolvedByUserId}` (the post's platform ID, so metrics and replies keep working; refused with `receipt_taken` when another post of the channel has it) or `{organizationId, outcome: "not_published", resolvedByUserId}` (`failed`, `resolved_not_published`; submit a new revision to post it). Any other state: `409 not_uncertain`. |
 | `POST /v1/jobs/:id/retry` | `{organizationId, approvedByUserId, approvedAt, publishAt?}`. Sends one `failed` job again after a person's approval, through the same checks as `POST /v1/jobs` (publishing not paused, channel active and access not expired, daily limit and Instagram's limit with room): the job is queued again from the start with a new attempt count, `lastError`, `failureCode` and `failedAt` cleared. Its time stays `publishAt`, or five minutes from now when a retry time is not given; a given time must be at least five minutes ahead. A job `queued`, `running` or `uncertain` is refused (`409 retry_pending`, nothing sent); a `published` one `409 already_published`; any other state `409 not_failed`; one whose post was since submitted to that channel as a later revision `409 newer_revision` (`detail.revision`), whatever became of that one. |
+| `POST /v1/jobs/:id/follow-up/retry` | `{organizationId, approvedByUserId, approvedAt}`. Tries a published post's failed first comment again, or goes on with its thread: see [Trying a follow-up again](#trying-a-follow-up-again). |
 | `POST /v1/jobs/:id/delete` | `{organizationId, byUserId}` → `{job}`. Deletes a published post on the platform; see [Deleting a post](#deleting-a-post). |
 | `POST /v1/jobs/:id/edit` | `{organizationId, byUserId, content, title?}` → `{job}`. Replaces the text of a published post on the platform; see [Editing a post](#editing-a-post). |
 | `GET`/`PUT /v1/jobs/:id/comments` | `?organizationId=` / `{organizationId, byUserId, open}` → `{comments: {open}}`. Whether people can comment on a published post, and the switch; see [Comments on or off](#comments-on-or-off). |

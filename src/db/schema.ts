@@ -215,6 +215,8 @@ export interface FirstCommentReceipt {
   notBefore?: string
   /** A video post: until this instant a "not ready" refusal is tried again. */
   processingUntil?: string
+  /** When a person asked to try a failed one again (src/jobs/follow-ups.ts): its day starts over from here. */
+  retriedAt?: string
   updatedAt: string
 }
 
@@ -236,6 +238,8 @@ export interface ThreadReceipt {
   tries: number
   /** Not before this instant (a retry). */
   notBefore?: string
+  /** When a person asked to go on with one that stopped (src/jobs/follow-ups.ts): its day starts over from here. */
+  retriedAt?: string
   updatedAt: string
 }
 

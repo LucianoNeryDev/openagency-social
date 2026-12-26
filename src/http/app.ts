@@ -13,6 +13,7 @@ import { disableChannel, finishConnect, listChannels, readPublishing, setPublish
 import type { EngineContext } from '../context.js'
 import { databaseTimeoutOf, EngineError, invalid } from '../errors.js'
 import { eraseTenant } from '../erasure.js'
+import { retryFollowUp, retryFollowUpSchema } from '../jobs/follow-ups.js'
 import { cancelJobs, listJobs, reconcileJob, resolveJob, resolveJobSchema, restoreJobs, retryJob, retryJobSchema, submitJobs } from '../jobs/service.js'
 import { answeringHealth, publishingHealth } from '../jobs/health.js'
 import type { WorkerHealth } from '../jobs/worker.js'
@@ -400,6 +401,8 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     readPostCommentsSchema.parse(getQuery(event)))))
   router.put('/v1/jobs/:id/comments', authed(async event => setPostComments(context, z.uuid().parse(getRouterParam(event, 'id')),
     setPostCommentsSchema.parse(await readJson(event)))))
+  router.post('/v1/jobs/:id/follow-up/retry', authed(async event => retryFollowUp(context, z.uuid().parse(getRouterParam(event, 'id')),
+    retryFollowUpSchema.parse(await readJson(event)))))
   router.post('/v1/jobs/:id/retry', authed(async event => retryJob(context, z.uuid().parse(getRouterParam(event, 'id')),
     retryJobSchema.parse(await readJson(event)))))
   router.post('/v1/jobs/:id/reconcile', authed(async event => {

@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, isNull, lte, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, sql } from 'drizzle-orm'
 import { accessState } from '../access.js'
 import { readPublishing } from '../channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from '../context.js'
@@ -55,6 +55,8 @@ export type ThreadsResult = {
 
 const threadState = sql<string | null>`${jobs.receipt}->'thread'->>'state'`
 const threadUpdatedAt = sql`(${jobs.receipt}->'thread'->>'updatedAt')::timestamptz`
+/** A thread's day counts from its post's time, or from when a person asked to go on with it. */
+const threadSince = sql`greatest(${jobs.publishAt}, (${jobs.receipt}->'thread'->>'retriedAt')::timestamptz)`
 const threadNotBefore = sql`coalesce((${jobs.receipt}->'thread'->>'notBefore')::timestamptz, '-infinity'::timestamptz)`
 
 /**
@@ -68,7 +70,7 @@ export async function postThreads(context: EngineContext, stopping: () => boolea
   const now = clock(context)
   const published = eq(jobs.state, 'published')
   const staleBefore = new Date(now.getTime() - threadStaleMs).toISOString()
-  const tooLate = new Date(now.getTime() - threadWindowMs)
+  const tooLate = new Date(now.getTime() - threadWindowMs).toISOString()
   const stale = await context.db.select({ id: jobs.id }).from(jobs)
     .where(and(published, sql`${threadState} = 'sending'`, sql`${threadUpdatedAt} < ${staleBefore}::timestamptz`)).limit(batchSize)
   for (const { id } of stale) {
@@ -76,7 +78,7 @@ export async function postThreads(context: EngineContext, stopping: () => boolea
     if (await settle(context, id, 'sending', thread => ({ ...thread, state: 'failed', code: 'uncertain' }))) result.failed++
   }
   const late = await context.db.select({ id: jobs.id }).from(jobs)
-    .where(and(published, sql`${threadState} = 'pending'`, lte(jobs.publishAt, tooLate))).orderBy(asc(jobs.publishAt)).limit(batchSize)
+    .where(and(published, sql`${threadState} = 'pending'`, sql`${threadSince} <= ${tooLate}::timestamptz`)).orderBy(asc(jobs.publishAt)).limit(batchSize)
   for (const { id } of late) {
     if (await settle(context, id, 'pending', thread => ({ ...thread, state: 'failed', code: 'too_late' }))) result.failed++
   }
@@ -85,7 +87,7 @@ export async function postThreads(context: EngineContext, stopping: () => boolea
     and not (${jobs.channelId}::text = any(coalesce(${publishingControls.pausedChannelIds}, '{}'::text[])))`
   const due = await context.db.select({ id: jobs.id }).from(jobs)
     .leftJoin(publishingControls, eq(publishingControls.organizationId, jobs.organizationId))
-    .where(and(published, isNull(jobs.deletedAt), sql`${threadState} = 'pending'`, sql`${threadNotBefore} <= ${now.toISOString()}::timestamptz`, gt(jobs.publishAt, tooLate), running))
+    .where(and(published, isNull(jobs.deletedAt), sql`${threadState} = 'pending'`, sql`${threadNotBefore} <= ${now.toISOString()}::timestamptz`, sql`${threadSince} > ${tooLate}::timestamptz`, running))
     .orderBy(asc(jobs.publishAt)).limit(batchSize)
   for (const { id } of due) {
     try {
@@ -125,7 +127,7 @@ async function postNext(context: EngineContext, jobId: string): Promise<{ state:
   }
 
   // The claim commits before the request: from here this post is never written twice.
-  const claimed = await settle(context, jobId, 'pending', ({ total, externalIds, tries, updatedAt }) => ({ state: 'sending', total, externalIds, tries: tries + 1, updatedAt }))
+  const claimed = await settle(context, jobId, 'pending', ({ total, externalIds, tries, updatedAt, retriedAt }) => ({ state: 'sending', total, externalIds, tries: tries + 1, updatedAt, ...(retriedAt ? { retriedAt } : {}) }))
   if (!claimed) return null
   let prepared
   try {
