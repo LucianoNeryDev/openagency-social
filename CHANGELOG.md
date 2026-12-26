@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Link cards on Bluesky**: the first link of a post without photos or video,
+  and of each post of a thread, shows the page's title, description and
+  picture, as from the app. The page is read by Bluesky's own card service,
+  never by the engine; when it has no answer the post goes out without a card.
 - **Photo descriptions** (alternative text): `mediaDescriptions` on a submitted
   revision says what each photo shows, and Facebook, Instagram, Threads,
   LinkedIn and Bluesky get it with the photo. Channels say whether they take

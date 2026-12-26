@@ -211,8 +211,7 @@ Updated 2026-12-24.
 - Media kept outside PostgreSQL, in object storage, so backups and restores
   stay small.
 - An official API for Google Business Profile.
-- Bluesky: a post proven on a real account, link cards, and editing a
-  post.
+- Bluesky: a post proven on a real account, and editing a post.
 - Release 0.2.0, with tagged releases from then on.
 - Google Business Profile reviews: new reviews read, answered through the
   same decision, drafts, risk gate and approval as comments, and their

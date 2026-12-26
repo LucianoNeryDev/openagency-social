@@ -407,6 +407,9 @@ and never stored. Refusals: `400 login_refused` (wrong name or app password),
 `detail.until`, `503 platform_unavailable`. Posts take up to 300 characters,
 with up to 4 JPEG or PNG images (2 MB each) or one MP4 video (H.264 or HEVC,
 300 MB); links, `#hashtags` and `@handles` in the text are made tappable.
+A post without images or video shows the preview card of its first link, and so
+does each post of a thread; Bluesky's own service (`cardyb.bsky.app`) reads the
+page, and without its answer the post goes out with no card.
 Settings: `format` (`post` or `thread`) and `firstComment` (300 characters, on a post). Its comments
 are read at every depth (as many as Bluesky lists for a thread, the newest 300
 kept), answered, liked and deleted, but not hidden, and its posts can be

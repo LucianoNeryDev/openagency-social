@@ -31,7 +31,7 @@ limit comes from.
   are not yet proven on the live sites
   ([architecture.md](architecture.md#official-apis-and-the-browser-runner)).
 - **Bluesky** accounts must live on Bluesky's own servers, not on one run by
-  someone else. A link gets no preview card. A post of thousands of
+  someone else. A reply or a first comment gets no preview card for its link. A post of thousands of
   comments is not read whole: Bluesky lists a few hundred. Reading is checked
   against the live service; publishing, answering and messages are not yet
   proven on a real account.
