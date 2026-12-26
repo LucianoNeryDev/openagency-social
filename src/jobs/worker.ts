@@ -19,6 +19,7 @@ import { browserSendsIntervalMs } from '../browser-pacing.js'
 import { collectDueConversations, conversationsIntervalMs } from '../conversations.js'
 import { messagesIntervalMs, runMessages, sweepMessages } from '../messages.js'
 import { applyRetention, retentionIntervalMs, RetentionHeartbeat, type RetentionReport } from '../retention.js'
+import { rollUpBrandDays, rollupsIntervalMs } from '../rollups.js'
 import { checkDueTokens, tokenCheckIntervalMs } from '../token-check.js'
 import { answeringIntervalMs, runAnswering } from '../answering/pipeline.js'
 import { AttemptClosedError, type PublishOutcome } from '../platforms/types.js'
@@ -357,6 +358,8 @@ export class Worker {
   private conversations: Promise<void> | undefined
   private messages: Promise<void> | undefined
   private retention: Promise<void> | undefined
+  private rollups: Promise<void> | undefined
+  private lastRollups = 0
   private readonly retentionHeartbeat = new RetentionHeartbeat()
   // Webhook deliveries: a few requests at once, outside the job slots.
   private webhooks: Promise<void> | undefined
@@ -547,6 +550,13 @@ export class Worker {
           .then(result => { if (result.posted || result.failed || result.retried) log('info', 'first comments processed', result) })
           .catch(error => log('error', 'first comments pass failed', errorFields(error)))
           .finally(() => { this.firstComments = undefined })
+      }
+      if (!this.rollups && Date.now() - this.lastRollups >= rollupsIntervalMs) {
+        this.lastRollups = Date.now()
+        this.rollups = rollUpBrandDays(this.context)
+          .then(result => { if (result.rows) log('info', 'brand day rollups stored', result) })
+          .catch(error => log('error', 'rollups pass failed', errorFields(error)))
+          .finally(() => { this.rollups = undefined })
       }
       if (!this.retention && Date.now() - this.lastRetention >= retentionIntervalMs) {
         this.lastRetention = Date.now()

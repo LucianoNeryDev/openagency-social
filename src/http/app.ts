@@ -22,6 +22,7 @@ import { RateLimited } from '../platforms/types.js'
 import { retryAfterSeconds } from '../pause.js'
 import { readChannelMetrics } from '../channel-metrics.js'
 import { readMetricDays, readMetricHistory, readMetrics } from '../metrics.js'
+import { readRollups } from '../rollups.js'
 import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
 import { listOutsidePosts } from '../outside-posts.js'
 import { readResponses, watchResponses } from '../responses.js'
@@ -170,6 +171,11 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.get('/v1/tenants/:org/metrics/days', authed(async event => {
     const query = queries.metricsDays.parse(getQuery(event))
     return { days: await readMetricDays(context, organizationId.parse(getRouterParam(event, 'org')), [...new Set(query.jobIds)], query.days) }
+  }))
+  // Stored per-channel daily rollups: views and engagements of the day, latest follower count.
+  router.get('/v1/tenants/:org/metrics/rollups', authed(async event => {
+    const query = queries.metricsRollups.parse(getQuery(event))
+    return { rollups: await readRollups(context, organizationId.parse(getRouterParam(event, 'org')), query.days, query.channelIds) }
   }))
   // Account numbers of the tenant's channels, with their history.
   router.get('/v1/tenants/:org/channel-metrics', authed(async event => {

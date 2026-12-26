@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { bigserial, boolean, check, customType, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { bigint, bigserial, boolean, check, customType, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 import type { MessageReaction } from '../platforms/types.js'
 
 const bytea = customType<{ data: Buffer, driverData: Buffer }>({ dataType: () => 'bytea' })
@@ -355,6 +355,28 @@ export const postMetricDays = pgTable('post_metric_days', {
   primaryKey({ columns: [table.jobId, table.day] }),
   index('post_metric_days_organization').on(table.organizationId, table.day),
   index('post_metric_days_channel').on(table.channelId, table.day),
+])
+
+/**
+ * One stored daily rollup per channel and day (YYYY-MM-DD, Pacific), computed
+ * from `post_metric_days` and metric samples (src/rollups.ts) so history
+ * outlives platform API windows and the dashboard can compare periods without
+ * rescanning every post. `views` and `engagements` are that day's numbers
+ * when the source has them; `followers` is the latest follower count of the
+ * day. Null means no data for that metric that day, never zero. Kept with the
+ * 400-day metric history.
+ */
+export const brandDayRollups = pgTable('brand_day_rollups', {
+  organizationId: text('organization_id').notNull(),
+  channelId: uuid('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  day: date('day').notNull(),
+  views: bigint('views', { mode: 'number' }),
+  engagements: bigint('engagements', { mode: 'number' }),
+  followers: bigint('followers', { mode: 'number' }),
+  collectedAt: timestamp('collected_at', { withTimezone: true }).notNull(),
+}, table => [
+  primaryKey({ columns: [table.channelId, table.day] }),
+  index('brand_day_rollups_organization').on(table.organizationId, table.day),
 ])
 
 /** Account-level numbers. `views`, `reach` and `profileViews` cover the last full day. */
