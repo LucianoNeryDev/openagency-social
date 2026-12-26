@@ -9,6 +9,8 @@ import { editPostSchema } from '../post-editing.js'
 import { messageSubmissionSchema } from '../messages.js'
 import { replySubmissionSchema } from '../replies.js'
 import { engagementCommentSchema } from '../engagement.js'
+import { deleteMessageSchema } from '../message-changes.js'
+import { likeCommentSchema, messageReactionSchema } from '../reactions.js'
 import { deleteReplySchema, hideCommentSchema } from '../moderation.js'
 import { webhookCreateSchema, webhookUpdateSchema } from '../webhooks.js'
 import { whatsappConnectSchema } from '../whatsapp.js'
@@ -74,6 +76,7 @@ export const operations: Operation[] = [
   { method: 'get', path: '/v1/tenants/:org/responses', tag: 'Comments', summary: 'Comments on published posts, and how reading them goes', query: queries.responses },
   { method: 'post', path: '/v1/tenants/:org/responses/watch', tag: 'Comments', summary: 'Read these posts\' comments every 30 seconds for five minutes', body: bodies.watchResponses },
   { method: 'put', path: '/v1/tenants/:org/responses/:response/hidden', tag: 'Comments', summary: 'Hide a comment on the platform, or show it again', body: hideCommentSchema },
+  { method: 'put', path: '/v1/tenants/:org/responses/:response/liked', tag: 'Comments', summary: 'Like a comment as the account, or take the like back', body: likeCommentSchema },
   { method: 'post', path: '/v1/tenants/:org/replies', tag: 'Comments', summary: 'Submit an approved comment reply', body: replySubmissionSchema, status: 201, repeat: 200 },
   { method: 'get', path: '/v1/tenants/:org/replies', tag: 'Comments', summary: 'Read replies by request key', query: queries.replies },
   { method: 'post', path: '/v1/tenants/:org/replies/:key/cancel', tag: 'Comments', summary: 'Cancel a reply, or a submission still on its way' },
@@ -93,6 +96,10 @@ export const operations: Operation[] = [
   { method: 'post', path: '/v1/tenants/:org/whatsapp/links', tag: 'Direct messages', summary: 'Start linking a WhatsApp account by QR code (unofficial)', status: 201 },
   { method: 'get', path: '/v1/tenants/:org/whatsapp/links/:link', tag: 'Direct messages', summary: 'A pairing\'s state and QR code' },
   { method: 'delete', path: '/v1/tenants/:org/whatsapp/links/:link', tag: 'Direct messages', summary: 'Give up a pairing' },
+  { method: 'put', path: '/v1/tenants/:org/conversations/:conversation/messages/:message/reaction', tag: 'Direct messages',
+    summary: 'React to a message the person sent, or take the reaction away', body: messageReactionSchema },
+  { method: 'post', path: '/v1/tenants/:org/conversations/:conversation/messages/:message/delete', tag: 'Direct messages',
+    summary: 'Delete for everyone a message the account sent', body: deleteMessageSchema },
   { method: 'get', path: '/v1/tenants/:org/conversations/:conversation/messages/:message/attachments/:index', tag: 'Direct messages',
     summary: 'A received attachment\'s bytes, read from the platform', produces: 'application/octet-stream' },
   { method: 'post', path: '/v1/tenants/:org/messages', tag: 'Direct messages', summary: 'Submit an approved direct message', body: messageSubmissionSchema, status: 201, repeat: 200 },

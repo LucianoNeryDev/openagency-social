@@ -187,6 +187,7 @@ async function automationState(executor: Executor, organizationId: string, draft
     return refuse('guard_settings', 'Automatic answering is off for this tenant or this kind')
   }
   if (draft.responseId && await commentHidden(executor, draft.responseId)) return refuse('guard_superseded', 'A person hid the comment')
+  if (kind === 'message' && await changedSince(executor, draft)) return refuse('guard_superseded', 'The person edited or deleted the message')
   if (kind === 'message' && await answeredOnPhone(executor, draft)) return refuse('guard_superseded', 'A person already answered from the phone')
   const hosts = draft.draftText ? await draftForeignLinks(executor, draft, stored!) : []
   if (hosts.length) return refuse('guard_foreign_link', `The draft links to hosts that are not the brand's: ${hosts.join(', ')}`, hosts)
@@ -197,6 +198,14 @@ async function automationState(executor: Executor, organizationId: string, draft
 async function commentHidden(executor: Executor, responseId: string) {
   const [row] = await executor.select({ hiddenAt: postResponses.hiddenAt }).from(postResponses).where(eq(postResponses.id, responseId)).limit(1)
   return Boolean(row?.hiddenAt)
+}
+
+/** Whether the drafted message was edited or deleted since the draft was made. */
+async function changedSince(executor: Executor, draft: DraftRow) {
+  if (!draft.conversationId) return false
+  const [row] = await executor.select({ editedAt: directMessages.editedAt, deletedAt: directMessages.deletedAt }).from(directMessages)
+    .where(and(eq(directMessages.conversationId, draft.conversationId), eq(directMessages.externalId, draft.inboundExternalId))).limit(1)
+  return Boolean(row?.deletedAt || (row?.editedAt && row.editedAt >= draft.createdAt))
 }
 
 /**

@@ -135,7 +135,7 @@ export async function driverFor(context: EngineContext, channel: typeof channels
 }
 
 /** What a refusal says about the channel itself: a permission its grant lacks, or a token to renew. */
-async function recordRefusal(context: EngineContext, channel: typeof channels.$inferSelect, outcome: Extract<HideCommentOutcome, { kind: 'failed' }>) {
+export async function recordRefusal(context: EngineContext, channel: typeof channels.$inferSelect, outcome: Extract<HideCommentOutcome, { kind: 'failed' }>) {
   const now = clock(context)
   await context.db.transaction(async transaction => {
     if (outcome.permission) {
@@ -174,7 +174,7 @@ export function refusal(reason: string, permission?: string) {
   return conflict('not_supported', 'This cannot be done on this channel')
 }
 
-const tryAgain = (message: string) => new EngineError(503, 'platform_unavailable', message, undefined, 60)
+export const tryAgain = (message: string) => new EngineError(503, 'platform_unavailable', message, undefined, 60)
 
 export function failure(outcome: Extract<HideCommentOutcome, { kind: 'failed' }>) {
   if (outcome.permission || outcome.code === 'channel_inactive') return refusal(outcome.permission ? 'missing_permission' : 'channel_inactive', outcome.permission)

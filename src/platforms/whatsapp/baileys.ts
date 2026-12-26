@@ -1,11 +1,12 @@
+import { Readable } from 'node:stream'
 import makeWASocket, {
-  BufferJSON, DisconnectReason, initAuthCreds, isJidGroup, isJidNewsletter, isLidUser, isPnUser, jidDecode, jidNormalizedUser,
-  makeCacheableSignalKeyStore, normalizeMessageContent, proto, toNumber, WAMessageStatus, type AuthenticationCreds, type SignalDataSet,
+  BufferJSON, DisconnectReason, downloadContentFromMessage, initAuthCreds, isJidGroup, isJidNewsletter, isLidUser, isPnUser, jidDecode, jidNormalizedUser,
+  makeCacheableSignalKeyStore, normalizeMessageContent, prepareWAMessageMedia, proto, toNumber, WAMessageStatus, WAMessageStubType, type AuthenticationCreds, type SignalDataSet,
   type SignalDataTypeMap, type SignalKeyStore, type WAMessage,
 } from 'baileys'
 import type { DeliveryStatus, MessageAttachment } from '../../db/schema.js'
 import { errorFields, log } from '../../log.js'
-import type { LinkAuthStore, LinkCloseReason, LinkedMessage, LinkedStatus, LinkedTransport } from './linked.js'
+import { linkedMediaId, type LinkAuthStore, type LinkCloseReason, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedStatus, type LinkedTransport } from './linked.js'
 
 // The linked-device protocol, through Baileys. It is not an official WhatsApp
 // API (ADR 0007). Everything received here is untrusted third-party content.
@@ -54,43 +55,85 @@ async function authState(store: LinkAuthStore) {
 
 const clip = (value: string, length: number) => Array.from(value).slice(0, length).join('').trim()
 
+interface MediaFields { directPath?: string | null, mediaKey?: Uint8Array | null, mimetype?: string | null }
+
+/** Where a file is and the key that opens it, as the sender's phone wrote them; null for one that cannot be read. */
+function mediaReference(type: LinkedMedia['type'], fields: MediaFields): LinkedMedia | null {
+  const { directPath, mediaKey } = fields
+  // Written by the sender: plain ASCII without what JSON escapes, so the sealed reference always fits its column.
+  if (!directPath || !/^\/[!#-[\]-~]{1,1999}$/.test(directPath) || mediaKey?.length !== 32) return null
+  const mimeType = /^[\w.+-]{1,100}\/[\w.+-]{1,100}(?=;|$)/.exec(fields.mimetype ?? '')?.[0] ?? 'application/octet-stream'
+  return { type, directPath, mediaKey: Buffer.from(mediaKey).toString('base64'), mimeType }
+}
+
+/** Whether the sender let it be opened once: only their kind is shown, as WhatsApp's own linked devices do. */
+function viewOnce(message: WAMessage['message']) {
+  const content = normalizeMessageContent(message)
+  return Boolean(message?.viewOnceMessage || message?.viewOnceMessageV2 || message?.viewOnceMessageV2Extension
+    || message?.ephemeralMessage?.message?.viewOnceMessage || message?.ephemeralMessage?.message?.viewOnceMessageV2
+    || content?.imageMessage?.viewOnce || content?.videoMessage?.viewOnce || content?.audioMessage?.viewOnce)
+}
+
 /** The text and the kinds of anything else in a message; null for what is not a message to the person (reactions, edits, key exchanges). */
-export function messageContent(message: WAMessage['message']): { text: string, attachments: MessageAttachment[] } | null {
+export function messageContent(message: WAMessage['message']): { text: string, attachments: MessageAttachment[], media?: LinkedMedia } | null {
   const content = normalizeMessageContent(message)
   if (!content || content.protocolMessage || content.reactionMessage || content.pollUpdateMessage) return null
   const text = content.conversation ?? content.extendedTextMessage?.text ?? content.imageMessage?.caption ?? content.videoMessage?.caption
     ?? content.documentMessage?.caption ?? ''
   const attachments: MessageAttachment[] = []
-  if (content.imageMessage) attachments.push({ type: 'image' })
-  if (content.videoMessage || content.ptvMessage) attachments.push({ type: 'video' })
-  if (content.audioMessage) attachments.push({ type: 'audio' })
-  if (content.documentMessage) {
-    attachments.push({ type: 'file', ...(content.documentMessage.fileName ? { name: clip(content.documentMessage.fileName, maxNameLength) } : {}) })
+  const readable = !viewOnce(message)
+  let media: LinkedMedia | undefined
+  // A message carries one file at most.
+  const attach = (type: string, kind: LinkedMedia['type'], fields: MediaFields, name?: string | null) => {
+    const found = readable && !media ? mediaReference(kind, fields) : null
+    if (found) media = found
+    attachments.push({ type, ...(name ? { name: clip(name, maxNameLength) } : {}), ...(found ? { mediaId: linkedMediaId, mimeType: found.mimeType } : {}) })
   }
-  if (content.stickerMessage) attachments.push({ type: 'sticker' })
+  if (content.imageMessage) attach('image', 'image', content.imageMessage)
+  if (content.videoMessage) attach('video', 'video', content.videoMessage)
+  else if (content.ptvMessage) attach('video', 'video', content.ptvMessage)
+  if (content.audioMessage) attach('audio', 'audio', content.audioMessage)
+  if (content.documentMessage) attach('file', 'document', content.documentMessage, content.documentMessage.fileName)
+  if (content.stickerMessage) attach('sticker', 'sticker', content.stickerMessage)
   if (content.locationMessage || content.liveLocationMessage) attachments.push({ type: 'location' })
   if (content.contactMessage || content.contactsArrayMessage) attachments.push({ type: 'contacts' })
   // Anything unrecognised is shown as such, and flags the message for a person.
   if (!text && !attachments.length) attachments.push({ type: 'unsupported' })
-  return { text: clip(text, maxTextLength), attachments }
+  return { text: clip(text, maxTextLength), attachments, ...(media ? { media } : {}) }
 }
 
-/** A message of a one-to-one chat; null for groups, statuses, channels and the account's chat with itself. */
-export function linkedMessage(message: WAMessage, ownUsers: ReadonlySet<string>): LinkedMessage | null {
-  const { remoteJid, remoteJidAlt, id, fromMe } = message.key
-  if (!remoteJid || !id) return null
+/** Who a one-to-one chat is with; null for groups, statuses, channels and the account's chat with itself. */
+function chatWith({ remoteJid, remoteJidAlt }: WAMessage['key'], ownUsers: ReadonlySet<string>) {
+  if (!remoteJid) return null
   const addresses = [remoteJid, remoteJidAlt].filter((value): value is string => Boolean(value)).map(value => jidNormalizedUser(value))
   const phoneAddress = addresses.find(value => isPnUser(value))
   const privateAddress = addresses.find(value => isLidUser(value))
   if (!isPnUser(remoteJid) && !isLidUser(remoteJid)) return null
   if (addresses.some(value => ownUsers.has(jidDecode(value)?.user ?? ''))) return null
-  const phone = phoneAddress ? jidDecode(phoneAddress)?.user ?? null : null
-  const content = messageContent(message.message)
-  if (!content) return null
+  return { userId: privateAddress ?? null, phone: phoneAddress ? jidDecode(phoneAddress)?.user ?? null : null }
+}
+
+/** An edit or a deletion of an earlier message, which arrives as an update of it; null for any other update. */
+export function linkedChange({ key, update }: { key: WAMessage['key'], update: Partial<WAMessage> }, ownUsers: ReadonlySet<string>): LinkedChange | null {
+  const customer = key.id ? chatWith(key, ownUsers) : null
+  if (!customer) return null
+  const change = { externalId: key.id!, fromMe: Boolean(key.fromMe), customer: { ...customer, name: null, username: null } }
+  if (update.messageStubType === WAMessageStubType.REVOKE) return { ...change, text: null }
+  // Only the words of a message can be edited: a photo's caption, never the photo.
+  const content = update.message?.editedMessage ? messageContent(update.message) : null
+  return content && !content.attachments.some(item => item.type === 'unsupported') ? { ...change, text: content.text } : null
+}
+
+/** A message of a one-to-one chat; null for the others. */
+export function linkedMessage(message: WAMessage, ownUsers: ReadonlySet<string>): LinkedMessage | null {
+  const { id, fromMe } = message.key
+  const chat = chatWith(message.key, ownUsers)
+  const content = id && chat ? messageContent(message.message) : null
+  if (!id || !chat || !content) return null
   const seconds = toNumber(message.messageTimestamp)
   return {
     externalId: id, fromMe: Boolean(fromMe), sentAt: seconds ? new Date(seconds * 1_000) : new Date(), ...content,
-    customer: { userId: privateAddress ?? null, phone, name: !fromMe && message.pushName ? clip(message.pushName, maxNameLength) : null, username: null },
+    customer: { ...chat, name: !fromMe && message.pushName ? clip(message.pushName, maxNameLength) : null, username: null },
   }
 }
 
@@ -145,20 +188,56 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
   })
   socket.ev.on('messages.update', updates => {
     const statuses: LinkedStatus[] = []
+    const own = ownUsers()
+    const changes = updates.map(item => linkedChange(item, own)).filter((value): value is LinkedChange => value !== null)
+    if (changes.length) events.changes(changes)
     for (const { key, update } of updates) {
       const status = key.fromMe && key.id && typeof update.status === 'number' ? deliveryStatus(update.status) : null
       if (status) statuses.push({ externalId: key.id!, status, at: new Date() })
     }
     if (statuses.length) events.statuses(statuses)
   })
+  const remember = (messageId: string, message: proto.IMessage) => {
+    sent.set(messageId, message)
+    if (sent.size > maxRemembered) sent.delete(sent.keys().next().value!)
+  }
   return {
     async send(recipient, text, messageId) {
-      sent.set(messageId, { conversation: text })
-      if (sent.size > maxRemembered) sent.delete(sent.keys().next().value!)
+      remember(messageId, { conversation: text })
       await socket.sendMessage(address(recipient), { text }, { messageId })
+    },
+    async upload(photo) {
+      const message = await prepareWAMessageMedia({ image: photo.bytes, mimetype: photo.mimeType,
+        ...(photo.width && photo.height ? { width: photo.width, height: photo.height } : {}) }, { upload: socket.waUploadToServer, logger: quiet })
+      return {
+        async deliver(recipient, messageId) {
+          remember(messageId, message)
+          await socket.relayMessage(address(recipient), message, { messageId })
+        },
+      }
+    },
+    async download(media, signal) {
+      try {
+        // Baileys reads from WhatsApp's own media hosts only, whatever the sender wrote.
+        const stream = await downloadContentFromMessage({ directPath: media.directPath, mediaKey: Buffer.from(media.mediaKey, 'base64') }, media.type, { options: { signal } })
+        return Readable.toWeb(stream) as ReadableStream<Uint8Array>
+      } catch (error) {
+        const status = (error as { output?: { statusCode?: number } }).output?.statusCode
+        if (status === 403 || status === 404 || status === 410) return null
+        throw error
+      }
     },
     async markRead(recipient, messageId) {
       await socket.readMessages([{ remoteJid: address(recipient), id: messageId, fromMe: false }])
+    },
+    async react(recipient, messageId, emoji) {
+      const jid = address(recipient)
+      // An empty text is how WhatsApp takes a reaction away.
+      await socket.sendMessage(jid, { react: { text: emoji ?? '', key: { remoteJid: jid, id: messageId, fromMe: false } } })
+    },
+    async revoke(recipient, messageId) {
+      const jid = address(recipient)
+      await socket.sendMessage(jid, { delete: { remoteJid: jid, id: messageId, fromMe: true } })
     },
     async logout() {
       await socket.logout()

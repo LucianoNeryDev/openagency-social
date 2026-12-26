@@ -123,10 +123,10 @@ describe('Meta direct messages', () => {
   it('names what each kind needs', () => {
     const { adapter } = meta([])
     const photo = { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 8 * 1024 * 1024 }
-    expect(adapter.messageRules('facebook_page')).toEqual({ platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo })
-    expect(adapter.messageRules('instagram_account')).toEqual({ platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo })
+    expect(adapter.messageRules('facebook_page')).toEqual({ platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo, reactions: true })
+    expect(adapter.messageRules('instagram_account')).toEqual({ platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo, reactions: true })
     expect(instagramLogin([]).adapter.messageRules('instagram_account'))
-      .toEqual({ platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes', photo })
+      .toEqual({ platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes', photo, reactions: true })
   })
 
   it('lists a Page\'s Messenger conversations with the other participant', async () => {
@@ -273,5 +273,27 @@ describe('Instagram login direct messages', () => {
     expect(calls[1]!.url.href).toBe('https://graph.instagram.com/v26.0/me/messages')
     expect((calls[1]!.body as URLSearchParams).has('appsecret_proof')).toBe(false)
     expect(await adapter.sendMessage(instagramApp, sendInput(igAccount))).toMatchObject({ code: 'missing_permission', permission: 'instagram_business_manage_messages' })
+  })
+
+  it('reacts to a message on the path messages go, or takes the reaction away', async () => {
+    const react = { token: 'token-abc', recipientExternalId: '24000000000000001', messageExternalId: 'm_1' }
+    const { calls, adapter } = meta([json({ recipient_id: '24000000000000001' }), json({ recipient_id: '24000000000000001' })])
+    expect(await adapter.reactToMessage(metaApp, { ...react, channel: page, reaction: '❤️' })).toEqual({ kind: 'done' })
+    expect(await adapter.reactToMessage(metaApp, { ...react, channel: igAccount, reaction: null })).toEqual({ kind: 'done' })
+    expect(calls.map(call => [call.method, call.url.pathname])).toEqual([['POST', `/v26.0/${page.externalId}/messages`], ['POST', '/v26.0/me/messages']])
+    const sent = calls.map(call => { const form = call.body as URLSearchParams; return [form.get('sender_action'), JSON.parse(form.get('payload')!), JSON.parse(form.get('recipient')!)] })
+    expect(sent).toEqual([['react', { message_id: 'm_1', reaction: '❤️' }, { id: '24000000000000001' }], ['unreact', { message_id: 'm_1' }, { id: '24000000000000001' }]])
+    const login = instagramLogin([json({ recipient_id: '24000000000000001' })])
+    expect(await login.adapter.reactToMessage(instagramApp, { ...react, channel: igAccount, reaction: '👍' })).toEqual({ kind: 'done' })
+    expect(login.calls[0]!.url.host).toBe('graph.instagram.com')
+    const cases: Array<[Reply, Record<string, unknown>]> = [
+      [timeout, { retryable: true, code: 'platform_error' }],
+      [unreadable, { retryable: true, code: 'platform_error' }],
+      [graphError(400, 10, { error_subcode: 2018278 }), { retryable: false, code: 'outside_window' }],
+      [graphError(400, 551), { retryable: false, code: 'recipient_unavailable' }],
+    ]
+    for (const [answer, expected] of cases) {
+      expect(await meta([answer]).adapter.reactToMessage(metaApp, { ...react, channel: page, reaction: '❤️' })).toMatchObject({ kind: 'failed', ...expected })
+    }
   })
 })
