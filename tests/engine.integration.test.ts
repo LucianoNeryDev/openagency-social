@@ -39,6 +39,7 @@ import { checkBrowserLogin, linkBrowserChannel, listBrowserAccounts, putBrowserA
 import { BrowserAdapter } from '../src/platforms/browser/adapter.js'
 import { browserRules } from '../src/platforms/browser/rules.js'
 import type { RunnerClient } from '../src/platforms/browser/runner-client.js'
+import { LinkedInAdapter, withBrowser as linkedInWithBrowser } from '../src/platforms/linkedin/adapter.js'
 import { ThreadsAdapter, withBrowser } from '../src/platforms/threads/adapter.js'
 import { postgresFixture } from './fixtures/postgres.js'
 import { mp4 } from './fixtures/mp4.js'
@@ -1599,6 +1600,33 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       advance(60 * 60_000)
       expect(await runDue()).toMatchObject({ kind: 'published', externalId: '100', url: 'https://www.threads.com/p' })
       expect(requests.filter(request => request.endsWith('threads_publish'))).toHaveLength(1)
+    })
+
+    it('posts to a LinkedIn profile through its API until its login ends', async () => {
+      await db.insert(providerApps).values({ id: 'linkedin-agency', platform: 'linkedin', externalAppId: '78abcdefgh', ownerKind: 'agency', secretRef: 'linkedin-agency' }).onConflictDoNothing()
+      context.providerSecrets.set('linkedin-agency', 'linkedin-secret')
+      const requests: string[] = []
+      const urn = 'urn:li:share:7000000000000000001'
+      const lifetime = Math.round((now.getTime() - Date.now()) / 1000) + 3 * 86_400
+      const api = new LinkedInAdapter({ redirectUri: 'https://dash-api.example.com/linkedin', fetch: (async (input: URL, init?: RequestInit) => {
+        const request = `${init?.method} ${input.pathname}`
+        requests.push(request)
+        if (request === 'POST /oauth/v2/accessToken') return Response.json({ access_token: 'member', expires_in: lifetime, scope: 'openid,profile,w_member_social' })
+        if (request === 'GET /v2/userinfo') return Response.json({ sub: '782bbtaQ', name: 'Ada Rossi' })
+        return new Response(null, { status: 201, headers: { 'x-restli-id': urn } })
+      }) as typeof fetch })
+      context.adapters.set('linkedin', linkedInWithBrowser(api, new BrowserAdapter({} as RunnerClient, browserRules.linkedin)))
+      await finishConnect(context, org, (await startConnect(context, org, 'linkedin-agency')).state, 'code')
+      const channel = (await listChannels(context, org)).find(value => value.kind === 'linkedin_member')!
+      expect(channel).toMatchObject({ name: 'Ada Rossi', status: 'active', formats: ['post'], replies: { available: false }, messages: { available: false },
+        deletesPosts: ['post'], editsPosts: ['post'], deletesReplies: false, hidesComments: false })
+      await submitJobs(context, submission([channel.id]))
+      advance(60 * 60_000)
+      expect(await runDue()).toMatchObject({ kind: 'published', externalId: urn, url: `https://www.linkedin.com/feed/update/${urn}/` })
+      expect(requests.filter(request => request === 'POST /rest/posts')).toHaveLength(1)
+      // Nothing renews it: once it has ended a new post is refused at once.
+      advance(4 * 86_400_000)
+      await expect(submitJobs(context, submission([channel.id]))).rejects.toMatchObject({ code: 'channel_access_expired' })
     })
 
     it('link, log in through the runner, publish an MP4 with heartbeats the sweeper respects', async () => {

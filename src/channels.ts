@@ -201,8 +201,8 @@ async function previousStatus(executor: Executor, providerAppId: string, externa
 /** Channel kinds each OAuth platform can hold. */
 const platformKinds: Record<Platform, readonly ChannelKind[]> = {
   meta: ['facebook_page', 'instagram_account'], instagram: ['instagram_account'], youtube: ['youtube_channel'],
-  // Browser accounts have no OAuth grants to import; Threads also has an API.
-  tiktok: [], x: [], linkedin: [], threads: ['threads_profile'], pinterest: [], reddit: [],
+  // Browser accounts have no OAuth grants to import; Threads and LinkedIn also have an API.
+  tiktok: [], x: [], linkedin: ['linkedin_member'], threads: ['threads_profile'], pinterest: [], reddit: [],
   // `whatsapp_linked` has no grant to import: it is linked by QR code.
   whatsapp: ['whatsapp_number'],
 }

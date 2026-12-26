@@ -17,6 +17,7 @@ export const postFormats: Partial<Record<ChannelKind, readonly string[]>> = {
   tiktok_account: ['video', 'photo'],
   linkedin_profile: ['post'],
   linkedin_page: ['post'],
+  linkedin_member: ['post'],
   pinterest_account: ['pin'],
   reddit_account: ['post'],
 }

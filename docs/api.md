@@ -217,6 +217,7 @@ again when the job runs. The channel list gives each kind's `formats`.
 | `threads_profile` | `post` (the default) | text, or up to 10 JPEG or PNG images and MP4 videos | the post |
 | `tiktok_account` | `video` (the default) | exactly one MP4 | the caption |
 | | `photo` | 1 to 35 JPEG or PNG images (TikTok's photo mode) | the caption |
+| `linkedin_member` | `post` (the default) | text, up to 20 JPEG or PNG images, or one MP4 | the post |
 | `linkedin_profile`, `linkedin_page` | `post` | as without a format | |
 | `pinterest_account` | `pin` | as without a format | |
 | `reddit_account` | `post` | as without a format | |
@@ -384,6 +385,17 @@ its posts can be deleted, but not edited. Threads' API has no threads in one
 go, no likes and no direct messages: for those, connect the account through
 the browser (`threads_account`). An account that has published 250 posts in a
 day fails the next with `threads_publishing_limit`.
+
+A LinkedIn profile connected with LinkedIn's own login (`linkedin_member`, on a
+`linkedin` provider app) is posted to through its API: up to 3,000 characters,
+with up to 20 JPEG or PNG images (under 36,152,320 pixels) or one MP4 video
+(H.264, 3 seconds to 30 minutes, 500 MB). `#word` becomes a hashtag; everything
+else is shown as written. Its posts can be edited and deleted. LinkedIn gives
+comments, numbers and messages to approved partners only: for those, connect
+the profile through the browser (`linkedin_profile`). A post whose answer was
+lost stays `uncertain` until a person settles it, because this kind of app
+cannot read the profile's posts. The same text again within ten minutes fails
+with `duplicate_post`.
 
 Instagram accounts, linked to a Facebook Page (`meta`) or connected with
 Instagram's own login (`instagram`), take the formats above; without one,

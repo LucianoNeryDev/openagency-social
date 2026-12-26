@@ -54,8 +54,8 @@ flowchart LR
   runs as a runtime role that cannot alter the schema or rewrite the event
   log.
 - **Platform adapters** (`src/platforms/*`). Meta (Pages, Instagram through
-  a Page, WhatsApp Cloud API), Instagram's own login, Threads, YouTube, and
-  the browser adapter. Each implements one interface (`PlatformAdapter` in
+  a Page, WhatsApp Cloud API), Instagram's own login, Threads, LinkedIn,
+  YouTube, and the browser adapter. Each implements one interface (`PlatformAdapter` in
   `src/platforms/types.ts`): publish, reconcile, limits, metrics, comments,
   token refresh.
 - **Browser runner** (`src/runner`, `deploy/runner`). A separate process

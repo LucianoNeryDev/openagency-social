@@ -7,13 +7,13 @@ const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull(
 const updatedAt = () => timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 
 // `instagram` is Instagram's own login (accounts without a Facebook Page); `meta` covers Pages and the Instagram accounts linked to them.
-// `tiktok`, `x`, `linkedin`, `threads`, `pinterest` and `reddit` are driven through the browser runner; Threads also has its own login and API (`threads_profile`).
+// `tiktok`, `x`, `linkedin`, `threads`, `pinterest` and `reddit` are driven through the browser runner; Threads and LinkedIn also have their own login and API (`threads_profile`, `linkedin_member`).
 // `whatsapp` is WhatsApp: the Business Platform (Cloud API, `whatsapp_number`), connected through a Meta app of its own record,
 // or an account linked as a companion device by QR code (`whatsapp_linked`, ADR 0007), which has no provider app.
 export const platforms = ['meta', 'tiktok', 'youtube', 'instagram', 'x', 'linkedin', 'threads', 'pinterest', 'reddit', 'whatsapp'] as const
 export type Platform = typeof platforms[number]
 export const channelKinds = ['facebook_page', 'instagram_account', 'tiktok_account', 'youtube_channel', 'x_account',
-  'linkedin_profile', 'linkedin_page', 'threads_account', 'pinterest_account', 'reddit_account', 'whatsapp_number', 'whatsapp_linked', 'threads_profile'] as const
+  'linkedin_profile', 'linkedin_page', 'threads_account', 'pinterest_account', 'reddit_account', 'whatsapp_number', 'whatsapp_linked', 'threads_profile', 'linkedin_member'] as const
 export type ChannelKind = typeof channelKinds[number]
 export const channelStatuses = ['active', 'needs_reauth', 'disabled'] as const
 export type ChannelStatus = typeof channelStatuses[number]

@@ -63,8 +63,9 @@ database readiness; `/readyz` also reports whether publishing keeps up
 | `TOKEN_KEYS`, `TOKEN_KEY_ACTIVE` | Encryption keyring for channel tokens, webhook secrets and linked-device sessions ([Rotating the token key](#rotating-the-token-key)) |
 | `PROVIDER_APP_SECRETS` | `{"<secret reference>": "<app secret>"}` |
 | `META_REDIRECT_URI` | The control plane's Meta OAuth callback |
-| `GOOGLE_REDIRECT_URI`, `INSTAGRAM_REDIRECT_URI`, `THREADS_REDIRECT_URI` | Optional OAuth callbacks; without them those channels can only be imported |
+| `GOOGLE_REDIRECT_URI`, `INSTAGRAM_REDIRECT_URI`, `THREADS_REDIRECT_URI`, `LINKEDIN_REDIRECT_URI` | Optional OAuth callbacks; without them those channels can only be imported |
 | `PUBLIC_MEDIA_URL` | The control plane's signed media route ([docs/api.md](api.md)); Instagram, Threads and the runner fetch media from it |
+| `LINKEDIN_API_VERSION` | Optional: the `Linkedin-Version` (YYYYMM) to ask for instead of the engine's own (`202611`), which LinkedIn turns off a year or more after it came out |
 | `RUNNER_URL`, `RUNNER_TOKEN` | Optional browser runner |
 | `ANTHROPIC_API_KEY`, `LIQUID_API_KEY` | Optional AI answers: drafting (Anthropic) and the decision (Liquid AI); redacted from logs |
 | `CONTROL_PLANE_EVENTS_URL` | Optional: the control plane's events route, `https:` or `http:` on loopback ([docs/api.md](api.md)) |
@@ -327,6 +328,13 @@ node dist/cli/provider-app.js scopes --id youtube-agency --default          # un
   asked for at once, because adding one later takes a new login. Without App
   Review it works for the profiles added under App roles as *Threads Testers*,
   who accept in Threads' settings under Website permissions.
+- LinkedIn: an app from LinkedIn's Developer Portal with the products *Share on
+  LinkedIn* and *Sign In with LinkedIn using OpenID Connect*, both given to any
+  app. Register it with `--platform linkedin`, its client ID and secret, and
+  `LINKEDIN_REDIRECT_URI` among its redirect URLs. It asks for `openid`,
+  `profile` and `w_member_social`. The login lasts 60 days and cannot be
+  renewed by the engine: the channel shows when it ends
+  ([access](api.md)), and the member signs in again.
 
 ## Importing channels
 
