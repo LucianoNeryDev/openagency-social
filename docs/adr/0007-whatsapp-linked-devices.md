@@ -33,6 +33,8 @@ offers to third parties.
   channels are ignored, and past chats are never requested.
 - **A reply written on the phone counts.** It is stored in the thread, and an
   automatic answer for what it answered is refused (`guard_superseded`).
+- **What its writer changes, changes here.** An edited message shows its new
+  text, and the text of a deleted one is not kept.
 - The 24-hour answering window and the per-channel send limits apply as for
   the Cloud API, though this protocol would not enforce a window.
 

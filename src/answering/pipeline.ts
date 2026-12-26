@@ -70,7 +70,7 @@ export async function messageCandidates(context: EngineContext, tenant: Tenant, 
   const newest = context.db.selectDistinctOn([directMessages.conversationId], { id: directMessages.id, conversationId: directMessages.conversationId,
     externalId: directMessages.externalId, sentAt: directMessages.sentAt, firstSeenAt: directMessages.firstSeenAt })
     .from(directMessages)
-    .where(and(eq(directMessages.organizationId, tenant.organizationId), eq(directMessages.direction, 'in'),
+    .where(and(eq(directMessages.organizationId, tenant.organizationId), eq(directMessages.direction, 'in'), isNull(directMessages.deletedAt),
       gte(directMessages.firstSeenAt, since), gt(directMessages.sentAt, new Date(now.getTime() - messageWindowMs))))
     .orderBy(directMessages.conversationId, desc(directMessages.sentAt), desc(directMessages.id)).as('newest')
   const rows = await context.db.select({ id: newest.id }).from(newest)
@@ -115,7 +115,7 @@ export async function commentCandidates(context: EngineContext, tenant: Tenant, 
 export async function conversationHistory(executor: Executor, conversationId: string, upTo?: Date): Promise<HistoryMessage[]> {
   const rows = await executor.select({ direction: directMessages.direction, text: directMessages.text, attachments: directMessages.attachments,
     sentAt: directMessages.sentAt }).from(directMessages)
-    .where(and(eq(directMessages.conversationId, conversationId), upTo ? sql`${directMessages.sentAt} <= ${upTo}` : undefined))
+    .where(and(eq(directMessages.conversationId, conversationId), isNull(directMessages.deletedAt), upTo ? sql`${directMessages.sentAt} <= ${upTo}` : undefined))
     .orderBy(desc(directMessages.sentAt), desc(directMessages.id)).limit(draftLimits.historyMessages)
   return rows.reverse().map(row => ({ direction: row.direction, text: row.text, attachments: row.attachments.map(item => item.type), sentAt: row.sentAt }))
 }
@@ -319,6 +319,12 @@ async function storeDraft(context: EngineContext, candidate: Candidate, drafted:
   return context.db.transaction(async transaction => {
     // Under the settings lock the automatic-send guards take, so a supersede and an automatic submission of the older draft serialize.
     await lockAnswering(transaction, candidate.tenant.organizationId)
+    if (candidate.kind === 'message') {
+      // Edited or deleted while it was being answered: the next pass answers what it says now, if anything.
+      const [current] = await transaction.select({ text: directMessages.text, deletedAt: directMessages.deletedAt }).from(directMessages)
+        .where(eq(directMessages.id, candidate.message.id)).for('update').limit(1)
+      if (!current || current.deletedAt || current.text !== candidate.message.text) return null
+    }
     const now = clock(context)
     const { decision, draft } = drafted
     const digest = !draft ? null : candidate.kind === 'message'

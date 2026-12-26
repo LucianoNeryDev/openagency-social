@@ -38,6 +38,9 @@ export const linkedMediaId = 'linked'
  */
 export type LinkedMessage = WhatsAppInbound & { fromMe: boolean, media?: LinkedMedia }
 
+/** An edit (`text`) or a deletion (`text` null) of an earlier message, by whoever wrote it. */
+export type LinkedChange = Pick<LinkedMessage, 'customer' | 'fromMe' | 'externalId'> & { text: string | null }
+
 export interface LinkedStatus {
   externalId: string
   status: DeliveryStatus
@@ -58,6 +61,7 @@ export interface LinkedEvents {
   closed(reason: LinkCloseReason): void
   messages(messages: LinkedMessage[]): void
   statuses(statuses: LinkedStatus[]): void
+  changes(changes: LinkedChange[]): void
 }
 
 /** An uploaded photo, ready to go out once. */
@@ -76,6 +80,8 @@ export interface LinkedSocket {
   markRead(recipient: string, messageId: string): Promise<void>
   /** Puts an emoji on a message the person sent, in place of an earlier one; null takes it away. */
   react(recipient: string, messageId: string, emoji: string | null): Promise<void>
+  /** Deletes for everyone a message the account sent. */
+  revoke(recipient: string, messageId: string): Promise<void>
   /** Removes this device from the account. */
   logout(): Promise<void>
   /** Ends the connection and keeps the session. */

@@ -176,6 +176,8 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     await notFound('GET /v1/tenants/:org/conversations/:conversation/messages', tenantB(`/conversations/${ids.conversation}/messages`))
     await notFound('PUT /v1/tenants/:org/conversations/:conversation/messages/:message/reaction',
       tenantB(`/conversations/${ids.conversation}/messages/${ids.directMessage}/reaction`), { body: { reaction: '👍', byUserId: 'user-b' } })
+    await notFound('POST /v1/tenants/:org/conversations/:conversation/messages/:message/delete',
+      tenantB(`/conversations/${ids.conversation}/messages/${ids.directMessage}/delete`), { body: { byUserId: 'user-b' } })
     await notFound('GET /v1/tenants/:org/conversations/:conversation/messages/:message/attachments/:index',
       tenantB(`/conversations/${ids.conversation}/messages/${ids.directMessage}/attachments/0`))
     await notFound('POST /v1/tenants/:org/whatsapp/numbers', tenantB('/whatsapp/numbers'), { body: { providerAppId: 'tenant-a-wa', businessAccountId: '1',

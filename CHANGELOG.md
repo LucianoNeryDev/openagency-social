@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- On linked WhatsApp accounts, a message the sender edits or deletes changes
+  here too (`editedAt`, `deletedAt`), and an automatic answer to what it said
+  before is held back. A message the account sent can be deleted for everyone
+  for two days (`POST …/messages/:message/delete`, channels say
+  `messages.deletes`). Migration `0051_message_changes`
+  ([docs/api.md](docs/api.md#deleting-a-message)).
 - Photos, videos, voice messages and documents received on a linked WhatsApp
   account can be opened, as on business numbers. Migration `0050_linked_media`
   ([docs/api.md](docs/api.md#whatsapp)).

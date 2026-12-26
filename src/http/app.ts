@@ -27,6 +27,7 @@ import { listOutsidePosts } from '../outside-posts.js'
 import { readResponses, watchResponses } from '../responses.js'
 import { deletePost, deletePostSchema, listDeletedPosts } from '../post-deletion.js'
 import { editPost, editPostSchema } from '../post-editing.js'
+import { deleteMessageSchema, deleteSentMessage } from '../message-changes.js'
 import { likeCommentSchema, messageReactionSchema, setCommentLiked, setMessageReaction } from '../reactions.js'
 import { deleteReplySchema, deleteSentReply, hideCommentSchema, setCommentHidden } from '../moderation.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
@@ -285,6 +286,12 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     const org = organizationId.parse(getRouterParam(event, 'org'))
     return setMessageReaction(context, org, z.uuid().parse(getRouterParam(event, 'conversation')), z.uuid().parse(getRouterParam(event, 'message')),
       messageReactionSchema.parse(await readJson(event)))
+  }))
+  // Deletes for everyone a message the account sent. Repeating it changes nothing.
+  router.post('/v1/tenants/:org/conversations/:conversation/messages/:message/delete', authed(async event => {
+    const org = organizationId.parse(getRouterParam(event, 'org'))
+    return deleteSentMessage(context, org, z.uuid().parse(getRouterParam(event, 'conversation')), z.uuid().parse(getRouterParam(event, 'message')),
+      deleteMessageSchema.parse(await readJson(event)))
   }))
   // A received attachment's bytes, read from the platform on request (WhatsApp keeps media IDs, never URLs).
   router.get('/v1/tenants/:org/conversations/:conversation/messages/:message/attachments/:index', authed(async event => {

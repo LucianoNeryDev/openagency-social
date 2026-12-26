@@ -725,6 +725,9 @@ export const directMessages = pgTable('direct_messages', {
   reaction: text('reaction').$type<MessageReaction>(),
   // A linked WhatsApp account: where the message's media is and its key, sealed with the session's own secret (src/whatsapp-links.ts). Never returned.
   linkedMedia: text('linked_media'),
+  // Its writer changed it, or it was deleted for everyone (src/message-changes.ts): the text is then the new one, or empty.
+  editedAt: timestamp('edited_at', { withTimezone: true }),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
 }, table => [
   check('direct_messages_linked_media_length', sql`char_length(linked_media) <= 4000`),
   check('direct_messages_direction', oneOf('direction', ['in', 'out'])),

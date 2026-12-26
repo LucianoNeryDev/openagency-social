@@ -1156,13 +1156,13 @@ channel is disabled.
 | --- | --- |
 | `GET /v1/tenants/:org/conversations?channelId=&after=&limit=25` | Newest first by last message: `{conversations, next}`. `next` is the cursor for the following page, or null. |
 | `GET /v1/tenants/:org/conversations/:id` | `{conversation}`, the same item as in the list. |
-| `GET /v1/tenants/:org/conversations/:id/messages?before=&limit=20` | Newest first: `{messages: [{id, direction, text, attachments, sentAt, outgoingKey?, reaction?}], next}`. `outgoingKey` is the request key of the engine's send that became this message; `reaction` the account's own, [put from here](#reacting-to-a-message). |
+| `GET /v1/tenants/:org/conversations/:id/messages?before=&limit=20` | Newest first: `{messages: [{id, direction, text, attachments, sentAt, outgoingKey?, reaction?, editedAt?, deletedAt?}], next}`. `outgoingKey` is the request key of the engine's send that became this message; `reaction` the account's own, [put from here](#reacting-to-a-message). `editedAt` and `deletedAt`: [changed since](#deleting-a-message); a deleted one has no text and no attachments. |
 | `POST /v1/tenants/:org/conversations/sync` | `{channelId?}` → `{channelIds}`, the channels made due. |
 | `POST /v1/meta/notifications` | `{objects: [{object: 'page' \| 'instagram', id}]}` (1-100), from the dashboard's verified Meta webhook receiver, not tenant-scoped → `{channelIds}`. Only the IDs are read: the matching channels are read again. |
 
 A conversation: `{id, channelId, platform, participant: {name, username,
 phone?}, lastMessageAt, lastInboundAt, windowOpenUntil, window?, lastMessage:
-{direction, text, sentAt} | null}`. `platform` is `messenger`, `instagram`,
+{direction, text, sentAt, deletedAt?} | null}`. `platform` is `messenger`, `instagram`,
 `whatsapp`, `tiktok`, `linkedin`, `threads`, `pinterest` or `reddit` (the last
 five with `window: false`); Messenger gives a name, Instagram a username, WhatsApp the
 profile name, a username when the person has one, and `phone` (`+<digits>`)
@@ -1267,6 +1267,27 @@ person's last message, as for a message), `paused`, `recipient_unknown`,
 `reaction` on a stored message is what was last done here, never one put in
 the platform's app. The event log records `message.reacted` and
 `message.unreacted` with IDs only.
+
+### Deleting a message
+
+`POST /v1/tenants/:org/conversations/:conversation/messages/:message/delete`
+(`{byUserId}`) deletes for everyone a message the account sent, from here or
+from the phone: `{message: {id, deletedAt}}`. Linked WhatsApp accounts only
+(channels say `messages.deletes`); no official API of Meta's takes a direct
+message back. The stored text goes, and with it what the answer taught;
+the outgoing message stays `sent`. Asking twice changes nothing, and `503
+platform_unavailable` can be asked again. Refusals are `409`:
+`not_own_message`, `too_late` (two days after it was sent: WhatsApp would
+leave it on the other phone), `recipient_unknown`, `channel_inactive`,
+`not_supported`.
+
+On those accounts an edit or a deletion made in WhatsApp is followed too,
+whoever wrote the message: `editedAt` with the new text, or `deletedAt` with
+the text and attachments gone. Drafts keep what they were written for; an
+automatic answer to a message changed since its draft is refused
+(`guard_superseded`), and a deleted message gets none. The event log records
+`message.deleted`, `message.edited_on_platform` and
+`message.deleted_on_platform` with IDs only.
 
 ### WhatsApp
 

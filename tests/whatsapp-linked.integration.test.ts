@@ -14,12 +14,13 @@ import type { EngineContext } from '../src/context.js'
 import { enableControlEvents } from '../src/control-events.js'
 import { listConversationMessages, listConversations } from '../src/conversations.js'
 import type { Database } from '../src/db/client.js'
-import { channels, controlEvents, directMessages, inboundDrafts, outgoingMessages, whatsappLinkKeys } from '../src/db/schema.js'
+import { channels, controlEvents, directMessages, events, inboundDrafts, learnedAnswers, outgoingMessages, whatsappLinkKeys } from '../src/db/schema.js'
+import { deleteSentMessage } from '../src/message-changes.js'
 import { createEngineApp } from '../src/http/app.js'
 import { storeMedia } from '../src/media.js'
 import { messageDigest, messageRequestKey, runMessages, submitMessage, type MessageSubmission } from '../src/messages.js'
 import { WhatsAppAdapter } from '../src/platforms/whatsapp/adapter.js'
-import { linkedMessageId, type LinkAuthStore, type LinkedEvents, type LinkedMedia, type LinkedMessage, type LinkedTransport } from '../src/platforms/whatsapp/linked.js'
+import { linkedMessageId, type LinkAuthStore, type LinkedChange, type LinkedEvents, type LinkedMedia, type LinkedMessage, type LinkedTransport } from '../src/platforms/whatsapp/linked.js'
 import { readAttachment } from '../src/whatsapp.js'
 import { WhatsAppLinks } from '../src/whatsapp-links.js'
 import { setMessageReaction } from '../src/reactions.js'
@@ -43,6 +44,7 @@ interface FakeSocket {
   file: Buffer | null | Error
   downloads: LinkedMedia[]
   reactions: Array<{ recipient: string, id: string, emoji: string | null }>
+  revoked: Array<{ recipient: string, id: string }>
   loggedOut: boolean
   closed: boolean
   sendFails: boolean
@@ -51,7 +53,7 @@ interface FakeSocket {
 function fakeTransport() {
   const sockets: FakeSocket[] = []
   const transport: LinkedTransport = async (store, events) => {
-    const socket: FakeSocket = { store, events, sent: [], reads: [], photos: [], uploadFails: false, file: null, downloads: [], reactions: [], loggedOut: false, closed: false, sendFails: false }
+    const socket: FakeSocket = { store, events, sent: [], reads: [], photos: [], uploadFails: false, file: null, downloads: [], reactions: [], revoked: [], loggedOut: false, closed: false, sendFails: false }
     sockets.push(socket)
     return {
       async send(recipient, text, id) {
@@ -74,6 +76,10 @@ function fakeTransport() {
       async react(recipient, id, emoji) {
         if (socket.sendFails) throw new Error('connection closed')
         socket.reactions.push({ recipient, id, emoji })
+      },
+      async revoke(recipient, id) {
+        if (socket.sendFails) throw new Error('connection closed')
+        socket.revoked.push({ recipient, id })
       },
       async logout() { socket.loggedOut = true },
       async close() { socket.closed = true },
@@ -105,7 +111,7 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     fake = fakeTransport()
     context = { db, providerSecrets: new Map(), keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) }, now: () => now,
       adapters: new Map([['whatsapp', new WhatsAppAdapter({ version: 'v26.0', redirectUri: 'https://dash-api.example.com/cb',
-        sendLinked: input => links.send(input), reactLinked: input => links.react(input), downloadLinked: input => links.download(input) })]]) }
+        sendLinked: input => links.send(input), reactLinked: input => links.react(input), deleteLinked: input => links.revoke(input), downloadLinked: input => links.download(input) })]]) }
     links = new WhatsAppLinks(context, fake.transport)
     context.whatsappLinks = links
     enableControlEvents(true)
@@ -279,8 +285,117 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect((await db.select().from(directMessages))[0]!.reaction).toBeNull()
   })
 
-  it('holds back the automatic answer once the person replied from their phone', async () => {
+  const change = (of: LinkedMessage, text: string | null, options: Partial<LinkedChange> = {}): LinkedChange =>
+    ({ externalId: of.externalId, fromMe: of.fromMe, customer: of.customer, text, ...options })
+  async function alter(socket: FakeSocket, ...found: LinkedChange[]) {
+    socket.events.changes(found)
+    await links.idle()
+  }
+
+  it('follows an edit and a deletion, by whoever wrote the message only', async () => {
     const { socket } = await link()
+    const received = message('Vengo alle 5', { attachments: [{ type: 'image' }] })
+    const other = { userId: '11223344556677@lid', phone: '393409999999', name: 'Luca', username: null }
+    await deliver(socket, received, message('Ciao', { customer: other }))
+    const stored = async () => (await db.select().from(directMessages).where(eq(directMessages.externalId, received.externalId)))[0]!
+
+    // Someone else, or the other side, naming its ID.
+    await alter(socket, change(received, null, { customer: other }), change(received, 'x', { customer: other }), change(received, null, { fromMe: true }),
+      change(received, null, { externalId: 'UNKNOWN' }))
+    expect(await stored()).toMatchObject({ text: 'Vengo alle 5', editedAt: null, deletedAt: null })
+
+    await alter(socket, change(received, 'Vengo alle 6'))
+    expect(await stored()).toMatchObject({ text: 'Vengo alle 6', attachments: [{ type: 'image' }], editedAt: now, deletedAt: null })
+    const read = async () => (await listConversationMessages(context, org, (await stored()).conversationId, { limit: 10 })).messages[0]!
+    expect(await read()).toMatchObject({ text: 'Vengo alle 6', editedAt: now.toISOString() })
+
+    await alter(socket, change(received, null))
+    expect(await stored()).toMatchObject({ text: '', attachments: [], linkedMedia: null, deletedAt: now })
+    expect(await read()).toMatchObject({ text: '', deletedAt: now.toISOString() })
+    const { conversations: list } = await listConversations(context, org, { limit: 10 })
+    const { conversationId } = await stored()
+    expect(list.find(item => item.id === conversationId)?.lastMessage).toMatchObject({ text: '', deletedAt: now.toISOString() })
+    // Nothing brings it back.
+    await alter(socket, change(received, 'Di nuovo'))
+    expect((await stored()).text).toBe('')
+    expect(JSON.stringify(await db.select().from(events))).not.toContain('Vengo')
+  })
+
+  it('deletes for everyone what the account sent, for two days', async () => {
+    const { socket } = await link()
+    await answering()
+    const received = message('Quanto costa?')
+    await deliver(socket, received)
+    const { conversations: [conversation] } = await listConversations(context, org, { limit: 10 })
+    expect((await listChannels(context, org))[0]!.messages).toMatchObject({ deletes: true })
+    const { message: queued } = await submitMessage(context, org, submission(conversation!.id, '10 euro'))
+    await runMessages(context)
+    const byExternal = async (id: string) => (await db.select().from(directMessages).where(eq(directMessages.externalId, id)))[0]!
+    const id = linkedMessageId(queued.id!)
+    const sent = await byExternal(id)
+    const remove = (messageId: string) => deleteSentMessage(context, org, conversation!.id, messageId, { byUserId: 'user-1' })
+
+    await expect(remove((await byExternal(received.externalId)).id)).rejects.toMatchObject({ status: 409, code: 'not_own_message' })
+    await expect(deleteSentMessage(context, 'someone-else', conversation!.id, sent.id, { byUserId: 'user-1' })).rejects.toMatchObject({ status: 404 })
+    socket.sendFails = true
+    await expect(remove(sent.id)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    expect((await byExternal(id)).deletedAt).toBeNull()
+    socket.sendFails = false
+
+    expect(await db.select().from(learnedAnswers)).toHaveLength(1)
+    const deletedAt = now.toISOString()
+    expect(await remove(sent.id)).toEqual({ message: { id: sent.id, deletedAt: now.toISOString() } })
+    expect(socket.revoked).toEqual([{ recipient: phone, id }])
+    expect(await byExternal(id)).toMatchObject({ text: '', deletedAt: now })
+    expect(await db.select().from(learnedAnswers)).toEqual([])
+    // Asking again changes nothing, and asks WhatsApp nothing.
+    advance(1_000)
+    expect(await remove(sent.id)).toEqual({ message: { id: sent.id, deletedAt } })
+    expect(socket.revoked).toHaveLength(1)
+
+    await deliver(socket, message('Dal telefono', { fromMe: true, externalId: 'PHONE' }))
+    advance(48 * 3_600_000)
+    await expect(remove((await byExternal('PHONE')).id)).rejects.toMatchObject({ status: 409, code: 'too_late' })
+  })
+
+  it.each([
+    ['edited', 'Siete aperti lunedì?'],
+    ['deleted', null],
+  ])('holds back the automatic answer to a message %s since', async (_name, text) => {
+    const { socket } = await link()
+    const { received, draft, send } = await answered(socket)
+    advance(5_000)
+    await alter(socket, change(received, text))
+    await expect(db.transaction(transaction => checkAutomation(transaction, org, send))).rejects.toMatchObject({ code: 'guard_superseded' })
+    expect(await db.transaction(transaction => recheckAutomation(transaction, org, draft.id, 'message', now))).toBe('guard_superseded')
+    expect(await runAnswering(context)).toEqual({ drafted: 0, failed: 0 })
+  })
+
+  it('answers what a message says once edited, and nothing once deleted, when that happens while it is being answered', async () => {
+    const { socket } = await link()
+    const received = message('Siete aperti domenica?')
+    const { draftModel } = await answering()
+    let during: string | null = 'Siete aperti lunedì?'
+    const asked: string[] = []
+    context.draftModel = { async draft(...input) {
+      asked.push(JSON.stringify(input[0]))
+      if (asked.length < 3) await alter(socket, change(received, during))
+      return draftModel.draft(...input)
+    } }
+    advance(1_000)
+    await deliver(socket, received)
+    await runAnswering(context)
+    expect(await db.select().from(inboundDrafts)).toEqual([])
+    during = null
+    await runAnswering(context)
+    expect(asked[1]).toContain('lunedì')
+    expect(await db.select().from(inboundDrafts)).toEqual([])
+    await runAnswering(context)
+    expect(asked).toHaveLength(2)
+  })
+
+  /** Answering on, with models that clear every message. */
+  async function answering() {
     const decisionModel: DecisionModel = { async decide() { return { model: 'd1.1-test', answer: { choice: 'full', probabilities: { full: 0.98, draft: 0.01, none: 0.01 },
       confidence: 0.98 }, risk: { choice: 'low', probabilities: { low: 0.97, medium: 0.02, high: 0.01 }, confidence: 0.97 }, cost: 0 } } }
     const draftModel: DraftModel = { async draft() {
@@ -291,19 +406,31 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     await putAnswering(context, org, { version: 1, settings: { enabled: true, drafts: true, kinds: { messages: true, comments: false }, decisionModel: 'd1.1',
       decisionPrompt: 'Answer opening hours.', decisionThreshold: 0.9, noneThreshold: 0.8, riskThreshold: 30, replyModel: 'haiku', voice: '', replyContext: '',
       delaySeconds: 60, cases: [], learning: true, learningSimilarity: 0.85, allowedLinkDomains: [], allowedPhoneNumbers: [] }, context: [] })
+    return { draftModel }
+  }
+
+  /** A message with an automatic answer ready to go out. */
+  async function answered(socket: FakeSocket) {
+    await answering()
     advance(1_000)
-    await deliver(socket, message('Siete aperti domenica?'))
+    const received = message('Siete aperti domenica?')
+    await deliver(socket, received)
     expect(await runAnswering(context)).toEqual({ drafted: 1, failed: 0 })
     const [draft] = await db.select().from(inboundDrafts)
     expect(draft).toMatchObject({ outcome: 'auto' })
     const send = { kind: 'message' as const, conversationId: draft!.conversationId!, draftId: draft!.id, revision: 1, digest: draft!.draftDigest!,
       sendAt: new Date(now.getTime() + 61_000) }
     await db.transaction(transaction => checkAutomation(transaction, org, send))
+    return { received, draft: draft!, send }
+  }
 
+  it('holds back the automatic answer once the person replied from their phone', async () => {
+    const { socket } = await link()
+    const { draft, send } = await answered(socket)
     advance(5_000)
     await deliver(socket, message('Rispondo io!', { fromMe: true }))
     await expect(db.transaction(transaction => checkAutomation(transaction, org, send))).rejects.toMatchObject({ code: 'guard_superseded' })
-    expect(await db.transaction(transaction => recheckAutomation(transaction, org, draft!.id, 'message', now))).toBe('guard_superseded')
+    expect(await db.transaction(transaction => recheckAutomation(transaction, org, draft.id, 'message', now))).toBe('guard_superseded')
   })
 
   it('connects again after a restart of the engine, with the stored session', async () => {

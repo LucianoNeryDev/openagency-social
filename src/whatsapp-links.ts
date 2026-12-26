@@ -9,11 +9,12 @@ import { channels, conversations, directMessages, whatsappLinkKeys } from './db/
 import { EngineError, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import {
-  linkedMessageId, linkedRecipientPattern, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedMedia, type LinkedMessage, type LinkedSocket,
+  linkedMessageId, linkedRecipientPattern, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedSocket,
   type LinkedStatus, type LinkedTransport, type LinkedUpload,
 } from './platforms/whatsapp/linked.js'
 import { byteLimit } from './platforms/whatsapp/adapter.js'
-import type { MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
+import { applyChanges } from './message-changes.js'
+import type { DeleteMessageInput, DeleteMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
 import { applyStatuses, findConversation, storeChange } from './whatsapp.js'
 
@@ -34,7 +35,7 @@ const downloadTimeoutMs = 5 * 60_000
 /** The name, among the session's keys, of the secret that seals the references to received files. */
 const mediaSecretName = 'media-secret'
 const mediaKeyring = (secret: string) => ({ activeKeyId: mediaSecretName, keys: new Map([[mediaSecretName, Buffer.from(secret, 'base64')]]) })
-/** A person is waiting for the answer to a reaction. */
+/** A person is waiting for the answer to a reaction or a deletion. */
 const reactTimeoutMs = 10_000
 const maxBackoffMs = 5 * 60_000
 /** A session that connected elsewhere is not fought for: it is tried again later. */
@@ -248,8 +249,18 @@ export class WhatsAppLinks {
     return { kind: 'sent', externalId: messageId }
   }
 
-  /** A linked account's reaction to a message; doing it twice changes nothing, so a lost answer can be tried again. */
+  /** A linked account's reaction to a message. */
   async react(input: MessageReactionInput): Promise<MessageReactionOutcome> {
+    return this.act(input, socket => socket.react(input.recipientExternalId, input.messageExternalId, input.reaction))
+  }
+
+  /** Deletes for everyone a message the linked account sent. */
+  async revoke(input: DeleteMessageInput): Promise<DeleteMessageOutcome> {
+    return this.act(input, socket => socket.revoke(input.recipientExternalId, input.messageExternalId))
+  }
+
+  /** What changes nothing when done twice, so a lost answer can be tried again. */
+  private async act(input: Pick<MessageReactionInput, 'channel' | 'recipientExternalId'>, action: (socket: LinkedSocket) => Promise<void>): Promise<MessageReactionOutcome> {
     if (!linkedRecipientPattern.test(input.recipientExternalId)) {
       return { kind: 'failed', retryable: false, code: 'recipient_unknown', detail: 'Not a WhatsApp address' }
     }
@@ -257,9 +268,9 @@ export class WhatsAppLinks {
     const socket = connection?.open ? connection.socket : null
     if (!socket) return { kind: 'failed', retryable: true, code: 'unreachable', detail: 'WhatsApp is not connected' }
     try {
-      await inTime(socket.react(input.recipientExternalId, input.messageExternalId, input.reaction), reactTimeoutMs)
+      await inTime(action(socket), reactTimeoutMs)
     } catch (error) {
-      return { kind: 'failed', retryable: true, code: 'response_lost', detail: error instanceof Error ? error.message : 'Reaction failed' }
+      return { kind: 'failed', retryable: true, code: 'response_lost', detail: error instanceof Error ? error.message : 'WhatsApp did not answer' }
     }
     return { kind: 'done' }
   }
@@ -357,6 +368,7 @@ export class WhatsAppLinks {
         closed: reason => then(() => this.closed(connection, pairing, reason)),
         messages: found => then(() => this.received(connection, found)),
         statuses: found => then(() => this.reported(connection, found)),
+        changes: found => then(() => this.changed(connection, found)),
       })
       if (!current()) {
         await socket.close().catch(() => undefined)
@@ -506,6 +518,11 @@ export class WhatsAppLinks {
     if (!channel) return
     await applyStatuses(this.context, channel, found.map(status => ({ ...status, outgoingId: null,
       errorCode: status.status === 'failed' ? 'delivery_failed' : null })))
+  }
+
+  private async changed(connection: Connection, found: LinkedChange[]) {
+    const channel = await this.channelOf(connection)
+    if (channel) await applyChanges(this.context, channel, found)
   }
 
   private async drop(connection: Connection) {

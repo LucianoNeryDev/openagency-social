@@ -6,7 +6,7 @@ import { GraphClient, GraphError, spendAfterFirst, type GraphCall, type GraphOpt
 import { reactionRefusal } from '../meta/messages.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from '../meta/token-expiry.js'
 import type {
-  ChannelLimits, ChannelTarget, ConnectedAccount, FindReplyOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, MessageRules, PlatformAdapter,
+  ChannelLimits, ChannelTarget, ConnectedAccount, FindReplyOutcome, DeleteMessageInput, DeleteMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, MessageRules, PlatformAdapter,
   PublishOutcome, ReconcileOutcome, ResolvedProviderApp, SendMessageInput, SendMessageOutcome,
 } from '../types.js'
 import { bsuidPattern, waIdPattern, whatsappErrorCode } from './webhook.js'
@@ -103,11 +103,12 @@ export class WhatsAppAdapter implements PlatformAdapter {
   private readonly graph: GraphClient
   private readonly fetcher: typeof fetch
 
-  /** `sendLinked`, `reactLinked` and `downloadLinked` act from an account linked by QR code (src/whatsapp-links.ts), which has no provider app. */
+  /** `sendLinked`, `reactLinked`, `deleteLinked` and `downloadLinked` act from an account linked by QR code (src/whatsapp-links.ts), which has no provider app. */
   constructor(private readonly options: GraphOptions & {
     redirectUri: string
     sendLinked?: (input: SendMessageInput) => Promise<SendMessageOutcome>
     reactLinked?: (input: MessageReactionInput) => Promise<MessageReactionOutcome>
+    deleteLinked?: (input: DeleteMessageInput) => Promise<DeleteMessageOutcome>
     downloadLinked?: (input: MediaDownloadInput) => Promise<MediaDownloadResult>
   }) {
     this.graph = new GraphClient(options)
@@ -236,7 +237,7 @@ export class WhatsAppAdapter implements PlatformAdapter {
 
   messageRules(kind: ChannelKind): MessageRules | null {
     if (kind === 'whatsapp_linked') {
-      return this.options.sendLinked ? { ...linkedMessageRules, ...(this.options.reactLinked ? { reactions: true } : {}) } : null
+      return this.options.sendLinked ? { ...linkedMessageRules, ...(this.options.reactLinked ? { reactions: true } : {}), ...(this.options.deleteLinked ? { deletes: true } : {}) } : null
     }
     return kind === 'whatsapp_number' ? whatsappMessageRules : null
   }
@@ -299,6 +300,12 @@ export class WhatsAppAdapter implements PlatformAdapter {
    */
   async findMessage(): Promise<FindReplyOutcome> {
     return { kind: 'not_found' }
+  }
+
+  /** Linked accounts only: the Cloud API cannot take a message back. */
+  async deleteMessage(_app: ResolvedProviderApp | null, input: DeleteMessageInput): Promise<DeleteMessageOutcome> {
+    if (input.channel.kind === 'whatsapp_linked' && this.options.deleteLinked) return this.options.deleteLinked(input)
+    return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
   }
 
   /** `GET /{media-id}` for a short-lived URL, then the bytes from Meta's CDN with the same token. */

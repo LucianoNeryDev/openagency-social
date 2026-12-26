@@ -1,12 +1,12 @@
 import { Readable } from 'node:stream'
 import makeWASocket, {
   BufferJSON, DisconnectReason, downloadContentFromMessage, initAuthCreds, isJidGroup, isJidNewsletter, isLidUser, isPnUser, jidDecode, jidNormalizedUser,
-  makeCacheableSignalKeyStore, normalizeMessageContent, prepareWAMessageMedia, proto, toNumber, WAMessageStatus, type AuthenticationCreds, type SignalDataSet,
+  makeCacheableSignalKeyStore, normalizeMessageContent, prepareWAMessageMedia, proto, toNumber, WAMessageStatus, WAMessageStubType, type AuthenticationCreds, type SignalDataSet,
   type SignalDataTypeMap, type SignalKeyStore, type WAMessage,
 } from 'baileys'
 import type { DeliveryStatus, MessageAttachment } from '../../db/schema.js'
 import { errorFields, log } from '../../log.js'
-import { linkedMediaId, type LinkAuthStore, type LinkCloseReason, type LinkedMedia, type LinkedMessage, type LinkedStatus, type LinkedTransport } from './linked.js'
+import { linkedMediaId, type LinkAuthStore, type LinkCloseReason, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedStatus, type LinkedTransport } from './linked.js'
 
 // The linked-device protocol, through Baileys. It is not an official WhatsApp
 // API (ADR 0007). Everything received here is untrusted third-party content.
@@ -102,22 +102,38 @@ export function messageContent(message: WAMessage['message']): { text: string, a
   return { text: clip(text, maxTextLength), attachments, ...(media ? { media } : {}) }
 }
 
-/** A message of a one-to-one chat; null for groups, statuses, channels and the account's chat with itself. */
-export function linkedMessage(message: WAMessage, ownUsers: ReadonlySet<string>): LinkedMessage | null {
-  const { remoteJid, remoteJidAlt, id, fromMe } = message.key
-  if (!remoteJid || !id) return null
+/** Who a one-to-one chat is with; null for groups, statuses, channels and the account's chat with itself. */
+function chatWith({ remoteJid, remoteJidAlt }: WAMessage['key'], ownUsers: ReadonlySet<string>) {
+  if (!remoteJid) return null
   const addresses = [remoteJid, remoteJidAlt].filter((value): value is string => Boolean(value)).map(value => jidNormalizedUser(value))
   const phoneAddress = addresses.find(value => isPnUser(value))
   const privateAddress = addresses.find(value => isLidUser(value))
   if (!isPnUser(remoteJid) && !isLidUser(remoteJid)) return null
   if (addresses.some(value => ownUsers.has(jidDecode(value)?.user ?? ''))) return null
-  const phone = phoneAddress ? jidDecode(phoneAddress)?.user ?? null : null
-  const content = messageContent(message.message)
-  if (!content) return null
+  return { userId: privateAddress ?? null, phone: phoneAddress ? jidDecode(phoneAddress)?.user ?? null : null }
+}
+
+/** An edit or a deletion of an earlier message, which arrives as an update of it; null for any other update. */
+export function linkedChange({ key, update }: { key: WAMessage['key'], update: Partial<WAMessage> }, ownUsers: ReadonlySet<string>): LinkedChange | null {
+  const customer = key.id ? chatWith(key, ownUsers) : null
+  if (!customer) return null
+  const change = { externalId: key.id!, fromMe: Boolean(key.fromMe), customer: { ...customer, name: null, username: null } }
+  if (update.messageStubType === WAMessageStubType.REVOKE) return { ...change, text: null }
+  // Only the words of a message can be edited: a photo's caption, never the photo.
+  const content = update.message?.editedMessage ? messageContent(update.message) : null
+  return content && !content.attachments.some(item => item.type === 'unsupported') ? { ...change, text: content.text } : null
+}
+
+/** A message of a one-to-one chat; null for the others. */
+export function linkedMessage(message: WAMessage, ownUsers: ReadonlySet<string>): LinkedMessage | null {
+  const { id, fromMe } = message.key
+  const chat = chatWith(message.key, ownUsers)
+  const content = id && chat ? messageContent(message.message) : null
+  if (!id || !chat || !content) return null
   const seconds = toNumber(message.messageTimestamp)
   return {
     externalId: id, fromMe: Boolean(fromMe), sentAt: seconds ? new Date(seconds * 1_000) : new Date(), ...content,
-    customer: { userId: privateAddress ?? null, phone, name: !fromMe && message.pushName ? clip(message.pushName, maxNameLength) : null, username: null },
+    customer: { ...chat, name: !fromMe && message.pushName ? clip(message.pushName, maxNameLength) : null, username: null },
   }
 }
 
@@ -172,6 +188,9 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
   })
   socket.ev.on('messages.update', updates => {
     const statuses: LinkedStatus[] = []
+    const own = ownUsers()
+    const changes = updates.map(item => linkedChange(item, own)).filter((value): value is LinkedChange => value !== null)
+    if (changes.length) events.changes(changes)
     for (const { key, update } of updates) {
       const status = key.fromMe && key.id && typeof update.status === 'number' ? deliveryStatus(update.status) : null
       if (status) statuses.push({ externalId: key.id!, status, at: new Date() })
@@ -215,6 +234,10 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
       const jid = address(recipient)
       // An empty text is how WhatsApp takes a reaction away.
       await socket.sendMessage(jid, { react: { text: emoji ?? '', key: { remoteJid: jid, id: messageId, fromMe: false } } })
+    },
+    async revoke(recipient, messageId) {
+      const jid = address(recipient)
+      await socket.sendMessage(jid, { delete: { remoteJid: jid, id: messageId, fromMe: true } })
     },
     async logout() {
       await socket.logout()

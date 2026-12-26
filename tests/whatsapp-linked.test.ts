@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { linkedMessage } from '../src/platforms/whatsapp/baileys.js'
+import { WAMessageStubType, type proto } from 'baileys'
+import { linkedChange, linkedMessage } from '../src/platforms/whatsapp/baileys.js'
 import { linkedMessageId, linkedRecipientPattern } from '../src/platforms/whatsapp/linked.js'
 
 const own = new Set(['393200000001'])
@@ -61,6 +62,19 @@ describe('messages of a linked WhatsApp', () => {
     ['the chat with itself', '393200000001@s.whatsapp.net'],
   ])('ignores %s', (_name, remoteJid) => {
     expect(linkedMessage({ ...base, key: { ...key, remoteJid }, message: { conversation: 'x' } }, own)).toBeNull()
+  })
+
+  it('reads an edit and a deletion as changes of the earlier message', () => {
+    const customer = { userId: null, phone: '393401234567', name: null, username: null }
+    const edited = (message: proto.IMessage) => ({ message: { editedMessage: { message } } })
+    expect(linkedChange({ key, update: edited({ conversation: 'Alle 6' }) }, own)).toEqual({ externalId: 'ABC', fromMe: false, customer, text: 'Alle 6' })
+    expect(linkedChange({ key, update: edited({ imageMessage: { caption: 'Questo' } }) }, own)).toMatchObject({ text: 'Questo' })
+    expect(linkedChange({ key: { ...key, fromMe: true }, update: { message: null, messageStubType: WAMessageStubType.REVOKE } }, own))
+      .toEqual({ externalId: 'ABC', fromMe: true, customer, text: null })
+    // A delivery report, an edit of something unknown, and anything from a group change nothing.
+    expect(linkedChange({ key, update: { status: 3 } }, own)).toBeNull()
+    expect(linkedChange({ key, update: edited({ pollCreationMessage: { name: 'x' } }) }, own)).toBeNull()
+    expect(linkedChange({ key: { ...key, remoteJid: '120363000000000000@g.us' }, update: { messageStubType: WAMessageStubType.REVOKE } }, own)).toBeNull()
   })
 
   it('ignores reactions and protocol traffic', () => {

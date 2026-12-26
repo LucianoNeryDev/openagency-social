@@ -9,6 +9,7 @@ import { editPostSchema } from '../post-editing.js'
 import { messageSubmissionSchema } from '../messages.js'
 import { replySubmissionSchema } from '../replies.js'
 import { engagementCommentSchema } from '../engagement.js'
+import { deleteMessageSchema } from '../message-changes.js'
 import { likeCommentSchema, messageReactionSchema } from '../reactions.js'
 import { deleteReplySchema, hideCommentSchema } from '../moderation.js'
 import { webhookCreateSchema, webhookUpdateSchema } from '../webhooks.js'
@@ -97,6 +98,8 @@ export const operations: Operation[] = [
   { method: 'delete', path: '/v1/tenants/:org/whatsapp/links/:link', tag: 'Direct messages', summary: 'Give up a pairing' },
   { method: 'put', path: '/v1/tenants/:org/conversations/:conversation/messages/:message/reaction', tag: 'Direct messages',
     summary: 'React to a message the person sent, or take the reaction away', body: messageReactionSchema },
+  { method: 'post', path: '/v1/tenants/:org/conversations/:conversation/messages/:message/delete', tag: 'Direct messages',
+    summary: 'Delete for everyone a message the account sent', body: deleteMessageSchema },
   { method: 'get', path: '/v1/tenants/:org/conversations/:conversation/messages/:message/attachments/:index', tag: 'Direct messages',
     summary: 'A received attachment\'s bytes, read from the platform', produces: 'application/octet-stream' },
   { method: 'post', path: '/v1/tenants/:org/messages', tag: 'Direct messages', summary: 'Submit an approved direct message', body: messageSubmissionSchema, status: 201, repeat: 200 },

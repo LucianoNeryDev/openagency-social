@@ -508,6 +508,16 @@ export interface MessageReactionInput {
 /** A message holds one reaction of the account's, so setting it twice changes nothing: never `uncertain`. */
 export type MessageReactionOutcome = HideCommentOutcome
 
+export interface DeleteMessageInput {
+  channel: ChannelTarget
+  token: string
+  recipientExternalId: string
+  /** The message, which the channel sent. */
+  messageExternalId: string
+}
+/** Deleting it twice changes nothing: never `uncertain`. */
+export type DeleteMessageOutcome = HideCommentOutcome
+
 export interface DeleteReplyInput {
   channel: ChannelTarget
   token: string
@@ -564,6 +574,8 @@ export interface MessageRules {
   photoBytes?: true
   /** The channel can react to a message (`reactToMessage`). */
   reactions?: true
+  /** The channel can delete a message it sent, for everyone (`deleteMessage`). */
+  deletes?: true
 }
 
 export interface PhotoRules {
@@ -768,6 +780,8 @@ export interface PlatformAdapter {
   sendMessage?(app: ResolvedProviderApp | null, input: SendMessageInput): Promise<SendMessageOutcome>
   /** Reacts to a message the person sent, replacing the account's earlier reaction, or takes it away. */
   reactToMessage?(app: ResolvedProviderApp | null, input: MessageReactionInput): Promise<MessageReactionOutcome>
+  /** Deletes for everyone a message the channel sent. */
+  deleteMessage?(app: ResolvedProviderApp | null, input: DeleteMessageInput): Promise<DeleteMessageOutcome>
   /** Looks in the conversation for a message the channel's own account sent with this text, for an uncertain send. */
   findMessage?(app: ResolvedProviderApp | null, input: FindMessageInput): Promise<FindReplyOutcome>
   /** Reads a received attachment's bytes by its media ID, where attachments keep one (WhatsApp). Reads only. */
