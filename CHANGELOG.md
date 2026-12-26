@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- With `OUTSIDE_POSTS`, the rest of a thread and the first comment the engine
+  wrote through an API are recognised as its own by their text, as those
+  written through the browser are.
 - Channels say how long a first comment they take (`firstCommentMaxLength`):
   Threads (500 characters) and Bluesky (300) through their own APIs. Without
   it Portal could not offer one there.

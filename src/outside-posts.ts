@@ -51,11 +51,12 @@ export function eligible(platform: string, post: PlatformPost, now: Date) {
 /**
  * What the engine wrote on the account beside the posts whose IDs it keeps: the
  * posts of a thread (the receipt is its first), and the comment under its own
- * post. X and Threads list both among the account's posts.
+ * post. The X and Threads websites list both among the account's posts, and no
+ * platform's API is taken at its word that it does not.
  */
 async function alsoWritten(executor: Executor, sameAccount: SQLWrapper, now: Date) {
   const rows = await executor.select({ publishAt: jobs.publishAt, payload: jobs.payload }).from(jobs)
-    .where(and(inArray(jobs.channelId, sameAccount), eq(jobs.origin, 'engine'), eq(jobs.lane, 'browser'), eq(jobs.state, 'published'),
+    .where(and(inArray(jobs.channelId, sameAccount), eq(jobs.origin, 'engine'), eq(jobs.state, 'published'),
       gt(jobs.publishAt, new Date(now.getTime() - outsidePostWindowMs - unknownIdWindowMs)),
       or(sql`${jobs.payload}->'settings'->>'format' = 'thread'`, sql`${jobs.payload}->'settings' ? 'firstComment'`)))
   return rows.map(({ publishAt, payload: { content, settings } }) => ({ publishAt, texts: [

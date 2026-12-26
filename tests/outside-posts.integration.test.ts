@@ -214,7 +214,7 @@ describe.skipIf(!required)('posts made outside the engine', () => {
     await publish()
     const [job] = await db.select().from(jobs)
     const write = (settings: Record<string, unknown>, content: string) =>
-      db.update(jobs).set({ lane: 'browser', payload: { ...job!.payload, content, settings } }).where(eq(jobs.id, job!.id))
+      db.update(jobs).set({ payload: { ...job!.payload, content, settings } }).where(eq(jobs.id, job!.id))
     adapter.posts = [post('ours-1', now, { text: 'Il pane di oggi' }), post('part-2', now, { text: 'E domani la focaccia' }),
       post('note', now, { text: 'Il link: https://example.com' }), post('phone', now, { text: 'Scritto dal telefono' })]
     advance(hour)
