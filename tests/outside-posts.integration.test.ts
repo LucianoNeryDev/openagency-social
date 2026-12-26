@@ -71,8 +71,9 @@ describe('which listed posts can be taken', () => {
       expect(eligible('youtube', no, now)).toBe(false)
     }
   })
-  it('leaves a Page\'s videos, whose IDs are not the ones the engine keeps', () => {
+  it('leaves a Page\'s video whose link does not name it: its post\'s ID is not the one the engine keeps', () => {
     expect(eligible('meta', post('12_34', at(hour), { type: 'video' }), now)).toBe(false)
+    expect(eligible('meta', post('12_34', at(hour), { type: 'video', videoId: '56' }), now)).toBe(true)
     expect(eligible('meta', post('12_34', at(hour), { type: 'text' }), now)).toBe(true)
     // An Instagram reel has one ID.
     expect(eligible('meta', post('1789', at(hour), { type: 'reel' }), now)).toBe(true)
@@ -234,6 +235,29 @@ describe.skipIf(!required)('posts made outside the engine', () => {
     adapter.posts = [post('again', ago(hour), { text: 'Il link: https://example.com' })]
     await readAccount()
     expect((await outside()).map(row => row.receipt!.externalId)).toEqual(['again'])
+  })
+
+  it('takes a Page\'s own videos and never one the engine published', async () => {
+    const channel = await connect()
+    adapter.outcome = { kind: 'published', externalId: '900' }
+    await submit(channel.id)
+    await publish()
+    const [job] = await db.select().from(jobs)
+    const publishedVideo = (content: string) => db.update(jobs).set({ payload: { ...job!.payload, content, settings: { format: 'video' } } }).where(eq(jobs.id, job!.id))
+    await publishedVideo('La ricetta')
+    const video = (id: string, videoId: string, text: string | null, at = now) => post(`12_${id}`, at, { type: 'video', videoId, text })
+    // Known by the video's ID, whatever the text; by its caption when the link names another ID.
+    adapter.posts = [video('1', '900', 'Testo cambiato'), video('2', '901', 'La ricetta'), video('3', '902', null), video('4', '903', 'Girato dal telefono')]
+    advance(hour)
+    await readAccount()
+    expect((await outside()).map(row => row.receipt!.externalId)).toEqual(['12_4'])
+    // Without a caption of its own to compare, a video of the same day could be it; one of days later is not.
+    await db.delete(jobs).where(eq(jobs.origin, 'platform'))
+    await publishedVideo('')
+    advance(3 * day)
+    adapter.posts = [video('5', '904', 'Stesso giorno', job!.publishAt), video('6', '905', 'Dopo', ago(hour))]
+    await readAccount()
+    expect((await outside()).map(row => row.receipt!.externalId)).toEqual(['12_6'])
   })
 
   it('takes a post once for an account connected twice', async () => {

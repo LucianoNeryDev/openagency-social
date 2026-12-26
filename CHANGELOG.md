@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With `OUTSIDE_POSTS`, a Facebook Page's own videos are read too, when their
+  link names the video, so that none the engine published is taken twice
+  ([docs](docs/api.md#posts-made-elsewhere)). `channel.post.created` says which
+  job a Page's video came from.
 - With `OUTSIDE_POSTS`, the rest of a thread and the first comment the engine
   wrote through an API are recognised as its own by their text, as those
   written through the browser are.

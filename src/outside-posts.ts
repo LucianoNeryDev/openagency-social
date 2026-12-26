@@ -38,12 +38,13 @@ export function readsOutsidePosts(context: EngineContext, channel: Pick<typeof c
 
 /**
  * Whether a listed post can be taken at all: dated, public, neither too new nor
- * too old. A Facebook video is listed under its post's ID while the engine
- * keeps the video's, so one of its own could not be told apart.
+ * too old. A Page's video is listed under its post's ID while the engine keeps
+ * the video's: without a link that names it, one of the engine's own could not
+ * be told apart.
  */
 export function eligible(platform: string, post: PlatformPost, now: Date) {
   if (!post.publishedAt || (post.privacy && post.privacy !== 'public')) return false
-  if (platform === 'meta' && /^\d+_\d+$/.test(post.externalId) && ['video', 'reel', 'other'].includes(post.type)) return false
+  if (platform === 'meta' && !post.videoId && /^\d+_\d+$/.test(post.externalId) && ['video', 'reel', 'other'].includes(post.type)) return false
   const age = now.getTime() - post.publishedAt.getTime()
   return age >= outsidePostSettleMs && age < outsidePostWindowMs
 }
@@ -63,6 +64,13 @@ async function alsoWritten(executor: Executor, sameAccount: SQLWrapper, now: Dat
     ...settings.format === 'thread' ? splitThread(content) : [], ...typeof settings.firstComment === 'string' ? [settings.firstComment] : []] }))
 }
 
+/** The videos and reels the engine published on the Page, for when a link names one by another ID than Meta's answer gave. */
+async function ownVideos(executor: Executor, sameAccount: SQLWrapper, now: Date) {
+  return executor.select({ publishAt: jobs.publishAt, content: sql<string>`${jobs.payload}->>'content'` }).from(jobs)
+    .where(and(inArray(jobs.channelId, sameAccount), eq(jobs.origin, 'engine'), eq(jobs.state, 'published'),
+      gt(jobs.publishAt, new Date(now.getTime() - outsidePostWindowMs - unknownIdWindowMs)), sql`${jobs.payload}->'settings'->>'format' in ('video', 'reel')`))
+}
+
 /**
  * Takes the posts of one read of the account that the engine did not make.
  * One of the engine's own whose fate or platform ID it does not know (a
@@ -78,7 +86,7 @@ export async function takeOutsidePosts(executor: Executor, channel: typeof chann
   const externalId = sql<string | null>`${jobs.receipt}->>'externalId'`
   const known = await executor.select({ externalId, state: jobs.state, publishAt: jobs.publishAt }).from(jobs)
     .where(and(eq(jobs.organizationId, channel.organizationId), inArray(jobs.channelId, sameAccount),
-      or(inArray(externalId, candidates.map(post => post.externalId)),
+      or(inArray(externalId, candidates.flatMap(post => post.videoId ? [post.externalId, post.videoId] : [post.externalId])),
         inArray(jobs.state, ['running', 'uncertain']), and(eq(jobs.state, 'queued'), gt(jobs.attemptCount, 0)),
         and(eq(jobs.state, 'published'), unknownAddress, gt(jobs.publishAt, new Date(now.getTime() - outsidePostWindowMs - unknownIdWindowMs))))))
   const ids = new Set(known.map(job => job.externalId))
@@ -92,7 +100,13 @@ export async function takeOutsidePosts(executor: Executor, channel: typeof chann
     const after = post.publishedAt!.getTime() - publishAt.getTime()
     return after >= -clockSlackMs && after < unknownIdWindowMs && texts.some(text => showsCaption(post.text, text))
   })
-  const taken = candidates.filter(post => !ids.has(post.externalId) && !answers.has(post.externalId) && !couldBeOurs(post.publishedAt!) && !partOfOurs(post))
+  const videos = candidates.some(post => post.videoId) ? await ownVideos(executor, sameAccount, now) : []
+  /** In the day after a video of the engine's with the same caption, or with none to compare. */
+  const ownVideo = (post: PlatformPost) => Boolean(post.videoId) && (ids.has(post.videoId!) || videos.some(({ publishAt, content }) => {
+    const after = post.publishedAt!.getTime() - publishAt.getTime()
+    return after >= -clockSlackMs && after < unknownIdWindowMs && (!content.trim() || !post.text?.trim() || showsCaption(post.text, content))
+  }))
+  const taken = candidates.filter(post => !ids.has(post.externalId) && !ownVideo(post) && !answers.has(post.externalId) && !couldBeOurs(post.publishedAt!) && !partOfOurs(post))
   if (!taken.length) return 0
   const rows = await executor.insert(jobs).values([...new Map(taken.map(post => [post.externalId, post])).values()].map(post => {
     const content = post.text ?? ''

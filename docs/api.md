@@ -949,9 +949,11 @@ it, as for a post the engine published. Its numbers are read too.
   for those that come later.
 - A post that could be the engine's own is not taken: one on the account since
   a publish that is under way or uncertain, or in the day after one whose
-  platform ID a website never gave. Nor is a private or unlisted video, a post
-  without a date, or a video of a Facebook Page, which Meta lists under
-  another ID than the one the engine keeps. What an X, Threads or TikTok
+  platform ID a website never gave. Nor is a private or unlisted video, or a
+  post without a date. Meta lists a Facebook Page's video under its post's ID,
+  while the engine keeps the video's: one is taken only when its link names
+  the video, and not in the day after a video or reel of the engine's with the
+  same caption, or when either has none. What an X, Threads or TikTok
   account reposted is somebody else's and is left out, and so are the later
   posts of a thread the engine published, the first comment under its post and
   the replies it sent.

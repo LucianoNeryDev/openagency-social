@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { facebookVideoId } from '../src/platforms/meta/activity.js'
 import { MetaAdapter } from '../src/platforms/meta/adapter.js'
 import { appSecretProof, GraphError } from '../src/platforms/meta/graph.js'
 import { PostGone, RateLimited, type MediaInfo, type PublishInput, type ResolvedProviderApp } from '../src/platforms/types.js'
@@ -746,6 +747,17 @@ describe('Meta account activity', () => {
     expect(calls[0]!.url.searchParams.get('fields')).toBe('name,username,about,website,category,picture{url}')
     expect(calls[1]!.url.searchParams.get('limit')).toBe('25')
     expect(spent).toBe(1)
+  })
+
+  it('names the video a Page post\'s link names, and nothing for any other link', async () => {
+    const { adapter } = fakeGraph([json({}), json({ data: [{ id: '1000000000000101_9', created_time: '2030-01-02T09:00:00+0000', status_type: 'added_video',
+      permalink_url: 'https://www.facebook.com/1000000000000101/videos/777/' }] })])
+    expect((await adapter.accountActivity(app, { channel: page, token: 'page-token-abc' })).posts).toMatchObject([{ externalId: '1000000000000101_9', type: 'video', videoId: '777' }])
+    for (const [link, id] of [['https://www.facebook.com/bottega/videos/la-ricetta/777/', '777'], ['https://www.facebook.com/reel/777/', '777'], ['/reel/777/', '777'],
+      ['https://www.facebook.com/watch/?v=777', '777'], ['https://www.facebook.com/bottega/posts/777', undefined], ['https://www.facebook.com/permalink.php?story_fbid=777&id=1', undefined],
+      ['https://www.facebook.com/bottega/videos/', undefined], ['https://notfacebook.com/reel/777/', undefined], ['https://www.facebook.com/watch/?v=x', undefined], [null, undefined]] as const) {
+      expect(facebookVideoId(link), String(link)).toBe(id)
+    }
   })
 
   it('reads a Page-linked Instagram profile and media, telling reels and carousels apart', async () => {

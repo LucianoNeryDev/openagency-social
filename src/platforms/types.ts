@@ -300,6 +300,8 @@ export interface PlatformPost {
   publishedAt: Date | null
   /** YouTube's privacy status (an upload starts private until published). */
   privacy?: 'public' | 'unlisted' | 'private'
+  /** The video of a Facebook Page's post, when its link names one: the ID the engine keeps for a video it published. */
+  videoId?: string
 }
 
 export interface AccountActivityResult {
