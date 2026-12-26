@@ -14,7 +14,7 @@ import type {
 } from '../types.js'
 import { classify, guardRateLimit, watchUsage } from './classify.js'
 import { pickPost, pickStory, type PostCandidate } from '../post-match.js'
-import { GraphClient, graphTime, spendAfterFirst, type GraphOptions } from './graph.js'
+import { GraphClient, graphTime, spendAfterFirst, type GraphCall, type GraphOptions } from './graph.js'
 import { facebookActivity, instagramActivity } from './activity.js'
 import { InstagramPublisher, maxCarouselItems, validateInstagram, type ContainerPoll } from './instagram.js'
 import { findDirectMessage, metaMessagePhoto, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage } from './messages.js'
@@ -61,6 +61,8 @@ const pageSchema = z.object({
   access_token: z.string().min(1).optional(),
   instagram_business_account: z.object({ id: z.string().regex(/^\d+$/), username: z.string().max(100).optional() }).optional(),
 })
+/** The apps a Page is subscribed to, and to what. */
+const subscribedAppsSchema = z.object({ data: z.array(z.object({ id: z.string(), subscribed_fields: z.array(z.string()).default([]) })) })
 const debugTokenSchema = z.object({ data: z.object({
   ...tokenExpiryFields,
   scopes: z.array(z.string().max(100)).max(200).optional(),
@@ -181,24 +183,40 @@ export class MetaAdapter implements PlatformAdapter {
     // and its data access, which ends with the user's; a Page token from a long-lived user token does not expire itself.
     const access = tokenExpiry(debug.data, { tokenExpires: false })
     const scoped = accounts.map(account => ({ ...account, access, ...(debug.data.scopes ? { grantedScopes: accountScopes(debug.data, account) } : {}) }))
-    await this.subscribeMessaging(app, scoped)
+    await this.subscribe(app, scoped)
     return scoped
   }
 
   /**
-   * Meta sends a Page's message webhooks only once the Page subscribes the
-   * app. Best effort: a refusal leaves the connect intact, and the 30-minute
-   * sync still reads the conversations.
+   * Meta sends a Page's webhooks (messages, and what happens on its posts)
+   * only once the Page subscribes the app; its linked Instagram account's
+   * come with it. Best effort: a refusal leaves the connect intact, and the
+   * scheduled reads still find messages and comments.
    */
-  private async subscribeMessaging(app: ResolvedProviderApp, accounts: ConnectedAccount[]) {
+  private async subscribe(app: ResolvedProviderApp, accounts: ConnectedAccount[]) {
     const pages = accounts.filter(account => account.kind === 'facebook_page')
     for (const page of pages) {
       const linked = accounts.filter(account => account.kind === 'instagram_account' && account.token === page.token)
-      const messaging = [page, ...linked].some(account => account.grantedScopes?.some(scope => messagingScopes.has(scope)))
-      if (!messaging) continue
-      await this.graph.request('POST', `/${page.externalId}/subscribed_apps`, { token: page.token, appSecret: app.secret,
-        form: { subscribed_fields: 'messages,message_echoes,messaging_postbacks' } }).catch(() => undefined)
+      const granted = (scopes: Set<string>) => [page, ...linked].some(account => account.grantedScopes?.some(scope => scopes.has(scope)))
+      const messages = granted(messagingScopes) ? messagingFields : []
+      const fields = [...messages, ...(granted(commentScopes) ? [commentField] : [])]
+      const ask = (wanted: string[]) => this.graph.request('POST', `/${page.externalId}/subscribed_apps`, { token: page.token, appSecret: app.secret, form: { subscribed_fields: wanted.join(',') } })
+      if (!fields.length) continue
+      // Refused as a whole: messages alone may still be allowed.
+      await ask(fields).catch(() => messages.length && fields.length > messages.length ? ask(messages) : undefined).catch(() => undefined)
     }
+  }
+
+  /**
+   * A Page connected before comments were asked for subscribes to messages
+   * only: they are added to what it has, with the daily token check. A Page
+   * that subscribes to nothing is left so.
+   */
+  private async subscribeToComments(app: ResolvedProviderApp, pageId: string, call: Pick<GraphCall, 'token' | 'appSecret' | 'onRequest'>) {
+    const { data } = subscribedAppsSchema.parse(await this.graph.request('GET', `/${pageId}/subscribed_apps`, { ...call, query: { fields: 'id,subscribed_fields' } }))
+    const fields = data.find(entry => entry.id === app.externalAppId)?.subscribed_fields
+    if (!fields?.length || fields.includes(commentField)) return
+    await this.graph.request('POST', `/${pageId}/subscribed_apps`, { ...call, form: { subscribed_fields: [...fields, commentField].join(',') } })
   }
 
   limits(kind: ChannelKind): ChannelLimits {
@@ -382,6 +400,7 @@ export class MetaAdapter implements PlatformAdapter {
     const spend = spendAfterFirst(input.spendCall)
     await guardRateLimit(() => this.graph.request('GET', `/${input.channel.externalId}`, { token: input.token, appSecret: app.secret,
       query: { fields: 'id' }, ...spend }))
+    if (input.channel.kind === 'facebook_page') await this.subscribeToComments(app, input.channel.externalId, { token: input.token, appSecret: app.secret, ...spend }).catch(() => undefined)
     return readTokenExpiry(this.graph, app, input.token, spend)
   }
 
@@ -638,6 +657,11 @@ function messagingNode(channel: { kind: ChannelKind, externalId: string }) {
  * not documented.
  */
 const messagingScopes = new Set(['pages_messaging', 'instagram_manage_messages'])
+const messagingFields = ['messages', 'message_echoes', 'messaging_postbacks']
+/** What reading comments needs, on a Page and on its Instagram account. */
+const commentScopes = new Set(['pages_read_engagement', 'pages_read_user_content', 'instagram_manage_comments'])
+/** A Page's posts, their comments included. */
+const commentField = 'feed'
 
 export function accountScopes(grant: z.infer<typeof debugTokenSchema>['data'], account: Pick<ConnectedAccount, 'kind' | 'externalId'>) {
   return (grant.scopes ?? []).filter(scope => {

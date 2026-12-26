@@ -227,7 +227,7 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     meta.inbound('E a che ora?')
     advance(minute)
     // A Meta notification makes the Page due, whatever tenant it belongs to.
-    expect(await notifyMeta(context, [{ object: 'page', id: channel.externalId }, { object: 'instagram', id: '999' }])).toEqual({ channelIds: [channel.id] })
+    expect(await notifyMeta(context, [{ object: 'page', id: channel.externalId }, { object: 'instagram', id: '999' }])).toEqual({ channelIds: [channel.id], jobIds: [] })
     await collectDueConversations(context)
     expect(meta.readCalls).toHaveLength(2)
     expect((await db.select().from(directMessages)).map(row => row.externalId).sort()).toEqual(['m_1', 'm_2'])

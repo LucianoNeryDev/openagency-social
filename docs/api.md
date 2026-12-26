@@ -1122,9 +1122,11 @@ messages; for browser channels see
 
 A connect that grants a Page `pages_messaging`, or its linked Instagram
 account `instagram_manage_messages`, also subscribes the Page to the app
-(`messages`, `message_echoes`, `messaging_postbacks`), so Meta's webhooks
-reach the dashboard. A refusal does not fail the connect; the 30-minute sync
-still reads the conversations.
+(`messages`, `message_echoes`, `messaging_postbacks`), and one that lets the
+engine read comments subscribes it to its posts (`feed`), so Meta's webhooks
+reach the dashboard. A refusal does not fail the connect; the scheduled reads
+still find messages and comments. A Page connected before `feed` was asked for
+gets it with the daily token check, if it is subscribed to the app at all.
 
 Meta also needs, on its side: the messaging permissions in the app's login
 configuration (with `pages_read_engagement` and `pages_manage_metadata`, or
@@ -1158,7 +1160,7 @@ channel is disabled.
 | `GET /v1/tenants/:org/conversations/:id` | `{conversation}`, the same item as in the list. |
 | `GET /v1/tenants/:org/conversations/:id/messages?before=&limit=20` | Newest first: `{messages: [{id, direction, text, attachments, sentAt, outgoingKey?, reaction?, editedAt?, deletedAt?}], next}`. `outgoingKey` is the request key of the engine's send that became this message; `reaction` the account's own, [put from here](#reacting-to-a-message). `editedAt` and `deletedAt`: [changed since](#deleting-a-message); a deleted one has no text and no attachments. |
 | `POST /v1/tenants/:org/conversations/sync` | `{channelId?}` → `{channelIds}`, the channels made due. |
-| `POST /v1/meta/notifications` | `{objects: [{object: 'page' \| 'instagram', id}]}` (1-100), from the dashboard's verified Meta webhook receiver, not tenant-scoped → `{channelIds}`. Only the IDs are read: the matching channels are read again. |
+| `POST /v1/meta/notifications` | `{objects: [{object: 'page' \| 'instagram', id, posts?}]}` (1-100), from the dashboard's verified Meta webhook receiver, not tenant-scoped → `{channelIds, jobIds}`. Only the IDs are read: the matching channels' conversations are read again or, for an object with `posts` (1-100 post or media IDs that have a new comment), the comments of those posts, now and half a minute later. Posts not published by the engine are ignored. |
 
 A conversation: `{id, channelId, platform, participant: {name, username,
 phone?}, lastMessageAt, lastInboundAt, windowOpenUntil, window?, lastMessage:
