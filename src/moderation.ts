@@ -81,6 +81,7 @@ export async function deleteSentReply(context: EngineContext, organizationId: st
   const { reply, channel, receipt } = row
   if (reply.deletedAt) return { reply: replyView(reply) }
   if (reply.state !== 'sent') throw conflict('not_sent', 'Only a sent reply can be deleted', { state: reply.state })
+  if (reply.private) throw conflict('not_supported', 'A private reply is a direct message, which is not deleted here')
   const adapter = adapterFor(context, channel.platform)
   if (!adapter.deleteReply || adapter.moderates?.(channel.kind) === false) throw conflict('not_supported', 'Replies cannot be deleted on this platform')
   // A person said it went out, and the platform never told which it is.

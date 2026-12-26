@@ -95,6 +95,30 @@ describe('Meta replies', () => {
     expect((calls[0]!.body as URLSearchParams).get('message')).toBe('Grazie mille!')
   })
 
+  it('answers a comment in private with one message addressed by the comment', async () => {
+    const sent = json({ recipient_id: '9001', message_id: 'm_1' })
+    const input = { token: 'token-abc', commentExternalId: '1_2_3', text: 'Le scriviamo qui', deadlineInMs: () => 60_000 }
+    const { calls, adapter } = meta([sent, sent, graphError(400, 10900), graphError(400, 10, { error_subcode: 2534022 }), networkFailure('ECONNRESET')])
+    expect(await adapter.replyPrivately(metaApp, { ...input, channel: page })).toEqual({ kind: 'sent', externalId: 'm_1' })
+    expect(calls[0]).toMatchObject({ method: 'POST' })
+    expect(calls[0]!.url.pathname).toBe(`/v26.0/${page.externalId}/messages`)
+    const form = new URLSearchParams(String(calls[0]!.body))
+    expect(JSON.parse(form.get('recipient')!)).toEqual({ comment_id: '1_2_3' })
+    expect(JSON.parse(form.get('message')!)).toEqual({ text: 'Le scriviamo qui' })
+    expect(form.has('messaging_type')).toBe(false)
+    expect(await adapter.replyPrivately(metaApp, { ...input, channel: igAccount })).toEqual({ kind: 'sent', externalId: 'm_1' })
+    expect(await adapter.replyPrivately(metaApp, { ...input, channel: igAccount })).toMatchObject({ kind: 'failed', retryable: false, code: 'already_replied_privately' })
+    expect(await adapter.replyPrivately(metaApp, { ...input, channel: igAccount })).toMatchObject({ kind: 'failed', retryable: false, code: 'outside_window' })
+    expect(await adapter.replyPrivately(metaApp, { ...input, channel: page })).toMatchObject({ kind: 'uncertain' })
+    // Past its deadline nothing is asked of Meta.
+    expect(await adapter.replyPrivately(metaApp, { ...input, channel: page, deadlineInMs: () => 0 })).toMatchObject({ kind: 'failed', code: 'too_late' })
+    expect(calls).toHaveLength(5)
+
+    const own = instagramLogin([sent])
+    expect(await own.adapter.replyPrivately(instagramApp, { ...input, channel: igAccount })).toEqual({ kind: 'sent', externalId: 'm_1' })
+    expect(own.calls[0]!.url.href).toMatch(/^https:\/\/graph\.instagram\.com\/v26\.0\/me\/messages/)
+  })
+
   it('is uncertain only when the reply may exist, and names a missing permission only when Meta does', async () => {
     const requires = (permission: string) => ({ message: `(#200) Requires ${permission} permission to manage the object` })
     const cases: Array<[Reply, Record<string, unknown>]> = [

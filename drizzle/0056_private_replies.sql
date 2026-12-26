@@ -1,0 +1,2 @@
+ALTER TABLE "replies" ADD COLUMN "private" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "replies" ADD CONSTRAINT "replies_private" CHECK (not private or approved_via = 'person');

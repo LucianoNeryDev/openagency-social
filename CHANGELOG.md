@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Answering a comment in private** (`private: true` on a reply): one direct
+  message to whoever wrote a comment on a Facebook Page's or Instagram
+  account's post, within a week, as "Invia messaggio" in the apps. Channels that
+  take it say `privateReplies`
+  ([docs](docs/api.md#answering-a-comment-in-private)). Not yet tried on a live
+  account. Migration `0056_private_replies`.
 - **Videos are read in parts** (`Range` on `GET …/media/:id`): iPhones and
   Safari play no video without it, and no browser could skip ahead. The
   dashboard has to pass the header on.

@@ -1,6 +1,6 @@
 import type { EngineContext } from './context.js'
 import type { channels } from './db/schema.js'
-import { messageReactions, type MessageReaction, type MessageVideoRules, type PhotoRules } from './platforms/types.js'
+import { messageReactions, type MessageReaction, type MessageRules, type MessageVideoRules, type PhotoRules } from './platforms/types.js'
 
 type Channel = typeof channels.$inferSelect
 type AvailabilityChannel = Pick<Channel, 'platform' | 'kind' | 'status' | 'providerAppId' | 'browserAccountId' | 'grantedScopes' | 'refusedScopes'>
@@ -37,6 +37,18 @@ export function replyAvailability(context: EngineContext, channel: AvailabilityC
   const adapter = context.adapters.get(channel.platform)
   const rules = (channel.providerAppId || channel.browserAccountId) && adapter?.reply ? adapter.replyRules?.(channel.kind) ?? null : null
   return availability(channel, rules, adapter?.messageRules?.(channel.kind)?.permission)
+}
+
+/** The one direct message that can answer a comment: its longest text, how that counts, and for how many days after the comment it can be sent. */
+export interface PrivateReplyRules { maxLength: number, unit: MessageRules['unit'], withinDays: number }
+
+/** Whether a comment on a channel can be answered in private: where the platform has it, while direct messages can be sent. */
+export function privateReplyAvailability(context: EngineContext, channel: AvailabilityChannel): PrivateReplyRules & { available: true } | Extract<ReplyAvailability, { available: false }> {
+  const adapter = context.adapters.get(channel.platform)
+  const rules = adapter?.messageRules?.(channel.kind)
+  if (!rules?.privateReplyDays || !adapter?.replyPrivately) return { available: false, reason: 'not_supported' }
+  const messaging = messageAvailability(context, channel)
+  return messaging.available ? { available: true, maxLength: rules.maxLength, unit: rules.unit, withinDays: rules.privateReplyDays } : messaging
 }
 
 /** Whether direct messages can be sent on a channel. */

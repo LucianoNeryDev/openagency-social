@@ -404,6 +404,16 @@ export interface ReplyInput {
   heartbeat?: () => Promise<void>
 }
 
+/** A direct message to whoever wrote a comment on the channel's own post, addressed by that comment. */
+export interface PrivateReplyInput {
+  channel: ChannelTarget
+  token: string
+  commentExternalId: string
+  text: string
+  /** As a reply's. */
+  deadlineInMs: () => number
+}
+
 /**
  * The platform did not create the reply. `retryable`: nothing was sent and
  * trying again may work. `permission`: the grant lacks it. `reauth`: the
@@ -595,6 +605,8 @@ export interface MessageRules {
   deletes?: true
   /** A text can quote one message of the conversation (`SendMessageInput.quoted`). */
   quotes?: true
+  /** One message can answer a comment in private (`replyPrivately`), for this many days after it was written. */
+  privateReplyDays?: number
 }
 
 export interface PhotoRules {
@@ -811,6 +823,12 @@ export interface PlatformAdapter {
   checkPostEdit?(kind: ChannelKind, text: { content: string, title?: string }): void
   /** Replaces the text of a post the engine published on the channel; its media stay. Absent where the engine cannot. */
   editPost?(app: ResolvedProviderApp | null, input: EditPostInput): Promise<EditPostOutcome>
+  /**
+   * Sends the one direct message a comment can be answered with (where
+   * `MessageRules.privateReplyDays`): a single platform request, whose
+   * `externalId` is the message's. Absent where the platform has no such thing.
+   */
+  replyPrivately?(app: ResolvedProviderApp | null, input: PrivateReplyInput): Promise<ReplyOutcome>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
   findReply?(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome>
   /** Reads up a deep thread to its top-level comment (where `ReplyRules.deepThreads`). Reads only. */

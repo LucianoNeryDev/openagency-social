@@ -10,7 +10,7 @@ import { windowOpenUntil } from './conversations.js'
 import { TransientCredentialError } from './credentials.js'
 import type { Executor } from './db/client.js'
 import {
-  channels, conversationChecks, conversations, directMessages, media, outgoingMessageCancellations, outgoingMessages, type OutgoingMessageState,
+  channels, conversationChecks, conversations, directMessages, media, outgoingMessageCancellations, outgoingMessages, replies, type OutgoingMessageState,
 } from './db/schema.js'
 import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { advisoryLock, dashboardIdentifier, hex64, isUniqueViolation, sendRetryDelayMs, sha256Json } from './exactly-once.js'
@@ -686,7 +686,8 @@ const lookingFor = and(eq(outgoingMessages.reconciling, true), inArray(outgoingM
 /**
  * Another message that may own a match: in the same conversation, with the
  * same normalised text, attempted late enough to fall in the same window,
- * and still unsettled or sent without a platform ID.
+ * and still unsettled or sent without a platform ID. A private reply to a
+ * comment is a message too, and which conversation it is in is not known.
  */
 async function rivalFor(executor: Executor, message: Outgoing) {
   const attempted = (message.attemptedAt ?? message.updatedAt).getTime()
@@ -695,6 +696,9 @@ async function rivalFor(executor: Executor, message: Outgoing) {
     gte(outgoingMessages.attemptedAt, new Date(attempted - 2 * messageReconcileSkewMs)),
     or(inArray(outgoingMessages.state, ['sending', 'uncertain']), and(eq(outgoingMessages.state, 'failed'), eq(outgoingMessages.reconciling, true)),
       and(eq(outgoingMessages.state, 'sent'), isNull(outgoingMessages.platformMessageId)))))
+  others.push(...await executor.select({ id: replies.id, text: replies.text }).from(replies).where(and(eq(replies.channelId, message.channelId), eq(replies.private, true),
+    gte(replies.attemptedAt, new Date(attempted - 2 * messageReconcileSkewMs)),
+    or(inArray(replies.state, ['sending', 'uncertain']), and(eq(replies.state, 'failed'), eq(replies.reconciling, true)), and(eq(replies.state, 'sent'), isNull(replies.platformReplyId))))))
   const text = normalizeReplyText(message.text)
   return others.find(other => normalizeReplyText(other.text) === text) ?? null
 }
@@ -736,6 +740,8 @@ export async function reconcileDueMessages(context: EngineContext, budget?: Call
         if (!await takeBrowserLook(context, channel)) throw new BrowserBlocked('account_blocked', 'The account is not to be read now')
         const others = await context.db.select({ id: outgoingMessages.platformMessageId }).from(outgoingMessages)
           .where(and(eq(outgoingMessages.channelId, channel.id), ne(outgoingMessages.id, message.id), isNotNull(outgoingMessages.platformMessageId)))
+        others.push(...await context.db.select({ id: replies.platformReplyId }).from(replies)
+          .where(and(eq(replies.channelId, channel.id), eq(replies.private, true), isNotNull(replies.platformReplyId))))
         result = await adapter.findMessage(driver.app, { channel: channelTarget(channel), token: driver.token, conversationExternalId: conversation.externalId,
           text: message.text, ...(message.mediaId ? { file: true as const } : {}), since: new Date(attempted - messageReconcileSkewMs), excludeExternalIds: others.flatMap(row => row.id ? [row.id] : []),
           ...(driver.browserAccount ? { browserAccount: driver.browserAccount, attemptId: `${message.id}-${message.attemptCount}` } : {}) })

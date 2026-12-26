@@ -4,9 +4,9 @@ import { sha256Json } from './exactly-once.js'
 // Shared by the send side and the answering step, which drafts the text a
 // submission will carry, so neither has to import the other.
 
-/** A reply binds the post (job), the comment answered and the exact text. */
-export function replyDigest(input: { jobId: string, parentExternalId: string, text: string }) {
-  return sha256Json(['social-reply-v1', input.jobId, input.parentExternalId, input.text])
+/** A reply binds the post (job), the comment answered, the exact text and whether it goes under the comment or in private. */
+export function replyDigest(input: { jobId: string, parentExternalId: string, text: string, private?: true | undefined }) {
+  return sha256Json([input.private ? 'social-reply-private-v1' : 'social-reply-v1', input.jobId, input.parentExternalId, input.text])
 }
 
 /** A message binds the conversation and the exact text, with the message it quotes if any, or the photo or video (one name for both): a stored file never changes. */

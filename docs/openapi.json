@@ -3683,6 +3683,10 @@
                     "minLength": 1,
                     "maxLength": 20000
                   },
+                  "private": {
+                    "type": "boolean",
+                    "const": true
+                  },
                   "approvedByUserId": {
                     "type": "string",
                     "minLength": 1,

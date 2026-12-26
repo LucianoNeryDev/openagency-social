@@ -109,7 +109,8 @@ export async function learnFromMessage(executor: Executor, outgoingId: string, n
  */
 export async function learnFromReply(executor: Executor, replyId: string, now: Date) {
   const [reply] = await executor.select().from(replies).where(eq(replies.id, replyId)).limit(1)
-  if (!reply || reply.state !== 'sent' || reply.approvedVia !== 'person') return null
+  // A private reply ("Ti abbiamo scritto") is not what the next comment would be answered with in public.
+  if (!reply || reply.private || reply.state !== 'sent' || reply.approvedVia !== 'person') return null
   const [row] = await executor.select({ response: postResponses, publishAt: jobs.publishAt }).from(postResponses).innerJoin(jobs, eq(jobs.id, postResponses.jobId))
     .where(and(eq(postResponses.channelId, reply.channelId), eq(postResponses.externalId, reply.parentExternalId))).limit(1)
   if (!row || row.response.fromChannel !== false) return null
@@ -118,7 +119,7 @@ export async function learnFromReply(executor: Executor, replyId: string, now: D
     .where(and(eq(postResponses.channelId, reply.channelId), eq(postResponses.parentExternalId, response.externalId), eq(postResponses.fromChannel, true),
       lt(postResponses.publishedAt, reply.approvedAt))).limit(1)
   const [earlier] = await executor.select({ id: replies.id }).from(replies)
-    .where(and(eq(replies.channelId, reply.channelId), eq(replies.parentExternalId, reply.parentExternalId), ne(replies.id, reply.id), eq(replies.state, 'sent'),
+    .where(and(eq(replies.channelId, reply.channelId), eq(replies.parentExternalId, reply.parentExternalId), ne(replies.id, reply.id), eq(replies.private, false), eq(replies.state, 'sent'),
       isNull(replies.deletedAt), lt(replies.sendAt, reply.sendAt))).limit(1)
   if (answered || earlier) return null
   const [draft] = await executor.select({ id: inboundDrafts.id, text: inboundDrafts.draftText, language: inboundDrafts.draftLanguage }).from(inboundDrafts)

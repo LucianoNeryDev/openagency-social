@@ -8,7 +8,7 @@ import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import type {
   AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome,
   MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome,
-  ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MessageRules, MetricsInput, MetricsResult, PlatformAdapter, PlatformMessage,
+  ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MessageRules, PrivateReplyInput, MetricsInput, MetricsResult, PlatformAdapter, PlatformMessage,
   PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyInput, ReplyOutcome, ReplyRules, ReplyTargetInput, ReplyTargetOutcome, ResolvedProviderApp,
   ResponsesInput, ResponsesResult, SendMessageInput, SendMessageOutcome,
 } from '../types.js'
@@ -17,7 +17,7 @@ import { pickPost, pickStory, type PostCandidate } from '../post-match.js'
 import { GraphClient, graphTime, spendAfterFirst, type GraphCall, type GraphOptions } from './graph.js'
 import { facebookActivity, instagramActivity } from './activity.js'
 import { InstagramPublisher, maxCarouselItems, maxCollaborators, maxUserTags, validateInstagram, type ContainerPoll } from './instagram.js'
-import { downloadAttachment, findDirectMessage, metaMessagePhoto, metaMessageVideo, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage } from './messages.js'
+import { downloadAttachment, findDirectMessage, metaMessagePhoto, metaMessageVideo, privateReplyDays, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage, sendPrivateReply } from './messages.js'
 import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics, orGone } from './metrics.js'
 import { deletePagePost, deleteReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramFindReply, instagramReply, likeComment } from './replies.js'
 import { facebookResponses, instagramResponses } from './responses.js'
@@ -40,8 +40,8 @@ const metaReplyRules: Partial<Record<ChannelKind, ReplyRules>> = {
  * engine allows 2,000 characters. Instagram's is 1,000 UTF-8 bytes.
  */
 const metaMessageRules: Partial<Record<ChannelKind, MessageRules>> = {
-  facebook_page: { platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo: metaMessagePhoto, video: metaMessageVideo, reactions: true, quotes: true },
-  instagram_account: { platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo: metaMessagePhoto, video: metaMessageVideo, reactions: true, quotes: true },
+  facebook_page: { platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo: metaMessagePhoto, video: metaMessageVideo, reactions: true, quotes: true, privateReplyDays },
+  instagram_account: { platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo: metaMessagePhoto, video: metaMessageVideo, reactions: true, quotes: true, privateReplyDays },
 }
 
 const tokenSchema = z.object({ access_token: z.string().min(1), expires_in: z.number().optional() })
@@ -592,6 +592,12 @@ export class MetaAdapter implements PlatformAdapter {
     return sendDirectMessage(this.graph, { token: input.token, appSecret: app.secret },
       { path: `/${messagingNode(input.channel)}/messages`, recipientExternalId: input.recipientExternalId, text: input.text, photoUrl: input.photoUrl, videoUrl: input.videoUrl, quotedExternalId: input.quoted?.externalId,
         permission: rules.permission })
+  }
+
+  async replyPrivately(app: ResolvedProviderApp | null, input: PrivateReplyInput): Promise<ReplyOutcome> {
+    const rules = this.messageRules(input.channel.kind)
+    if (!app || !rules) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    return sendPrivateReply(this.graph, { token: input.token, appSecret: app.secret }, { ...input, path: `/${messagingNode(input.channel)}/messages`, permission: rules.permission })
   }
 
   async reactToMessage(app: ResolvedProviderApp | null, input: MessageReactionInput): Promise<MessageReactionOutcome> {

@@ -485,6 +485,8 @@ export const replies = pgTable('replies', {
   parentExternalId: text('parent_external_id').notNull(),
   targetExternalId: text('target_external_id').notNull(),
   text: text('text').notNull(),
+  // A direct message to whoever wrote the comment, in place of a reply under it: its platform ID is then the message's.
+  private: boolean('private').notNull().default(false),
   approvedByUserId: text('approved_by_user_id').notNull(),
   approvedAt: timestamp('approved_at', { withTimezone: true }).notNull(),
   // As for outgoing messages: `automation` with the engine draft it sends.
@@ -527,6 +529,7 @@ export const replies = pgTable('replies', {
   check('replies_settled_by', sql`settled_by is null or settled_by in ('worker', 'reconcile', 'operator')`),
   check('replies_resolution', sql`resolution is null or resolution in ('sent', 'not_sent')`),
   check('replies_approved_via', sql`approved_via in ('person', 'automation') and (approved_via = 'automation') = (draft_id is not null)`),
+  check('replies_private', sql`not private or approved_via = 'person'`),
   uniqueIndex('replies_draft').on(table.draftId).where(sql`draft_id is not null`),
   unique('replies_request_key').on(table.requestKey),
   unique('replies_revision_unique').on(table.organizationId, table.replyId, table.revision),

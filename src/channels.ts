@@ -13,7 +13,7 @@ import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import { retryAfterSeconds } from './pause.js'
 import { RateLimited, type ChannelTarget, type ConnectedAccount } from './platforms/types.js'
-import { messageAvailability, replyAvailability, type MessageAvailability, type ReplyAvailability } from './reply-availability.js'
+import { messageAvailability, privateReplyAvailability, replyAvailability, type MessageAvailability, type PrivateReplyRules, type ReplyAvailability } from './reply-availability.js'
 import type { LengthUnit } from './text-length.js'
 import { forgetChannelConversations, forgetChannelResponses } from './retention.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
@@ -43,6 +43,8 @@ export interface ChannelView {
   describesPhotos: boolean
   /** Whether people can reply to comments on it, and why not. */
   replies: ReplyAvailability
+  /** Whether a comment can be answered with a direct message to whoever wrote it, how long that may be and until when; null when not. */
+  privateReplies: PrivateReplyRules | null
   /** Whether comments on its posts can be hidden (src/moderation.ts): where the platform has it, while replies are available. */
   hidesComments: boolean
   /** Whether a reply sent from it can be deleted again (src/moderation.ts), under the same conditions. */
@@ -264,10 +266,11 @@ export async function listChannels(context: EngineContext, organizationId: strin
     const adapter = adapterFor(context, row.platform)
     const limits = adapter.limits(row.kind)
     const replying = replyAvailability(context, row)
+    const { available: answersPrivately, ...privateRules } = privateReplyAvailability(context, row)
     const moderates = adapter.moderates?.(row.kind) ?? true
     return { id: row.id, platform: row.platform, kind: row.kind, name: row.name, externalId: row.externalId, status: row.status, ...limits,
       lengthUnit: limits.lengthUnit ?? 'characters', describesPhotos: limits.describesPhotos ?? false,
-      replies: replying, hidesComments: Boolean(adapter.hideComment && moderates) && replying.available,
+      replies: replying, privateReplies: answersPrivately ? privateRules as PrivateReplyRules : null, hidesComments: Boolean(adapter.hideComment && moderates) && replying.available,
       likesComments: Boolean(adapter.likeComment && adapter.likesComments?.(row.kind)) && replying.available,
       deletesReplies: Boolean(adapter.deleteReply && moderates) && replying.available, deletesPosts: [...changeablePosts(context, row, 'deletePost')?.formats ?? []],
       editsPosts: [...changeablePosts(context, row, 'editPost')?.formats ?? []], messages: messageAvailability(context, row), access: accessView(row, now) }
