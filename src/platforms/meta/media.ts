@@ -16,11 +16,15 @@ export function byteLimit(max: number) {
 const messageMediaHosts = /(^|\.)(fbcdn\.net|fbsbx\.com|cdninstagram\.com)$/
 const maxRedirects = 3
 
+const onMediaHost = (url: URL) => url.protocol === 'https:' && !url.port && messageMediaHosts.test(url.hostname)
+/** Whether an address is a file of Meta's rather than a page. */
+export const isMessageMedia = (address: string) => URL.canParse(address) && onMediaHost(new URL(address))
+
 /** A file of a message at the address Meta just gave, which is signed: it is asked for without the account's token. */
 export async function downloadSigned(fetcher: typeof fetch, address: string, options: { maxBytes: number, mimeType?: string | undefined }): Promise<MediaDownloadResult> {
   let url = new URL(address)
   for (let hop = 0; ; hop++) {
-    if (url.protocol !== 'https:' || url.port || !messageMediaHosts.test(url.hostname)) throw new Error('Unexpected media host')
+    if (!onMediaHost(url)) throw new Error('Unexpected media host')
     const response = await fetcher(url, { redirect: 'manual', signal: AbortSignal.timeout(60_000) })
     const next = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null
     if (next !== null) {

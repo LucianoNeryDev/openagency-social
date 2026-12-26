@@ -1216,7 +1216,8 @@ missing permission) is tried again a day later.
 Messages are stored once and never changed, but for the account's own reaction. A received attachment keeps its
 type (`image`, `video`, `audio`, `file` or `other`) and file name, never its
 URL. An Instagram message that answers a story, or names the account in one,
-has one more of type `story`. On Messenger and Instagram `mediaId` is `message` when its file can be
+has one more of type `story`; one that shares a post has a `share`, with the
+post's title when Meta gives it. On Messenger and Instagram `mediaId` is `message` when its file can be
 [asked for](#received-attachments) (not on messages stored before 2026-12-26). A message the channel's own account sent, through the engine or
 anywhere else, has `direction: 'out'`. Conversations and messages are
 third-party personal data: a message goes 180 days after it was sent, a
@@ -1248,9 +1249,9 @@ platform at that moment and never stored by the engine. On Messenger and
 Instagram the message is read again (`GET /{message-id}?fields=attachments`)
 for a fresh address, which is opened without the account's token and only on
 Meta's media hosts. Meta answers for a conversation's 20 newest messages:
-an older one's file is `410 media_gone`. A `story` (`mediaId` `story`) is read
-the same way (`fields=story`) while Meta still gives its link. A post, reel or story shared in a chat
-may come without a file. The other answers are listed with the
+an older one's file is `410 media_gone`. A `story` and a `share` are
+read the same way, with those fields, while Meta still gives their file; a
+share whose address is the post's page has no `mediaId`. The other answers are listed with the
 [WhatsApp routes](#whatsapp).
 
 ### Sending

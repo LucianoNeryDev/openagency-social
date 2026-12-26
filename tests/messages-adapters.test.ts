@@ -352,37 +352,53 @@ describe('opening a received attachment', () => {
   })
 })
 
-describe('the story an Instagram message is about', () => {
+describe('what an Instagram message is about', () => {
   const read = { channel: igAccount, token: 'token-abc', conversationExternalId: 'aWdfZAG06' }
   const messages = (...values: object[]) => json({ messages: { data: values.map((value, index) => ({ id: `m_${index}`, created_time: '2030-01-01T10:05:00+0000', from: { id: '24' }, ...value })) } })
   const link = 'https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1&signature=x'
 
-  it('is kept as an attachment after the message\'s own, without its address', async () => {
+  it('a story is kept as an attachment after the message\'s own, without its address', async () => {
     const { adapter, calls } = instagramLogin([messages({ message: 'Quanto costa?', story: { reply_to: { link, id: '17' } } }, { message: '', story: { mention: { link, id: '18' } } },
-      { message: 'Bella', story: { link, id: '19' } }, { message: 'Vista ieri', story: { id: '20' } }, { message: 'Ciao', attachments: { data: [{ mime_type: 'image/png' }] }, story: { reply_to: { link } } }, { message: 'Ok' }, { message: 'Ok', story: {} })])
+      { message: 'Bella', story: { link, id: '19' } }, { message: 'E questa?', story: { data: [{ link, id: '21' }] } }, { message: 'E lei?', story: [{ link, id: '22' }] }, { message: 'Vista ieri', story: { id: '20' } }, { message: 'Ciao', attachments: { data: [{ mime_type: 'image/png' }] }, story: { reply_to: { link } } }, { message: 'Ok' }, { message: 'Ok', story: {} })])
     const result = await adapter.conversationMessages(instagramApp, read)
     const story = { type: 'story', mediaId: 'story' }
-    expect(result.map(message => message.attachments)).toEqual([[story], [story], [story], [{ type: 'story' }], [{ type: 'image' }, story], [], []])
+    expect(result.map(message => message.attachments)).toEqual([[story], [story], [story], [story], [story], [{ type: 'story' }], [{ type: 'image' }, story], [], []])
     expect(JSON.stringify(result)).not.toContain('lookaside')
-    expect(calls[0]!.url.searchParams.get('fields')).toBe('messages.limit(20){id,created_time,from,to,message,attachments,story}')
+    expect(calls[0]!.url.searchParams.get('fields')).toBe('messages.limit(20){id,created_time,from,to,message,attachments,story,shares{link,name}}')
+  })
+
+  it('a post shared in the chat is named, and opens when Meta gives its file rather than its page', async () => {
+    const { adapter } = instagramLogin([messages({ shares: { data: [{ link, name: 'Panettone', id: '1' }] } }, { shares: { data: [{ link: 'https://www.instagram.com/p/x/' }] } },
+      { attachments: { data: [{ mime_type: 'image/png' }] }, shares: { data: [{ link }] } }, { shares: { data: [] } })])
+    expect((await adapter.conversationMessages(instagramApp, read)).map(message => message.attachments)).toEqual([[{ type: 'share', name: 'Panettone', mediaId: 'share' }], [{ type: 'share' }], [{ type: 'image' }], []])
+    const file = instagramLogin([json({ shares: { data: [{ link }] } }), () => new Response('jpeg', { headers: { 'content-type': 'image/jpeg' } })])
+    expect(await file.adapter.downloadMedia(instagramApp, { channel: igAccount, token: 't', mediaId: 'share', messageExternalId: 'm_1', index: 0, maxBytes: 100 })).toMatchObject({ kind: 'ok' })
+    expect(file.calls[0]!.url.searchParams.get('fields')).toBe('shares{link,name}')
+    expect(file.calls[1]!.url.href).toBe(link)
   })
 
   it('never keeps messages from being read: a refusal is asked again without it, and it is not asked for after that', async () => {
-    const { adapter, calls } = instagramLogin([graphError(400, 100), messages({ message: 'Ciao' }), messages({ message: 'Ciao' })])
+    const { adapter, calls } = instagramLogin([graphError(400, 100), graphError(400, 100), messages({ message: 'Ciao' }), messages({ message: 'Ciao' })])
     for (let time = 0; time < 2; time++) expect(await adapter.conversationMessages(instagramApp, read)).toMatchObject([{ text: 'Ciao', attachments: [] }])
-    expect(calls.map(call => call.url.searchParams.get('fields')!.includes('story'))).toEqual([true, false, false])
+    const asked = (call: Call) => ['story', 'shares'].filter(field => call.url.searchParams.get('fields')!.includes(field))
+    expect(calls.map(asked)).toEqual([['story', 'shares'], ['story'], [], []])
+    // Only what is refused is left out.
+    const noShares = instagramLogin([graphError(400, 100), messages({ message: 'Ciao', story: { link, id: '1' } }), messages({ message: 'Ciao' })])
+    expect((await noShares.adapter.conversationMessages(instagramApp, read))[0]!.attachments).toHaveLength(1)
+    await noShares.adapter.conversationMessages(instagramApp, read)
+    expect(noShares.calls.map(asked)).toEqual([['story', 'shares'], ['story'], ['story']])
     // A conversation that cannot be read either way says so, and says nothing about the field.
-    const gone = instagramLogin([graphError(400, 100), graphError(400, 100), messages({ message: 'Ciao' })])
+    const gone = instagramLogin([graphError(400, 100), graphError(400, 100), graphError(400, 100), messages({ message: 'Ciao' })])
     await expect(gone.adapter.conversationMessages(instagramApp, read)).rejects.toThrow()
     await gone.adapter.conversationMessages(instagramApp, read)
-    expect(gone.calls[2]!.url.searchParams.get('fields')).toContain('story')
+    expect(asked(gone.calls[3]!)).toEqual(['story', 'shares'])
     // Another refusal is not about the field.
     const refusedRead = instagramLogin([graphError(403, 10)])
     await expect(refusedRead.adapter.conversationMessages(instagramApp, read)).rejects.toThrow()
     expect(refusedRead.calls).toHaveLength(1)
   })
 
-  it('opens like a received file', async () => {
+  it('a story opens like a received file', async () => {
     const input: MediaDownloadInput = { channel: igAccount, token: 'token-abc', mediaId: 'story', messageExternalId: 'm_1', index: 1, maxBytes: 100 }
     const { adapter, calls } = instagramLogin([json({ story: { reply_to: { link, id: '17' } } }), () => new Response('mp4', { headers: { 'content-type': 'video/mp4' } })])
     expect(await adapter.downloadMedia(instagramApp, input)).toMatchObject({ kind: 'ok', mimeType: 'video/mp4' })
