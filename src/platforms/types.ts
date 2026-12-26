@@ -581,17 +581,27 @@ export interface MessageRules {
   window?: false
   /** The photos a message may be, one each; none without it. */
   photo?: PhotoRules
-  /** The photo is handed over as its bytes (`SendMessageInput.photo`), not as a public link the platform fetches. */
-  photoBytes?: true
+  /** The videos a message may be, one each; none without it. */
+  video?: MessageVideoRules
+  /** A photo or video is handed over as its bytes (`SendMessageInput.file`), not as a public link the platform fetches. */
+  fileBytes?: true
   /** The channel can react to a message (`reactToMessage`). */
   reactions?: true
   /** The channel can delete a message it sent, for everyone (`deleteMessage`). */
   deletes?: true
+  /** A text can quote one message of the conversation (`SendMessageInput.quoted`). */
+  quotes?: true
 }
 
 export interface PhotoRules {
   mimeTypes: readonly string[]
   maxBytes: number
+}
+
+export interface MessageVideoRules extends PhotoRules {
+  /** The MP4 sample entries taken, where the platform says; anything else is refused before it is sent. */
+  videoCodecs?: readonly string[]
+  audioCodecs?: readonly string[]
 }
 
 export interface ConversationsInput {
@@ -641,9 +651,22 @@ export interface PlatformMessage {
   sentAt: Date
   /** The site showed no time: `sentAt` is when it was read. */
   untimed?: boolean
+  /** The platform's ID of the earlier message it answers. */
+  replyToExternalId?: string
 }
 
-export interface MessagePhoto {
+/** An earlier message of the conversation, as a text quotes it. */
+export interface QuotedMessage {
+  externalId: string
+  /** Written by the channel's own account. */
+  fromChannel: boolean
+  text: string
+  /** The kind of its file, when it has one. */
+  attachmentType: string | null
+}
+
+/** A photo or video sent in a message, whole. */
+export interface MessageFile {
   bytes: Buffer
   mimeType: string
   width: number | null
@@ -655,12 +678,15 @@ export interface SendMessageInput {
   token: string
   /** The participant's PSID or IGSID; on WhatsApp their phone number (wa_id) or business-scoped user ID. */
   recipientExternalId: string
-  /** Empty when the message is a photo. */
+  /** Empty when the message is a photo or a video. */
   text: string
-  /** A photo in place of text: a signed, short-lived link the platform fetches. */
+  /** A photo or a video in place of text: a signed, short-lived link the platform fetches. */
   photoUrl?: string
-  /** The same photo as its bytes, where the rules say `photoBytes`. */
-  photo?: MessagePhoto
+  videoUrl?: string
+  /** The same as its bytes, where the rules say `fileBytes`. */
+  file?: MessageFile
+  /** The message a text answers, where the rules say `quotes`. */
+  quoted?: QuotedMessage
   /** The engine's outgoing message, for platforms that echo a tag in their status reports (WhatsApp's `biz_opaque_callback_data`). */
   outgoingId?: string
   /** The person's newest stored message, which a platform with read receipts marks as read once the answer is accepted. */
@@ -686,8 +712,8 @@ export interface FindMessageInput {
   attemptId?: string
   conversationExternalId: string
   text: string
-  /** The message was a photo: look for the account's messages with an image and no text. */
-  photo?: true
+  /** The message was a photo or a video: look for the account's messages with one and no text. */
+  file?: true
   /** Only messages created at or after this instant. */
   since: Date
   /** Message IDs other outgoing messages of the channel already hold. */
@@ -791,7 +817,7 @@ export interface PlatformAdapter {
   conversations?(app: ResolvedProviderApp | null, input: ConversationsInput): Promise<ConversationsResult>
   /** The newest messages of one conversation (20 at most), newest first. Reads only. */
   conversationMessages?(app: ResolvedProviderApp | null, input: ConversationMessagesInput): Promise<PlatformMessage[]>
-  /** Sends one text message, or one photo, to the participant: a single platform request. */
+  /** Sends one text message, one photo or one video to the participant: a single platform request. */
   sendMessage?(app: ResolvedProviderApp | null, input: SendMessageInput): Promise<SendMessageOutcome>
   /** Reacts to a message the person sent, replacing the account's earlier reaction, or takes it away. */
   reactToMessage?(app: ResolvedProviderApp | null, input: MessageReactionInput): Promise<MessageReactionOutcome>

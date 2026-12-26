@@ -74,7 +74,9 @@ const profileSchema = z.object({ handle: z.string(), displayName: optionalText, 
 const blobSchema = z.looseObject({ $type: z.literal('blob') })
 const jobSchema = z.object({ jobId: z.string().min(1).max(500).optional(), state: z.string().optional(), blob: blobSchema.optional(), error: optionalText, message: optionalText, failureCode: optionalText })
 const chatMessageSchema = z.object({ $type: z.string().optional(), id: z.string().min(1).max(400), text: z.string().optional(), sentAt: z.string().max(40),
-  sender: z.object({ did: z.string() }).optional(), embed: z.unknown().optional() })
+  sender: z.object({ did: z.string() }).optional(), embed: z.unknown().optional(),
+  // The whole earlier message, or what is left of one that was deleted.
+  replyTo: z.object({ id: z.string().min(1).max(400) }).optional().catch(undefined) })
 const reactedSchema = z.object({ message: z.object({ reactions: z.array(z.object({ value: z.string().max(64), sender: z.object({ did: z.string() }) })).max(1_000).default([]) }) })
 /** An emoji without the mark that asks for its coloured form, which some apps leave out. */
 const plainEmoji = (value: string) => value.replaceAll('\uFE0F', '')
@@ -600,7 +602,7 @@ export class BlueskyAdapter implements PlatformAdapter {
 
   /** Bluesky has no answering window. A message may be deleted only from the account's own view, so none is deleted here. */
   messageRules(kind: ChannelKind): MessageRules | null {
-    return kind === 'bluesky_account' ? { platform: 'bluesky', permission: messageScope, maxLength: messageMaxLength, unit: 'characters', window: false, reactions: true } : null
+    return kind === 'bluesky_account' ? { platform: 'bluesky', permission: messageScope, maxLength: messageMaxLength, unit: 'characters', window: false, reactions: true, quotes: true } : null
   }
 
   /** Conversations with one person, message requests included. */
@@ -631,9 +633,9 @@ export class BlueskyAdapter implements PlatformAdapter {
       // A deleted message has no text, a system message no sender.
       const message = chatMessageSchema.safeParse(value)
       if (!message.success || message.data.text === undefined || !message.data.sender) return []
-      const { id, text, sentAt: said, sender, embed } = message.data
+      const { id, text, sentAt: said, sender, embed, replyTo } = message.data
       const sentAt = date(said)
-      return sentAt ? [{ externalId: id, fromChannel: sender.did === input.channel.externalId, text: clip(text, 5_000) ?? '', attachments: embed ? [{ type: 'share' }] : [], sentAt }] : []
+      return sentAt ? [{ externalId: id, fromChannel: sender.did === input.channel.externalId, text: clip(text, 5_000) ?? '', attachments: embed ? [{ type: 'share' }] : [], sentAt, ...(replyTo ? { replyToExternalId: replyTo.id } : {}) }] : []
     })
   }
 
@@ -649,7 +651,7 @@ export class BlueskyAdapter implements PlatformAdapter {
     const facets = facetsOf(input.text)
     try {
       const { id } = z.object({ id: z.string().min(1).max(400) }).parse(await this.client.procedure('chat.bsky.convo.sendMessage', { ...call,
-        json: { convoId, message: { text: input.text, ...(facets.length ? { facets } : {}) } } }))
+        json: { convoId, message: { text: input.text, ...(facets.length ? { facets } : {}), ...(input.quoted ? { replyTo: { messageId: input.quoted.externalId } } : {}) } } }))
       return { kind: 'sent', externalId: id }
     } catch (error) {
       return refusedMessage(error, true)

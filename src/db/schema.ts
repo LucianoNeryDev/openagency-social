@@ -731,7 +731,10 @@ export const directMessages = pgTable('direct_messages', {
   // Its writer changed it, or it was deleted for everyone (src/message-changes.ts): the text is then the new one, or empty.
   editedAt: timestamp('edited_at', { withTimezone: true }),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  // The platform's ID of the earlier message it answers, where the platform says so; that one may not be stored.
+  replyToExternalId: text('reply_to_external_id'),
 }, table => [
+  check('direct_messages_reply_to_length', sql`char_length(reply_to_external_id) <= 400`),
   check('direct_messages_linked_media_length', sql`char_length(linked_media) <= 4000`),
   check('direct_messages_direction', oneOf('direction', ['in', 'out'])),
   check('direct_messages_text_length', sql`char_length(text) <= 5000`),
@@ -768,6 +771,9 @@ export const outgoingMessages = pgTable('outgoing_messages', {
   text: text('text').notNull(),
   // A photo in place of text. Not a reference: retention deletes the file later, and the message stays.
   mediaId: uuid('media_id'),
+  // The stored message it quotes, and that one's platform ID. Not a reference: retention may delete the quoted one first.
+  replyToId: uuid('reply_to_id'),
+  replyToExternalId: text('reply_to_external_id'),
   approvedByUserId: text('approved_by_user_id').notNull(),
   approvedAt: timestamp('approved_at', { withTimezone: true }).notNull(),
   // `automation`: the dashboard approved an engine draft automatically; the engine checked its own record of it (`draft_id`).
@@ -809,6 +815,7 @@ export const outgoingMessages = pgTable('outgoing_messages', {
   check('outgoing_messages_revision', sql`revision > 0`),
   check('outgoing_messages_hashes', sql`request_key ~ '^[0-9a-f]{64}$' and digest ~ '^[0-9a-f]{64}$'`),
   check('outgoing_messages_text_length', sql`case when media_id is null then char_length(text) between 1 and 5000 else text = '' and draft_id is null end`),
+  check('outgoing_messages_reply_to', sql`(reply_to_id is null) = (reply_to_external_id is null) and (reply_to_id is null or (media_id is null and draft_id is null))`),
   check('outgoing_messages_counts', sql`attempt_count >= 0 and reconcile_count >= 0 and reconcile_misses >= 0`),
   check('outgoing_messages_settled_by', sql`settled_by is null or settled_by in ('worker', 'reconcile', 'operator')`),
   check('outgoing_messages_resolution', sql`resolution is null or resolution in ('sent', 'not_sent')`),

@@ -127,7 +127,7 @@ describe.skipIf(!required)('Bluesky accounts', () => {
     const { status, body } = await post({ identifier: '@bottega.bsky.social', appPassword })
     expect(status).toBe(201)
     expect(body.channels).toMatchObject([{ platform: 'bluesky', kind: 'bluesky_account', externalId: me, name: '@bottega.bsky.social', status: 'active', maxLength: 300, maxMedia: 4,
-      replies: { available: true, maxLength: 300 }, messages: { available: true, maxLength: 1_000, reactions: ['❤️', '👍', '😂', '😮', '😢', '🙏'] }, likesComments: true, deletesReplies: true, hidesComments: false, deletesPosts: ['post', 'thread'], editsPosts: [] }])
+      replies: { available: true, maxLength: 300 }, messages: { available: true, maxLength: 1_000, reactions: ['❤️', '👍', '😂', '😮', '😢', '🙏'], quotes: true }, likesComments: true, deletesReplies: true, hidesComments: false, deletesPosts: ['post', 'thread'], editsPosts: [] }])
     expect(JSON.stringify(body)).not.toMatch(/access\.|refresh-|abcd/)
     const { rows } = await fixture.migrator.query(`select row_to_json(c)::text as row from channel_credentials c union all select row_to_json(c)::text from channels c
       union all select row_to_json(e)::text from events e union all select row_to_json(p)::text from provider_apps p`)

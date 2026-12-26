@@ -1,11 +1,12 @@
 import { Readable } from 'node:stream'
 import makeWASocket, {
-  BufferJSON, DisconnectReason, downloadContentFromMessage, initAuthCreds, isJidGroup, isJidNewsletter, isLidUser, isPnUser, jidDecode, jidNormalizedUser,
+  BufferJSON, DisconnectReason, downloadContentFromMessage, getContentType, initAuthCreds, isJidGroup, isJidNewsletter, isLidUser, isPnUser, jidDecode, jidNormalizedUser,
   makeCacheableSignalKeyStore, normalizeMessageContent, prepareWAMessageMedia, proto, toNumber, WAMessageStatus, WAMessageStubType, type AuthenticationCreds, type SignalDataSet,
   type SignalDataTypeMap, type SignalKeyStore, type WAMessage,
 } from 'baileys'
 import type { DeliveryStatus, MessageAttachment } from '../../db/schema.js'
 import { errorFields, log } from '../../log.js'
+import type { QuotedMessage } from '../types.js'
 import { linkedMediaId, type LinkAuthStore, type LinkCloseReason, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedStatus, type LinkedTransport } from './linked.js'
 
 // The linked-device protocol, through Baileys. It is not an official WhatsApp
@@ -124,6 +125,29 @@ export function linkedChange({ key, update }: { key: WAMessage['key'], update: P
   return content && !content.attachments.some(item => item.type === 'unsupported') ? { ...change, text: content.text } : null
 }
 
+/** The message an answer quotes, as WhatsApp's own apps carry it along: its words, or the kind of its file with the caption. */
+export function quotedContent({ text, attachmentType }: Pick<QuotedMessage, 'text' | 'attachmentType'>): proto.IMessage {
+  const caption = text ? { caption: text } : {}
+  switch (attachmentType) {
+    case 'image': return { imageMessage: caption }
+    case 'video': return { videoMessage: caption }
+    case 'file': return { documentMessage: caption }
+    case 'audio': return { audioMessage: {} }
+    case 'sticker': return { stickerMessage: {} }
+    default: return { conversation: text }
+  }
+}
+
+/** The ID of the message this one answers; none for an answer to a status, which is no message of the chat. */
+function quotedId(message: WAMessage['message']) {
+  const content = normalizeMessageContent(message)
+  const type = getContentType(content)
+  const part = type ? content?.[type] : null
+  const context = part && typeof part === 'object' && 'contextInfo' in part ? part.contextInfo : null
+  const id = context?.stanzaId
+  return id && id.length <= 400 && context.remoteJid !== 'status@broadcast' ? id : null
+}
+
 /** A message of a one-to-one chat; null for the others. */
 export function linkedMessage(message: WAMessage, ownUsers: ReadonlySet<string>): LinkedMessage | null {
   const { id, fromMe } = message.key
@@ -131,8 +155,9 @@ export function linkedMessage(message: WAMessage, ownUsers: ReadonlySet<string>)
   const content = id && chat ? messageContent(message.message) : null
   if (!id || !chat || !content) return null
   const seconds = toNumber(message.messageTimestamp)
+  const quoted = quotedId(message.message)
   return {
-    externalId: id, fromMe: Boolean(fromMe), sentAt: seconds ? new Date(seconds * 1_000) : new Date(), ...content,
+    externalId: id, fromMe: Boolean(fromMe), sentAt: seconds ? new Date(seconds * 1_000) : new Date(), ...content, ...(quoted ? { replyToExternalId: quoted } : {}),
     customer: { ...chat, name: !fromMe && message.pushName ? clip(message.pushName, maxNameLength) : null, username: null },
   }
 }
@@ -202,13 +227,16 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
     if (sent.size > maxRemembered) sent.delete(sent.keys().next().value!)
   }
   return {
-    async send(recipient, text, messageId) {
+    async send(recipient, text, messageId, quoted) {
+      const jid = address(recipient)
       remember(messageId, { conversation: text })
-      await socket.sendMessage(address(recipient), { text }, { messageId })
+      const sent = await socket.sendMessage(jid, { text }, { messageId, ...(quoted ? { quoted: { key: { remoteJid: jid, id: quoted.externalId, fromMe: quoted.fromChannel }, message: quotedContent(quoted) } } : {}) })
+      // What a device that missed it asks for again: the message with its quote.
+      if (sent?.message) remember(messageId, sent.message)
     },
-    async upload(photo) {
-      const message = await prepareWAMessageMedia({ image: photo.bytes, mimetype: photo.mimeType,
-        ...(photo.width && photo.height ? { width: photo.width, height: photo.height } : {}) }, { upload: socket.waUploadToServer, logger: quiet })
+    async upload(file) {
+      const message = await prepareWAMessageMedia({ ...(file.mimeType.startsWith('video/') ? { video: file.bytes } : { image: file.bytes }), mimetype: file.mimeType,
+        ...(file.width && file.height ? { width: file.width, height: file.height } : {}) }, { upload: socket.waUploadToServer, logger: quiet })
       return {
         async deliver(recipient, messageId) {
           remember(messageId, message)

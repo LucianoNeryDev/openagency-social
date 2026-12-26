@@ -414,9 +414,9 @@ describe('Bluesky messages', () => {
   it('reads a conversation without its deleted and system messages', async () => {
     const message = (id: string, did: string, over: object = {}) => ({ $type: 'chat.bsky.convo.defs#messageView', id, text: 'Ciao', sender: { did }, sentAt: '2026-12-26T10:00:00Z', ...over })
     const { adapter } = bluesky([json({ messages: [message('m3', me), { $type: 'chat.bsky.convo.defs#deletedMessageView', id: 'm2', sender: { did: anna }, sentAt: '2026-12-26T09:59:00Z' },
-      { $type: 'chat.bsky.convo.defs#systemMessageView', id: 's', sentAt: '2026-12-26T09:58:00Z' }, message('m1', anna, { text: '', embed: { $type: 'app.bsky.embed.record#view' } })] })])
+      { $type: 'chat.bsky.convo.defs#systemMessageView', id: 's', sentAt: '2026-12-26T09:58:00Z' }, message('m1', anna, { text: '', embed: { $type: 'app.bsky.embed.record#view' }, replyTo: message('m0', me) })] })])
     expect(await adapter.conversationMessages(app, { channel, token, conversationExternalId: 'c1' })).toMatchObject([
-      { externalId: 'm3', fromChannel: true, attachments: [] }, { externalId: 'm1', fromChannel: false, attachments: [{ type: 'share' }] }])
+      { externalId: 'm3', fromChannel: true, attachments: [] }, { externalId: 'm1', fromChannel: false, attachments: [{ type: 'share' }], replyToExternalId: 'm0' }])
   })
 
   it('sends one message to the person\'s conversation, and says who cannot be reached', async () => {
@@ -426,6 +426,9 @@ describe('Bluesky messages', () => {
     expect(await adapter.sendMessage(app, send)).toEqual({ kind: 'sent', externalId: 'm9' })
     expect(calls[0]!.url.searchParams.getAll('members')).toEqual([anna])
     expect(calls[1]!.body).toMatchObject({ convoId: 'c1', message: { text: 'Vedi bottega.it', facets: [{ index: { byteStart: 5, byteEnd: 15 } }] } })
+    const answer = bluesky([there, json({ id: 'm9', text: 'x' })])
+    await answer.adapter.sendMessage(app, { ...send, quoted: { externalId: 'm1', fromChannel: false, text: 'Aperti?', attachmentType: null } })
+    expect(answer.calls[1]!.body).toMatchObject({ convoId: 'c1', message: { text: 'Vedi bottega.it', replyTo: { messageId: 'm1' } } })
     expect(await bluesky([refused('MessagesDisabled')]).adapter.sendMessage(app, send)).toMatchObject({ kind: 'failed', retryable: false, code: 'recipient_unavailable' })
     expect(await bluesky([new Error('reset')]).adapter.sendMessage(app, send)).toMatchObject({ kind: 'failed', retryable: true })
     expect(await bluesky([there, new Error('reset')]).adapter.sendMessage(app, send)).toMatchObject({ kind: 'uncertain', code: 'response_lost' })

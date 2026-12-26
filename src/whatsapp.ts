@@ -118,7 +118,7 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
           .onConflictDoUpdate({ target: [conversations.channelId, conversations.externalId], set: { updatedAt: now } }).returning()
       const inserted = await transaction.insert(directMessages).values(messages.map(message => ({ organizationId: channel.organizationId, channelId: channel.id,
         conversationId: conversation!.id, externalId: message.externalId, direction: 'in' as const, text: message.text, attachments: message.attachments, linkedMedia: message.linkedMedia ?? null,
-        sentAt: message.sentAt, firstSeenAt: now })))
+        replyToExternalId: message.replyToExternalId ?? null, sentAt: message.sentAt, firstSeenAt: now })))
         .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning()
       if (!inserted.length) return 0
       const latest = new Date(Math.max(...inserted.map(message => message.sentAt.getTime())))

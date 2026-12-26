@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Answering one message of a chat**: a text can quote an earlier message on
+  Messenger, Instagram, WhatsApp and Bluesky, and a message says which one it
+  answers. Channels that can say `messages.quotes`
+  ([docs](docs/api.md#answering-one-message)). Not yet tried on a live account.
+- **Videos in chats**: a message can be one MP4 in place of text, on Messenger
+  and Instagram (up to 25 MB) and on WhatsApp numbers and linked accounts (up to
+  16 MB). Channels that take them say `messages.video`
+  ([docs](docs/api.md#photos-and-videos)). Not yet tried on a live account.
 - **Reactions on Bluesky messages**: the same six as on Messenger, Instagram
   and WhatsApp, one at a time
   ([docs](docs/api.md#reacting-to-a-message)). Not yet tried on a live account.
@@ -77,7 +85,7 @@
   account can be opened, as on business numbers. Migration `0050_linked_media`
   ([docs/api.md](docs/api.md#whatsapp)).
 - Photos in messages from linked WhatsApp accounts, JPEG or PNG up to 5 MB
-  ([docs/api.md](docs/api.md#photos)).
+  ([docs/api.md](docs/api.md#photos-and-videos)).
 - Liking a comment on a Facebook Page's post
   (`PUT …/responses/:response/liked`, channels say `likesComments`), and
   reacting to a message on Messenger, Instagram and WhatsApp, linked accounts
@@ -96,7 +104,7 @@
   in place of text on Messenger, Instagram and WhatsApp business numbers;
   channels say so in `messages.photo`. Sent once like any message; one whose
   answer was lost waits for a person when the conversation shows a photo.
-  Migration `0048_message_photos` ([docs/api.md](docs/api.md#photos)).
+  Migration `0048_message_photos` ([docs/api.md](docs/api.md#photos-and-videos)).
 - Editing a post: `POST /v1/jobs/:id/edit` replaces the text of a post
   published from here on a Facebook Page, or a YouTube video's title and
   description (there with hidden comments, 10 a day per Google project). The
