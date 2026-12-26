@@ -34,6 +34,7 @@ import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitRe
 import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
 import { cancelMessage, listOutgoingMessages, messageSubmissionSchema, resolveMessage, submitMessage } from '../messages.js'
+import { blueskyConnectSchema, connectBlueskyAccount } from '../bluesky.js'
 import { connectWhatsAppNumber, readAttachment, receiveWhatsAppNotification, whatsappConnectSchema } from '../whatsapp.js'
 import { answeringPutSchema, getAnswering, putAnswering } from '../answering/settings.js'
 import { ackDraftOutbox, listDraftOutbox } from '../answering/drafts.js'
@@ -262,6 +263,12 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   // The operator's manual WhatsApp connect: a token for one number of a business account.
   router.post('/v1/tenants/:org/whatsapp/numbers', authed(async event => {
     const result = await connectWhatsAppNumber(context, organizationId.parse(getRouterParam(event, 'org')), whatsappConnectSchema.parse(await readJson(event)))
+    setResponseStatus(event, 201)
+    return result
+  }))
+  // A Bluesky account, with an app password its owner made: used once, never stored.
+  router.post('/v1/tenants/:org/bluesky/accounts', authed(async event => {
+    const result = await connectBlueskyAccount(context, organizationId.parse(getRouterParam(event, 'org')), blueskyConnectSchema.parse(await readJson(event)))
     setResponseStatus(event, 201)
     return result
   }))
