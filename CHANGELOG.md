@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A post its owner deleted on YouTube, a Facebook Page or Instagram itself
+  gets `deletedAt` after four reads in a row that no longer find it, and is
+  not read again. `GET /v1/tenants/:org/deleted-posts?since=` lists the posts
+  deleted either way ([docs/api.md](docs/api.md#deleting-a-post)).
 - Sending a failed job again (`POST /v1/jobs/:id/retry`) is refused with
   `409 newer_revision` once a later revision of the post was submitted to the
   channel: both could have gone out. The channel's daily limit there no longer

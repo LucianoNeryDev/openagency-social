@@ -256,7 +256,7 @@ export const jobs = pgTable('jobs', {
   // Why the job failed (the base code, without the `retries_exhausted:` prefix) and when it was last marked failed (src/jobs/worker.ts).
   failureCode: text('failure_code'),
   failedAt: timestamp('failed_at', { withTimezone: true }),
-  // When a person had the published post deleted on the platform again (src/post-deletion.ts); its state stays `published`, as it was.
+  // When a person had the published post deleted on the platform again, or it was found gone from it (src/post-deletion.ts); its state stays `published`, as it was.
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
   // The text the published post was given since; `payload` keeps what was approved and sent.
   edit: jsonb('edit').$type<JobEdit>(),

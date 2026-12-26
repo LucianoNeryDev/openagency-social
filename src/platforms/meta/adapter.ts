@@ -17,7 +17,7 @@ import { GraphClient, graphTime, spendAfterFirst, type GraphOptions } from './gr
 import { facebookActivity, instagramActivity } from './activity.js'
 import { InstagramPublisher, maxCarouselItems, validateInstagram, type ContainerPoll } from './instagram.js'
 import { findDirectMessage, metaMessagePhoto, readConversationMessages, readConversations, sendDirectMessage } from './messages.js'
-import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics } from './metrics.js'
+import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics, orGone } from './metrics.js'
 import { deletePagePost, deleteReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramFindReply, instagramReply } from './replies.js'
 import { facebookResponses, instagramResponses } from './responses.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from './token-expiry.js'
@@ -429,11 +429,15 @@ export class MetaAdapter implements PlatformAdapter {
     const call = { token: input.token, appSecret: app.secret, ...spendAfterFirst(input.spendCall), ...watchUsage(input.slowDown) }
     if (input.channel.kind === 'instagram_account') {
       if (input.format === 'story') return guardRateLimit(() => instagramStoryMetrics(this.graph, call, input.externalId, input.publishedAt))
-      return guardRateLimit(() => instagramMediaMetrics(this.graph, call, input.externalId, input.format))
+      return guardRateLimit(() => orGone(this.graph, call, `/${input.channel.externalId}/media`, input.externalId,
+        () => instagramMediaMetrics(this.graph, call, input.externalId, input.format)))
     }
     if (input.format === 'story') return facebookStoryMetrics()
     if (input.format === 'video' || input.format === 'reel') return guardRateLimit(() => facebookVideoMetrics(this.graph, call, input.externalId, input.format === 'reel'))
-    return guardRateLimit(() => facebookPostMetrics(this.graph, call, input.externalId))
+    // A post of the Page's names it in its ID, as `published_posts` lists it.
+    if (!input.externalId.startsWith(`${input.channel.externalId}_`)) return guardRateLimit(() => facebookPostMetrics(this.graph, call, input.externalId))
+    return guardRateLimit(() => orGone(this.graph, call, `/${input.channel.externalId}/published_posts`, input.externalId,
+      () => facebookPostMetrics(this.graph, call, input.externalId)))
   }
 
   async accountMetrics(app: ResolvedProviderApp | null, input: AccountMetricsInput): Promise<AccountMetricsResult> {

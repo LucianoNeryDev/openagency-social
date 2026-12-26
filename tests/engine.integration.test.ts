@@ -16,9 +16,10 @@ import { enableControlEvents } from '../src/control-events.js'
 import { pauseForRateLimit } from '../src/pause.js'
 import { EngineError } from '../src/errors.js'
 import { publishingHealth } from '../src/jobs/health.js'
-import { AttemptClosedError } from '../src/platforms/types.js'
+import { AttemptClosedError, PostGone } from '../src/platforms/types.js'
 import { maxImageBytes, mediaChunkBytes, mediaFileBytes, mediaSignature, publicMediaKey, readMedia, storeMedia } from '../src/media.js'
 import { collectDueMetrics, nextDay, readMetricDays, readMetricHistory, readMetrics } from '../src/metrics.js'
+import { listDeletedPosts } from '../src/post-deletion.js'
 import {
   RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelCredential, type ConnectedAccount, type MediaInfo, type MetricsInput,
   type MetricsResult, type PlatformAdapter, type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileOutcome, type ResponsesInput, type ResponsesResult,
@@ -1649,6 +1650,48 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect(second!.nextCollectAt.getTime() - now.getTime()).toBe(2 * 60 * 60_000)
       // The job and channel are untouched.
       expect((await listJobs(context, org, job.postId)).jobs[0]).toMatchObject({ state: 'published' })
+    })
+
+    it('records a post deleted on the platform after four reads in a row without it, and lists it', async () => {
+      const { job, channel } = await published()
+      const gone = async () => { throw new PostGone('Post not found on the account') }
+      const next = async () => {
+        const [row] = await db.select().from(postMetrics)
+        if (row) advance(row.nextCollectAt.getTime() - now.getTime() + 1_000)
+        return collectDueMetrics(context)
+      }
+      const deletedAt = async () => (await listJobs(context, org, job.postId)).jobs[0]!.deletedAt
+      const since = new Date(now)
+      await next()
+      adapter.metricsWith = gone
+      for (let read = 0; read < 3; read++) await next()
+      // A read that fails for another reason breaks the run.
+      adapter.metricsWith = async () => { throw new Error('down') }
+      await next()
+      adapter.metricsWith = gone
+      for (let read = 0; read < 3; read++) await next()
+      expect(await deletedAt()).toBeNull()
+      expect(await listDeletedPosts(context, org, since)).toEqual({ posts: [] })
+      expect(await next()).toEqual({ collected: 0, failed: 1 })
+      expect(await deletedAt()).toBe(now.toISOString())
+      expect(await listDeletedPosts(context, org, since)).toEqual({ posts: [{ jobId: job.id, postId: job.postId, channelId: channel.id, deletedAt: now.toISOString() }] })
+      expect(await listDeletedPosts(context, 'other-org', since)).toEqual({ posts: [] })
+      expect(await listDeletedPosts(context, org, new Date(now.getTime() + 1))).toEqual({ posts: [] })
+      expect(await db.select({ detail: events.detail }).from(events).where(eq(events.kind, 'job.deleted'))).toEqual([{ detail: { postId: job.postId, automatic: true } }])
+      // The numbers read so far stay, and it is not read again.
+      expect(await readMetrics(context, org, [job.id])).toMatchObject([{ values: { likes: 3 } }])
+      expect(await next()).toEqual({ collected: 0, failed: 0 })
+    })
+
+    it('never takes a post whose numbers were never read for deleted', async () => {
+      const { job } = await published()
+      adapter.metricsWith = async () => { throw new PostGone('Post not found on the account') }
+      for (let read = 0; read < 6; read++) {
+        await collectDueMetrics(context)
+        advance(25 * 60 * 60_000)
+      }
+      expect((await db.select().from(postMetrics))[0]!.failureCount).toBe(6)
+      expect((await listJobs(context, org, job.postId)).jobs[0]).toMatchObject({ state: 'published', deletedAt: null })
     })
 
     it('leaves out a post never read successfully, inactive channels and posts past the window', async () => {

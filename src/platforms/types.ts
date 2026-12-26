@@ -87,6 +87,14 @@ export class ReauthRequired extends Error {
   }
 }
 
+/** Thrown by `metrics` when the platform says, to the account that owns it, that the post no longer exists. Never for a read that may only lack a permission. */
+export class PostGone extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'PostGone'
+  }
+}
+
 export interface ChannelTarget {
   id: string
   kind: ChannelKind

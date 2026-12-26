@@ -65,6 +65,7 @@ export const operations: Operation[] = [
   { method: 'post', path: '/v1/jobs/restore', tag: 'Jobs', summary: 'Bring back jobs a pause cancelled', body: bodies.revision },
   { method: 'get', path: '/v1/jobs', tag: 'Jobs', summary: 'List a post\'s jobs', query: queries.jobs },
   { method: 'get', path: '/v1/engine/metrics', tag: 'Health', summary: 'Prometheus gauges for the queue, channels, replies, messages and webhooks', produces: 'text/plain' },
+  { method: 'get', path: '/v1/tenants/:org/deleted-posts', tag: 'Jobs', summary: 'Posts deleted since a time, by a person or on the platform', query: queries.deletedPosts },
   { method: 'get', path: '/v1/tenants/:org/metrics', tag: 'Analytics', summary: 'Latest numbers of published jobs', query: queries.metrics },
   { method: 'get', path: '/v1/tenants/:org/metrics/history', tag: 'Analytics', summary: 'Metric samples of published jobs, oldest first', query: queries.metricsHistory },
   { method: 'get', path: '/v1/tenants/:org/metrics/days', tag: 'Analytics', summary: 'Daily numbers of published jobs, oldest first', query: queries.metricsDays },

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { MetaAdapter } from '../src/platforms/meta/adapter.js'
-import { appSecretProof } from '../src/platforms/meta/graph.js'
-import { RateLimited, type MediaInfo, type PublishInput, type ResolvedProviderApp } from '../src/platforms/types.js'
+import { appSecretProof, GraphError } from '../src/platforms/meta/graph.js'
+import { PostGone, RateLimited, type MediaInfo, type PublishInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { mediaFile } from './fixtures/media.js'
 
 const app: ResolvedProviderApp = { id: 'meta-test', platform: 'meta', externalAppId: '111', secret: 'app-secret-123', settings: { configId: '222' } }
@@ -492,6 +492,23 @@ describe('Meta metrics', () => {
     expect(await refused.adapter.metrics(app, metricsInput('instagram_account', '1801'))).toEqual({
       values: { views: 3, reach: 3, likes: 3, comments: 3, shares: 3, saves: 3, totalInteractions: 3 }, unavailable: ['profileVisits', 'follows'] })
   })
+
+  it.each([['facebook_page', '1000000000000101_2', 'published_posts'], ['instagram_account', '1801', 'media']] as const)(
+    'says a %s post is gone only when the account\'s own posts can be read without it', async (kind, postId, edge) => {
+      const missing = () => graphError(400, 100, { error_subcode: 33 })
+      const gone = fakeGraph([missing(), json({ data: [{ id: 'another' }] })])
+      await expect(gone.adapter.metrics(app, metricsInput(kind, postId))).rejects.toBeInstanceOf(PostGone)
+      expect(gone.calls[1]!.url.pathname).toBe(`/v26.0/1000000000000101/${edge}`)
+      // Still listed, or the account cannot be read: the token may only lack a permission.
+      for (const answer of [json({ data: [{ id: postId }] }), missing(), graphError(403, 10)]) {
+        const error = await fakeGraph([missing(), answer]).adapter.metrics(app, metricsInput(kind, postId)).catch((value: unknown) => value)
+        expect(error).toBeInstanceOf(GraphError)
+      }
+      // Any other refusal is a failed read, and asks nothing more.
+      const other = fakeGraph([graphError(400, 100)])
+      await expect(other.adapter.metrics(app, metricsInput(kind, postId))).rejects.toBeInstanceOf(GraphError)
+      expect(other.calls).toHaveLength(1)
+    })
 
   it('fails the read on errors other than a refused metric', async () => {
     const { adapter } = fakeGraph([json({ like_count: 1, comments_count: 0 }), graphError(500, 2, { is_transient: true })])
