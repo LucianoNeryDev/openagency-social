@@ -218,11 +218,33 @@ export interface FirstCommentReceipt {
   updatedAt: string
 }
 
+/**
+ * The posts of a thread after its first, on a channel whose platform takes
+ * them one at a time (src/jobs/thread-posts.ts): `pending` between two of
+ * them, `sending` while one's request is out, then `posted` or `failed`. It
+ * never changes the job's own state.
+ */
+export interface ThreadReceipt {
+  state: 'pending' | 'sending' | 'posted' | 'failed'
+  /** The posts of the whole thread, its first included. */
+  total: number
+  /** Platform IDs of the posts written after the first, in order. */
+  externalIds: string[]
+  /** Why it stopped: `uncertain` (the next post may be out; nothing more is written), `too_late`, `channel_inactive`, `post_deleted`, or the platform's refusal. */
+  code?: string
+  /** Tries of the next post so far. */
+  tries: number
+  /** Not before this instant (a retry). */
+  notBefore?: string
+  updatedAt: string
+}
+
 export interface JobReceipt {
   externalId: string
   url?: string
   settledBy: 'worker' | 'reconcile' | 'operator'
   firstComment?: FirstCommentReceipt
+  thread?: ThreadReceipt
 }
 
 /** What a person made the published post say instead (src/post-editing.ts); without a title, the video kept the one it had. */

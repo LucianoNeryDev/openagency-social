@@ -122,6 +122,19 @@ describe('Threads posts', () => {
     expect(await threads([]).adapter.publish(app, post({ media: [mediaFile('x', 'x.jpg', 'image/jpeg')] }))).toMatchObject({ code: 'public_media_unavailable' })
   })
 
+  it('publishes only the first post of a thread, and the others as replies one after the other', async () => {
+    const thread = { content: 'Uno\n---\nDue\n---\nTre', settings: { format: 'thread' } }
+    const { adapter, calls } = threads([json({ id: '10' }), ready, json({ id: '100' }), json({}), json({ id: '11' }), ready, json({ id: '101' })])
+    expect(await adapter.publish(app, post(thread))).toMatchObject({ kind: 'published', externalId: '100' })
+    expect(calls[0]!.form).toMatchObject({ text: 'Uno' })
+    expect(await adapter.threadPost(app, { channel, token, afterExternalId: '100', text: 'Due' })).toEqual({ kind: 'sent', externalId: '101' })
+    expect(calls[4]!.form).toEqual({ media_type: 'TEXT', text: 'Due', reply_to_id: '100' })
+    // Read back by what its own post says.
+    const listed = json({ data: [{ id: '100', text: 'Uno', timestamp: '2026-12-26T10:00:05+0000' }] })
+    expect(await threads([listed]).adapter.reconcile(app, { attemptId: 'a1', channel, token, ...thread, since: new Date('2026-12-26T10:00:00Z'), excludeExternalIds: [] }))
+      .toMatchObject({ kind: 'published', externalId: '100' })
+  })
+
   it('finds an uncertain post by its text', async () => {
     const since = new Date('2026-12-26T10:00:00Z')
     const listed = json({ data: [{ id: '101', text: 'Buongiorno', timestamp: '2026-12-26T10:00:05+0000', permalink: 'https://www.threads.com/p' }, { id: '99', text: 'Buongiorno', timestamp: '2026-12-25T10:00:00+0000' }] })
@@ -140,7 +153,10 @@ describe('Threads posts', () => {
     expect(check('x', [], { firstComment: 'b'.repeat(500) })).not.toThrow()
     // The channel says so to whoever writes one.
     expect(adapter.limits().firstCommentMaxLength).toBe(500)
-    expect(check('x', [], { format: 'thread' })).toThrow('publishes post')
+    expect(check('x', [], { format: 'thread' })).toThrow('2 to 25')
+    expect(check(`Uno\n---\n${'b'.repeat(501)}`, [], { format: 'thread' })).toThrow('Post 2 of the thread is too long')
+    expect(check(`${'a'.repeat(500)}\n---\n${'b'.repeat(500)}`, [], { format: 'thread', replyAudience: 'followers', topic: 'Pane' })).not.toThrow()
+    expect(check('Uno\n---\nDue', [], { format: 'thread', firstComment: 'Ciao' })).toThrow('no first comment')
     expect(check('x', [info('image/gif')])).toThrow('JPEG or PNG')
     expect(check('x', [info('image/png', { width: 2_000, height: 100 })])).toThrow('ten times')
     expect(check('x', [info('video/mp4', { durationMs: 6 * 60_000, videoCodec: 'avc1' })])).toThrow('5 minutes')
@@ -160,6 +176,18 @@ describe('Threads posts', () => {
     expect(calls[0]!.request).toBe('DELETE /v1.0/100')
     expect(await threads([refused(100, 'gone', 400, { error_subcode: 33 })]).adapter.deletePost(app, input)).toMatchObject({ kind: 'failed', code: 'post_gone' })
     expect(await threads([refused(10, 'needs threads_delete')]).adapter.deletePost(app, input)).toMatchObject({ code: 'missing_permission', permission: 'threads_delete' })
+  })
+
+  it('deletes a thread from its last post, and stops at the first refusal', async () => {
+    const input = { channel, token, postExternalId: '100', threadExternalIds: ['101', '102'] }
+    const done = json({ success: true })
+    // One already gone is no reason to stop.
+    const { adapter, calls } = threads([done, refused(100, 'gone', 400, { error_subcode: 33 }), done])
+    expect(await adapter.deletePost(app, input)).toEqual({ kind: 'done' })
+    expect(calls.map(call => call.request)).toEqual(['DELETE /v1.0/102', 'DELETE /v1.0/101', 'DELETE /v1.0/100'])
+    const limited = threads([done, refused(4)])
+    expect(await limited.adapter.deletePost(app, input)).toMatchObject({ kind: 'failed', code: 'rate_limited' })
+    expect(limited.calls).toHaveLength(2)
   })
 })
 
@@ -254,12 +282,12 @@ describe('Threads both ways', () => {
       .toMatchObject({ kind: 'published', externalId: 'abc' })
     expect(calls).toHaveLength(sent)
 
-    expect(both.limits('threads_profile').formats).toEqual(['post'])
+    expect(both.limits('threads_profile').formats).toEqual(['post', 'thread'])
     expect(both.limits('threads_account').formats).toEqual(['post', 'thread'])
     expect([both.moderates!('threads_profile'), both.moderates!('threads_account')]).toEqual([true, false])
     expect([both.replyRules!('threads_profile')?.permission, both.replyRules!('threads_account')?.permission]).toEqual(['threads_manage_replies', 'browser'])
     expect([both.messageRules!('threads_profile'), both.messageRules!('threads_account')?.inbound]).toEqual([null, 'browser'])
-    expect([both.postChangeRules!('threads_profile')?.formats, both.postChangeRules!('threads_account')]).toEqual([['post'], null])
+    expect([both.postChangeRules!('threads_profile')?.formats, both.postChangeRules!('threads_account')]).toEqual([['post', 'thread'], null])
     expect(await both.publishingQuota!(null, { channel: { ...channel, kind: 'threads_account' }, token: '' })).toBeNull()
     expect(await both.firstComment!(null, { channel: { ...channel, kind: 'threads_account' }, token: '', postExternalId: 'abc', text: 'x' })).toMatchObject({ kind: 'failed', code: 'not_supported' })
     expect(calls).toHaveLength(sent)

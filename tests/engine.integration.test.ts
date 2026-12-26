@@ -1644,8 +1644,8 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       await finishConnect(context, org, (await startConnect(context, org, 'threads-agency')).state, 'code')
 
       const listed = Object.fromEntries((await listChannels(context, org)).map(channel => [channel.kind, channel]))
-      expect(listed.threads_profile).toMatchObject({ name: '@bottega', status: 'active', formats: ['post'], replies: { available: true, maxLength: 500 },
-        hidesComments: true, deletesReplies: true, deletesPosts: ['post'], messages: { available: false, reason: 'not_supported' } })
+      expect(listed.threads_profile).toMatchObject({ name: '@bottega', status: 'active', formats: ['post', 'thread'], replies: { available: true, maxLength: 500 },
+        hidesComments: true, deletesReplies: true, deletesPosts: ['post', 'thread'], messages: { available: false, reason: 'not_supported' } })
       expect(listed.threads_account).toMatchObject({ name: '@forno', status: 'active', formats: ['post', 'thread'], replies: { available: true }, hidesComments: false, deletesReplies: false,
         deletesPosts: [], messages: { available: true } })
 

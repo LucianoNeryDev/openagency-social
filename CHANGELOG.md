@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Threads of several posts through Threads' own API** (`format: thread` on a
+  `threads_profile`), until now only for accounts connected in the browser. The
+  job publishes the first post, the worker writes the others under it one at a
+  time, each at most once; `receipt.thread` says how far it got
+  ([docs](docs/api.md#threads-written-one-post-at-a-time)). Not yet tried on a
+  live account.
 - **Who can reply, and a post's topic** (`settings.replyAudience`,
   `settings.topic`): a post on Threads' own API or on Bluesky can leave its
   replies to who it mentions, who the account follows or its followers, on

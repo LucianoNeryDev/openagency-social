@@ -25,7 +25,9 @@ import { AttemptClosedError, type PublishOutcome } from '../platforms/types.js'
 import { pausedUntil } from '../pause.js'
 import { changeChannelStatus, deliverDueWebhooks, emitJobOutcome, webhooksIntervalMs } from '../webhooks.js'
 import { autoReconcileIntervalMs, autoReconcileJobs } from './auto-reconcile.js'
-import { firstCommentIntervalMs, firstCommentOnPublish, postFirstComments } from './first-comment.js'
+import { firstCommentIntervalMs, postFirstComments } from './first-comment.js'
+import { followUpsOnPublish } from './follow-ups.js'
+import { postThreads, threadIntervalMs } from './thread-posts.js'
 
 export const maxAttempts = 5
 /** A job later than this after publishAt is not started any more. */
@@ -253,8 +255,7 @@ export async function settleAttempt(context: EngineContext, claimed: ClaimedJob,
     }
     let values: Partial<typeof jobs.$inferInsert>
     if (outcome.kind === 'published') {
-      const firstComment = await firstCommentOnPublish(transaction, job, now)
-      values = { state: 'published', receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'worker', ...(firstComment ? { firstComment } : {}) },
+      values = { state: 'published', receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'worker', ...await followUpsOnPublish(transaction, job, now) },
         lastError: null, failureCode: null, failedAt: null }
     } else if (outcome.kind === 'uncertain') {
       values = { state: 'uncertain', lastError: outcome.code }
@@ -347,6 +348,7 @@ export class Worker {
   private lastTokenCheck = 0
   private lastReconcile = 0
   private lastFirstComments = 0
+  private lastThreads = 0
   private lastBrowser = 0
   private lastBrowserSends = 0
   // Collectors run beside publishing, never in its way: one pass of each at a time, outside the job slots.
@@ -371,6 +373,8 @@ export class Worker {
   private reconcile: Promise<void> | undefined
   // First comments on published posts: one after another, outside the job slots.
   private firstComments: Promise<void> | undefined
+  // The rest of the threads a platform takes one post at a time: one after another, outside the job slots.
+  private threads: Promise<void> | undefined
   /** Browser sends and reads, one after another: the runner does one thing at a time. */
   private browser: Promise<void> | undefined
   // Post, account and comment reads take about 60 platform calls a minute of each provider app; each request spends one.
@@ -415,7 +419,7 @@ export class Worker {
     this.stopping = true
     clearInterval(this.timer)
     const background = [this.metrics, this.xMetrics, this.responses, this.replies, this.conversations, this.messages, this.messageFiles, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile,
-      this.firstComments, this.browser]
+      this.firstComments, this.threads, this.browser]
     const settled = (ms: number) => Promise.race([
       Promise.allSettled([...this.running.keys(), ...background]).then(() => true),
       new Promise<false>(resolve => setTimeout(() => resolve(false), ms).unref()),
@@ -557,6 +561,13 @@ export class Worker {
           .then(result => { if (result.posted || result.failed || result.retried) log('info', 'first comments processed', result) })
           .catch(error => log('error', 'first comments pass failed', errorFields(error)))
           .finally(() => { this.firstComments = undefined })
+      }
+      if (!this.threads && Date.now() - this.lastThreads >= threadIntervalMs) {
+        this.lastThreads = Date.now()
+        this.threads = postThreads(this.context, () => this.stopping)
+          .then(result => { if (result.posted || result.failed || result.retried) log('info', 'threads processed', result) })
+          .catch(error => log('error', 'threads pass failed', errorFields(error)))
+          .finally(() => { this.threads = undefined })
       }
       if (!this.retention && Date.now() - this.lastRetention >= retentionIntervalMs) {
         this.lastRetention = Date.now()

@@ -518,6 +518,14 @@ export interface FirstCommentInput {
   text: string
 }
 
+export interface ThreadPostInput {
+  channel: ChannelTarget
+  token: string
+  /** The post of the thread this one follows: the first from the job receipt, then the last one written. */
+  afterExternalId: string
+  text: string
+}
+
 export interface HideCommentInput {
   channel: ChannelTarget
   token: string
@@ -583,6 +591,8 @@ export interface DeletePostInput {
   token: string
   /** The post, which this engine published on the channel: the ID from the job receipt. */
   postExternalId: string
+  /** The posts that follow it in a thread written one at a time, in order; they are deleted before it. */
+  threadExternalIds?: readonly string[]
 }
 /** `done` also when the platform shows that the post is no longer there; `post_gone`: it does not find it, and nothing shows why. */
 export type DeletePostOutcome = HideCommentOutcome
@@ -817,6 +827,11 @@ export interface PlatformAdapter {
    * comment): a single platform request. Absent where the kind takes none.
    */
   firstComment?(app: ResolvedProviderApp | null, input: FirstCommentInput): Promise<ReplyOutcome>
+  /**
+   * Writes the next post of the channel's own thread, on a platform that takes
+   * them one at a time (`oneByOneThreads`): a single visible request.
+   */
+  threadPost?(app: ResolvedProviderApp | null, input: ThreadPostInput): Promise<ReplyOutcome>
   /**
    * Comments on someone else's video as the account, once a person approved
    * the exact text (src/engagement.ts): one read of the video's age, then a

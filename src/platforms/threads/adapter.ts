@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { ChannelKind, MetricName } from '../../db/schema.js'
 import { invalid } from '../../errors.js'
 import { activityPostsPerRead, clipText } from '../activity.js'
-import { checkFormat, firstCommentSchema, formatsOf } from '../formats.js'
+import { checkFormat, firstCommentSchema, formatOf, formatsOf, splitThread, threadParts } from '../formats.js'
 import { classify, guardRateLimit, watchUsage } from '../meta/classify.js'
 import { GraphClient, GraphError, graphTime, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
 import type { ContainerPoll } from '../meta/instagram.js'
@@ -19,7 +19,7 @@ import {
   type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo,
   type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformPostType, type PlatformResponse, type PublishingQuota, type PublishInput,
   type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyAudience, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput,
-  type ResponsesResult,
+  type ResponsesResult, type ThreadPostInput,
 } from '../types.js'
 
 /** Every feature's permission: Threads grants no more later without a new login (get-access-tokens-and-permissions). */
@@ -53,7 +53,7 @@ const audiences = Object.keys(replyControls) as [ThreadsAudience, ...ThreadsAudi
 /** `topic_tag`: 1 to 50 characters without a period or an ampersand (threads/posts, read 2026-12-26). */
 const topicMaxLength = 50
 const topicSchema = z.string().trim().min(1).refine(topic => Array.from(topic).length <= topicMaxLength && !/[.&\p{Cc}]/u.test(topic))
-const settingsSchema = z.strictObject({ format: z.enum(['post']).optional(), firstComment: firstCommentSchema, replyAudience: z.enum(audiences).optional(), topic: topicSchema.optional() })
+const settingsSchema = z.strictObject({ format: z.enum(['post', 'thread']).optional(), firstComment: firstCommentSchema, replyAudience: z.enum(audiences).optional(), topic: topicSchema.optional() })
 const id = z.string().regex(/^\d{1,40}$/)
 const tokenSchema = z.object({ access_token: z.string().min(1) })
 const longTokenSchema = tokenSchema.extend({ expires_in: z.number().int().positive() })
@@ -193,9 +193,18 @@ export class ThreadsAdapter implements PlatformAdapter {
       if (wrong.includes('replyAudience')) throw invalid('invalid_settings', `replyAudience is one of ${audiences.join(', ')} on Threads`)
       throw invalid('invalid_settings', 'Threads takes no channel settings but format, firstComment, replyAudience and topic')
     }
-    for (const text of [content, parsed.data.firstComment]) {
+    const thread = parsed.data.format === 'thread'
+    if (thread && parsed.data.firstComment) throw invalid('invalid_settings', 'A thread takes no first comment')
+    const parts = thread && content !== undefined ? splitThread(content) : null
+    if (parts && (parts.length < threadParts.min || parts.length > threadParts.max)) {
+      throw invalid('invalid_thread', `A Threads thread has ${threadParts.min} to ${threadParts.max} posts, separated by lines holding only ---`, { parts: parts.length })
+    }
+    for (const [index, text] of (parts ?? [content, parsed.data.firstComment]).entries()) {
       const length = threadsLength(text ?? '')
-      if (length > threadsMaxLength) throw invalid('content_too_long', 'The text is too long for Threads, which counts an emoji as several characters', { length, maxLength: threadsMaxLength })
+      if (length > threadsMaxLength) {
+        throw invalid('content_too_long', `${parts ? `Post ${index + 1} of the thread` : 'The text'} is too long for Threads, which counts an emoji as several characters`,
+          { ...(parts ? { part: index + 1 } : {}), length, maxLength: threadsMaxLength })
+      }
     }
     if (media.length > maxCarouselItems) throw invalid('too_many_media', `Threads takes at most ${maxCarouselItems} images and videos`)
     for (const file of media) {
@@ -240,7 +249,9 @@ export class ThreadsAdapter implements PlatformAdapter {
 
   /** The container that holds the whole post, ready to be published; or why it cannot be. Nothing is visible yet. */
   private async postContainer(call: GraphCall, user: string, input: PublishInput): Promise<string | PublishOutcome> {
-    const text: Record<string, string> = input.content ? { text: input.content } : {}
+    // Of a thread only its first post, with the media: the rest follow one at a time (src/jobs/thread-posts.ts).
+    const content = firstPost(input)
+    const text: Record<string, string> = content ? { text: content } : {}
     const source = (file: MediaFile): Record<string, string> => isVideo(file) ? { media_type: 'VIDEO', video_url: file.publicUrl! } : { media_type: 'IMAGE', image_url: file.publicUrl!, ...(file.description ? { alt_text: file.description } : {}) }
     const poll = this.options.containerPoll ?? (input.media.some(isVideo) ? videoPoll : input.media.length ? imagePoll : textPoll)
     let form: Record<string, string>
@@ -305,7 +316,7 @@ export class ThreadsAdapter implements PlatformAdapter {
     return pickPost(data.map(post => {
       const url = httpsUrl(post.permalink)
       return { id: post.id, text: post.text ?? null, createdAt: graphTime(post.timestamp ?? undefined), ...(url ? { url } : {}) }
-    }), input)
+    }), { ...input, content: firstPost(input) })
   }
 
   private async posts(call: GraphCall, user: string, limit: number) {
@@ -419,6 +430,11 @@ export class ThreadsAdapter implements PlatformAdapter {
     return this.answer({ token: input.token }, input.channel.externalId, input.postExternalId, input.text)
   }
 
+  /** The next post of a thread: the profile's own reply to the one before it. */
+  async threadPost(_app: ResolvedProviderApp | null, input: ThreadPostInput): Promise<ReplyOutcome> {
+    return this.answer({ token: input.token }, input.channel.externalId, input.afterExternalId, input.text)
+  }
+
   /** A text post with `reply_to_id`: made unseen first, so every failure before `threads_publish` is a definite one. */
   private async answer(call: GraphCall, user: string, target: string, text: string): Promise<ReplyOutcome> {
     let container: string
@@ -471,10 +487,15 @@ export class ThreadsAdapter implements PlatformAdapter {
   }
 
   postChangeRules(kind: ChannelKind) {
-    return kind === 'threads_profile' ? { formats: ['post'], permission: deletePermission } : null
+    return kind === 'threads_profile' ? { formats: ['post', 'thread'], permission: deletePermission } : null
   }
 
   async deletePost(_app: ResolvedProviderApp | null, input: DeletePostInput): Promise<DeletePostOutcome> {
+    // The rest of a thread goes first, its last post before the others: stopped halfway, trying again goes on with what is left.
+    for (const post of [...input.threadExternalIds ?? []].reverse()) {
+      const outcome = await switched(deletePermission, () => this.graph.request('DELETE', `/${post}`, { token: input.token }))
+      if (outcome.kind === 'failed' && outcome.code !== 'comment_gone') return outcome
+    }
     const outcome = await switched(deletePermission, () => this.graph.request('DELETE', `/${input.postExternalId}`, { token: input.token }))
     return outcome.kind === 'failed' && outcome.code === 'comment_gone' ? { ...outcome, code: 'post_gone' } : outcome
   }
@@ -484,6 +505,9 @@ export class ThreadsAdapter implements PlatformAdapter {
     return this.options.redirectUri
   }
 }
+
+/** What the job's own post says: its text, or the first post of its thread. */
+const firstPost = (input: { content: string, settings: Record<string, unknown> }) => formatOf(input.settings) === 'thread' ? splitThread(input.content)[0] ?? '' : input.content
 
 const postTypes: Record<string, PlatformPostType> = { TEXT_POST: 'text', IMAGE: 'image', VIDEO: 'video', CAROUSEL_ALBUM: 'carousel' }
 
@@ -514,6 +538,8 @@ export function withBrowser(api: ThreadsAdapter, browser: PlatformAdapter): Plat
     findReply: (app, input) => of(input.channel.kind).findReply!(app, input),
     firstComment: async (app, input) => await of(input.channel.kind).firstComment?.(app, input)
       ?? { kind: 'failed', retryable: false, code: 'not_supported', detail: 'This channel takes no first comment' },
+    threadPost: async (app, input) => input.channel.kind === 'threads_profile' ? api.threadPost(app, input)
+      : { kind: 'failed', retryable: false, code: 'not_supported', detail: 'The browser writes a whole thread at once' },
     moderates: kind => kind === 'threads_profile',
     hideComment: (app, input) => api.hideComment(app, input),
     deleteReply: (app, input) => api.deleteReply(app, input),

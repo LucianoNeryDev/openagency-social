@@ -225,7 +225,7 @@ again when the job runs. The channel list gives each kind's `formats`.
 | | `story` | exactly one JPEG or PNG photo (up to 10 MB), or one MP4 of 3 to 60 seconds | none |
 | `youtube_channel` | `video` (the default), `short` | one MP4 (and a thumbnail); a `short` is vertical or square and at most 3 minutes | the description |
 | `x_account`, `threads_account` | `post` (the default), `thread` | as for a post; with a thread, they go with its first post | a thread: see below |
-| `threads_profile` | `post` (the default) | text, or up to 10 JPEG or PNG images and MP4 videos | the post |
+| `threads_profile` | `post` (the default), `thread` | text, or up to 10 JPEG or PNG images and MP4 videos; with a thread, they go with its first post | the post, or a thread: see [One post at a time](#threads-written-one-post-at-a-time) |
 | `tiktok_account` | `video` (the default) | exactly one MP4 | the caption |
 | | `photo` | 1 to 35 JPEG or PNG images (TikTok's photo mode) | the caption |
 | `linkedin_member` | `post` (the default) | text, up to 20 JPEG or PNG images, or one MP4 | the post |
@@ -275,7 +275,7 @@ again when the job runs. The channel list gives each kind's `formats`.
   A thread has 2 to 25 posts (`400 invalid_thread`, `detail.parts`), and each
   is checked against the kind's `maxLength` in its `lengthUnit` (X's weighted
   length; `400 content_too_long` with `detail` `{part, length, maxLength,
-  lengthUnit}`); the whole text is not. On X and Threads the runner writes every post in the
+  lengthUnit}`); the whole text is not. On X and in Threads' browser accounts the runner writes every post in the
   site's composer ("+" on X, "Add to thread" on Threads), media on the
   first, and sends them with one click. On Bluesky the whole thread is one
   request that its server takes or refuses as one, and a thread takes no
@@ -286,6 +286,48 @@ again when the job runs. The channel list gives each kind's `formats`.
   [docs/deploy.md](deploy.md#browser-runner) for the release order.
 - Videos stored before their details were read are checked for size only,
   so a reel's or a Short's shape is then left to the platform.
+
+### Threads written one post at a time
+
+Threads' API publishes one post at a time, each later one as a reply to the
+one before (`reply_to_id`,
+[Create replies](https://developers.facebook.com/docs/threads/retrieve-and-manage-replies/create-replies),
+read 2026-12-26). So on a `threads_profile` the job publishes the first post,
+with the media, `replyAudience` and `topic`, and becomes `published` with that
+post's ID; the worker then writes the others in order, looking every 10
+seconds. Each is checked at submission like any thread's; a thread takes no
+`firstComment`, and needs `threads_manage_replies` (`409 missing_permission`
+at submission otherwise).
+
+How far it got is on the job's receipt, and never changes the job's state:
+
+```json
+{ "externalId": "18000…", "settledBy": "worker",
+  "thread": { "state": "posted", "total": 3, "externalIds": ["18001…", "18002…"], "tries": 0, "updatedAt": "2026-12-26T09:00:31Z" } }
+```
+
+`total` counts the whole thread, `externalIds` are the posts written after the
+first. `state` is `pending` (the next post is due, or waits until `notBefore`;
+held while publishing is paused), `sending` (its request is out), `posted` or
+`failed`, whose `code` is one of:
+
+- `uncertain`: the next post got no answer, or its engine stopped mid-request.
+  It may be out; it is never sent again, and nothing is written after it.
+- `too_late`: not finished within 24 hours of `publishAt`.
+- `channel_inactive` (a refused token also makes the channel `needs_reauth`,
+  `detail.reason` `thread_refused`), `post_deleted`, `post_gone`, or the
+  platform's refusal. One answered before anything was made (a rate limit, or
+  a post before it that Threads does not find yet) is tried again after 1 and
+  2 minutes, three tries for each post.
+
+Like a first comment, each post is claimed in a committed update before its
+request, so nothing is written twice. The posts already out stay when a thread
+fails. A thread that ended records `job.thread` (`detail` `{state, posts,
+total, code?}`) and sends Portal `jobs.changed`.
+
+[Deleting](#deleting-a-post) it stops it, then deletes its posts from the last
+to the first; while one is being written the answer is
+`409 thread_in_progress`. A post that is `uncertain` is not among them.
 
 ### Collaborators on Instagram
 
@@ -476,11 +518,12 @@ A Threads profile connected with Threads' own login (`threads_profile`, on a
 characters (Threads counts an emoji as its UTF-8 bytes, so a text full of them
 is refused as `content_too_long` sooner), and up to 10 JPEG or PNG images (8 MB)
 and MP4 videos (H.264 or HEVC, 5 minutes, 1 GB), several making a carousel.
-Settings: `format` (`post`), `firstComment` (500 characters),
+Settings: `format` (`post` or `thread`), `firstComment` (500 characters, on a post),
 [`replyAudience`](#who-can-reply) and [`topic`](#the-topic-of-a-threads-post). Its replies
 are read at every depth and answered, hidden and deleted like comments, and
-its posts can be deleted, but not edited. Threads' API has no threads in one
-go, no likes and no direct messages: for those, connect the account through
+its posts can be deleted, but not edited. A thread is written
+[one post at a time](#threads-written-one-post-at-a-time). Threads' API has no
+likes and no direct messages: for those, connect the account through
 the browser (`threads_account`). An account that has published 250 posts in a
 day fails the next with `threads_publishing_limit`.
 
@@ -634,7 +677,7 @@ the other platforms, answer `409 not_supported`.
 
 The job stays `published`, with `deletedAt` and the numbers read so far. Its
 [responses](#responses) go, as they went on the platform; nothing reads or
-answers its comments again, and a first comment still waiting fails as
+answers its comments again, and a first comment or a thread still waiting fails as
 `post_deleted`. The deleted post still counts in the day's limit.
 
 Asking twice deletes once, so `503 platform_unavailable` can be asked again. A
