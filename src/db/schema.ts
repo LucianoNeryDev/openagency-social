@@ -10,10 +10,11 @@ const updatedAt = () => timestamp('updated_at', { withTimezone: true }).notNull(
 // `tiktok`, `x`, `linkedin`, `threads`, `pinterest` and `reddit` are driven through the browser runner; Threads and LinkedIn also have their own login and API (`threads_profile`, `linkedin_member`).
 // `whatsapp` is WhatsApp: the Business Platform (Cloud API, `whatsapp_number`), connected through a Meta app of its own record,
 // or an account linked as a companion device by QR code (`whatsapp_linked`, ADR 0007), which has no provider app.
-export const platforms = ['meta', 'tiktok', 'youtube', 'instagram', 'x', 'linkedin', 'threads', 'pinterest', 'reddit', 'whatsapp'] as const
+// `bluesky` is connected with an app password; all its channels share one built-in provider app, which has no secret (src/bluesky.ts).
+export const platforms = ['meta', 'tiktok', 'youtube', 'instagram', 'x', 'linkedin', 'threads', 'pinterest', 'reddit', 'whatsapp', 'bluesky'] as const
 export type Platform = typeof platforms[number]
 export const channelKinds = ['facebook_page', 'instagram_account', 'tiktok_account', 'youtube_channel', 'x_account',
-  'linkedin_profile', 'linkedin_page', 'threads_account', 'pinterest_account', 'reddit_account', 'whatsapp_number', 'whatsapp_linked', 'threads_profile', 'linkedin_member'] as const
+  'linkedin_profile', 'linkedin_page', 'threads_account', 'pinterest_account', 'reddit_account', 'whatsapp_number', 'whatsapp_linked', 'threads_profile', 'linkedin_member', 'bluesky_account'] as const
 export type ChannelKind = typeof channelKinds[number]
 export const channelStatuses = ['active', 'needs_reauth', 'disabled'] as const
 export type ChannelStatus = typeof channelStatuses[number]
@@ -660,7 +661,7 @@ export const conversationChecks = pgTable('conversation_checks', {
 ])
 
 // The browser platforms name their conversations after themselves; X has none the runner can open.
-export const messagingPlatforms = ['messenger', 'instagram', 'whatsapp', 'tiktok', 'linkedin', 'threads', 'pinterest', 'reddit'] as const
+export const messagingPlatforms = ['messenger', 'instagram', 'whatsapp', 'tiktok', 'linkedin', 'threads', 'pinterest', 'reddit', 'bluesky'] as const
 export type MessagingPlatform = typeof messagingPlatforms[number]
 
 /**

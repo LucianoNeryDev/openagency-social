@@ -65,6 +65,7 @@ export const platformDomains: Record<Platform, readonly string[]> = {
   threads: ['threads.net', 'threads.com'],
   pinterest: ['pinterest.com'],
   reddit: ['reddit.com'],
+  bluesky: ['bsky.app'],
 }
 
 /** Schemes a platform or phone may make clickable without `//`; any scheme followed by `//` counts too. */

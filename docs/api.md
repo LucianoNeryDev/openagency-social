@@ -221,6 +221,7 @@ again when the job runs. The channel list gives each kind's `formats`.
 | `linkedin_profile`, `linkedin_page` | `post` | as without a format | |
 | `pinterest_account` | `pin` | as without a format | |
 | `reddit_account` | `post` | as without a format | |
+| `bluesky_account` | `post` (the default) | text, up to 4 JPEG or PNG images, or one MP4 | the post |
 
 - **Instagram** (both the Page-linked and the Instagram-login kind) publishes
   each format through containers, as before. A `carousel` makes one
@@ -385,6 +386,23 @@ its posts can be deleted, but not edited. Threads' API has no threads in one
 go, no likes and no direct messages: for those, connect the account through
 the browser (`threads_account`). An account that has published 250 posts in a
 day fails the next with `threads_publishing_limit`.
+
+A Bluesky account (`bluesky_account`) is connected with
+`POST /v1/tenants/:org/bluesky/accounts` `{identifier, appPassword}` → `201
+{channels}`: `identifier` is the handle, `appPassword` one made in Bluesky's
+settings ([platform-access.md](platform-access.md#bluesky)). It is used once
+and never stored. Refusals: `400 login_refused` (wrong name or app password),
+`400 app_password_required`, `400 account_unavailable`, `429 rate_limited` with
+`detail.until`, `503 platform_unavailable`. Posts take up to 300 characters,
+with up to 4 JPEG or PNG images (2 MB each) or one MP4 video (H.264 or HEVC,
+300 MB); links, `#hashtags` and `@handles` in the text are made tappable.
+Settings: `format` (`post`) and `firstComment` (300 characters). Its comments
+are read at every depth (as many as Bluesky lists for a thread, the newest 300
+kept), answered, liked and deleted, but not hidden, and its posts can be
+deleted, not edited. Bluesky counts no views: `views` is always in
+`unavailable`; `shares` are reposts and quotes, `saves` bookmarks. Direct
+messages need an app password that allows them, take 1,000 characters and no
+photo, and have no answering window.
 
 A LinkedIn profile connected with LinkedIn's own login (`linkedin_member`, on a
 `linkedin` provider app) is posted to through its API: up to 3,000 characters,
@@ -1190,8 +1208,8 @@ channel is disabled.
 A conversation: `{id, channelId, platform, participant: {name, username,
 phone?}, lastMessageAt, lastInboundAt, windowOpenUntil, window?, lastMessage:
 {direction, text, sentAt, deletedAt?} | null}`. `platform` is `messenger`, `instagram`,
-`whatsapp`, `tiktok`, `linkedin`, `threads`, `pinterest` or `reddit` (the last
-five with `window: false`); Messenger gives a name, Instagram a username, WhatsApp the
+`whatsapp`, `tiktok`, `linkedin`, `threads`, `pinterest`, `reddit` or `bluesky`
+(the last six with `window: false`); Messenger gives a name, Instagram a username, WhatsApp the
 profile name, a username when the person has one, and `phone` (`+<digits>`)
 when Meta gives the number. `windowOpenUntil` is `lastInboundAt` plus 24
 hours, or null when the person never wrote.

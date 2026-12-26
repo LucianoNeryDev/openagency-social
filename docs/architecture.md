@@ -55,7 +55,7 @@ flowchart LR
   log.
 - **Platform adapters** (`src/platforms/*`). Meta (Pages, Instagram through
   a Page, WhatsApp Cloud API), Instagram's own login, Threads, LinkedIn,
-  YouTube, and the browser adapter. Each implements one interface (`PlatformAdapter` in
+  YouTube, Bluesky, and the browser adapter. Each implements one interface (`PlatformAdapter` in
   `src/platforms/types.ts`): publish, reconcile, limits, metrics, comments,
   token refresh.
 - **Browser runner** (`src/runner`, `deploy/runner`). A separate process

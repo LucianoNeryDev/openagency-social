@@ -154,7 +154,7 @@ async function* mediaBytes(executor: Executor, id: string) {
 
 export async function loadMedia(executor: Executor, organizationId: string, ids: string[]): Promise<MediaFile[]> {
   if (!ids.length) return []
-  const rows = await executor.select({ id: media.id, name: media.name, mimeType: media.mimeType, sizeBytes: media.sizeBytes }).from(media)
+  const rows = await executor.select({ id: media.id, name: media.name, mimeType: media.mimeType, sizeBytes: media.sizeBytes, width: media.width, height: media.height }).from(media)
     .where(and(eq(media.organizationId, organizationId), inArray(media.id, ids)))
   return ids.map(id => {
     const row = rows.find(value => value.id === id)

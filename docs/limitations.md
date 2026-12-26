@@ -30,6 +30,12 @@ limit comes from.
   Reading and answering comments and messages, thread and photo-mode posting
   are not yet proven on the live sites
   ([architecture.md](architecture.md#official-apis-and-the-browser-runner)).
+- **Bluesky** accounts must live on Bluesky's own servers, not on one run by
+  someone else. A thread is posted one post at a time, images carry no
+  description, and a link gets no preview card. A post of thousands of
+  comments is not read whole: Bluesky lists a few hundred. Reading is checked
+  against the live service; publishing, answering and messages are not yet
+  proven on a real account.
 - **WhatsApp accounts linked by QR code** use an unofficial library and can
   be logged out by WhatsApp at any time
   ([ADR 0007](adr/0007-whatsapp-linked-devices.md)). WhatsApp business

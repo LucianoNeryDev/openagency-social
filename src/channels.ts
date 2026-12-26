@@ -205,6 +205,8 @@ const platformKinds: Record<Platform, readonly ChannelKind[]> = {
   tiktok: [], x: [], linkedin: ['linkedin_member'], threads: ['threads_profile'], pinterest: [], reddit: [],
   // `whatsapp_linked` has no grant to import: it is linked by QR code.
   whatsapp: ['whatsapp_number'],
+  // Connected with an app password (src/bluesky.ts), never imported.
+  bluesky: [],
 }
 
 export interface ImportedChannel {

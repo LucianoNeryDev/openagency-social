@@ -50,11 +50,14 @@ export function adapterFor(context: EngineContext, platform: Platform) {
   return adapter
 }
 
+/** Bluesky has no apps to register: its channels share this one, made with the first of them. */
+export const blueskyApp = { id: 'bluesky', platform: 'bluesky', externalAppId: 'bsky.social', ownerKind: 'agency', secretRef: 'none', mode: 'live' } as const
+
 export async function resolveProviderApp(context: EngineContext, executor: Executor, id: string): Promise<ResolvedProviderApp & { ownerKind: 'agency' | 'tenant', ownerOrganizationId: string | null }> {
   const [app] = await executor.select().from(providerApps).where(eq(providerApps.id, id)).limit(1)
   if (!app) throw new EngineError(404, 'not_found', 'Provider app not found')
-  const secret = context.providerSecrets.get(app.secretRef)
-  if (!secret) throw new EngineError(503, 'provider_secret_missing', `Secret for provider app ${app.id} is not configured`)
+  const secret = context.providerSecrets.get(app.secretRef) ?? ''
+  if (!secret && app.platform !== 'bluesky') throw new EngineError(503, 'provider_secret_missing', `Secret for provider app ${app.id} is not configured`)
   return { id: app.id, platform: app.platform, externalAppId: app.externalAppId, secret, settings: app.settings,
     ownerKind: app.ownerKind, ownerOrganizationId: app.ownerOrganizationId }
 }
