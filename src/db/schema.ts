@@ -184,6 +184,8 @@ export const mediaChunks = pgTable('media_chunks', {
 export interface JobPayload {
   content: string
   mediaIds: string[]
+  /** What its photos show, by media ID (alternative text); absent when none is described. */
+  mediaDescriptions?: Record<string, string>
   settings: Record<string, unknown>
   approvedByUserId: string
   approvedAt: string
@@ -705,7 +707,7 @@ export interface MessageAttachment {
    */
   type: string
   name?: string
-  /** WhatsApp only, read on request: Meta's media ID (it expires there after about 30 days), or `linked` for a linked account's `linkedMedia`. Never a URL. */
+  /** Read on request: WhatsApp's media ID (it expires there after about 30 days), `linked` for a linked account's `linkedMedia`, `message` for a file read through its message (Messenger, Instagram). Never a URL. */
   mediaId?: string
   mimeType?: string
 }

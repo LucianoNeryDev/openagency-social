@@ -7,7 +7,7 @@ import { checkFormat, firstCommentSchema, formatOf, formatsOf } from '../formats
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import type {
   AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome,
-  MessageReactionInput, MessageReactionOutcome,
+  MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome,
   ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MessageRules, MetricsInput, MetricsResult, PlatformAdapter, PlatformMessage,
   PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyInput, ReplyOutcome, ReplyRules, ReplyTargetInput, ReplyTargetOutcome, ResolvedProviderApp,
   ResponsesInput, ResponsesResult, SendMessageInput, SendMessageOutcome,
@@ -17,7 +17,7 @@ import { pickPost, pickStory, type PostCandidate } from '../post-match.js'
 import { GraphClient, graphTime, spendAfterFirst, type GraphCall, type GraphOptions } from './graph.js'
 import { facebookActivity, instagramActivity } from './activity.js'
 import { InstagramPublisher, maxCarouselItems, validateInstagram, type ContainerPoll } from './instagram.js'
-import { findDirectMessage, metaMessagePhoto, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage } from './messages.js'
+import { downloadAttachment, findDirectMessage, metaMessagePhoto, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage } from './messages.js'
 import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics, orGone } from './metrics.js'
 import { deletePagePost, deleteReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramFindReply, instagramReply, likeComment } from './replies.js'
 import { facebookResponses, instagramResponses } from './responses.js'
@@ -220,8 +220,8 @@ export class MetaAdapter implements PlatformAdapter {
   }
 
   limits(kind: ChannelKind): ChannelLimits {
-    if (kind === 'facebook_page') return { maxLength: 63_206, maxMedia: 10, titleMaxLength: 255, ...formatsOf(kind) }
-    return { maxLength: 2_200, maxMedia: maxCarouselItems, ...formatsOf('instagram_account') }
+    if (kind === 'facebook_page') return { maxLength: 63_206, maxMedia: 10, titleMaxLength: 255, describesPhotos: true, ...formatsOf(kind) }
+    return { maxLength: 2_200, maxMedia: maxCarouselItems, describesPhotos: true, ...formatsOf('instagram_account') }
   }
 
   /**
@@ -292,6 +292,7 @@ export class MetaAdapter implements PlatformAdapter {
       try {
         const created = createdSchema.parse(await this.graph.request('POST', `/${page}/photos`, { ...call, timeoutMs: this.graph.timeouts.upload, form: {
           published: 'false', source: new Blob([new Uint8Array(await mediaFileBytes(file))], { type: file.mimeType }),
+          ...(file.description ? { alt_text_custom: file.description } : {}),
         } }))
         photoIds.push(created.id)
         await input.recordUpload?.({ mediaId: file.id, externalId: created.id, uploadedAt: new Date().toISOString() })
@@ -598,6 +599,11 @@ export class MetaAdapter implements PlatformAdapter {
     if (!app || !rules) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
     return reactToDirectMessage(this.graph, { token: input.token, appSecret: app.secret },
       { ...input, path: `/${messagingNode(input.channel)}/messages`, permission: rules.permission })
+  }
+
+  async downloadMedia(app: ResolvedProviderApp | null, input: MediaDownloadInput): Promise<MediaDownloadResult> {
+    if (!app) throw new Error('Meta channels need their provider app')
+    return downloadAttachment(this.graph, { token: input.token, appSecret: app.secret }, this.options.fetch ?? fetch, input)
   }
 
   async findMessage(app: ResolvedProviderApp | null, input: FindMessageInput): Promise<FindReplyOutcome> {

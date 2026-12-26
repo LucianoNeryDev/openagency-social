@@ -89,12 +89,13 @@ export async function collectChannelActivity(context: EngineContext, channel: ty
         // A post the engine published says which job it came from.
         const ours = await transaction.select({ id: jobs.id, postId: jobs.postId, externalId: sql<string>`${jobs.receipt}->>'externalId'` }).from(jobs)
           .where(and(eq(jobs.channelId, channel.id), eq(jobs.state, 'published'), eq(jobs.origin, 'engine'),
-            inArray(sql`${jobs.receipt}->>'externalId'`, created.map(post => post.externalId))))
+            inArray(sql`${jobs.receipt}->>'externalId'`, created.flatMap(post => post.videoId ? [post.externalId, post.videoId] : [post.externalId]))))
         const byExternalId = new Map(ours.map(job => [job.externalId, job]))
+        const madeHere = (post: PlatformPost) => byExternalId.get(post.externalId) ?? (post.videoId ? byExternalId.get(post.videoId) : undefined)
         await emitWebhookEvents(transaction, { organizationId: channel.organizationId, type: 'channel.post.created', channelId: channel.id, occurredAt: finished,
           items: created.map(post => ({ ...event, externalId: post.externalId, type: post.type, text: post.text, url: post.url,
             publishedAt: post.publishedAt?.toISOString() ?? null, ...(post.privacy ? { privacy: post.privacy } : {}),
-            jobId: byExternalId.get(post.externalId)?.id ?? null, postId: byExternalId.get(post.externalId)?.postId ?? null })) })
+            jobId: madeHere(post)?.id ?? null, postId: madeHere(post)?.postId ?? null })) })
       }
       if (readsOutsidePosts(context, channel)) await takeOutsidePosts(transaction, channel, result.posts, finished)
     })

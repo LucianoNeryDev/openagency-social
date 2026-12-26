@@ -114,8 +114,27 @@ The control plane receives Meta's webhooks and forwards them.
   private, link-local, CGNAT or another reserved range is refused on every
   attempt, after resolution and before connecting, which blocks server-side
   request forgery through DNS. Redirects are not followed; a request gives
-  up after 10 seconds (`src/webhook-sender.ts`).
+  up after 10 seconds (`src/webhook-sender.ts`, `src/public-address.ts`).
 - Queued in the transaction that made the change; delivered at least once.
+
+### Outbound: the page a post links to
+
+- A LinkedIn post's link gets a card, for which the engine reads the page
+  just before publishing (`src/link-preview.ts`). The same guard as for
+  webhooks applies to the page, to each of at most three redirects and to its
+  picture: HTTPS on port 443, public addresses only, checked after resolution.
+- The request carries nothing of the tenant's or the engine's. Reading stops
+  at 2 MB for a page, 5 MB for a picture and 15 seconds for both, runs no
+  script, and takes a title, a description and a JPEG or PNG only.
+- On Bluesky the engine asks Bluesky's own card service instead, and never
+  opens the page.
+
+### Outbound: a file received in a message
+
+- Read only when a person opens it, and passed on without being stored. The
+  address comes from Meta's own answer, and it and each of at most three
+  redirects must be HTTPS on Meta's media hosts (`src/platforms/meta/media.ts`).
+  The account's token is not sent there. At most 100 MB.
 
 ## Untrusted content
 

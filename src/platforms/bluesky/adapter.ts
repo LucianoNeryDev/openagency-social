@@ -16,8 +16,9 @@ import {
   type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome,
   type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome,
 } from '../types.js'
+import { linkCard } from './card.js'
 import { BlueskyClient, BlueskyError, classify, guardRead, scopeRefused, sessionEnded, type BlueskyOptions, type Refusal } from './client.js'
-import { facetsOf, mentionedHandles } from './facets.js'
+import { facetsOf, mentionedHandles, type Facet } from './facets.js'
 import { contentId, keyAfter, recordKeys } from './records.js'
 
 // Bluesky's API is open to every account: no app to register, no review and
@@ -189,7 +190,7 @@ export class BlueskyAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: blueskyMaxLength, maxMedia: maxImages, ...formatsOf('bluesky_account') }
+    return { maxLength: blueskyMaxLength, maxMedia: maxImages, firstCommentMaxLength: blueskyMaxLength, describesPhotos: true, ...formatsOf('bluesky_account') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {
@@ -228,8 +229,9 @@ export class BlueskyAdapter implements PlatformAdapter {
       if ('refused' in uploaded) return uploaded.refused
       const madeAt = Date.now()
       for (const [index, text] of (thread ? splitThread(input.content) : [input.content]).entries()) {
+        const record = await this.post(input.token, text, { madeAt: madeAt + index })
         // Photos and the video go with the first; each is made a moment after the one before, so they stay in order.
-        records.push({ ...await this.post(input.token, text, { madeAt: madeAt + index }), ...(index ? {} : uploaded) })
+        records.push({ ...record, ...(index || !uploaded.embed ? await this.card(input.token, record.facets ?? []) : uploaded) })
         await input.heartbeat?.()
       }
     } catch (error) {
@@ -297,10 +299,29 @@ export class BlueskyAdapter implements PlatformAdapter {
       const bytes = await mediaFileBytes(file)
       const { blob } = z.object({ blob: blobSchema }).parse(await this.client.procedure('com.atproto.repo.uploadBlob', { token: input.token,
         file: { mimeType: file.mimeType, sizeBytes: bytes.length, chunks: async function* () { yield bytes } } }))
-      images.push({ image: blob, alt: '', ...ratio(file) })
+      images.push({ image: blob, alt: file.description ?? '', ...ratio(file) })
       await input.heartbeat?.()
     }
     return { embed: { $type: 'app.bsky.embed.images', images } }
+  }
+
+  /** The preview card of a post's first link; none rather than a post that fails for it. */
+  private async card(token: string, facets: Facet[]): Promise<{ embed?: Record<string, unknown> }> {
+    const link = facets.flatMap(facet => facet.features).find(feature => feature.$type === 'app.bsky.richtext.facet#link')
+    const card = link && await linkCard(this.options.fetch ?? fetch, link.uri)
+    if (!card) return {}
+    const { image, ...external } = card
+    let thumb: unknown
+    if (image) {
+      try {
+        thumb = z.object({ blob: blobSchema }).parse(await this.client.procedure('com.atproto.repo.uploadBlob', { token,
+          file: { mimeType: image.mimeType, sizeBytes: image.bytes.length, chunks: async function* () { yield image.bytes } } })).blob
+      } catch (error) {
+        // A session to renew or a limit reached would stop the post too: better before it than at it.
+        if (error instanceof BlueskyError && error.failure.kind === 'http' && (error.failure.error === 'ExpiredToken' || error.failure.status === 429 || sessionEnded(error))) throw error
+      }
+    }
+    return { embed: { $type: 'app.bsky.embed.external', external: { ...external, ...(thumb ? { thumb } : {}) } } }
   }
 
   /**

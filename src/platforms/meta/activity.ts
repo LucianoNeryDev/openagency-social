@@ -21,6 +21,18 @@ const date = (value: string | null | undefined) => {
 
 const facebookTypes: Record<string, PlatformPostType> = { added_video: 'video', added_photos: 'image', shared_story: 'link', mobile_status_update: 'text' }
 
+/**
+ * The video a Page post's link names: `/<page>/videos/<id>`, with or without a
+ * title before the ID, `/reel/<id>` or `/watch/?v=<id>`. Any other link names none.
+ */
+export function facebookVideoId(link: string | null | undefined): string | undefined {
+  if (!link || !URL.canParse(link, 'https://www.facebook.com')) return undefined
+  const url = new URL(link, 'https://www.facebook.com')
+  if (!/(^|\.)facebook\.com$/.test(url.hostname)) return undefined
+  const watched = /^\/watch\/?$/.test(url.pathname) ? url.searchParams.get('v') : null
+  return watched?.match(/^\d{1,30}$/)?.[0] ?? url.pathname.match(/^\/(?:reel|[^/]+\/videos(?:\/[^/]+)?)\/(\d{1,30})\/?$/)?.[1]
+}
+
 /** Name, @username, about, website, category and picture of a Page, and its newest published posts. Two requests. */
 export async function facebookActivity(graph: GraphClient, call: GraphCall, pageId: string): Promise<AccountActivityResult> {
   const page = facebookProfileSchema.parse(await graph.request('GET', `/${pageId}`, { ...call,
@@ -29,8 +41,11 @@ export async function facebookActivity(graph: GraphClient, call: GraphCall, page
     query: { fields: 'id,message,created_time,permalink_url,status_type', limit: String(activityPostsPerRead) } }))
   const profile: ChannelProfile = { name: page.name ?? null, username: page.username ?? null, description: page.about ?? null, website: page.website ?? null,
     category: page.category ?? null, pictureUrl: page.picture?.data?.url ?? null }
-  return { profile, posts: posts.data.map((post): PlatformPost => ({ externalId: post.id, type: facebookTypes[post.status_type ?? ''] ?? 'other',
-    text: clipText(post.message), url: post.permalink_url ?? null, publishedAt: date(post.created_time) })) }
+  return { profile, posts: posts.data.map((post): PlatformPost => {
+    const videoId = facebookVideoId(post.permalink_url)
+    return { externalId: post.id, type: facebookTypes[post.status_type ?? ''] ?? 'other',
+      text: clipText(post.message), url: post.permalink_url ?? null, publishedAt: date(post.created_time), ...(videoId ? { videoId } : {}) }
+  }) }
 }
 
 function instagramType(mediaType: string | null | undefined, productType: string | null | undefined): PlatformPostType {

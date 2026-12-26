@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createWebhookSender, isPublicAddress, newWebhookSecret, signWebhook, webhookUrlProblem } from '../src/webhook-sender.js'
+import { isPublicAddress, publicUrlProblem } from '../src/public-address.js'
+import { createWebhookSender, newWebhookSecret, signWebhook } from '../src/webhook-sender.js'
 import { metricChanges, webhookCreateSchema } from '../src/webhooks.js'
 
 const command = promisify(execFile)
@@ -21,16 +22,16 @@ describe('webhook addresses', () => {
   })
 
   it('takes plain HTTPS URLs on public host names', () => {
-    expect(webhookUrlProblem('https://hooks.example.com/social?x=1')).toBeNull()
-    expect(webhookUrlProblem('https://8.8.8.8/hook')).toBeNull()
-    expect(webhookUrlProblem('http://hooks.example.com/')).toBe('must be HTTPS')
-    expect(webhookUrlProblem('https://user:pass@hooks.example.com/')).toBe('must not carry credentials')
-    expect(webhookUrlProblem('https://hooks.example.com/#x')).toBe('must not have a fragment')
+    expect(publicUrlProblem('https://hooks.example.com/social?x=1')).toBeNull()
+    expect(publicUrlProblem('https://8.8.8.8/hook')).toBeNull()
+    expect(publicUrlProblem('http://hooks.example.com/')).toBe('must be HTTPS')
+    expect(publicUrlProblem('https://user:pass@hooks.example.com/')).toBe('must not carry credentials')
+    expect(publicUrlProblem('https://hooks.example.com/#x')).toBe('must not have a fragment')
     for (const url of ['https://127.0.0.1/', 'https://[::1]/', 'https://100.64.1.4:3430/', 'https://[::ffff:10.0.0.1]/']) {
-      expect(webhookUrlProblem(url), url).toBe('must not point at a private address')
+      expect(publicUrlProblem(url), url).toBe('must not point at a private address')
     }
     for (const url of ['https://localhost/', 'https://o1/', 'https://host.tailnet.ts.net/', 'https://router.lan/', 'https://x.internal/']) {
-      expect(webhookUrlProblem(url), url).toBe('must be a public host name')
+      expect(publicUrlProblem(url), url).toBe('must be a public host name')
     }
     expect(webhookCreateSchema.safeParse({ url: 'https://127.0.0.1/', eventTypes: ['comment.created'] }).success).toBe(false)
     expect(webhookCreateSchema.safeParse({ url: 'https://hooks.example.com/', eventTypes: [] }).success).toBe(false)

@@ -26,7 +26,7 @@ import {
 } from '../src/platforms/types.js'
 import { CallBudget, maxShareDeferrals, pacificDay, shareRetryDelayMs } from '../src/budget.js'
 import { collectDueChannelMetrics, readChannelMetrics } from '../src/channel-metrics.js'
-import { createEngineApp } from '../src/http/app.js'
+import { createEngineApp, submitSchema } from '../src/http/app.js'
 import { collectDueResponses, readResponses, watchResponses } from '../src/responses.js'
 import { notifyMeta } from '../src/conversations.js'
 import { checkDueTokens } from '../src/token-check.js'
@@ -358,6 +358,26 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect(again.jobs.map(job => job.id).sort()).toEqual(first.jobs.map(job => job.id).sort())
       await expect(submitJobs(context, { ...input, content: 'Changed' })).rejects.toMatchObject({ code: 'revision_conflict' })
       await expect(submitJobs(context, { ...input, channels: input.channels.slice(0, 1) })).rejects.toMatchObject({ code: 'revision_conflict' })
+    })
+
+    it('hands each photo over with its description, which the check hash covers', async () => {
+      const [channel] = await connect(['A'])
+      const photo = await storeMedia(context, org, 'a.png', 'image/png', png)
+      const input = submission([channel!.id], { mediaIds: [photo.id], mediaDescriptions: { [photo.id]: 'Il banco del pane' } })
+      const { jobs: [job] } = await submitJobs(context, input)
+      const [row] = await context.db.select().from(jobs).where(eq(jobs.id, job!.id))
+      expect(row!.payload.mediaDescriptions).toEqual({ [photo.id]: 'Il banco del pane' })
+      expect((await submitJobs(context, input)).created).toBe(false)
+      await expect(submitJobs(context, { ...input, mediaDescriptions: { [photo.id]: 'Altro' } })).rejects.toMatchObject({ code: 'revision_conflict' })
+      advance(60 * 60_000)
+      await runDue()
+      expect(adapter.published[0]!.media[0]!.description).toBe('Il banco del pane')
+      // None is the same as before descriptions were there.
+      const plain = submission([channel!.id], { postId: 'plain', mediaIds: [photo.id] })
+      await submitJobs(context, plain)
+      expect((await submitJobs(context, { ...plain, mediaDescriptions: {} })).created).toBe(false)
+      expect(submitSchema.safeParse(input).success).toBe(true)
+      expect(submitSchema.safeParse({ ...input, mediaDescriptions: { [randomUUID()]: 'Altro' } }).success).toBe(false)
     })
 
     it('publishes the content a channel was given instead of the post content', async () => {

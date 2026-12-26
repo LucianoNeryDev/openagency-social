@@ -22,7 +22,7 @@ request cannot succeed later: it also answers `detail.restart: true`, and
 | --- | --- |
 | `POST /v1/connect/start` | `{organizationId, providerAppId}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. |
 | `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
-| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, formats?, replies, hidesComments, likesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
+| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, formats?, describesPhotos, replies, hidesComments, likesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
 | `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?, timeZone?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in the organization's `timeZone`: an IANA name such as `America/New_York`, written exactly as the database lists it, `Europe/Rome` until one is set. A `PUT` without `maxPostsPerChannelPerDay` or `timeZone` keeps the stored one; `GET` and `PUT` answer both. Any other name, a UTC offset included, is refused (`invalid_time_zone`). The zone cannot change while any job of the tenant is `queued`, `running` or `uncertain` (`409 time_zone_has_queued_jobs`, nothing in the request is stored); a `PUT` that omits or repeats the stored zone still works. |
@@ -131,7 +131,7 @@ route above.
   "organizationId": "…", "postId": "…", "revision": 3,
   "approvedByUserId": "…", "approvedAt": "2026-10-20T08:00:00Z",
   "publishAt": "2026-10-21T09:00:00Z",
-  "content": "…", "mediaIds": ["…"],
+  "content": "…", "mediaIds": ["…"], "mediaDescriptions": { "<media ID>": "…" },
   "channels": [{ "channelId": "…", "settings": {}, "content": "…" }]
 }
 ```
@@ -147,6 +147,14 @@ The post's `content` and a channel's own may be empty only where the
 channel's format publishes no text (a story); anywhere else empty text is
 `400 content_required` (`detail.channelId`). `mediaIds` holds up to 35
 files (TikTok's photo mode); each kind still takes its own `maxMedia`.
+
+`mediaDescriptions` (optional) says what a photo shows, for who cannot see it:
+1 to 1,000 characters by media ID, only for files in `mediaIds`. It is part of
+what was approved, so the check hash covers it. It goes with the photo where
+the platform takes one and the channel's `describesPhotos` is `true`: Facebook
+posts, Instagram feed posts and carousels, Threads and LinkedIn through their
+own APIs, and Bluesky. Elsewhere, and on videos, stories and reels, it is left
+out.
 
 It creates one job per channel (`201`). Submitting the same revision again with
 identical content returns the existing jobs (`200`); different content or
@@ -286,8 +294,11 @@ right after it is published: `POST /{ig-media-id}/comments` or
 ([IG Media comments](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/comments),
 [Object comments](https://developers.facebook.com/docs/graph-api/reference/object/comments)).
 It needs the comment permission replies need (`instagram_manage_comments`,
-`instagram_business_manage_comments`, `pages_manage_engagement`). Stories
-and every other kind refuse it as `invalid_settings`.
+`instagram_business_manage_comments`, `pages_manage_engagement`). Threads and
+Bluesky profiles connected through their own APIs (`threads_profile`,
+`bluesky_account`) take one on a `post`, up to the channel's
+`firstCommentMaxLength`. Stories, threads and every other kind refuse it as
+`invalid_settings`.
 
 A first comment never fails or retries the post: the job is `published`
 whatever happens to it. Its outcome is on the job's receipt
@@ -399,6 +410,9 @@ and never stored. Refusals: `400 login_refused` (wrong name or app password),
 `detail.until`, `503 platform_unavailable`. Posts take up to 300 characters,
 with up to 4 JPEG or PNG images (2 MB each) or one MP4 video (H.264 or HEVC,
 300 MB); links, `#hashtags` and `@handles` in the text are made tappable.
+A post without images or video shows the preview card of its first link, and so
+does each post of a thread; Bluesky's own service (`cardyb.bsky.app`) reads the
+page, and without its answer the post goes out with no card.
 Settings: `format` (`post` or `thread`) and `firstComment` (300 characters, on a post). Its comments
 are read at every depth (as many as Bluesky lists for a thread, the newest 300
 kept), answered, liked and deleted, but not hidden, and its posts can be
@@ -411,7 +425,12 @@ A LinkedIn profile connected with LinkedIn's own login (`linkedin_member`, on a
 `linkedin` provider app) is posted to through its API: up to 3,000 characters,
 with up to 20 JPEG or PNG images (under 36,152,320 pixels) or one MP4 video
 (H.264, 3 seconds to 30 minutes, 500 MB). `#word` becomes a hashtag; everything
-else is shown as written. Its posts can be edited and deleted. LinkedIn gives
+else is shown as written. A post without images or video shows a card of its
+first link, with the title, description and picture of the page, which the
+engine reads as it publishes
+([security.md](security.md#outbound-the-page-a-post-links-to)); a page that
+gives no title, or a card LinkedIn refuses, leaves the bare link. Its posts can
+be edited and deleted. LinkedIn gives
 comments, numbers and messages to approved partners only: for those, connect
 the profile through the browser (`linkedin_profile`). A post whose answer was
 lost stays `uncertain` until a person settles it, because this kind of app
@@ -909,11 +928,11 @@ answer: drafts and automatic answers go on. The event log records
 
 With `OUTSIDE_POSTS=true` (off by default) the engine also reads the comments
 of posts made on the platform's own app or website, or before the account was
-connected: Instagram, YouTube, Facebook Pages and browser channels. It lists
-an account's newest posts with the account's numbers, every six hours (every
-half hour while a webhook watches the account; browser channels at their own
-pace), and takes those of the last 30 days, from a quarter of an hour after
-they came out.
+connected: Instagram, YouTube, Facebook Pages, Threads, Bluesky and browser
+channels. It lists an account's newest posts with the account's numbers, every
+six hours (every half hour while a webhook watches the account; browser
+channels at their own pace), and takes those of the last 30 days, from a
+quarter of an hour after they came out.
 
 `GET /v1/tenants/:org/outside-posts` answers `{posts}`, the newest 200 of the
 last 90 days: `jobId`, `postId` (`platform:<platform ID>`), `channelId`,
@@ -930,9 +949,11 @@ it, as for a post the engine published. Its numbers are read too.
   for those that come later.
 - A post that could be the engine's own is not taken: one on the account since
   a publish that is under way or uncertain, or in the day after one whose
-  platform ID a website never gave. Nor is a private or unlisted video, a post
-  without a date, or a video of a Facebook Page, which Meta lists under
-  another ID than the one the engine keeps. What an X, Threads or TikTok
+  platform ID a website never gave. Nor is a private or unlisted video, or a
+  post without a date. Meta lists a Facebook Page's video under its post's ID,
+  while the engine keeps the video's: one is taken only when its link names
+  the video, and not in the day after a video or reel of the engine's with the
+  same caption, or when either has none. What an X, Threads or TikTok
   account reposted is somebody else's and is left out, and so are the later
   posts of a thread the engine published, the first comment under its post and
   the replies it sent.
@@ -1194,7 +1215,8 @@ missing permission) is tried again a day later.
 
 Messages are stored once and never changed, but for the account's own reaction. A received attachment keeps its
 type (`image`, `video`, `audio`, `file` or `other`) and file name, never its
-URL. A message the channel's own account sent, through the engine or
+URL. On Messenger and Instagram `mediaId` is `message` when its file can be
+[asked for](#received-attachments) (not on messages stored before 2026-12-26). A message the channel's own account sent, through the engine or
 anywhere else, has `direction: 'out'`. Conversations and messages are
 third-party personal data: a message goes 180 days after it was sent, a
 conversation 180 days after its last message, and everything goes when the
@@ -1216,6 +1238,18 @@ phone?}, lastMessageAt, lastInboundAt, windowOpenUntil, window?, lastMessage:
 profile name, a username when the person has one, and `phone` (`+<digits>`)
 when Meta gives the number. `windowOpenUntil` is `lastInboundAt` plus 24
 hours, or null when the person never wrote.
+
+### Received attachments
+
+`GET /v1/tenants/:org/conversations/:id/messages/:message/attachments/:index`
+hands over the file of an attachment that has a `mediaId`, read from the
+platform at that moment and never stored by the engine. On Messenger and
+Instagram the message is read again (`GET /{message-id}?fields=attachments`)
+for a fresh address, which is opened without the account's token and only on
+Meta's media hosts. Meta answers for a conversation's 20 newest messages:
+an older one's file is `410 media_gone`. A post, reel or story shared in a chat
+may come without a file. The other answers are listed with the
+[WhatsApp routes](#whatsapp).
 
 ### Sending
 
@@ -1358,7 +1392,7 @@ to read conversations: the engine knows only what the dashboard forwards.
 | --- | --- |
 | `POST /v1/whatsapp/notifications` | The body of Meta's webhook request, unchanged (`application/json`, at most 1.1 MB), with its `X-Hub-Signature-256` header, from the dashboard's receiver; not tenant-scoped → `{stored, statuses, ignored}`. The engine checks the signature with the secret of the app each named number was connected through, and ignores the changes of numbers it does not hold, of another WABA, or not signed by their app. Inbound messages are stored once (by `wamid`); statuses update outgoing messages. A `5xx` means nothing was stored: the dashboard answers Meta with an error so Meta delivers it again. |
 | `POST /v1/tenants/:org/whatsapp/numbers` | `{providerAppId, businessAccountId, phoneNumberId, token}` → `201 {channels}`: an operator connects one number with a token they hold (a system user's). The number must be in that WABA (`400 number_not_in_account`) and the app's subscription to it must succeed. The token is sealed and never returned. |
-| `GET /v1/tenants/:org/conversations/:id/messages/:message/attachments/:index` | The bytes of an attachment that has a `mediaId` (WhatsApp), read from Meta now, with its `content-type` (and `x-attachment-name`, URL-encoded, when it has a file name); at most 100 MB. `404 not_found`, `410 media_gone` (Meta keeps media about 30 days), `413 too_large`, `409 missing_permission`, and on a linked account `503 platform_unavailable` while it is not connected. |
+| `GET /v1/tenants/:org/conversations/:id/messages/:message/attachments/:index` | The bytes of an attachment that has a `mediaId`, read from WhatsApp now ([received attachments](#received-attachments)), with its `content-type` (and `x-attachment-name`, URL-encoded, when it has a file name); at most 100 MB. `404 not_found`, `410 media_gone` (Meta keeps media about 30 days), `413 too_large`, `409 missing_permission`, and on a linked account `503 platform_unavailable` while it is not connected. |
 
 A WhatsApp conversation is keyed by the person's business-scoped user ID, or
 by their phone number when Meta gives no ID; a send goes to the phone number

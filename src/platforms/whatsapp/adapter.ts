@@ -3,6 +3,7 @@ import type { ChannelKind } from '../../db/schema.js'
 import { EngineError, invalid } from '../../errors.js'
 import { guardRateLimit, rateLimited } from '../meta/classify.js'
 import { GraphClient, GraphError, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
+import { byteLimit } from '../meta/media.js'
 import { reactionRefusal } from '../meta/messages.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from '../meta/token-expiry.js'
 import type {
@@ -345,16 +346,4 @@ export class WhatsAppAdapter implements PlatformAdapter {
 function graphCodes(error: unknown): { metaCode?: number, metaSubcode?: number } {
   if (!(error instanceof GraphError) || error.failure.kind !== 'http') return {}
   return { ...(error.failure.code !== undefined ? { metaCode: error.failure.code } : {}), ...(error.failure.subcode !== undefined ? { metaSubcode: error.failure.subcode } : {}) }
-}
-
-/** Errors the stream once more than `max` bytes went through, whatever the headers said. */
-export function byteLimit(max: number) {
-  let seen = 0
-  return new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      seen += chunk.byteLength
-      if (seen > max) controller.error(new Error('Media larger than allowed'))
-      else controller.enqueue(chunk)
-    },
-  })
 }

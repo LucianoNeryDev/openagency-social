@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- **Photos, videos and other files received on Messenger and
+  Instagram can be opened**, as WhatsApp's can: the engine asks Meta for the
+  file when a person opens it and stores nothing. For messages read from now
+  on, among a conversation's 20 newest
+  ([docs](docs/api.md#received-attachments)). Not yet tried on a live account.
+- With `OUTSIDE_POSTS`, a Facebook Page's own videos are read too, when their
+  link names the video, so that none the engine published is taken twice
+  ([docs](docs/api.md#posts-made-elsewhere)). `channel.post.created` says which
+  job a Page's video came from.
+- With `OUTSIDE_POSTS`, the rest of a thread and the first comment the engine
+  wrote through an API are recognised as its own by their text, as those
+  written through the browser are.
+- Channels say how long a first comment they take (`firstCommentMaxLength`):
+  Threads (500 characters) and Bluesky (300) through their own APIs. Without
+  it Portal could not offer one there.
+- **Link cards on Bluesky and LinkedIn** (`linkedin_member`): the first link of
+  a post without photos or video, and of each post of a Bluesky thread, shows
+  the page's title, description and picture, as from the app; both platforms'
+  APIs would show a bare address. Bluesky's own card service reads the page
+  for the first, the engine for the second, public addresses only
+  ([docs](docs/security.md#outbound-the-page-a-post-links-to)). Without an
+  answer the post goes out with no card.
+- **Photo descriptions** (alternative text): `mediaDescriptions` on a submitted
+  revision says what each photo shows, and Facebook, Instagram, Threads,
+  LinkedIn and Bluesky get it with the photo. Channels say whether they take
+  them (`describesPhotos`). Not through the browser yet
+  ([docs](docs/api.md#jobs)).
 - **Bluesky through its own API** (`bluesky_account`): posts with text, up to
   four images or one video, links, hashtags and mentions marked, threads
   (`format: thread`) written whole or not at all, a first comment, comments read and answered at every depth, liked and deleted, posts

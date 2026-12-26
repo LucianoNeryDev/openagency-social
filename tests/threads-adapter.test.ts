@@ -87,8 +87,8 @@ describe('Threads posts', () => {
     expect(one.calls[0]!.form).toEqual({ media_type: 'VIDEO', video_url: 'https://dash-api.example.com/media/v', text: 'Buongiorno' })
 
     const { adapter, calls } = threads([json({ id: '1' }), json({ id: '2' }), ready, ready, json({ id: '10' }), ready, json({ id: '100' }), json({})])
-    expect((await adapter.publish(app, post({ media: [image('i'), video('v')] }))).kind).toBe('published')
-    expect(calls[0]!.form).toEqual({ media_type: 'IMAGE', image_url: 'https://dash-api.example.com/media/i', is_carousel_item: 'true' })
+    expect((await adapter.publish(app, post({ media: [{ ...image('i'), description: 'Il banco' }, video('v')] }))).kind).toBe('published')
+    expect(calls[0]!.form).toEqual({ media_type: 'IMAGE', image_url: 'https://dash-api.example.com/media/i', alt_text: 'Il banco', is_carousel_item: 'true' })
     expect(calls[4]!.form).toEqual({ media_type: 'CAROUSEL', children: '1,2', text: 'Buongiorno' })
   })
 
@@ -123,6 +123,9 @@ describe('Threads posts', () => {
     expect(check('a'.repeat(500))).not.toThrow()
     expect(check(`${'a'.repeat(497)}👋`)).toThrow('too long')
     expect(check('x', [], { firstComment: 'b'.repeat(501) })).toThrow('too long')
+    expect(check('x', [], { firstComment: 'b'.repeat(500) })).not.toThrow()
+    // The channel says so to whoever writes one.
+    expect(adapter.limits().firstCommentMaxLength).toBe(500)
     expect(check('x', [], { format: 'thread' })).toThrow('publishes post')
     expect(check('x', [info('image/gif')])).toThrow('JPEG or PNG')
     expect(check('x', [info('image/png', { width: 2_000, height: 100 })])).toThrow('ten times')

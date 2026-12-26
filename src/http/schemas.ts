@@ -22,9 +22,11 @@ export const submitSchema = z.strictObject({
   content: z.string().max(100_000),
   // Up to TikTok's 35 photos; each channel kind checks its own `maxMedia`.
   mediaIds: z.array(z.uuid()).max(35).default([]),
+  // What a photo shows, for who cannot see it, by media ID. 1,000 characters is the least any platform takes.
+  mediaDescriptions: z.record(z.uuid(), z.string().trim().min(1).max(1_000)).optional(),
   // `content` on a channel replaces the post's for that channel only.
   channels: z.array(z.strictObject({ channelId: z.uuid(), settings: settings.default({}), content: z.string().max(100_000).optional() })).min(1).max(20),
-})
+}).refine(value => Object.keys(value.mediaDescriptions ?? {}).every(id => value.mediaIds.includes(id)), { path: ['mediaDescriptions'], message: 'describes a file the post does not have' })
 
 /** A comma-separated list of UUIDs in a query string. */
 export const uuidList = (max: number) => z.string().max(max * 37).transform(value => value.split(',')).pipe(z.array(z.uuid()).min(1).max(max))

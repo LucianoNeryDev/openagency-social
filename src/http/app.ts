@@ -300,7 +300,7 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     return deleteSentMessage(context, org, z.uuid().parse(getRouterParam(event, 'conversation')), z.uuid().parse(getRouterParam(event, 'message')),
       deleteMessageSchema.parse(await readJson(event)))
   }))
-  // A received attachment's bytes, read from the platform on request (WhatsApp keeps media IDs, never URLs).
+  // A received attachment's bytes, read from the platform on request: a media ID is kept, never a URL.
   router.get('/v1/tenants/:org/conversations/:conversation/messages/:message/attachments/:index', authed(async event => {
     const file = await readAttachment(context, organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'conversation')),
       z.uuid().parse(getRouterParam(event, 'message')), z.coerce.number().int().min(0).max(19).parse(getRouterParam(event, 'index')))

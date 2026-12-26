@@ -111,6 +111,8 @@ export interface MediaFile {
   /** An image's or video's size in pixels, when the file says. */
   width?: number | null
   height?: number | null
+  /** What a photo shows, for who cannot see it, where the platform takes it (`ChannelLimits.describesPhotos`). */
+  description?: string
   /** The bytes in order. Chunks after the last are not read until asked for. */
   chunks: () => AsyncIterable<Buffer>
   /** Signed, short-lived URL the platform can fetch the file from, when public media is configured. */
@@ -298,6 +300,8 @@ export interface PlatformPost {
   publishedAt: Date | null
   /** YouTube's privacy status (an upload starts private until published). */
   privacy?: 'public' | 'unlisted' | 'private'
+  /** The video of a Facebook Page's post, when its link names one: the ID the engine keeps for a video it published. */
+  videoId?: string
 }
 
 export interface AccountActivityResult {
@@ -350,8 +354,12 @@ export interface ChannelLimits {
   lengthUnit?: LengthUnit
   /** The longest `title` setting, in characters, where the channel kind takes one. */
   titleMaxLength?: number
+  /** The longest `firstComment` setting, counted in `lengthUnit`; left out on Facebook and Instagram, whose limit callers already know. */
+  firstCommentMaxLength?: number
   /** The post formats the kind publishes (`settings.format`), src/platforms/formats.ts. */
   formats?: string[]
+  /** Whether a photo's description (alternative text) goes with it; absent: it is left out. */
+  describesPhotos?: boolean
 }
 
 /** What a reply on a channel kind needs: the permission the grant must hold, and the longest text. */
@@ -691,6 +699,8 @@ export interface MediaDownloadInput {
   token: string
   /** The platform's media ID from a stored attachment. */
   mediaId: string
+  /** Its place among the message's attachments, from 0. */
+  index?: number
   /** The message it came with, and a linked account's sealed reference to the file. */
   messageExternalId?: string
   linkedMedia?: string
@@ -789,7 +799,7 @@ export interface PlatformAdapter {
   deleteMessage?(app: ResolvedProviderApp | null, input: DeleteMessageInput): Promise<DeleteMessageOutcome>
   /** Looks in the conversation for a message the channel's own account sent with this text, for an uncertain send. */
   findMessage?(app: ResolvedProviderApp | null, input: FindMessageInput): Promise<FindReplyOutcome>
-  /** Reads a received attachment's bytes by its media ID, where attachments keep one (WhatsApp). Reads only. */
+  /** Reads a received attachment's bytes, where attachments keep a media ID (WhatsApp, Messenger, Instagram). Reads only. */
   downloadMedia?(app: ResolvedProviderApp | null, input: MediaDownloadInput): Promise<MediaDownloadResult>
   /**
    * Renews an expiring grant. Throws `ReauthRequired` when the platform

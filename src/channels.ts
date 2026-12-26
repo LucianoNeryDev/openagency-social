@@ -33,6 +33,10 @@ export interface ChannelView {
   lengthUnit: LengthUnit
   /** The longest `title` setting, where the kind takes one. */
   titleMaxLength?: number
+  /** The longest `firstComment` setting, counted in `lengthUnit`; absent where none is taken, and on Facebook and Instagram (2,200 characters). */
+  firstCommentMaxLength?: number
+  /** Whether a photo's description (`mediaDescriptions`) goes with its posts. */
+  describesPhotos: boolean
   /** Whether people can reply to comments on it, and why not. */
   replies: ReplyAvailability
   /** Whether comments on its posts can be hidden (src/moderation.ts): where the platform has it, while replies are available. */
@@ -258,7 +262,7 @@ export async function listChannels(context: EngineContext, organizationId: strin
     const replying = replyAvailability(context, row)
     const moderates = adapter.moderates?.(row.kind) ?? true
     return { id: row.id, platform: row.platform, kind: row.kind, name: row.name, externalId: row.externalId, status: row.status, ...limits,
-      lengthUnit: limits.lengthUnit ?? 'characters',
+      lengthUnit: limits.lengthUnit ?? 'characters', describesPhotos: limits.describesPhotos ?? false,
       replies: replying, hidesComments: Boolean(adapter.hideComment && moderates) && replying.available,
       likesComments: Boolean(adapter.likeComment && adapter.likesComments?.(row.kind)) && replying.available,
       deletesReplies: Boolean(adapter.deleteReply && moderates) && replying.available, deletesPosts: [...changeablePosts(context, row, 'deletePost')?.formats ?? []],

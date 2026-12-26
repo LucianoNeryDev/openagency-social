@@ -5,7 +5,7 @@ import { messageDigest, messageFits, messageRequestKey, messageSubmissionSchema,
 import { InstagramLoginAdapter } from '../src/platforms/instagram/adapter.js'
 import { MetaAdapter } from '../src/platforms/meta/adapter.js'
 import { attachmentOf } from '../src/platforms/meta/messages.js'
-import { RateLimited, type FindMessageInput, type ResolvedProviderApp, type SendMessageInput } from '../src/platforms/types.js'
+import { RateLimited, type FindMessageInput, type ResolvedProviderApp, type MediaDownloadInput, type SendMessageInput } from '../src/platforms/types.js'
 
 // Every platform call goes to a recorded fake; nothing here reaches a real platform.
 interface Call { method: string, url: URL, body: unknown }
@@ -111,10 +111,12 @@ describe('direct message keys, window and length', () => {
     expect([1, 2, 3, 4, 5, 9].map(conversationBackoffMs).map(ms => ms / 60_000)).toEqual([15, 30, 60, 120, 240, 240])
   })
 
-  it('keeps an attachment\'s kind and name, never its URL', () => {
-    expect(attachmentOf({ mime_type: 'image/jpeg', name: 'foto.jpg', image_data: { url: 'https://cdn.example/x' } })).toEqual({ type: 'image', name: 'foto.jpg' })
-    expect(attachmentOf({ video_data: { url: 'https://cdn.example/v' } })).toEqual({ type: 'video' })
-    expect(attachmentOf({ mime_type: 'application/pdf', name: 'menu.pdf', file_url: 'https://cdn.example/f' })).toEqual({ type: 'file', name: 'menu.pdf' })
+  it('keeps an attachment\'s kind and name, never its URL, and whether its file can be asked for', () => {
+    expect(attachmentOf({ mime_type: 'image/jpeg', name: 'foto.jpg', image_data: { url: 'https://cdn.example/x' } })).toEqual({ type: 'image', name: 'foto.jpg', mediaId: 'message' })
+    expect(attachmentOf({ video_data: { url: 'https://cdn.example/v' } })).toEqual({ type: 'video', mediaId: 'message' })
+    expect(attachmentOf({ mime_type: 'application/pdf', name: 'menu.pdf', file_url: 'https://cdn.example/f' })).toEqual({ type: 'file', name: 'menu.pdf', mediaId: 'message' })
+    // Without an address there is nothing to ask for.
+    expect(attachmentOf({ mime_type: 'audio/mp4', image_data: {}, file_url: 'http://cdn.example/f' })).toEqual({ type: 'image' })
     expect(attachmentOf({})).toEqual({ type: 'other' })
   })
 })
@@ -172,7 +174,7 @@ describe('Meta direct messages', () => {
     const messages = await adapter.conversationMessages(metaApp, { channel: page, token: 'token-abc', conversationExternalId: 't_100' })
     expect(messages).toEqual([
       { externalId: 'm_2', fromChannel: true, text: 'Ciao Mario!', attachments: [], sentAt: new Date('2030-01-01T10:05:00Z') },
-      { externalId: 'm_1', fromChannel: false, text: 'Siete aperti?', attachments: [{ type: 'image', name: 'menu.png' }], sentAt: new Date('2030-01-01T10:04:00Z') },
+      { externalId: 'm_1', fromChannel: false, text: 'Siete aperti?', attachments: [{ type: 'image', name: 'menu.png', mediaId: 'message' }], sentAt: new Date('2030-01-01T10:04:00Z') },
     ])
     expect(JSON.stringify(messages)).not.toContain('scontent')
     expect(calls[0]!.url.pathname).toBe('/v26.0/t_100')
@@ -295,5 +297,57 @@ describe('Instagram login direct messages', () => {
     for (const [answer, expected] of cases) {
       expect(await meta([answer]).adapter.reactToMessage(metaApp, { ...react, channel: page, reaction: '❤️' })).toMatchObject({ kind: 'failed', ...expected })
     }
+  })
+})
+
+describe('opening a received attachment', () => {
+  const input = (channel: SendMessageInput['channel'], over: Partial<MediaDownloadInput> = {}): MediaDownloadInput =>
+    ({ channel, token: 'token-abc', mediaId: 'message', messageExternalId: 'm_1', index: 1, maxBytes: 100, ...over })
+  const files = json({ attachments: { data: [{ mime_type: 'image/png', image_data: { url: 'https://scontent.xx.fbcdn.net/first.png' } },
+    { mime_type: 'image/jpeg', image_data: { url: 'https://scontent.xx.fbcdn.net/second.jpg?oh=1&oe=2' } }] } })
+  const bytes = (body: string, headers: Record<string, string> = {}, status = 200) => () => new Response(body, { status, headers: { 'content-type': 'image/jpeg', ...headers } })
+  const redirect = (location: string) => () => new Response(null, { status: 302, headers: { location } })
+
+  it('asks for the message again and hands over the file in its place, without the token at the media host', async () => {
+    const { adapter, calls } = meta([files, bytes('jpeg-bytes', { 'content-length': '10' })])
+    const result = await adapter.downloadMedia(metaApp, input(page))
+    expect(result).toMatchObject({ kind: 'ok', mimeType: 'image/jpeg', sizeBytes: 10 })
+    expect(await new Response((result as { body: ReadableStream }).body).text()).toBe('jpeg-bytes')
+    expect(calls[0]!.url.pathname).toBe('/v26.0/m_1')
+    expect(calls[0]!.url.searchParams.get('fields')).toBe('attachments')
+    expect(calls[1]!.url.href).toBe('https://scontent.xx.fbcdn.net/second.jpg?oh=1&oe=2')
+    expect(JSON.stringify(calls[1])).not.toContain('token-abc')
+  })
+
+  it('does the same for an account with Instagram\'s own login, following Meta\'s hosts only', async () => {
+    const { adapter, calls } = instagramLogin([files, redirect('https://scontent.cdninstagram.com/x.jpg'), bytes('ok')])
+    expect(await adapter.downloadMedia(instagramApp, input(igAccount))).toMatchObject({ kind: 'ok', mimeType: 'image/jpeg' })
+    expect(calls.map(call => call.url.hostname)).toEqual(['graph.instagram.com', 'scontent.xx.fbcdn.net', 'scontent.cdninstagram.com'])
+    for (const elsewhere of ['https://example.com/x', 'http://scontent.xx.fbcdn.net/x', 'https://notfbcdn.net/x', 'https://127.0.0.1/x']) {
+      const refusedHost = instagramLogin([files, redirect(elsewhere)])
+      await expect(refusedHost.adapter.downloadMedia(instagramApp, input(igAccount)), elsewhere).rejects.toThrow('Unexpected media host')
+      expect(refusedHost.calls).toHaveLength(2)
+    }
+    const loop = redirect('https://scontent.xx.fbcdn.net/again')
+    await expect(instagramLogin([files, loop, loop, loop, loop]).adapter.downloadMedia(instagramApp, input(igAccount))).rejects.toThrow('redirected too often')
+  })
+
+  it('says why there is no file', async () => {
+    const result = (replies: Reply[], over: Partial<MediaDownloadInput> = {}) => meta(replies).adapter.downloadMedia(metaApp, input(page, over))
+    const gone = { kind: 'unavailable', reason: 'gone' }
+    expect(await result([graphError(400, 100)])).toEqual(gone)
+    expect(await result([graphError(403, 200)])).toEqual({ kind: 'unavailable', reason: 'refused' })
+    expect(await result([files], { index: 5 })).toEqual(gone)
+    expect(await result([files, bytes('', {}, 403)])).toEqual(gone)
+    expect(await result([files, bytes('x', { 'content-length': '101' })])).toEqual({ kind: 'unavailable', reason: 'too_large' })
+    // Nothing is asked for what is not a message's file.
+    expect(await result([], { mediaId: '1003383421387256' })).toEqual(gone)
+    expect(await result([], { messageExternalId: '../me' })).toEqual(gone)
+    await expect(result([files, bytes('', {}, 500)])).rejects.toThrow('Media download returned 500')
+  })
+
+  it('stops a file longer than it said', async () => {
+    const result = await meta([files, bytes('x'.repeat(200))]).adapter.downloadMedia(metaApp, input(page))
+    await expect(new Response((result as { body: ReadableStream }).body).text()).rejects.toThrow('Media larger than allowed')
   })
 })

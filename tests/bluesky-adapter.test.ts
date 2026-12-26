@@ -118,10 +118,10 @@ describe('publishing on Bluesky', () => {
   it('uploads images first, with their size', async () => {
     const blob = (ref: string) => ({ $type: 'blob', ref: { $link: ref }, mimeType: 'image/jpeg', size: 1 })
     const { adapter, calls } = bluesky([json({ blob: blob('one') }), json({ blob: blob('two') }), made])
-    expect(await adapter.publish(app, post({ media: [image('m1'), image('m2')] }))).toMatchObject({ kind: 'published' })
+    expect(await adapter.publish(app, post({ media: [image('m1'), { ...image('m2'), description: 'Il banco' }] }))).toMatchObject({ kind: 'published' })
     expect(calls.map(call => call.name)).toEqual(['uploadBlob', 'uploadBlob', 'createRecord'])
     expect(calls[0]!.headers['Content-Length']).toBe(String(calls[0]!.body.length))
-    expect(calls[2]!.body.record.embed).toEqual({ $type: 'app.bsky.embed.images', images: ['one', 'two'].map(ref => ({ image: blob(ref), alt: '', aspectRatio: { width: 800, height: 600 } })) })
+    expect(calls[2]!.body.record.embed).toEqual({ $type: 'app.bsky.embed.images', images: ['one', 'two'].map(ref => ({ image: blob(ref), alt: ref === 'two' ? 'Il banco' : '', aspectRatio: { width: 800, height: 600 } })) })
   })
 
   const server = json({ didDoc: { service: [{ id: '#atproto_pds', serviceEndpoint: 'https://morel.us-east.host.bsky.network' }] } })
@@ -168,6 +168,48 @@ describe('publishing on Bluesky', () => {
       .toEqual({ kind: 'published', externalId: uri('p'), url: url('p') })
   })
 
+  const page = (over: object = {}) => json({ error: '', title: ' Il  menù ', description: 'Da venerdì', image: 'https://cardyb.bsky.app/v1/image?url=x', ...over })
+  const picture = (bytes = 3, type = 'image/png') => () => new Response(Buffer.alloc(bytes, 1), { headers: { 'content-type': type } })
+  const thumb = { $type: 'blob', ref: { $link: 'bafkreibme22gw2h7y2h7tg2fhqotaqjucnbc24deqo72b6mkl2egezxhvy' }, mimeType: 'image/png', size: 3 }
+  const linked = post({ content: 'Il menù: bottega.it/menu e https://altro.it' })
+  const external = { uri: 'https://bottega.it/menu', title: 'Il menù', description: 'Da venerdì' }
+
+  it('shows the card of a post\'s first link, read by Bluesky\'s own service without the account\'s token', async () => {
+    const { adapter, calls } = bluesky([page(), picture(), json({ blob: thumb }), made])
+    expect(await adapter.publish(app, linked)).toMatchObject({ kind: 'published' })
+    expect(calls.map(call => call.url.pathname.split(/[./]/).at(-1))).toEqual(['extract', 'image', 'uploadBlob', 'createRecord'])
+    expect(calls[0]!.url.searchParams.get('url')).toBe('https://bottega.it/menu')
+    expect(calls.slice(0, 2).map(call => [call.url.host, call.headers])).toEqual([['cardyb.bsky.app', undefined], ['cardyb.bsky.app', undefined]])
+    expect(calls[2]).toMatchObject({ headers: { 'Content-Type': 'image/png', 'Content-Length': '3' } })
+    expect(calls[3]!.body.record.embed).toEqual({ $type: 'app.bsky.embed.external', external: { ...external, thumb } })
+  })
+
+  it.each([
+    ['is too big', [page(), picture(1_000_001), made]], ['is no image', [page(), picture(3, 'text/html'), made]], ['is lost', [page(), new Error('reset'), made]],
+    ['is refused', [page(), picture(), refused('InvalidRequest'), made]], ['is at another address', [page({ image: 'http://169.254.169.254/' }), made]],
+  ])('leaves the picture out when it %s', async (_, answers) => {
+    const { adapter, calls } = bluesky(answers)
+    expect(await adapter.publish(app, linked)).toMatchObject({ kind: 'published' })
+    expect(calls.at(-1)!.body.record.embed).toEqual({ $type: 'app.bsky.embed.external', external })
+  })
+
+  it.each([[page({ title: '' })], [json({ Error: 'invalid URL' }, 400)], [new Error('reset')], [() => new Response('<html>')], [page({ error: 'Unable to generate link preview' })]])('posts without a card when there is none (%#)', async (answer) => {
+    const { adapter, calls } = bluesky([answer, made])
+    expect(await adapter.publish(app, linked)).toMatchObject({ kind: 'published' })
+    expect(calls.at(-1)!.body.record).not.toHaveProperty('embed')
+  })
+
+  it('stops, unsent, when the session needs renewing at the picture', async () => {
+    expect(await bluesky([page(), picture(), refused('ExpiredToken')]).adapter.publish(app, linked)).toMatchObject({ kind: 'failed', retryable: true, code: 'token_expired' })
+  })
+
+  it('shows no card beside photos, and one on each post of a thread without them', async () => {
+    const { adapter, calls } = bluesky([json({ blob: thumb }), page({ image: '' }), json({ results: [] })])
+    await adapter.publish(app, post({ settings: { format: 'thread' }, content: 'Uno a.it\n---\nDue b.it\n---\nTre', media: [image('m1')] }))
+    expect(calls.at(-1)!.body.writes.map((write: { value: { embed?: { $type: string } } }) => write.value.embed?.$type)).toEqual(['app.bsky.embed.images', 'app.bsky.embed.external', undefined])
+    expect(calls[1]!.url.searchParams.get('url')).toBe('https://b.it')
+  })
+
   const thread = { settings: { format: 'thread' }, content: 'Uno\n---\nDue\n---\nTre' }
 
   it('writes a thread in one request, each post naming the first and the one before it', async () => {
@@ -212,6 +254,9 @@ describe('publishing on Bluesky', () => {
     expect(check([info('video/mp4')], '🎉'.repeat(300))).not.toThrow()
     expect(check([], 'a'.repeat(301))).toThrow('too long')
     expect(check([], 'Ciao', { firstComment: 'a'.repeat(301) })).toThrow('too long')
+    expect(check([], 'Ciao', { firstComment: 'a'.repeat(300) })).not.toThrow()
+    // The channel says so to whoever writes one.
+    expect(adapter.limits().firstCommentMaxLength).toBe(300)
     expect(check([info('video/mp4'), info('image/png')])).toThrow('one video')
     expect(check(Array.from({ length: 5 }, () => info('image/png')))).toThrow('at most 4')
     expect(check([info('image/png', { sizeBytes: 2_000_001 })])).toThrow('2 MB')

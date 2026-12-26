@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { invalid } from '../../errors.js'
 import { checkFormat, firstCommentSchema, formatOf } from '../formats.js'
 import { instagramComment } from './replies.js'
-import type { FirstCommentInput, MediaInfo, PublishingQuota, PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyOutcome } from '../types.js'
+import type { FirstCommentInput, MediaFile, MediaInfo, PublishingQuota, PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyOutcome } from '../types.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import { classify } from './classify.js'
 import { pickPost, pickStory } from '../post-match.js'
@@ -196,6 +196,8 @@ export class InstagramPublisher {
     const container = async (form: Record<string, string>) =>
       createdSchema.parse(await this.graph.request('POST', `/${user}/media`, { ...call, timeoutMs: this.graph.timeouts.upload, form })).id
 
+    // Photos in the feed and in carousels only: stories, reels and videos take none.
+    const described = (file: MediaFile): Record<string, string> => file.description ? { alt_text: file.description } : {}
     let containerId: string
     try {
       if (format === 'reel') {
@@ -210,13 +212,13 @@ export class InstagramPublisher {
         const file = input.media[0]!
         containerId = await container({ media_type: 'STORIES', ...(isVideo(file) ? { video_url: file.publicUrl! } : { image_url: file.publicUrl! }) })
       } else if (format === 'feed') {
-        containerId = await container({ image_url: input.media[0]!.publicUrl!, caption: input.content })
+        containerId = await container({ image_url: input.media[0]!.publicUrl!, caption: input.content, ...described(input.media[0]!) })
       } else {
         // Each item is its own container; videos are VIDEO items, never reels (reels cannot be in a carousel).
         const children: string[] = []
         for (const file of input.media) {
           children.push(await container(isVideo(file) ? { media_type: 'VIDEO', video_url: file.publicUrl!, is_carousel_item: 'true' }
-            : { image_url: file.publicUrl!, is_carousel_item: 'true' }))
+            : { image_url: file.publicUrl!, is_carousel_item: 'true', ...described(file) }))
           await input.heartbeat?.()
         }
         for (const child of children) {
