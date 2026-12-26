@@ -170,6 +170,15 @@ describe('WhatsApp sends', () => {
     expect(bodyOf(calls[1]!)).toEqual({ messaging_product: 'whatsapp', status: 'read', message_id: 'wamid.IN1' })
   })
 
+  it('names the message a text answers, and reads which one a received message answers', async () => {
+    const { calls, adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT3' }] })])
+    await adapter.sendMessage(app, sendInput({ quoted: { externalId: 'wamid.IN7', fromChannel: false, text: 'Aperti?', attachmentType: null } }))
+    expect(bodyOf(calls[0]!)).toMatchObject({ context: { message_id: 'wamid.IN7' }, type: 'text' })
+    const received = (context: unknown) => parseWhatsAppNotification(notification({ messages: [{ id: 'wamid.IN8', from: '393401234567', timestamp: '1749416400', type: 'text', text: { body: 'Sì' }, context }] }))[0]!.messages[0]!
+    expect(received({ from: '15550783881', id: 'wamid.OUT3' })).toMatchObject({ text: 'Sì', replyToExternalId: 'wamid.OUT3' })
+    for (const context of [undefined, { forwarded: true }, { id: 7 }, 'x', { id: 'not an id' }]) expect(received(context)).not.toHaveProperty('replyToExternalId')
+  })
+
   it('addresses a person known only by business-scoped user ID through `recipient`', async () => {
     const { calls, adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT2' }] })])
     expect(await adapter.sendMessage(app, sendInput({ recipientExternalId: 'US.13491208655302741918' }))).toEqual({ kind: 'sent', externalId: 'wamid.OUT2' })
@@ -218,16 +227,18 @@ describe('WhatsApp sends', () => {
     expect(classifyWhatsAppSend(new GraphError({ kind: 'lost' }, 'lost'))).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
   })
 
-  it('sends a photo by its link, and from a linked account as its bytes', async () => {
-    const { calls, adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT4' }] })])
+  it('sends a photo or a video by its link, and from a linked account as its bytes', async () => {
+    const { calls, adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT4' }] }), json({ messages: [{ id: 'wamid.OUT5' }] })])
     expect(await adapter.sendMessage(app, sendInput({ text: '', photoUrl: 'https://dash-api.example.com/m/1?signature=x', outgoingId: 'out-1' })))
       .toEqual({ kind: 'sent', externalId: 'wamid.OUT4' })
     const body = JSON.parse(String(calls[0]!.body))
     expect(body).toMatchObject({ type: 'image', image: { link: 'https://dash-api.example.com/m/1?signature=x' }, biz_opaque_callback_data: 'out-1' })
     expect(body.text).toBeUndefined()
+    expect(await adapter.sendMessage(app, sendInput({ text: '', videoUrl: 'https://dash-api.example.com/m/2?signature=x' }))).toEqual({ kind: 'sent', externalId: 'wamid.OUT5' })
+    expect(JSON.parse(String(calls[1]!.body))).toMatchObject({ type: 'video', video: { link: 'https://dash-api.example.com/m/2?signature=x' } })
     const linked = new WhatsAppAdapter({ version: 'v26.0', redirectUri: 'https://dash-api.example.com/cb', sendLinked: async () => ({ kind: 'sent', externalId: 'x' }) })
-    expect(linked.messageRules('whatsapp_linked')).toMatchObject({ photo: { maxBytes: 5 * 1024 * 1024 }, photoBytes: true })
-    expect(linked.messageRules('whatsapp_number')).not.toHaveProperty('photoBytes')
+    expect(linked.messageRules('whatsapp_linked')).toMatchObject({ photo: { maxBytes: 5 * 1024 * 1024 }, fileBytes: true })
+    expect(linked.messageRules('whatsapp_number')).not.toHaveProperty('fileBytes')
   })
 
   it('keeps Meta\'s code, subcode and message in the detail of a refusal, and maps the account and payment errors', async () => {
@@ -259,7 +270,8 @@ describe('WhatsApp sends', () => {
       .toEqual({ kind: 'not_found' })
     expect(() => adapter.validateSettings()).toThrow(/direct messages only/)
     expect(adapter.messageRules('whatsapp_number')).toEqual({ platform: 'whatsapp', permission: 'whatsapp_business_messaging', maxLength: 4_096,
-      unit: 'characters', inbound: 'webhook', photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 }, reactions: true })
+      unit: 'characters', inbound: 'webhook', photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 },
+      video: { mimeTypes: ['video/mp4'], maxBytes: 16 * 1024 * 1024, videoCodecs: ['avc1', 'avc3'], audioCodecs: ['mp4a'] }, reactions: true, quotes: true })
     expect(adapter.messageRules('facebook_page')).toBeNull()
     expect(calls).toHaveLength(0)
   })

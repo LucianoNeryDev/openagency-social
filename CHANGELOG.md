@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Answering one message of a chat**: a text can quote an earlier message on
+  Messenger, Instagram, WhatsApp and Bluesky, and a message says which one it
+  answers. Channels that can say `messages.quotes`
+  ([docs](docs/api.md#answering-one-message)). Not yet tried on a live account.
+- **Videos in chats**: a message can be one MP4 in place of text, on Messenger
+  and Instagram (up to 25 MB) and on WhatsApp numbers and linked accounts (up to
+  16 MB). Channels that take them say `messages.video`
+  ([docs](docs/api.md#photos-and-videos)). Not yet tried on a live account.
+- **Reactions on Bluesky messages**: the same six as on Messenger, Instagram
+  and WhatsApp, one at a time
+  ([docs](docs/api.md#reacting-to-a-message)). Not yet tried on a live account.
 - **The story or post an Instagram message is about**: a message that answers a
   story, names the account in one or shares a post says so, and opens it while
   Instagram still has it. Before, "Quanto costa?" came without what it asked about and a mention as
@@ -43,7 +54,7 @@
   used once and never stored. Accounts on Bluesky's own servers only. Not yet
   tried with a real account's writes. Migration `0054_bluesky`.
 - **Stored daily rollups per channel** (`brand_day_rollups`, migration
-  `0055_brand_day_rollups`): the worker recomputes each hour every channel's
+  `0056_brand_day_rollups`): the worker recomputes each hour every channel's
   day views, engagements and latest follower count from `post_metric_days`
   and metric samples, filling up to 400 days of history on the first run, so
   the portal can show 7/28-day totals and compare them with the previous
@@ -84,7 +95,7 @@
   account can be opened, as on business numbers. Migration `0050_linked_media`
   ([docs/api.md](docs/api.md#whatsapp)).
 - Photos in messages from linked WhatsApp accounts, JPEG or PNG up to 5 MB
-  ([docs/api.md](docs/api.md#photos)).
+  ([docs/api.md](docs/api.md#photos-and-videos)).
 - Liking a comment on a Facebook Page's post
   (`PUT …/responses/:response/liked`, channels say `likesComments`), and
   reacting to a message on Messenger, Instagram and WhatsApp, linked accounts
@@ -103,7 +114,7 @@
   in place of text on Messenger, Instagram and WhatsApp business numbers;
   channels say so in `messages.photo`. Sent once like any message; one whose
   answer was lost waits for a person when the conversation shows a photo.
-  Migration `0048_message_photos` ([docs/api.md](docs/api.md#photos)).
+  Migration `0048_message_photos` ([docs/api.md](docs/api.md#photos-and-videos)).
 - Editing a post: `POST /v1/jobs/:id/edit` replaces the text of a post
   published from here on a Facebook Page, or a YouTube video's title and
   description (there with hidden comments, 10 a day per Google project). The

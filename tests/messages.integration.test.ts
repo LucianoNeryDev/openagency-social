@@ -15,7 +15,7 @@ import {
 } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
 import {
-  cancelMessage, claimNextMessage, executeMessage, listOutgoingMessages, messageDigest, messageReconcileDelaysMs, messageRequestKey, reconcileDueMessages,
+  cancelMessage, claimNextMessage, executeMessage, listOutgoingMessages, messageDigest, messageReconcileDelaysMs, messageRequestKey, messageSubmissionSchema, reconcileDueMessages,
   resolveMessage, runMessages, submitMessage, sweepMessages, type MessageSubmission,
 } from '../src/messages.js'
 import { publicMediaKey, storeMedia } from '../src/media.js'
@@ -60,7 +60,8 @@ class FakeMessenger implements PlatformAdapter {
   replyRules() { return { permission: 'pages_manage_engagement', maxLength: 50 } }
   async reply() { return { kind: 'sent' as const, externalId: 'reply-1' } }
   messageRules(kind: string) { return kind === 'facebook_page' ? { platform: 'messenger' as const, permission: 'pages_messaging', maxLength: 50, unit: 'characters' as const,
-    photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 1_000 }, reactions: true as const } : null }
+    photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 1_000 }, reactions: true as const, ...(this.quotes ? { quotes: true as const } : {}) } : null }
+  quotes = true
 
   /** The person writes in their conversation (the first one by default). */
   inbound(text: string, conversation = 't_1') {
@@ -101,7 +102,7 @@ class FakeMessenger implements PlatformAdapter {
   async reactToMessage(_app: unknown, input: MessageReactionInput) { this.reactionCalls.push(input); return this.reactWith() }
   async findMessage(_app: unknown, input: FindMessageInput) {
     this.findCalls.push(input)
-    const messages = (await this.conversationMessages(null, input)).filter(message => !input.photo || message.attachments.some(value => value.type === 'image'))
+    const messages = (await this.conversationMessages(null, input)).filter(message => !input.file || message.attachments.some(value => value.type === 'image'))
     return pickOwnReply(messages.map(message => ({ id: message.externalId, text: message.text, createdAt: message.sentAt.getTime(), own: message.fromChannel })), input)
   }
 }
@@ -282,7 +283,7 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     const { channel, conversation } = await conversationWithInbound()
     // Without a public address the platform could not fetch it.
     const input = await photoFor(conversation.id)
-    expect((await listChannels(context, org))[0]!.messages).toEqual({ available: true, maxLength: 50, reactions: expect.any(Array) })
+    expect((await listChannels(context, org))[0]!.messages).toEqual({ available: true, maxLength: 50, reactions: expect.any(Array), quotes: true })
     await expect(submitMessage(context, org, input)).rejects.toMatchObject({ code: 'photo_not_supported' })
     context.publicMedia = publicMedia()
     expect((await listChannels(context, org))[0]!.messages).toMatchObject({ available: true, photo: { maxBytes: 1_000 } })
@@ -300,14 +301,39 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     expect(JSON.stringify(await db.select().from(events))).not.toContain('signature')
   })
 
-  it('refuses a photo of another tenant, too large or that is a video, and stores nothing', async () => {
+  it('sends a video as a photo, and refuses one the platform would not take', async () => {
+    context.publicMedia = publicMedia()
+    const taken = meta.messageRules('facebook_page')!
+    meta.messageRules = () => ({ ...taken, video: { mimeTypes: ['video/mp4'], maxBytes: 2_000, videoCodecs: ['avc1'], audioCodecs: ['mp4a'] } })
+    const { conversation } = await conversationWithInbound()
+    expect((await listChannels(context, org))[0]!.messages).toMatchObject({ photo: { maxBytes: 1_000 }, video: { mimeTypes: ['video/mp4'], maxBytes: 2_000 } })
+    const video = async (over: Partial<typeof media.$inferInsert>, bytes = 1_500) => {
+      const input = await photoFor(conversation.id, { bytes })
+      await db.update(media).set({ mimeType: 'video/mp4', videoCodec: 'avc1', audioCodec: 'mp4a', ...over }).where(eq(media.id, input.mediaId))
+      return input
+    }
+    await expect(submitMessage(context, org, await video({}, 2_001))).rejects.toMatchObject({ code: 'video_too_large', detail: { maxBytes: 2_000 } })
+    await expect(submitMessage(context, org, await video({ videoCodec: 'hvc1' }))).rejects.toMatchObject({ code: 'unsupported_codec' })
+    await expect(submitMessage(context, org, await video({ audioCodec: 'opus' }))).rejects.toMatchObject({ code: 'unsupported_codec' })
+    expect(await db.select().from(outgoingMessages)).toEqual([])
+    // Larger than a photo may be, and without sound.
+    const input = await video({ audioCodec: null })
+    await submitMessage(context, org, input)
+    advance(minute)
+    expect(await runMessages(context)).toMatchObject({ sent: 1 })
+    expect(meta.sendCalls).toHaveLength(1)
+    expect(meta.sendCalls[0]).not.toHaveProperty('photoUrl')
+    expect(new URL(meta.sendCalls[0]!.videoUrl!).pathname).toBe(`/api/social/media/${org}/${input.mediaId}`)
+  })
+
+  it('refuses a photo of another tenant, too large or that is a video where none is taken, and stores nothing', async () => {
     context.publicMedia = publicMedia()
     const { conversation } = await conversationWithInbound()
     await expect(submitMessage(context, org, await photoFor(conversation.id, { bytes: 1_001 }))).rejects.toMatchObject({ code: 'photo_too_large', detail: { maxBytes: 1_000 } })
     await expect(submitMessage(context, org, await photoFor(conversation.id, { organizationId: 'org-other' }))).rejects.toMatchObject({ status: 404 })
     const video = await photoFor(conversation.id)
     await db.update(media).set({ mimeType: 'video/mp4' }).where(eq(media.id, video.mediaId))
-    await expect(submitMessage(context, org, video)).rejects.toMatchObject({ code: 'unsupported_media' })
+    await expect(submitMessage(context, org, video)).rejects.toMatchObject({ code: 'video_not_supported' })
     // The digest names the file: another one under the same key is refused.
     const photo = await photoFor(conversation.id)
     await expect(submitMessage(context, org, { ...photo, mediaId: (await photoFor(conversation.id)).mediaId })).rejects.toMatchObject({ code: 'digest_mismatch' })
@@ -325,7 +351,7 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     // Someone at the brand sent a photo from the phone in the same minutes.
     meta.create('', 't_1', [{ type: 'image' }])
     expect(await reconcileAll(message.id!)).toMatchObject({ state: 'uncertain', errorCode: 'ambiguous', reconciling: false, platformMessageId: null })
-    expect(meta.findCalls[0]).toMatchObject({ photo: true })
+    expect(meta.findCalls[0]).toMatchObject({ file: true })
     expect(meta.sendCalls).toHaveLength(1)
     expect(await resolveMessage(context, org, input.requestKey, 'sent')).toMatchObject({ message: { state: 'sent' } })
   })
@@ -513,6 +539,50 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     await submitMessage(context, org, messageFor(conversation.id))
     await expect(submitMessage(context, org, messageFor(conversation.id))).rejects.toMatchObject({ code: 'rate_limited', detail: { limit: 60 } })
     expect(meta.sendCalls).toEqual([])
+  })
+
+  it('sends a text as the answer to one message, and only as that', async () => {
+    const { conversation } = await conversationWithInbound()
+    const other = await conversationWithInbound({ organizationId: 'org-other' })
+    const read = async () => (await listConversationMessages(context, org, conversation.id, { limit: 10 })).messages
+    const [asked] = await read()
+    const quoting = (replyToId: string, text?: string) => {
+      const base = messageFor(conversation.id, text ? { text } : {})
+      const digest = messageDigest({ conversationId: conversation.id, text: base.text, replyToId })
+      return { ...base, replyToId, digest, requestKey: messageRequestKey(org, base.messageId, 1, digest) }
+    }
+    const input = quoting(asked!.id)
+    // The digest binds the quoted message.
+    await expect(submitMessage(context, org, { ...input, replyToId: randomUUID() })).rejects.toMatchObject({ code: 'digest_mismatch' })
+    await expect(submitMessage(context, org, messageSubmissionSchema.parse(quoting(randomUUID())))).rejects.toMatchObject({ status: 409, code: 'quote_gone' })
+    const [foreign] = (await listConversationMessages(context, 'org-other', other.conversation.id, { limit: 10 })).messages
+    await expect(submitMessage(context, org, quoting(foreign!.id))).rejects.toMatchObject({ code: 'quote_gone' })
+    expect(messageSubmissionSchema.safeParse({ ...input, text: '', mediaId: randomUUID() }).success).toBe(false)
+    expect(messageSubmissionSchema.safeParse({ ...input, approvedVia: 'automation', draftId: randomUUID() }).success).toBe(false)
+    meta.quotes = false
+    await expect(submitMessage(context, org, input)).rejects.toMatchObject({ code: 'quote_not_supported' })
+    meta.quotes = true
+
+    expect((await submitMessage(context, org, input)).message).toMatchObject({ state: 'queued', replyToId: asked!.id })
+    expect((await submitMessage(context, org, input)).created).toBe(false)
+    advance(minute)
+    await runMessages(context)
+    expect(meta.sendCalls.at(-1)).toMatchObject({ text: input.text, quoted: { externalId: 'm_1', fromChannel: false, text: 'Siete aperti domenica?', attachmentType: null } })
+    // Meta's reads do not say what a message answers: what was sent from here is remembered.
+    await requestConversationSync(context, org)
+    await collectDueConversations(context)
+    expect((await read()).map(value => value.replyTo)).toEqual([{ id: asked!.id, direction: 'in', text: 'Siete aperti domenica?', attachmentType: null }, undefined, undefined])
+
+    // Gone between the approval and the send: the text does not go out without it.
+    const calls = meta.sendCalls.length
+    const late = quoting(asked!.id, 'Certo')
+    await submitMessage(context, org, late)
+    await db.update(directMessages).set({ deletedAt: now, text: '' }).where(eq(directMessages.id, asked!.id))
+    advance(minute)
+    await runMessages(context)
+    expect(await outgoing(late.requestKey)).toMatchObject({ state: 'failed', errorCode: 'quote_gone' })
+    expect(meta.sendCalls).toHaveLength(calls)
+    expect((await read())[0]!.replyTo).toBeNull()
   })
 
   it('reacts to what the person wrote within their window, and keeps the reaction through later reads', async () => {

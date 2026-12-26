@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { DeliveryStatus } from '../../db/schema.js'
-import type { MessagePhoto } from '../types.js'
+import type { MessageFile, QuotedMessage } from '../types.js'
 import type { WhatsAppInbound } from './webhook.js'
 
 // A WhatsApp account linked as a companion device, the way WhatsApp Web is
@@ -64,17 +64,17 @@ export interface LinkedEvents {
   changes(changes: LinkedChange[]): void
 }
 
-/** An uploaded photo, ready to go out once. */
+/** An uploaded photo or video, ready to go out once. */
 export interface LinkedUpload {
   /** As `send`: resolves once WhatsApp's server took the message. */
   deliver(recipient: string, messageId: string): Promise<void>
 }
 
 export interface LinkedSocket {
-  /** `recipient`: a phone number in digits, or an `…@lid` address. Resolves once WhatsApp's server took the message. */
-  send(recipient: string, text: string, messageId: string): Promise<void>
-  /** Uploads a photo to WhatsApp, encrypted; nobody sees it until `deliver` sends it. */
-  upload(photo: MessagePhoto): Promise<LinkedUpload>
+  /** `recipient`: a phone number in digits, or an `…@lid` address; `quoted`: the message it answers. Resolves once WhatsApp's server took the message. */
+  send(recipient: string, text: string, messageId: string, quoted?: QuotedMessage): Promise<void>
+  /** Uploads a photo or video to WhatsApp, encrypted; nobody sees it until `deliver` sends it. */
+  upload(file: MessageFile): Promise<LinkedUpload>
   /** The file, decrypted as it is read; null when WhatsApp no longer has it. */
   download(media: LinkedMedia, signal: AbortSignal): Promise<ReadableStream<Uint8Array> | null>
   markRead(recipient: string, messageId: string): Promise<void>

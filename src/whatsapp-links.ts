@@ -221,7 +221,7 @@ export class WhatsAppLinks {
     return { cancelled: true }
   }
 
-  /** One text message, or one photo, from a linked account. */
+  /** One text message, photo or video from a linked account. */
   async send(input: SendMessageInput): Promise<SendMessageOutcome> {
     if (!linkedRecipientPattern.test(input.recipientExternalId)) {
       return { kind: 'failed', retryable: false, code: 'recipient_unknown', detail: 'Not a WhatsApp address' }
@@ -231,16 +231,16 @@ export class WhatsAppLinks {
     if (!socket) return { kind: 'failed', retryable: true, code: 'unreachable', detail: 'WhatsApp is not connected' }
     const messageId = linkedMessageId(input.outgoingId ?? randomUUID())
     let upload: LinkedUpload | null = null
-    if (input.photo) {
+    if (input.file) {
       try {
-        upload = await inTime(socket.upload(input.photo), uploadTimeoutMs)
+        upload = await inTime(socket.upload(input.file), uploadTimeoutMs)
       } catch (error) {
         // Nothing was sent yet: an upload alone reaches nobody.
         return { kind: 'failed', retryable: true, code: 'photo_upload_failed', detail: error instanceof Error ? error.message : 'Upload failed' }
       }
     }
     try {
-      await inTime(upload ? upload.deliver(input.recipientExternalId, messageId) : socket.send(input.recipientExternalId, input.text, messageId), sendTimeoutMs)
+      await inTime(upload ? upload.deliver(input.recipientExternalId, messageId) : socket.send(input.recipientExternalId, input.text, messageId, input.quoted), sendTimeoutMs)
     } catch (error) {
       // It may have left: never sent again by itself.
       return { kind: 'uncertain', code: 'response_lost', detail: error instanceof Error ? error.message : 'Send failed' }
@@ -504,7 +504,7 @@ export class WhatsAppLinks {
       if (!conversation) return
       const inserted = await transaction.insert(directMessages).values({ organizationId: channel.organizationId, channelId: channel.id,
         conversationId: conversation.id, externalId: message.externalId, direction: 'out', text: message.text, attachments: message.attachments,
-        linkedMedia: message.linkedMedia ?? null, sentAt: message.sentAt, firstSeenAt: now })
+        linkedMedia: message.linkedMedia ?? null, replyToExternalId: message.replyToExternalId ?? null, sentAt: message.sentAt, firstSeenAt: now })
         .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning({ id: directMessages.id })
       if (!inserted.length) return
       await transaction.update(conversations).set({ lastMessageAt: sql`greatest(${conversations.lastMessageAt}, ${message.sentAt}::timestamptz)`, updatedAt: now })

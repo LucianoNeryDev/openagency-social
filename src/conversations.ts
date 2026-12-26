@@ -37,6 +37,8 @@ const syncLeaseMs = 5 * minuteMs
 export const unavailableSyncRetryMs = dayMs
 /** The person's last message opens a 24-hour window for answering. */
 export const answerWindowMs = 24 * hourMs
+/** How much of a quoted message comes with the one that quotes it. */
+const maxQuotedLength = 300
 
 /** 15 minutes after a rate limit, doubling with each one in a row, to at most 4 hours. */
 export function conversationBackoffMs(rateLimitCount: number) {
@@ -157,7 +159,7 @@ export async function storeConversation(context: EngineContext, channel: Channel
     // Only the rows stored for the first time come back.
     const inserted = await transaction.insert(directMessages).values(unique.map(message => ({ organizationId: channel.organizationId, channelId: channel.id,
       conversationId: stored!.id, externalId: message.externalId, direction: message.fromChannel ? 'out' as const : 'in' as const, text: message.text,
-      attachments: message.attachments, sentAt: message.sentAt, firstSeenAt: now })))
+      attachments: message.attachments, replyToExternalId: message.replyToExternalId ?? null, sentAt: message.sentAt, firstSeenAt: now })))
       .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning()
     const received = inserted.filter(row => row.direction === 'in' && row.sentAt >= announceSince).sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime())
     await emitWebhookEvents(transaction, { organizationId: channel.organizationId, type: 'message.received', channelId: channel.id, occurredAt: now,
@@ -334,6 +336,12 @@ function conversationView(row: typeof conversations.$inferSelect, message: { dir
       ...(message.deletedAt ? { deletedAt: message.deletedAt.toISOString() } : {}) } : null }
 }
 
+/** The message another one quotes, short; null for one that is not stored (any more). */
+function quotedView(message: typeof directMessages.$inferSelect | undefined) {
+  return message && !message.deletedAt ? { id: message.id, direction: message.direction, text: Array.from(message.text).slice(0, maxQuotedLength).join(''),
+    attachmentType: message.attachments[0]?.type ?? null } : null
+}
+
 /** One conversation's stored messages, newest first; `before` continues from the previous page. `outgoingKey` names the engine's send. */
 export async function listConversationMessages(context: EngineContext, organizationId: string, conversationId: string, options: { before?: string, limit: number }) {
   const [conversation] = await context.db.select({ id: conversations.id }).from(conversations)
@@ -342,15 +350,22 @@ export async function listConversationMessages(context: EngineContext, organizat
   const before = options.before ? decodeCursor(options.before) : null
   const outgoingKey = sql<string | null>`(select ${outgoingMessages.requestKey} from ${outgoingMessages}
     where ${outgoingMessages.channelId} = ${directMessages.channelId} and ${outgoingMessages.platformMessageId} = ${directMessages.externalId} limit 1)`
-  const rows = await context.db.select({ message: directMessages, outgoingKey }).from(directMessages)
+  // What the engine sent as a quote and what the platform said: Meta's reads name no quoted message.
+  const quotedId = sql<string | null>`coalesce(${directMessages.replyToExternalId}, (select ${outgoingMessages.replyToExternalId} from ${outgoingMessages}
+    where ${outgoingMessages.channelId} = ${directMessages.channelId} and ${outgoingMessages.platformMessageId} = ${directMessages.externalId} limit 1))`
+  const rows = await context.db.select({ message: directMessages, outgoingKey, quotedId }).from(directMessages)
     .where(and(eq(directMessages.conversationId, conversationId),
       before ? sql`(${directMessages.sentAt}, ${directMessages.id}) < (${before.firstSeenAt}, ${before.id})` : undefined))
     .orderBy(desc(directMessages.sentAt), desc(directMessages.id)).limit(options.limit)
+  const quotedIds = [...new Set(rows.map(row => row.quotedId).filter(id => id !== null))]
+  const quoted = new Map((quotedIds.length ? await context.db.select().from(directMessages)
+    .where(and(eq(directMessages.conversationId, conversationId), inArray(directMessages.externalId, quotedIds))) : []).map(message => [message.externalId, message]))
   const end = rows.at(-1)
   return {
-    messages: rows.map(({ message, outgoingKey }) => ({ id: message.id, direction: message.direction, text: message.text, attachments: message.attachments,
+    messages: rows.map(({ message, outgoingKey, quotedId }) => ({ id: message.id, direction: message.direction, text: message.text, attachments: message.attachments,
       sentAt: message.sentAt.toISOString(), ...(outgoingKey ? { outgoingKey } : {}), ...(message.reaction ? { reaction: message.reaction } : {}),
-      ...(message.editedAt ? { editedAt: message.editedAt.toISOString() } : {}), ...(message.deletedAt ? { deletedAt: message.deletedAt.toISOString() } : {}) })),
+      ...(message.editedAt ? { editedAt: message.editedAt.toISOString() } : {}), ...(message.deletedAt ? { deletedAt: message.deletedAt.toISOString() } : {}),
+      ...(quotedId ? { replyTo: quotedView(quoted.get(quotedId)) } : {}) })),
     next: end && rows.length === options.limit ? encodeCursor(end.message.sentAt, end.message.id) : null,
   }
 }

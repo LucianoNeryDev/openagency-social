@@ -14,10 +14,11 @@ import type { EngineContext } from '../src/context.js'
 import { enableControlEvents } from '../src/control-events.js'
 import { listConversationMessages, listConversations } from '../src/conversations.js'
 import type { Database } from '../src/db/client.js'
-import { channels, controlEvents, directMessages, events, inboundDrafts, learnedAnswers, outgoingMessages, whatsappLinkKeys } from '../src/db/schema.js'
+import { channels, controlEvents, directMessages, events, inboundDrafts, learnedAnswers, outgoingMessages, whatsappLinkKeys, media as mediaTable } from '../src/db/schema.js'
 import { deleteSentMessage } from '../src/message-changes.js'
 import { createEngineApp } from '../src/http/app.js'
 import { storeMedia } from '../src/media.js'
+import type { QuotedMessage } from '../src/platforms/types.js'
 import { messageDigest, messageRequestKey, runMessages, submitMessage, type MessageSubmission } from '../src/messages.js'
 import { WhatsAppAdapter } from '../src/platforms/whatsapp/adapter.js'
 import { linkedMessageId, type LinkAuthStore, type LinkedChange, type LinkedEvents, type LinkedMedia, type LinkedMessage, type LinkedTransport } from '../src/platforms/whatsapp/linked.js'
@@ -36,7 +37,7 @@ const png = Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'
 interface FakeSocket {
   store: LinkAuthStore
   events: LinkedEvents
-  sent: Array<{ recipient: string, text: string, id: string }>
+  sent: Array<{ recipient: string, text: string, id: string, quoted?: QuotedMessage }>
   reads: string[]
   photos: Array<{ recipient: string, id: string, mimeType: string, bytes: Buffer, width: number | null, height: number | null }>
   uploadFails: boolean
@@ -56,9 +57,9 @@ function fakeTransport() {
     const socket: FakeSocket = { store, events, sent: [], reads: [], photos: [], uploadFails: false, file: null, downloads: [], reactions: [], revoked: [], loggedOut: false, closed: false, sendFails: false }
     sockets.push(socket)
     return {
-      async send(recipient, text, id) {
+      async send(recipient, text, id, quoted) {
         if (socket.sendFails) throw new Error('connection closed')
-        socket.sent.push({ recipient, text, id })
+        socket.sent.push({ recipient, text, id, ...(quoted ? { quoted } : {}) })
       },
       async upload(photo) {
         if (socket.uploadFails) throw new Error('media host unreachable')
@@ -193,7 +194,7 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     const { conversations: [conversation] } = await listConversations(context, org, { limit: 10 })
     // No public address is needed: WhatsApp gets the file itself.
     expect((await listChannels(context, org))[0]!.messages).toMatchObject({ photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 } })
-    expect((await listChannels(context, org))[0]!.messages).not.toHaveProperty('photoBytes')
+    expect((await listChannels(context, org))[0]!.messages).not.toHaveProperty('fileBytes')
     const file = await storeMedia(context, org, 'menu.png', 'image/png', png)
     const photo = () => {
       const base = submission(conversation!.id)
@@ -211,6 +212,14 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect(socket.photos).toEqual([{ recipient: phone, id: linkedMessageId(queued.id!), mimeType: 'image/png', bytes: png, width: 1, height: 1 }])
     expect(socket.sent).toEqual([])
     expect((await listConversationMessages(context, org, conversation!.id, { limit: 10 })).messages[0]).toMatchObject({ direction: 'out', attachments: [{ type: 'image' }] })
+
+    // A video goes the same way.
+    await db.update(mediaTable).set({ mimeType: 'video/mp4' }).where(eq(mediaTable.id, file.id))
+    await submitMessage(context, org, photo())
+    advance(60_000)
+    expect(await runMessages(context)).toMatchObject({ sent: 1 })
+    expect(socket.photos[1]).toMatchObject({ recipient: phone, mimeType: 'video/mp4', bytes: png })
+    expect((await listConversationMessages(context, org, conversation!.id, { limit: 10 })).messages[0]).toMatchObject({ direction: 'out', attachments: [{ type: 'video' }] })
 
     socket.sendFails = true
     const { message: lost } = await submitMessage(context, org, photo())
@@ -262,6 +271,31 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     await submitMessage(context, org, submission(conversation!.id))
     await runMessages(context)
     expect((await db.select().from(outgoingMessages))[0]).toMatchObject({ state: 'uncertain', errorCode: 'response_lost' })
+  })
+
+  it('answers one message, and shows which one each side answered', async () => {
+    const { socket } = await link()
+    const photo = message('Questo c’è?', { attachments: [{ type: 'image' }] })
+    await deliver(socket, photo)
+    await deliver(socket, message('E la domenica?'))
+    const { conversations: [conversation] } = await listConversations(context, org, { limit: 10 })
+    const read = async () => (await listConversationMessages(context, org, conversation!.id, { limit: 10 })).messages
+    const asked = (await read()).find(value => value.text === 'Questo c’è?')!
+    expect(asked).not.toHaveProperty('replyTo')
+    const base = submission(conversation!.id)
+    const digest = messageDigest({ conversationId: conversation!.id, text: base.text, replyToId: asked.id })
+    await submitMessage(context, org, { ...base, replyToId: asked.id, digest, requestKey: messageRequestKey(org, base.messageId, base.revision, digest) })
+    await runMessages(context)
+    expect(socket.sent).toMatchObject([{ recipient: phone, text: base.text, quoted: { externalId: photo.externalId, fromChannel: false, text: 'Questo c’è?', attachmentType: 'image' } }])
+    const quote = { id: asked.id, direction: 'in', text: 'Questo c’è?', attachmentType: 'image' }
+    expect((await read()).find(value => value.direction === 'out')).toMatchObject({ text: base.text, replyTo: quote })
+
+    // The person answers that one in turn, then a message the engine never had.
+    await deliver(socket, message('Perfetto', { replyToExternalId: socket.sent[0]!.id }))
+    await deliver(socket, message('E questo?', { replyToExternalId: 'BEFORE-LINKING' }))
+    const messages = await read()
+    expect(messages.find(value => value.text === 'Perfetto')).toMatchObject({ replyTo: { direction: 'out', text: base.text, attachmentType: null } })
+    expect(messages.find(value => value.text === 'E questo?')).toMatchObject({ replyTo: null })
   })
 
   it('reacts to what the person wrote, and takes the reaction away', async () => {

@@ -1,5 +1,5 @@
 {
-  "id": "98b1c8f4-a7fc-4197-b04d-235ff637a88e",
+  "id": "4f2cbf06-3a6a-4887-96fb-b4e285a77a0e",
   "prevId": "9cb8aa8a-fafe-448f-8bb4-a34b47708b5c",
   "version": "7",
   "dialect": "postgresql",
@@ -201,105 +201,6 @@
           "value": "outcome is null or outcome in ('succeeded', 'failed_retryable', 'failed_final', 'uncertain')"
         }
       },
-      "isRLSEnabled": false
-    },
-    "public.brand_day_rollups": {
-      "name": "brand_day_rollups",
-      "schema": "",
-      "columns": {
-        "organization_id": {
-          "name": "organization_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "channel_id": {
-          "name": "channel_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "day": {
-          "name": "day",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "views": {
-          "name": "views",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "engagements": {
-          "name": "engagements",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "followers": {
-          "name": "followers",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "collected_at": {
-          "name": "collected_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "brand_day_rollups_organization": {
-          "name": "brand_day_rollups_organization",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "day",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "brand_day_rollups_channel_id_channels_id_fk": {
-          "name": "brand_day_rollups_channel_id_channels_id_fk",
-          "tableFrom": "brand_day_rollups",
-          "tableTo": "channels",
-          "columnsFrom": [
-            "channel_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "brand_day_rollups_channel_id_day_pk": {
-          "name": "brand_day_rollups_channel_id_day_pk",
-          "columns": [
-            "channel_id",
-            "day"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.browser_accounts": {
@@ -1620,6 +1521,12 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
+        },
+        "reply_to_external_id": {
+          "name": "reply_to_external_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -1729,6 +1636,10 @@
       },
       "policies": {},
       "checkConstraints": {
+        "direct_messages_reply_to_length": {
+          "name": "direct_messages_reply_to_length",
+          "value": "char_length(reply_to_external_id) <= 400"
+        },
         "direct_messages_linked_media_length": {
           "name": "direct_messages_linked_media_length",
           "value": "char_length(linked_media) <= 4000"
@@ -3238,6 +3149,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "reply_to_id": {
+          "name": "reply_to_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reply_to_external_id": {
+          "name": "reply_to_external_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "approved_by_user_id": {
           "name": "approved_by_user_id",
           "type": "text",
@@ -3626,6 +3549,10 @@
         "outgoing_messages_text_length": {
           "name": "outgoing_messages_text_length",
           "value": "case when media_id is null then char_length(text) between 1 and 5000 else text = '' and draft_id is null end"
+        },
+        "outgoing_messages_reply_to": {
+          "name": "outgoing_messages_reply_to",
+          "value": "(reply_to_id is null) = (reply_to_external_id is null) and (reply_to_id is null or (media_id is null and draft_id is null))"
         },
         "outgoing_messages_counts": {
           "name": "outgoing_messages_counts",
