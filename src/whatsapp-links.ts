@@ -12,7 +12,7 @@ import {
   linkedMessageId, linkedRecipientPattern, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedMessage, type LinkedSocket,
   type LinkedStatus, type LinkedTransport,
 } from './platforms/whatsapp/linked.js'
-import type { SendMessageInput, SendMessageOutcome } from './platforms/types.js'
+import type { MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
 import { applyStatuses, findConversation, storeChange } from './whatsapp.js'
 
@@ -28,11 +28,22 @@ const defaultPairingMs = 3 * 60_000
 const pairingMemoryMs = 10 * 60_000
 const maxPendingPairings = 10
 const sendTimeoutMs = 30_000
+/** A person is waiting for the answer to a reaction. */
+const reactTimeoutMs = 10_000
 const maxBackoffMs = 5 * 60_000
 /** A session that connected elsewhere is not fought for: it is tried again later. */
 const replacedDelayMs = 5 * 60_000
 /** Messages written this long before the link are the person's history, which the engine leaves alone. */
 const historySlackMs = 60_000
+
+async function inTime(work: Promise<void>, ms: number) {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('No answer from WhatsApp in time')), ms) })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 export type PairingState = 'starting' | 'qr' | 'connected' | 'failed' | 'expired'
 
@@ -212,20 +223,30 @@ export class WhatsAppLinks {
     const socket = connection?.open ? connection.socket : null
     if (!socket) return { kind: 'failed', retryable: true, code: 'unreachable', detail: 'WhatsApp is not connected' }
     const messageId = linkedMessageId(input.outgoingId ?? randomUUID())
-    let timer: NodeJS.Timeout | undefined
     try {
-      await Promise.race([
-        socket.send(input.recipientExternalId, input.text, messageId),
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('No answer from WhatsApp in time')), sendTimeoutMs) }),
-      ])
+      await inTime(socket.send(input.recipientExternalId, input.text, messageId), sendTimeoutMs)
     } catch (error) {
       // It may have left: never sent again by itself.
       return { kind: 'uncertain', code: 'response_lost', detail: error instanceof Error ? error.message : 'Send failed' }
-    } finally {
-      clearTimeout(timer)
     }
     if (input.readExternalId) await socket.markRead(input.recipientExternalId, input.readExternalId).catch(() => undefined)
     return { kind: 'sent', externalId: messageId }
+  }
+
+  /** A linked account's reaction to a message; doing it twice changes nothing, so a lost answer can be tried again. */
+  async react(input: MessageReactionInput): Promise<MessageReactionOutcome> {
+    if (!linkedRecipientPattern.test(input.recipientExternalId)) {
+      return { kind: 'failed', retryable: false, code: 'recipient_unknown', detail: 'Not a WhatsApp address' }
+    }
+    const connection = this.connections.get(input.channel.id)
+    const socket = connection?.open ? connection.socket : null
+    if (!socket) return { kind: 'failed', retryable: true, code: 'unreachable', detail: 'WhatsApp is not connected' }
+    try {
+      await inTime(socket.react(input.recipientExternalId, input.messageExternalId, input.reaction), reactTimeoutMs)
+    } catch (error) {
+      return { kind: 'failed', retryable: true, code: 'response_lost', detail: error instanceof Error ? error.message : 'Reaction failed' }
+    }
+    return { kind: 'done' }
   }
 
   /** A channel was disconnected or erased: the device is removed from the account and its session forgotten. */

@@ -20,6 +20,7 @@ import { messageDigest, messageRequestKey, runMessages, submitMessage, type Mess
 import { WhatsAppAdapter } from '../src/platforms/whatsapp/adapter.js'
 import { linkedMessageId, type LinkAuthStore, type LinkedEvents, type LinkedMessage, type LinkedTransport } from '../src/platforms/whatsapp/linked.js'
 import { WhatsAppLinks } from '../src/whatsapp-links.js'
+import { setMessageReaction } from '../src/reactions.js'
 import { applyRetention } from '../src/retention.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
@@ -32,6 +33,7 @@ interface FakeSocket {
   events: LinkedEvents
   sent: Array<{ recipient: string, text: string, id: string }>
   reads: string[]
+  reactions: Array<{ recipient: string, id: string, emoji: string | null }>
   loggedOut: boolean
   closed: boolean
   sendFails: boolean
@@ -40,7 +42,7 @@ interface FakeSocket {
 function fakeTransport() {
   const sockets: FakeSocket[] = []
   const transport: LinkedTransport = async (store, events) => {
-    const socket: FakeSocket = { store, events, sent: [], reads: [], loggedOut: false, closed: false, sendFails: false }
+    const socket: FakeSocket = { store, events, sent: [], reads: [], reactions: [], loggedOut: false, closed: false, sendFails: false }
     sockets.push(socket)
     return {
       async send(recipient, text, id) {
@@ -48,6 +50,10 @@ function fakeTransport() {
         socket.sent.push({ recipient, text, id })
       },
       async markRead(_recipient, id) { socket.reads.push(id) },
+      async react(recipient, id, emoji) {
+        if (socket.sendFails) throw new Error('connection closed')
+        socket.reactions.push({ recipient, id, emoji })
+      },
       async logout() { socket.loggedOut = true },
       async close() { socket.closed = true },
     }
@@ -77,7 +83,8 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     org = `org-${randomUUID()}`
     fake = fakeTransport()
     context = { db, providerSecrets: new Map(), keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) }, now: () => now,
-      adapters: new Map([['whatsapp', new WhatsAppAdapter({ version: 'v26.0', redirectUri: 'https://dash-api.example.com/cb', sendLinked: input => links.send(input) })]]) }
+      adapters: new Map([['whatsapp', new WhatsAppAdapter({ version: 'v26.0', redirectUri: 'https://dash-api.example.com/cb',
+        sendLinked: input => links.send(input), reactLinked: input => links.react(input) })]]) }
     links = new WhatsAppLinks(context, fake.transport)
     context.whatsappLinks = links
     enableControlEvents(true)
@@ -161,6 +168,27 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     await submitMessage(context, org, submission(conversation!.id))
     await runMessages(context)
     expect((await db.select().from(outgoingMessages))[0]).toMatchObject({ state: 'uncertain', errorCode: 'response_lost' })
+  })
+
+  it('reacts to what the person wrote, and takes the reaction away', async () => {
+    const { socket } = await link()
+    const received = message('Grazie mille!')
+    await deliver(socket, received)
+    const { conversations: [conversation] } = await listConversations(context, org, { limit: 10 })
+    const [stored] = await db.select().from(directMessages)
+    const react = (reaction: '👍' | null) => setMessageReaction(context, org, conversation!.id, stored!.id, { reaction, byUserId: 'user-1' })
+    expect((await listChannels(context, org))[0]!.messages).toMatchObject({ reactions: expect.arrayContaining(['👍']) })
+
+    expect(await react('👍')).toEqual({ message: { id: stored!.id, reaction: '👍' } })
+    expect(await react(null)).toEqual({ message: { id: stored!.id, reaction: null } })
+    expect(socket.reactions).toEqual([{ recipient: phone, id: received.externalId, emoji: '👍' }, { recipient: phone, id: received.externalId, emoji: null }])
+
+    socket.sendFails = true
+    await expect(react('👍')).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    socket.events.closed('lost')
+    await links.idle()
+    await expect(react('👍')).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    expect((await db.select().from(directMessages))[0]!.reaction).toBeNull()
   })
 
   it('holds back the automatic answer once the person replied from their phone', async () => {

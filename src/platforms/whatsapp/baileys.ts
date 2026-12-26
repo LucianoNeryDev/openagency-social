@@ -160,6 +160,11 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
     async markRead(recipient, messageId) {
       await socket.readMessages([{ remoteJid: address(recipient), id: messageId, fromMe: false }])
     },
+    async react(recipient, messageId, emoji) {
+      const jid = address(recipient)
+      // An empty text is how WhatsApp takes a reaction away.
+      await socket.sendMessage(jid, { react: { text: emoji ?? '', key: { remoteJid: jid, id: messageId, fromMe: false } } })
+    },
     async logout() {
       await socket.logout()
     },

@@ -51,6 +51,8 @@ export interface LinkedSocket {
   /** `recipient`: a phone number in digits, or an `…@lid` address. Resolves once WhatsApp's server took the message. */
   send(recipient: string, text: string, messageId: string): Promise<void>
   markRead(recipient: string, messageId: string): Promise<void>
+  /** Puts an emoji on a message the person sent, in place of an earlier one; null takes it away. */
+  react(recipient: string, messageId: string, emoji: string | null): Promise<void>
   /** Removes this device from the account. */
   logout(): Promise<void>
   /** Ends the connection and keeps the session. */

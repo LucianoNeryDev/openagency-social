@@ -1253,9 +1253,9 @@ it is logged the same way, and null once a message is sent.
 (`{reaction, byUserId}`) puts one of ❤️ 👍 😂 😮 😢 🙏 on a message the person
 sent, in place of the account's earlier one, or takes it away (`reaction:
 null`), at once: `sender_action: react` on Messenger and Instagram, a
-`reaction` message on WhatsApp business numbers. A channel that can lists them
-in `messages.reactions`. Linked WhatsApp accounts and browser accounts cannot
-yet.
+`reaction` message on WhatsApp business numbers, and the linked device's own on
+linked WhatsApp accounts. A channel that can lists them in
+`messages.reactions`. Browser accounts cannot yet.
 
 A message holds one reaction of the account's, so asking twice changes
 nothing: no request key, and `503 platform_unavailable` can be asked again.

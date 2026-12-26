@@ -102,8 +102,12 @@ export class WhatsAppAdapter implements PlatformAdapter {
   private readonly graph: GraphClient
   private readonly fetcher: typeof fetch
 
-  /** `sendLinked` sends from an account linked by QR code (src/whatsapp-links.ts), which has no provider app. */
-  constructor(private readonly options: GraphOptions & { redirectUri: string, sendLinked?: (input: SendMessageInput) => Promise<SendMessageOutcome> }) {
+  /** `sendLinked` and `reactLinked` act from an account linked by QR code (src/whatsapp-links.ts), which has no provider app. */
+  constructor(private readonly options: GraphOptions & {
+    redirectUri: string
+    sendLinked?: (input: SendMessageInput) => Promise<SendMessageOutcome>
+    reactLinked?: (input: MessageReactionInput) => Promise<MessageReactionOutcome>
+  }) {
     this.graph = new GraphClient(options)
     this.fetcher = options.fetch ?? fetch
   }
@@ -228,8 +232,10 @@ export class WhatsAppAdapter implements PlatformAdapter {
     return { kind: 'not_found' }
   }
 
-  messageRules(kind: ChannelKind) {
-    if (kind === 'whatsapp_linked') return this.options.sendLinked ? linkedMessageRules : null
+  messageRules(kind: ChannelKind): MessageRules | null {
+    if (kind === 'whatsapp_linked') {
+      return this.options.sendLinked ? { ...linkedMessageRules, ...(this.options.reactLinked ? { reactions: true } : {}) } : null
+    }
     return kind === 'whatsapp_number' ? whatsappMessageRules : null
   }
 
@@ -270,6 +276,7 @@ export class WhatsAppAdapter implements PlatformAdapter {
    * (https://developers.facebook.com/docs/whatsapp/cloud-api/messages/reaction-messages).
    */
   async reactToMessage(app: ResolvedProviderApp | null, input: MessageReactionInput): Promise<MessageReactionOutcome> {
+    if (input.channel.kind === 'whatsapp_linked' && this.options.reactLinked) return this.options.reactLinked(input)
     const recipient = recipientField(input.recipientExternalId)
     if (!app || input.channel.kind !== 'whatsapp_number' || !recipient) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
     try {
