@@ -21,7 +21,10 @@ limit comes from.
   administer.
 - **The browser runner is experimental.** TikTok, X, LinkedIn, Threads,
   Pinterest and Reddit are used through their websites. It can break when
-  a site changes, may conflict with a platform's terms, and has no metrics.
+  a site changes, may conflict with a platform's terms, and reads no post
+  numbers from the site: X is the one exception, and only when a user token
+  is set (`X_METRICS_TOKEN_FILE`), which reads the daily post numbers and
+  the account's numbers through X's API.
   Reading is slow (hours, not seconds), X direct messages are out of reach
   (encrypted behind a passcode), and nothing is answered automatically.
   Reading and answering comments and messages, thread and photo-mode posting
