@@ -21,12 +21,13 @@ import {
 import { publicMediaKey, storeMedia } from '../src/media.js'
 import { pickOwnReply } from '../src/platforms/reply-match.js'
 import {
-  RateLimited, type ConnectedAccount, type ConversationMessagesInput, type ConversationsResult, type FindMessageInput, type MessageReactionInput, type MessageReactionOutcome, type PlatformAdapter,
+  RateLimited, type ConnectedAccount, type ConversationMessagesInput, type ConversationsResult, type FindMessageInput, type MediaDownloadInput, type MessageReactionInput, type MessageReactionOutcome, type PlatformAdapter,
   type PlatformConversation, type PlatformMessage, type SendMessageInput, type SendMessageOutcome,
 } from '../src/platforms/types.js'
 import { setMessageReaction } from '../src/reactions.js'
 import { applyRetention } from '../src/retention.js'
 import { createWebhook } from '../src/webhooks.js'
+import { readAttachment } from '../src/whatsapp.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
 const required = process.env.REQUIRE_DATABASE_TESTS === 'true'
@@ -197,6 +198,25 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     await requestConversationSync(context, org, channel.id)
     await collectDueConversations(context)
     expect((await deliveries()).map(payload => payload.data.text)).toEqual(['Siete aperti domenica?'])
+  })
+
+  it('opens a received file through its message, by its place in it, for its own tenant only', async () => {
+    await connect()
+    meta.inbound('Questa?')
+    meta.threads[0]!.messages[0]!.attachments = [{ type: 'share' }, { type: 'image', name: 'torta.jpg', mediaId: 'message' }]
+    advance(10_000)
+    await collectDueConversations(context)
+    const [stored] = await db.select().from(directMessages)
+    const asked: MediaDownloadInput[] = []
+    ;(meta as PlatformAdapter).downloadMedia = async (_app, input) => {
+      asked.push(input)
+      return { kind: 'ok', mimeType: 'image/jpeg', sizeBytes: 4, body: new Response('jpeg').body! }
+    }
+    expect(await readAttachment(context, org, stored!.conversationId, stored!.id, 1)).toMatchObject({ mimeType: 'image/jpeg', name: 'torta.jpg' })
+    expect(asked).toEqual([expect.objectContaining({ mediaId: 'message', messageExternalId: 'm_1', index: 1 })])
+    await expect(readAttachment(context, org, stored!.conversationId, stored!.id, 0)).rejects.toMatchObject({ code: 'not_found' })
+    await expect(readAttachment(context, 'another-org', stored!.conversationId, stored!.id, 1)).rejects.toMatchObject({ code: 'not_found' })
+    expect(asked).toHaveLength(1)
   })
 
   it('stores a new message once, tells webhooks once, and reads a conversation again only when it moved', async () => {

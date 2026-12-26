@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Photos, videos and other files received on Messenger and
+  Instagram can be opened**, as WhatsApp's can: the engine asks Meta for the
+  file when a person opens it and stores nothing. For messages read from now
+  on, among a conversation's 20 newest
+  ([docs](docs/api.md#received-attachments)). Not yet tried on a live account.
 - With `OUTSIDE_POSTS`, a Facebook Page's own videos are read too, when their
   link names the video, so that none the engine published is taken twice
   ([docs](docs/api.md#posts-made-elsewhere)). `channel.post.created` says which

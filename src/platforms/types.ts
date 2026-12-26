@@ -699,6 +699,8 @@ export interface MediaDownloadInput {
   token: string
   /** The platform's media ID from a stored attachment. */
   mediaId: string
+  /** Its place among the message's attachments, from 0. */
+  index?: number
   /** The message it came with, and a linked account's sealed reference to the file. */
   messageExternalId?: string
   linkedMedia?: string
@@ -797,7 +799,7 @@ export interface PlatformAdapter {
   deleteMessage?(app: ResolvedProviderApp | null, input: DeleteMessageInput): Promise<DeleteMessageOutcome>
   /** Looks in the conversation for a message the channel's own account sent with this text, for an uncertain send. */
   findMessage?(app: ResolvedProviderApp | null, input: FindMessageInput): Promise<FindReplyOutcome>
-  /** Reads a received attachment's bytes by its media ID, where attachments keep one (WhatsApp). Reads only. */
+  /** Reads a received attachment's bytes, where attachments keep a media ID (WhatsApp, Messenger, Instagram). Reads only. */
   downloadMedia?(app: ResolvedProviderApp | null, input: MediaDownloadInput): Promise<MediaDownloadResult>
   /**
    * Renews an expiring grant. Throws `ReauthRequired` when the platform

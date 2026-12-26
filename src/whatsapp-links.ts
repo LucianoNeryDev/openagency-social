@@ -12,7 +12,7 @@ import {
   linkedMessageId, linkedRecipientPattern, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedSocket,
   type LinkedStatus, type LinkedTransport, type LinkedUpload,
 } from './platforms/whatsapp/linked.js'
-import { byteLimit } from './platforms/whatsapp/adapter.js'
+import { byteLimit } from './platforms/meta/media.js'
 import { applyChanges } from './message-changes.js'
 import type { DeleteMessageInput, DeleteMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'

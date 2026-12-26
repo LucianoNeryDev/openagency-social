@@ -129,6 +129,13 @@ The control plane receives Meta's webhooks and forwards them.
 - On Bluesky the engine asks Bluesky's own card service instead, and never
   opens the page.
 
+### Outbound: a file received in a message
+
+- Read only when a person opens it, and passed on without being stored. The
+  address comes from Meta's own answer, and it and each of at most three
+  redirects must be HTTPS on Meta's media hosts (`src/platforms/meta/media.ts`).
+  The account's token is not sent there. At most 100 MB.
+
 ## Untrusted content
 
 Comments, direct messages and profile fields come from third parties.

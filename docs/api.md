@@ -1215,7 +1215,8 @@ missing permission) is tried again a day later.
 
 Messages are stored once and never changed, but for the account's own reaction. A received attachment keeps its
 type (`image`, `video`, `audio`, `file` or `other`) and file name, never its
-URL. A message the channel's own account sent, through the engine or
+URL. On Messenger and Instagram `mediaId` is `message` when its file can be
+[asked for](#received-attachments) (not on messages stored before 2026-12-26). A message the channel's own account sent, through the engine or
 anywhere else, has `direction: 'out'`. Conversations and messages are
 third-party personal data: a message goes 180 days after it was sent, a
 conversation 180 days after its last message, and everything goes when the
@@ -1237,6 +1238,18 @@ phone?}, lastMessageAt, lastInboundAt, windowOpenUntil, window?, lastMessage:
 profile name, a username when the person has one, and `phone` (`+<digits>`)
 when Meta gives the number. `windowOpenUntil` is `lastInboundAt` plus 24
 hours, or null when the person never wrote.
+
+### Received attachments
+
+`GET /v1/tenants/:org/conversations/:id/messages/:message/attachments/:index`
+hands over the file of an attachment that has a `mediaId`, read from the
+platform at that moment and never stored by the engine. On Messenger and
+Instagram the message is read again (`GET /{message-id}?fields=attachments`)
+for a fresh address, which is opened without the account's token and only on
+Meta's media hosts. Meta answers for a conversation's 20 newest messages:
+an older one's file is `410 media_gone`. A post, reel or story shared in a chat
+may come without a file. The other answers are listed with the
+[WhatsApp routes](#whatsapp).
 
 ### Sending
 
@@ -1379,7 +1392,7 @@ to read conversations: the engine knows only what the dashboard forwards.
 | --- | --- |
 | `POST /v1/whatsapp/notifications` | The body of Meta's webhook request, unchanged (`application/json`, at most 1.1 MB), with its `X-Hub-Signature-256` header, from the dashboard's receiver; not tenant-scoped → `{stored, statuses, ignored}`. The engine checks the signature with the secret of the app each named number was connected through, and ignores the changes of numbers it does not hold, of another WABA, or not signed by their app. Inbound messages are stored once (by `wamid`); statuses update outgoing messages. A `5xx` means nothing was stored: the dashboard answers Meta with an error so Meta delivers it again. |
 | `POST /v1/tenants/:org/whatsapp/numbers` | `{providerAppId, businessAccountId, phoneNumberId, token}` → `201 {channels}`: an operator connects one number with a token they hold (a system user's). The number must be in that WABA (`400 number_not_in_account`) and the app's subscription to it must succeed. The token is sealed and never returned. |
-| `GET /v1/tenants/:org/conversations/:id/messages/:message/attachments/:index` | The bytes of an attachment that has a `mediaId` (WhatsApp), read from Meta now, with its `content-type` (and `x-attachment-name`, URL-encoded, when it has a file name); at most 100 MB. `404 not_found`, `410 media_gone` (Meta keeps media about 30 days), `413 too_large`, `409 missing_permission`, and on a linked account `503 platform_unavailable` while it is not connected. |
+| `GET /v1/tenants/:org/conversations/:id/messages/:message/attachments/:index` | The bytes of an attachment that has a `mediaId`, read from WhatsApp now ([received attachments](#received-attachments)), with its `content-type` (and `x-attachment-name`, URL-encoded, when it has a file name); at most 100 MB. `404 not_found`, `410 media_gone` (Meta keeps media about 30 days), `413 too_large`, `409 missing_permission`, and on a linked account `503 platform_unavailable` while it is not connected. |
 
 A WhatsApp conversation is keyed by the person's business-scoped user ID, or
 by their phone number when Meta gives no ID; a send goes to the phone number

@@ -2,9 +2,10 @@ import { z } from 'zod'
 import type { MessageAttachment, MessagingPlatform } from '../../db/schema.js'
 import { pickOwnReply } from '../reply-match.js'
 import type {
-  ChannelTarget, ConversationsResult, FindMessageInput, FindReplyOutcome, MessageParticipant, MessageReactionInput, MessageReactionOutcome, PhotoRules, PlatformMessage, SendMessageOutcome,
+  ChannelTarget, ConversationsResult, FindMessageInput, FindReplyOutcome, MediaDownloadInput, MediaDownloadResult, MessageParticipant, MessageReactionInput, MessageReactionOutcome, PhotoRules, PlatformMessage, SendMessageOutcome,
 } from '../types.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
+import { downloadSigned } from './media.js'
 import { classifyReply } from './replies.js'
 
 /** The newest page of conversations read in one sync, and the messages read from each. */
@@ -32,11 +33,13 @@ const conversationsSchema = z.object({
 const attachmentSchema = z.object({
   mime_type: z.string().max(200).optional(),
   name: z.string().optional(),
-  // Present or not is all that is read: their URLs are never kept.
+  // Their addresses are signed and short-lived: never kept, asked for again when a person opens the file.
   image_data: z.unknown().optional(),
   video_data: z.unknown().optional(),
   file_url: z.unknown().optional(),
 })
+type Attachment = z.infer<typeof attachmentSchema>
+const messageAttachmentsSchema = z.object({ attachments: z.object({ data: z.array(attachmentSchema).max(100) }).optional() })
 const messagesSchema = z.object({
   messages: z.object({
     data: z.array(z.object({
@@ -69,15 +72,48 @@ function ownAccount(value: { id?: string | undefined, username?: string | undefi
   return Boolean(channel.handle && value.username && value.username.toLowerCase() === channel.handle.toLowerCase())
 }
 
-/** A received attachment as stored: its kind and file name, never its URL. */
-export function attachmentOf(value: z.infer<typeof attachmentSchema>): MessageAttachment {
+/** Where Meta says the attachment's file is now, or null. */
+function attachmentAddress(value: Attachment): string | null {
+  const urls = [value.image_data, value.video_data].map(data => data && typeof data === 'object' && 'url' in data ? data.url : null)
+  return [...urls, value.file_url].find((url): url is string => typeof url === 'string' && URL.canParse(url) && url.startsWith('https://')) ?? null
+}
+
+/** The `mediaId` of an attachment whose file is read through its message. */
+const inMessage = 'message'
+
+/** A received attachment as stored: its kind and file name, never its URL; `mediaId` when its file can be asked for. */
+export function attachmentOf(value: Attachment): MessageAttachment {
   const mime = value.mime_type ?? ''
   const type = mime.startsWith('image/') || value.image_data !== undefined ? 'image'
     : mime.startsWith('video/') || value.video_data !== undefined ? 'video'
       : mime.startsWith('audio/') ? 'audio'
         : mime || value.file_url !== undefined ? 'file' : 'other'
   const name = clip(value.name, maxNameLength)
-  return name ? { type, name } : { type }
+  return { type, ...(name ? { name } : {}), ...(attachmentAddress(value) ? { mediaId: inMessage } : {}) }
+}
+
+/**
+ * The file of a message's attachment, by its place in the message, which is
+ * read again for a fresh address. Meta answers for a conversation's 20 newest
+ * messages only; an older one reads as deleted.
+ */
+export async function downloadAttachment(graph: GraphClient, call: GraphCall, fetcher: typeof fetch, input: MediaDownloadInput): Promise<MediaDownloadResult> {
+  if (input.mediaId !== inMessage || input.index === undefined || !input.messageExternalId || !pathSafeId.test(input.messageExternalId)) return { kind: 'unavailable', reason: 'gone' }
+  let message: z.infer<typeof messageAttachmentsSchema>
+  try {
+    message = messageAttachmentsSchema.parse(await graph.request('GET', `/${input.messageExternalId}`, { ...call, query: { fields: 'attachments' } }))
+  } catch (error) {
+    if (error instanceof GraphError && error.failure.kind === 'http') {
+      const code = error.failure.code ?? 0
+      if (code === 3 || code === 10 || code === 190 || (code >= 200 && code <= 299)) return { kind: 'unavailable', reason: 'refused' }
+      if (error.failure.status === 404 || code === 100) return { kind: 'unavailable', reason: 'gone' }
+    }
+    throw error
+  }
+  const attachment = message.attachments?.data[input.index]
+  const address = attachment && attachmentAddress(attachment)
+  if (!address) return { kind: 'unavailable', reason: 'gone' }
+  return downloadSigned(fetcher, address, { maxBytes: input.maxBytes, mimeType: attachment.mime_type })
 }
 
 /**
