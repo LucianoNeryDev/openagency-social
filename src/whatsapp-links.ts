@@ -221,7 +221,7 @@ export class WhatsAppLinks {
     return { cancelled: true }
   }
 
-  /** One text message, or one photo, from a linked account. */
+  /** One text message, photo or video from a linked account. */
   async send(input: SendMessageInput): Promise<SendMessageOutcome> {
     if (!linkedRecipientPattern.test(input.recipientExternalId)) {
       return { kind: 'failed', retryable: false, code: 'recipient_unknown', detail: 'Not a WhatsApp address' }
@@ -231,9 +231,9 @@ export class WhatsAppLinks {
     if (!socket) return { kind: 'failed', retryable: true, code: 'unreachable', detail: 'WhatsApp is not connected' }
     const messageId = linkedMessageId(input.outgoingId ?? randomUUID())
     let upload: LinkedUpload | null = null
-    if (input.photo) {
+    if (input.file) {
       try {
-        upload = await inTime(socket.upload(input.photo), uploadTimeoutMs)
+        upload = await inTime(socket.upload(input.file), uploadTimeoutMs)
       } catch (error) {
         // Nothing was sent yet: an upload alone reaches nobody.
         return { kind: 'failed', retryable: true, code: 'photo_upload_failed', detail: error instanceof Error ? error.message : 'Upload failed' }

@@ -14,7 +14,7 @@ import type { EngineContext } from '../src/context.js'
 import { enableControlEvents } from '../src/control-events.js'
 import { listConversationMessages, listConversations } from '../src/conversations.js'
 import type { Database } from '../src/db/client.js'
-import { channels, controlEvents, directMessages, events, inboundDrafts, learnedAnswers, outgoingMessages, whatsappLinkKeys } from '../src/db/schema.js'
+import { channels, controlEvents, directMessages, events, inboundDrafts, learnedAnswers, outgoingMessages, whatsappLinkKeys, media as mediaTable } from '../src/db/schema.js'
 import { deleteSentMessage } from '../src/message-changes.js'
 import { createEngineApp } from '../src/http/app.js'
 import { storeMedia } from '../src/media.js'
@@ -193,7 +193,7 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     const { conversations: [conversation] } = await listConversations(context, org, { limit: 10 })
     // No public address is needed: WhatsApp gets the file itself.
     expect((await listChannels(context, org))[0]!.messages).toMatchObject({ photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 } })
-    expect((await listChannels(context, org))[0]!.messages).not.toHaveProperty('photoBytes')
+    expect((await listChannels(context, org))[0]!.messages).not.toHaveProperty('fileBytes')
     const file = await storeMedia(context, org, 'menu.png', 'image/png', png)
     const photo = () => {
       const base = submission(conversation!.id)
@@ -211,6 +211,14 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect(socket.photos).toEqual([{ recipient: phone, id: linkedMessageId(queued.id!), mimeType: 'image/png', bytes: png, width: 1, height: 1 }])
     expect(socket.sent).toEqual([])
     expect((await listConversationMessages(context, org, conversation!.id, { limit: 10 })).messages[0]).toMatchObject({ direction: 'out', attachments: [{ type: 'image' }] })
+
+    // A video goes the same way.
+    await db.update(mediaTable).set({ mimeType: 'video/mp4' }).where(eq(mediaTable.id, file.id))
+    await submitMessage(context, org, photo())
+    advance(60_000)
+    expect(await runMessages(context)).toMatchObject({ sent: 1 })
+    expect(socket.photos[1]).toMatchObject({ recipient: phone, mimeType: 'video/mp4', bytes: png })
+    expect((await listConversationMessages(context, org, conversation!.id, { limit: 10 })).messages[0]).toMatchObject({ direction: 'out', attachments: [{ type: 'video' }] })
 
     socket.sendFails = true
     const { message: lost } = await submitMessage(context, org, photo())

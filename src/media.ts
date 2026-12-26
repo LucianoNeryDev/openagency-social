@@ -5,7 +5,7 @@ import { recordEvent, type EngineContext } from './context.js'
 import type { Executor } from './db/client.js'
 import { media, mediaChunks } from './db/schema.js'
 import { EngineError, invalid, notFound } from './errors.js'
-import type { MediaFile, MediaInfo, MessagePhoto } from './platforms/types.js'
+import type { MediaFile, MediaInfo, MessageFile } from './platforms/types.js'
 import { Mp4Scanner } from './mp4.js'
 
 export const maxImageBytes = 10 * 1024 * 1024
@@ -168,15 +168,15 @@ export async function readMedia(executor: Executor, organizationId: string, id: 
   return row!
 }
 
-/** The whole file in memory, for what a platform takes in one piece: images only. */
+/** The whole file in memory, for what a platform takes in one piece: images, and the short videos of a message. */
 export async function mediaFileBytes(file: Pick<MediaFile, 'chunks'>) {
   const parts: Buffer[] = []
   for await (const part of file.chunks()) parts.push(part)
   return Buffer.concat(parts)
 }
 
-/** A stored photo whole, with its size, for a channel that takes its bytes; null when it is no longer stored. */
-export async function messagePhoto(executor: Executor, organizationId: string, id: string): Promise<MessagePhoto | null> {
+/** A stored photo or video of a message whole, with its size, for a channel that takes its bytes; null when it is no longer stored. */
+export async function messageFile(executor: Executor, organizationId: string, id: string): Promise<MessageFile | null> {
   const [row] = await executor.select({ mimeType: media.mimeType, width: media.width, height: media.height }).from(media)
     .where(and(eq(media.organizationId, organizationId), eq(media.id, id))).limit(1)
   if (!row) return null

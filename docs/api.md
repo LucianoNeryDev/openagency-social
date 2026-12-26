@@ -1258,7 +1258,7 @@ share whose address is the post's page has no `mediaId`. The other answers are l
 
 ```text
 digest     = sha256(JSON.stringify(['social-message-v1', conversationId, text]))
-             sha256(JSON.stringify(['social-message-photo-v1', conversationId, mediaId]))  (a photo)
+             sha256(JSON.stringify(['social-message-photo-v1', conversationId, mediaId]))  (a photo or a video)
 requestKey = sha256(JSON.stringify(['social-message-send-v1', organizationId, messageId, revision, digest]))
 ```
 
@@ -1282,28 +1282,30 @@ only; null elsewhere); a `failed` delivery keeps the message `sent`, with
 (messages have no permalink); `directMessageId` is the stored message it
 became, once a read saw it.
 
-#### Photos
+#### Photos and videos
 
-A message is text or one photo, never both: `mediaId` names a JPEG or PNG
-from `POST /v1/tenants/:org/media`, and `text` is then empty. A channel whose
-`messages` has `photo` (`{mimeTypes, maxBytes}`) takes them: Messenger and
-Instagram up to 8 MB, WhatsApp up to 5 MB; browser accounts do not. Messenger,
+A message is text, one photo or one video, never two of them: `mediaId` names a
+JPEG, PNG or MP4 from `POST /v1/tenants/:org/media`, and `text` is then empty. A channel whose
+`messages` has `photo` or `video` (`{mimeTypes, maxBytes}`) takes them:
+Messenger and Instagram photos up to 8 MB and videos up to 25 MB, WhatsApp
+photos up to 5 MB and videos up to 16 MB, H.264 with AAC sound or none
+(`videoCodecs`, `audioCodecs`); browser accounts and Bluesky do not. Messenger,
 Instagram and WhatsApp business numbers do not without `PUBLIC_MEDIA_URL`
 either, since the platform fetches the file from a signed link that lasts an
 hour; a linked WhatsApp account uploads the file itself. An upload that fails
-sent nothing and is tried again (`photo_upload_failed`). A photo is always approved by a person (`approvedVia`
+sent nothing and is tried again (`photo_upload_failed`, for a video too). Either is always approved by a person (`approvedVia`
 `automation` is refused).
 
-Photos cannot be told apart in a conversation, so an `uncertain` one is never
+They cannot be told apart in a conversation, so an `uncertain` one is never
 settled as sent by itself on Messenger and Instagram: once the account has a
-photo there since the attempt the looks stop (`ambiguous`) and a person
+photo or video there since the attempt the looks stop (`ambiguous`) and a person
 decides. The file stays as long as a post's would: until the message is
 settled and `MEDIA_RETENTION_DAYS` past `sendAt`.
 
 Refusals of a submission: `400 text_too_long` (`detail.maxLength`,
-`detail.unit`: `characters` or `bytes`), `photo_too_large`
-(`detail.maxBytes`), `unsupported_media` (not a JPEG or PNG), `409
-photo_not_supported`, `400 digest_mismatch`,
+`detail.unit`: `characters` or `bytes`), `photo_too_large` and `video_too_large`
+(`detail.maxBytes`), `unsupported_media` (not a JPEG, PNG or MP4),
+`unsupported_codec`, `409 photo_not_supported`, `video_not_supported`, `400 digest_mismatch`,
 `request_key_mismatch`, `invalid_send_at`; `404 not_found` (the
 conversation); `409 missing_permission` (`detail.permission`), `paused`,
 `channel_inactive`, `not_supported`, `recipient_unknown` (the platform named

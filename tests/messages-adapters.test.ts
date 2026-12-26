@@ -125,10 +125,11 @@ describe('Meta direct messages', () => {
   it('names what each kind needs', () => {
     const { adapter } = meta([])
     const photo = { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 8 * 1024 * 1024 }
-    expect(adapter.messageRules('facebook_page')).toEqual({ platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo, reactions: true })
-    expect(adapter.messageRules('instagram_account')).toEqual({ platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo, reactions: true })
+    const video = { mimeTypes: ['video/mp4'], maxBytes: 25 * 1024 * 1024 }
+    expect(adapter.messageRules('facebook_page')).toEqual({ platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo, video, reactions: true })
+    expect(adapter.messageRules('instagram_account')).toEqual({ platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo, video, reactions: true })
     expect(instagramLogin([]).adapter.messageRules('instagram_account'))
-      .toEqual({ platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes', photo, reactions: true })
+      .toEqual({ platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes', photo, video, reactions: true })
   })
 
   it('lists a Page\'s Messenger conversations with the other participant', async () => {
@@ -214,13 +215,25 @@ describe('Meta direct messages', () => {
     expect(JSON.parse((login.calls[0]!.body as URLSearchParams).get('message')!)).toMatchObject({ attachment: { type: 'image' } })
   })
 
-  it('looks only at the brand\'s photos for an uncertain photo', async () => {
+  it('sends a video by its link', async () => {
+    const video = (channel: SendMessageInput['channel']) => ({ ...sendInput(channel), text: '', videoUrl: 'https://dash-api.example.com/m/2?signature=x' })
+    const { adapter, calls } = meta([json({ message_id: 'm_9' }), graphError(400, 100, { error_subcode: 2018008 })])
+    expect(await adapter.sendMessage(metaApp, video(page))).toEqual({ kind: 'sent', externalId: 'm_9' })
+    expect(JSON.parse((calls[0]!.body as URLSearchParams).get('message')!)).toEqual({ attachment: { type: 'video', payload: { url: 'https://dash-api.example.com/m/2?signature=x' } } })
+    expect(await adapter.sendMessage(metaApp, video(page))).toMatchObject({ kind: 'failed', retryable: false, code: 'video_refused' })
+    const login = instagramLogin([json({ message_id: 'aWdf9' })])
+    expect(await login.adapter.sendMessage(instagramApp, video(igAccount))).toEqual({ kind: 'sent', externalId: 'aWdf9' })
+    expect(JSON.parse((login.calls[0]!.body as URLSearchParams).get('message')!)).toMatchObject({ attachment: { type: 'video' } })
+  })
+
+  it('looks only at the brand\'s photos and videos for an uncertain one', async () => {
     const thread = (data: unknown[]) => json({ messages: { data } })
     const mine = { id: 'm_9', created_time: '2030-01-01T10:01:00+0000', from: { id: page.externalId }, message: '' }
     const image = { attachments: { data: [{ mime_type: 'image/jpeg', image_data: { url: 'https://x.test' } }] } }
-    const look = (data: unknown[]) => meta([thread(data)]).adapter.findMessage(metaApp, findInput(page, { text: '', photo: true }))
+    const look = (data: unknown[]) => meta([thread(data)]).adapter.findMessage(metaApp, findInput(page, { text: '', file: true }))
     expect(await look([mine, { ...mine, id: 'm_8', attachments: { data: [{ mime_type: 'audio/mp4' }] } }])).toEqual({ kind: 'not_found' })
     expect(await look([{ ...mine, ...image }, { ...mine, ...image, id: 'm_8', from: { id: '2400' } }])).toEqual({ kind: 'found', externalId: 'm_9' })
+    expect(await look([{ ...mine, attachments: { data: [{ mime_type: 'video/mp4', video_data: { url: 'https://x.test' } }] } }])).toEqual({ kind: 'found', externalId: 'm_9' })
   })
 
   it('is uncertain only when the message may exist, and tells the window, permissions and rate limits apart', async () => {

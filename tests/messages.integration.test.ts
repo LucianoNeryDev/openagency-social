@@ -101,7 +101,7 @@ class FakeMessenger implements PlatformAdapter {
   async reactToMessage(_app: unknown, input: MessageReactionInput) { this.reactionCalls.push(input); return this.reactWith() }
   async findMessage(_app: unknown, input: FindMessageInput) {
     this.findCalls.push(input)
-    const messages = (await this.conversationMessages(null, input)).filter(message => !input.photo || message.attachments.some(value => value.type === 'image'))
+    const messages = (await this.conversationMessages(null, input)).filter(message => !input.file || message.attachments.some(value => value.type === 'image'))
     return pickOwnReply(messages.map(message => ({ id: message.externalId, text: message.text, createdAt: message.sentAt.getTime(), own: message.fromChannel })), input)
   }
 }
@@ -300,14 +300,39 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     expect(JSON.stringify(await db.select().from(events))).not.toContain('signature')
   })
 
-  it('refuses a photo of another tenant, too large or that is a video, and stores nothing', async () => {
+  it('sends a video as a photo, and refuses one the platform would not take', async () => {
+    context.publicMedia = publicMedia()
+    const taken = meta.messageRules('facebook_page')!
+    meta.messageRules = () => ({ ...taken, video: { mimeTypes: ['video/mp4'], maxBytes: 2_000, videoCodecs: ['avc1'], audioCodecs: ['mp4a'] } })
+    const { conversation } = await conversationWithInbound()
+    expect((await listChannels(context, org))[0]!.messages).toMatchObject({ photo: { maxBytes: 1_000 }, video: { mimeTypes: ['video/mp4'], maxBytes: 2_000 } })
+    const video = async (over: Partial<typeof media.$inferInsert>, bytes = 1_500) => {
+      const input = await photoFor(conversation.id, { bytes })
+      await db.update(media).set({ mimeType: 'video/mp4', videoCodec: 'avc1', audioCodec: 'mp4a', ...over }).where(eq(media.id, input.mediaId))
+      return input
+    }
+    await expect(submitMessage(context, org, await video({}, 2_001))).rejects.toMatchObject({ code: 'video_too_large', detail: { maxBytes: 2_000 } })
+    await expect(submitMessage(context, org, await video({ videoCodec: 'hvc1' }))).rejects.toMatchObject({ code: 'unsupported_codec' })
+    await expect(submitMessage(context, org, await video({ audioCodec: 'opus' }))).rejects.toMatchObject({ code: 'unsupported_codec' })
+    expect(await db.select().from(outgoingMessages)).toEqual([])
+    // Larger than a photo may be, and without sound.
+    const input = await video({ audioCodec: null })
+    await submitMessage(context, org, input)
+    advance(minute)
+    expect(await runMessages(context)).toMatchObject({ sent: 1 })
+    expect(meta.sendCalls).toHaveLength(1)
+    expect(meta.sendCalls[0]).not.toHaveProperty('photoUrl')
+    expect(new URL(meta.sendCalls[0]!.videoUrl!).pathname).toBe(`/api/social/media/${org}/${input.mediaId}`)
+  })
+
+  it('refuses a photo of another tenant, too large or that is a video where none is taken, and stores nothing', async () => {
     context.publicMedia = publicMedia()
     const { conversation } = await conversationWithInbound()
     await expect(submitMessage(context, org, await photoFor(conversation.id, { bytes: 1_001 }))).rejects.toMatchObject({ code: 'photo_too_large', detail: { maxBytes: 1_000 } })
     await expect(submitMessage(context, org, await photoFor(conversation.id, { organizationId: 'org-other' }))).rejects.toMatchObject({ status: 404 })
     const video = await photoFor(conversation.id)
     await db.update(media).set({ mimeType: 'video/mp4' }).where(eq(media.id, video.mediaId))
-    await expect(submitMessage(context, org, video)).rejects.toMatchObject({ code: 'unsupported_media' })
+    await expect(submitMessage(context, org, video)).rejects.toMatchObject({ code: 'video_not_supported' })
     // The digest names the file: another one under the same key is refused.
     const photo = await photoFor(conversation.id)
     await expect(submitMessage(context, org, { ...photo, mediaId: (await photoFor(conversation.id)).mediaId })).rejects.toMatchObject({ code: 'digest_mismatch' })
@@ -325,7 +350,7 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     // Someone at the brand sent a photo from the phone in the same minutes.
     meta.create('', 't_1', [{ type: 'image' }])
     expect(await reconcileAll(message.id!)).toMatchObject({ state: 'uncertain', errorCode: 'ambiguous', reconciling: false, platformMessageId: null })
-    expect(meta.findCalls[0]).toMatchObject({ photo: true })
+    expect(meta.findCalls[0]).toMatchObject({ file: true })
     expect(meta.sendCalls).toHaveLength(1)
     expect(await resolveMessage(context, org, input.requestKey, 'sent')).toMatchObject({ message: { state: 'sent' } })
   })
