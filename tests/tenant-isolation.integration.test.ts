@@ -127,7 +127,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     expect(await call('GET /v1/tenants/:org/deleted-posts', `/v1/tenants/${a}/deleted-posts?${since}`)).toMatchObject({ body: { posts: [{ jobId: ids.job }] } })
     await db.update(jobs).set({ deletedAt: null }).where(eq(jobs.id, ids.job!))
     expect(await call('GET /v1/tenants/:org/responses', tenantB(`/responses?jobIds=${ids.job}`)))
-      .toEqual({ status: 200, body: { responses: [], status: [], cursor: null } })
+      .toEqual({ status: 200, body: { responses: [], status: [], cursor: null, next: null } })
     expect(await call('GET /v1/tenants/:org/outside-posts', tenantB('/outside-posts'))).toEqual({ status: 200, body: { posts: [] } })
     expect(await call('GET /v1/tenants/:org/outside-posts', `/v1/tenants/${a}/outside-posts`)).toMatchObject({ body: { posts: [{ externalId: 'outside-a' }] } })
     expect(await call('GET /v1/tenants/:org/replies', tenantB(`/replies?requestKeys=${ids.replyKey}`))).toEqual({ status: 200, body: { replies: [] } })

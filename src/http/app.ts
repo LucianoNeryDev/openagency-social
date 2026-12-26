@@ -193,7 +193,7 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.get('/v1/tenants/:org/responses', authed(async event => {
     const query = queries.responses.parse(getQuery(event))
     return readResponses(context, organizationId.parse(getRouterParam(event, 'org')),
-      { jobIds: query.jobIds ? [...new Set(query.jobIds)] : undefined, after: query.after, limit: query.limit })
+      { jobIds: query.jobIds ? [...new Set(query.jobIds)] : undefined, channelId: query.channelId, after: query.after, before: query.before, limit: query.limit })
   }))
   // Posts made outside the engine whose comments it reads.
   router.get('/v1/tenants/:org/outside-posts', authed(async event => listOutsidePosts(context, organizationId.parse(getRouterParam(event, 'org')))))
