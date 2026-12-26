@@ -765,6 +765,7 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     it('sends one direct message for a comment, beside the reply under it, and links its conversation', async () => {
       const { job, channel } = await publishedPost()
       expect((await listChannels(context, org))[0]!.privateReplies).toEqual({ maxLength: 30, unit: 'characters', withinDays: 7 })
+      await createWebhook(context, org, { url: 'https://hooks.example.com/x', eventTypes: ['reply.sent'], channelIds: null, description: null })
       const input = privately(job.id, 'c1-r1')
       expect(input.digest).toBe(createHash('sha256').update(JSON.stringify(['social-reply-private-v1', job.id, 'c1-r1', 'Grazie mille!'])).digest('hex'))
       const { reply } = await submitReply(context, org, input)
@@ -778,6 +779,10 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
       expect(await runReplies(context)).toMatchObject({ sent: 2 })
       expect(sentPrivately).toEqual([expect.objectContaining({ commentExternalId: 'c1-r1', text: 'Grazie mille!' })])
       expect(meta.replyCalls).toHaveLength(1)
+      // A receiver can tell a direct message from an answer under the comment.
+      const told = new Map((await db.select().from(webhookDeliveries)).map(row => [row.payload.data.requestKey, row.payload.data]))
+      expect(told.get(input.requestKey)).toMatchObject({ private: true, platformReplyId: 'mid-1' })
+      expect(told.get(open.reply.requestKey)).not.toHaveProperty('private')
       expect(await view(open.reply.requestKey)).toMatchObject({ state: 'sent', private: false, conversationId: null })
       expect(await view(input.requestKey)).toMatchObject({ state: 'sent', platformReplyId: 'mid-1', conversationId: null, responseId: null })
       const conversation = await conversationsRead(channel.id, [{ id: 'mid-1', text: 'Grazie mille!' }])
