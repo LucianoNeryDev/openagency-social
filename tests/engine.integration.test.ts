@@ -876,6 +876,42 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect(adapter.published.at(-1)?.content).toBe(input.content)
     })
 
+    it('does not send a failed job again once a later revision was submitted to the channel', async () => {
+      const [first, second] = await connect(['Bottega', 'Forno'])
+      const input = submission([first!.id, second!.id])
+      await submitJobs(context, input)
+      advance(3 * 60 * 60_000)
+      while (await claimNext(context)) { /* too late: both fail */ }
+      const failed = (await listJobs(context, org, input.postId)).jobs
+      expect(failed.map(job => job.state)).toEqual(['failed', 'failed'])
+      const retry = (channelId: string) => retryJob(context, failed.find(job => job.channelId === channelId)!.id,
+        { organizationId: org, approvedByUserId: 'user-1', approvedAt: now.toISOString() })
+
+      await submitJobs(context, submission([first!.id], { postId: input.postId, revision: 2, content: 'Ciao Bergamo' }))
+      await expect(retry(first!.id)).rejects.toMatchObject({ code: 'newer_revision', detail: { revision: 2 } })
+      // Nor once a person withdrew the later one: the earlier was replaced all the same.
+      await cancelJobs(context, org, input.postId, 2)
+      await expect(retry(first!.id)).rejects.toMatchObject({ code: 'newer_revision' })
+      expect((await listJobs(context, org, input.postId)).jobs.filter(job => job.state === 'queued')).toEqual([])
+      // The channel the later revision did not go to keeps its retry.
+      expect(await retry(second!.id)).toMatchObject({ job: { state: 'queued' } })
+    })
+
+    it('leaves posts made outside the engine out of the daily limit of a retry', async () => {
+      const [channel] = await connect()
+      const input = submission([channel!.id])
+      await submitJobs(context, input)
+      advance(3 * 60 * 60_000)
+      expect(await claimNext(context)).toBeNull()
+      const job = (await listJobs(context, org, input.postId)).jobs[0]!
+      await setPublishing(context, org, false, [], 1)
+      const payload = { content: 'Fatto a mano', mediaIds: [], settings: {}, approvedByUserId: '', approvedAt: now.toISOString() }
+      await db.insert(jobs).values({ organizationId: org, postId: 'platform:p1', revision: 1, channelId: channel!.id, origin: 'platform', state: 'published',
+        lane: 'standard', payload, payloadHash: 'a'.repeat(64), publishAt: now, notBefore: now, receipt: { externalId: 'p1', settledBy: 'worker' } })
+      const again = { organizationId: org, approvedByUserId: 'user-1', approvedAt: now.toISOString() }
+      expect(await retryJob(context, job.id, again)).toMatchObject({ job: { state: 'queued' } })
+    })
+
     // E154 second review regressions: a retry clears the automatic reconciliation
     // and nudges the control plane; it refuses media that expired or need PUBLIC_MEDIA_URL.
     it('clears automatic reconciliation and nudges the control plane when a failed job is retried', async () => {

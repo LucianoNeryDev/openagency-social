@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Sending a failed job again (`POST /v1/jobs/:id/retry`) is refused with
+  `409 newer_revision` once a later revision of the post was submitted to the
+  channel: both could have gone out. The channel's daily limit there no longer
+  counts posts made outside the engine, as at submission.
 - Photos in direct messages: `POST /v1/tenants/:org/messages` takes `mediaId`
   in place of text on Messenger, Instagram and WhatsApp business numbers;
   channels say so in `messages.photo`. Sent once like any message; one whose

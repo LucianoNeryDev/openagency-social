@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { and, desc, eq, inArray, ne, notInArray, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, ne, notInArray, sql } from 'drizzle-orm'
 import { accessEndsAt, accessState } from '../access.js'
 import { lockControls, readPublishing } from '../channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from '../context.js'
@@ -321,6 +321,11 @@ export async function retryJob(context: EngineContext, jobId: string, input: z.i
     const [locked] = await transaction.select().from(jobs)
       .where(and(eq(jobs.organizationId, input.organizationId), eq(jobs.id, jobId), eq(jobs.state, 'failed'))).for('update').limit(1)
     if (!locked) throw conflict('not_failed', 'Only a failed post can be sent again')
+    // What a later revision replaced is not sent any more, whatever became of that one; submitJobs holds the controls lock too, so none can slip in.
+    const [newer] = await transaction.select({ revision: jobs.revision }).from(jobs)
+      .where(and(eq(jobs.organizationId, input.organizationId), eq(jobs.postId, locked.postId), eq(jobs.channelId, locked.channelId), gt(jobs.revision, locked.revision)))
+      .orderBy(desc(jobs.revision)).limit(1)
+    if (newer) throw conflict('newer_revision', 'A later version of this post was submitted to this channel', { revision: newer.revision })
     const controls = await readPublishing(transaction, input.organizationId)
     if (controls.paused || controls.pausedChannelIds.includes(locked.channelId)) throw conflict('paused', 'Publishing is paused')
     const [channel] = await transaction.select().from(channels)
@@ -343,7 +348,7 @@ export async function retryJob(context: EngineContext, jobId: string, input: z.i
     const publishAt = input.publishAt ? new Date(input.publishAt) : new Date(Math.max(locked.publishAt.getTime(), earliest))
     const [count] = await transaction.select({ count: sql<number>`count(*)::int` }).from(jobs)
       .where(and(eq(jobs.organizationId, input.organizationId), eq(jobs.channelId, locked.channelId), ne(jobs.id, locked.id),
-        notInArray(jobs.state, ['cancelled', 'failed']), sameDay(publishAt, controls.timeZone)))
+        notInArray(jobs.state, ['cancelled', 'failed']), eq(jobs.origin, 'engine'), sameDay(publishAt, controls.timeZone)))
     if ((count?.count ?? 0) >= controls.maxPostsPerChannelPerDay) {
       throw conflict('daily_limit', `Daily limit of ${controls.maxPostsPerChannelPerDay} posts reached for a channel`, { channelId: locked.channelId })
     }
