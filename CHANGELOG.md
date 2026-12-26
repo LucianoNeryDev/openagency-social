@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Who can reply, and a post's topic** (`settings.replyAudience`,
+  `settings.topic`): a post on Threads' own API or on Bluesky can leave its
+  replies to who it mentions, who the account follows or its followers, on
+  Bluesky to nobody; a Threads post can carry a topic. Channels that take them
+  say `replyAudiences` and `topicMaxLength`
+  ([docs](docs/api.md#who-can-reply)). Not yet tried on a live account.
 - **Turning the comments of an Instagram post off and on** after it is out:
   `GET` and `PUT /v1/jobs/:id/comments`, on channels that say
   `switchesComments` ([docs](docs/api.md#comments-on-or-off)). Not yet tried on a

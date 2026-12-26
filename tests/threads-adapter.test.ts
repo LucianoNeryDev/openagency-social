@@ -92,6 +92,20 @@ describe('Threads posts', () => {
     expect(calls[4]!.form).toEqual({ media_type: 'CAROUSEL', children: '1,2', text: 'Buongiorno' })
   })
 
+  it('says who can reply and the topic on the container that is published', async () => {
+    const { adapter, calls } = threads([json({ id: '1' }), json({ id: '2' }), json({ status: 'FINISHED' }), json({ status: 'FINISHED' }), json({ id: '10' }), json({ status: 'FINISHED' }), json({ id: '100' }), json({})])
+    expect((await adapter.publish(app, post({ media: [image('i'), image('j')], settings: { replyAudience: 'followers', topic: ' Pane fresco ' } }))).kind).toBe('published')
+    const [first, , , , whole] = calls
+    expect(first!.form).not.toHaveProperty('reply_control')
+    expect(first!.form).not.toHaveProperty('topic_tag')
+    expect(whole!.form).toMatchObject({ media_type: 'CAROUSEL', reply_control: 'followers_only', topic_tag: 'Pane fresco' })
+    const check = (settings: Record<string, unknown>) => () => adapter.validateSettings('threads_profile', settings, [], 'Ciao')
+    expect(check({ replyAudience: 'mentioned', topic: 'è'.repeat(50) })).not.toThrow()
+    expect(check({ replyAudience: 'nobody' })).toThrow('mentioned, following, followers')
+    for (const topic of ['', 'a'.repeat(51), 'S.p.A.', 'Pane & vino']) expect(check({ topic })).toThrow('topic is 1 to 50')
+    expect(adapter.limits()).toMatchObject({ replyAudiences: ['mentioned', 'following', 'followers'], topicMaxLength: 50 })
+  })
+
   it('fails for sure before the publishing request, and is uncertain only about that one', async () => {
     const outcome = async (answers: Answer[]) => {
       const { adapter, calls } = threads(answers)

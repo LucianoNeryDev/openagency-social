@@ -362,11 +362,19 @@ export interface ChannelLimits {
   maxUserTags?: number
   /** A post can say the place it is at (`settings.location`), which `place` names; absent where not. */
   takesLocation?: true
+  /** Who a post can leave its replies to (`settings.replyAudience`), beside everyone; absent where it cannot say. */
+  replyAudiences?: readonly ReplyAudience[]
+  /** The longest topic a post can carry (`settings.topic`), in characters; absent where none. */
+  topicMaxLength?: number
   /** The post formats the kind publishes (`settings.format`), src/platforms/formats.ts. */
   formats?: string[]
   /** Whether a photo's description (alternative text) goes with it; absent: it is left out. */
   describesPhotos?: boolean
 }
+
+/** Who can reply to a post: who it mentions, who the account follows, its followers, or nobody. */
+export const replyAudiences = ['mentioned', 'following', 'followers', 'nobody'] as const
+export type ReplyAudience = typeof replyAudiences[number]
 
 export interface PlaceInput {
   channel: ChannelTarget

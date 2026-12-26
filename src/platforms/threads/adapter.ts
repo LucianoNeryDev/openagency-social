@@ -18,7 +18,7 @@ import {
   type ChannelLimits, type ChannelTarget, type ConnectedAccount, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome,
   type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo,
   type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformPostType, type PlatformResponse, type PublishingQuota, type PublishInput,
-  type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput,
+  type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyAudience, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput,
   type ResponsesResult,
 } from '../types.js'
 
@@ -43,7 +43,17 @@ export const threadsLimitCode = 'threads_publishing_limit'
 const refreshBeforeMs = 10 * 86_400_000
 const dayMs = 86_400_000
 
-const settingsSchema = z.strictObject({ format: z.enum(['post']).optional(), firstComment: firstCommentSchema })
+/**
+ * `reply_control` (threads/reply-management, read 2026-12-26). Its
+ * `parent_post_author_only` is for replies, and nothing closes a post to all.
+ */
+const replyControls = { mentioned: 'mentioned_only', following: 'accounts_you_follow', followers: 'followers_only' } as const satisfies Partial<Record<ReplyAudience, string>>
+type ThreadsAudience = keyof typeof replyControls
+const audiences = Object.keys(replyControls) as [ThreadsAudience, ...ThreadsAudience[]]
+/** `topic_tag`: 1 to 50 characters without a period or an ampersand (threads/posts, read 2026-12-26). */
+const topicMaxLength = 50
+const topicSchema = z.string().trim().min(1).refine(topic => Array.from(topic).length <= topicMaxLength && !/[.&\p{Cc}]/u.test(topic))
+const settingsSchema = z.strictObject({ format: z.enum(['post']).optional(), firstComment: firstCommentSchema, replyAudience: z.enum(audiences).optional(), topic: topicSchema.optional() })
 const id = z.string().regex(/^\d{1,40}$/)
 const tokenSchema = z.object({ access_token: z.string().min(1) })
 const longTokenSchema = tokenSchema.extend({ expires_in: z.number().int().positive() })
@@ -170,14 +180,19 @@ export class ThreadsAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: threadsMaxLength, maxMedia: maxCarouselItems, firstCommentMaxLength: threadsMaxLength, describesPhotos: true, ...formatsOf('threads_profile') }
+    return { maxLength: threadsMaxLength, maxMedia: maxCarouselItems, firstCommentMaxLength: threadsMaxLength, describesPhotos: true, replyAudiences: audiences, topicMaxLength, ...formatsOf('threads_profile') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {
     if (kind !== 'threads_profile') throw invalid('unsupported_channel', 'Not a Threads profile')
     checkFormat(kind, settings)
     const parsed = settingsSchema.safeParse(settings)
-    if (!parsed.success) throw invalid('invalid_settings', 'Threads takes no channel settings but format and firstComment')
+    if (!parsed.success) {
+      const wrong = parsed.error.issues.map(issue => issue.path[0])
+      if (wrong.includes('topic')) throw invalid('invalid_settings', `topic is 1 to ${topicMaxLength} characters without a period or an ampersand`)
+      if (wrong.includes('replyAudience')) throw invalid('invalid_settings', `replyAudience is one of ${audiences.join(', ')} on Threads`)
+      throw invalid('invalid_settings', 'Threads takes no channel settings but format, firstComment, replyAudience and topic')
+    }
     for (const text of [content, parsed.data.firstComment]) {
       const length = threadsLength(text ?? '')
       if (length > threadsMaxLength) throw invalid('content_too_long', 'The text is too long for Threads, which counts an emoji as several characters', { length, maxLength: threadsMaxLength })
@@ -243,7 +258,9 @@ export class ThreadsAdapter implements PlatformAdapter {
     } else {
       form = { ...(input.media[0] ? source(input.media[0]) : { media_type: 'TEXT' }), ...text }
     }
-    const container = await this.create(call, user, form)
+    // On the container that is published, never on a carousel's items: what Threads refuses fails here, with nothing visible yet.
+    const { replyAudience, topic } = settingsSchema.parse(input.settings)
+    const container = await this.create(call, user, { ...form, ...(replyAudience ? { reply_control: replyControls[replyAudience] } : {}), ...(topic ? { topic_tag: topic } : {}) })
     return await this.waitFor(call, container, poll, input.heartbeat) ?? container
   }
 

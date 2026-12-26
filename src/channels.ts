@@ -12,7 +12,7 @@ import { changeablePosts } from './changeable-posts.js'
 import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import { retryAfterSeconds } from './pause.js'
-import { RateLimited, type ChannelTarget, type ConnectedAccount } from './platforms/types.js'
+import { RateLimited, type ChannelTarget, type ConnectedAccount, type ReplyAudience } from './platforms/types.js'
 import { messageAvailability, privateReplyAvailability, replyAvailability, type MessageAvailability, type PrivateReplyRules, type ReplyAvailability } from './reply-availability.js'
 import type { LengthUnit } from './text-length.js'
 import { forgetChannelConversations, forgetChannelResponses } from './retention.js'
@@ -41,6 +41,10 @@ export interface ChannelView {
   maxUserTags?: number
   /** A post can say the place it is at (`settings.location`, src/places.ts); absent where not. */
   takesLocation?: true
+  /** Who a post can leave its replies to (`settings.replyAudience`); absent where it cannot say. */
+  replyAudiences?: readonly ReplyAudience[]
+  /** The longest topic a post can carry (`settings.topic`), in characters; absent where none. */
+  topicMaxLength?: number
   /** Whether a photo's description (`mediaDescriptions`) goes with its posts. */
   describesPhotos: boolean
   /** Whether people can reply to comments on it, and why not. */
