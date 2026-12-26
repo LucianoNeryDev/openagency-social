@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { ChannelKind, MetricName } from '../../db/schema.js'
 import { EngineError, invalid } from '../../errors.js'
 import { activityPostsPerRead, clipText } from '../activity.js'
-import { checkFormat, firstCommentSchema, formatsOf } from '../formats.js'
+import { checkFormat, firstCommentSchema, formatOf, formatsOf, splitThread, threadParts } from '../formats.js'
 import { mediaFileBytes } from '../../media.js'
 import { pickPost } from '../post-match.js'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
@@ -18,6 +18,7 @@ import {
 } from '../types.js'
 import { BlueskyClient, BlueskyError, classify, guardRead, scopeRefused, sessionEnded, type BlueskyOptions, type Refusal } from './client.js'
 import { facetsOf, mentionedHandles } from './facets.js'
+import { contentId, keyAfter, recordKeys } from './records.js'
 
 // Bluesky's API is open to every account: no app to register, no review and
 // no price. An account is connected with an app password, which its owner
@@ -46,7 +47,7 @@ const findPages = 5
 const messagesPerRead = 20
 const conversationsPerRead = 25
 
-const settingsSchema = z.strictObject({ format: z.enum(['post']).optional(), firstComment: firstCommentSchema })
+const settingsSchema = z.strictObject({ format: z.enum(['post', 'thread']).optional(), firstComment: firstCommentSchema })
 const did = z.string().max(2_048).regex(/^did:[a-z]+:[\w.:%-]+$/)
 const optionalText = z.string().optional().nullable()
 const count = z.number().int().nonnegative().optional()
@@ -196,9 +197,17 @@ export class BlueskyAdapter implements PlatformAdapter {
     checkFormat(kind, settings)
     const parsed = settingsSchema.safeParse(settings)
     if (!parsed.success) throw invalid('invalid_settings', 'Bluesky takes no channel settings but format and firstComment')
-    for (const text of [content, parsed.data.firstComment]) {
+    const thread = parsed.data.format === 'thread'
+    if (thread && parsed.data.firstComment) throw invalid('invalid_settings', 'A thread takes no first comment')
+    const parts = thread && content !== undefined ? splitThread(content) : null
+    if (parts && (parts.length < threadParts.min || parts.length > threadParts.max)) {
+      throw invalid('invalid_thread', `A Bluesky thread has ${threadParts.min} to ${threadParts.max} posts, separated by lines holding only ---`, { parts: parts.length })
+    }
+    for (const [index, text] of (parts ?? [content, parsed.data.firstComment]).entries()) {
       const length = Array.from(text ?? '').length
-      if (length > blueskyMaxLength) throw invalid('content_too_long', 'The text is too long for Bluesky', { length, maxLength: blueskyMaxLength })
+      if (length > blueskyMaxLength) {
+        throw invalid('content_too_long', `${parts ? `Post ${index + 1} of the thread` : 'The text'} is too long for Bluesky`, { ...(parts ? { part: index + 1 } : {}), length, maxLength: blueskyMaxLength })
+      }
     }
     if (media.some(isVideo)) {
       if (media.length > 1) throw invalid('mixed_media', 'A Bluesky post takes one video, or up to four images')
@@ -212,25 +221,50 @@ export class BlueskyAdapter implements PlatformAdapter {
   }
 
   async publish(_app: ResolvedProviderApp | null, input: PublishInput): Promise<PublishOutcome> {
-    let record: Record<string, unknown>
+    const thread = formatOf(input.settings) === 'thread'
+    const records: Array<Record<string, unknown>> = []
     try {
       const uploaded = await this.embed(input)
       if ('refused' in uploaded) return uploaded.refused
-      record = { ...await this.post(input.token, input.content), ...uploaded }
+      const madeAt = Date.now()
+      for (const [index, text] of (thread ? splitThread(input.content) : [input.content]).entries()) {
+        // Photos and the video go with the first; each is made a moment after the one before, so they stay in order.
+        records.push({ ...await this.post(input.token, text, { madeAt: madeAt + index }), ...(index ? {} : uploaded) })
+        await input.heartbeat?.()
+      }
     } catch (error) {
       return classify(error, false)
     }
     await input.beforeVisible?.()
     try {
-      const { uri } = await this.create(input.token, input.channel, postCollection, record)
+      const uri = thread ? await this.createThread(input.token, input.channel, records) : (await this.create(input.token, input.channel, postCollection, records[0]!)).uri
       return { kind: 'published', externalId: uri, url: postUrl(uri)! }
     } catch (error) {
       return classify(error, true)
     }
   }
 
+  /**
+   * A thread's posts, written in one request that Bluesky takes whole or not
+   * at all, so a thread is never left half published. Each names the first
+   * and the one before it by address and content, worked out here.
+   */
+  private async createThread(token: string, channel: ChannelTarget, records: Array<Record<string, unknown>>) {
+    const keys = recordKeys(records.length)
+    let root: z.infer<typeof strongRef> | undefined
+    let parent: z.infer<typeof strongRef> | undefined
+    const writes = records.map((record, index) => {
+      const value = root && parent ? { ...record, reply: { root, parent } } : record
+      parent = { uri: `at://${channel.externalId}/${postCollection}/${keys[index]}`, cid: contentId(value) }
+      root ??= parent
+      return { $type: 'com.atproto.repo.applyWrites#create', collection: postCollection, rkey: keys[index], value }
+    })
+    await this.client.procedure('com.atproto.repo.applyWrites', { token, json: { repo: channel.externalId, writes } })
+    return root!.uri
+  }
+
   /** A post's text with its links, hashtags and mentions marked. A mentioned handle nobody has stays plain text; a lookup that fails stops the post, unsent. */
-  private async post(token: string, text: string, deadlineInMs?: () => number) {
+  private async post(token: string, text: string, { deadlineInMs, madeAt = Date.now() }: { deadlineInMs?: () => number, madeAt?: number } = {}) {
     const dids = new Map<string, string>()
     for (const handle of mentionedHandles(text).slice(0, 10)) {
       try {
@@ -240,7 +274,7 @@ export class BlueskyAdapter implements PlatformAdapter {
       }
     }
     const facets = facetsOf(text, dids)
-    return { $type: postCollection, text, ...(facets.length ? { facets } : {}), createdAt: new Date().toISOString() }
+    return { $type: postCollection, text, ...(facets.length ? { facets } : {}), createdAt: new Date(madeAt).toISOString() }
   }
 
   private async create(token: string, channel: ChannelTarget, collection: string, record: Record<string, unknown>, deadlineInMs?: () => number) {
@@ -320,10 +354,12 @@ export class BlueskyAdapter implements PlatformAdapter {
 
   async reconcile(_app: ResolvedProviderApp | null, input: ReconcileInput): Promise<ReconcileOutcome> {
     const { records } = await guardRead(() => this.ownPosts(input.token, input.channel))
+    // A thread is found by its first post: the others are replies to it.
+    const content = formatOf(input.settings) === 'thread' ? splitThread(input.content)[0] ?? '' : input.content
     return pickPost(records.filter(record => !record.value.reply).map(record => {
       const url = postUrl(record.uri)
       return { id: record.uri, text: record.value.text ?? null, createdAt: date(record.value.createdAt)?.getTime() ?? null, ...(url ? { url } : {}) }
-    }), input)
+    }), { ...input, content })
   }
 
   private async posts(token: string, uris: string[], deadlineInMs?: () => number) {
@@ -427,7 +463,7 @@ export class BlueskyAdapter implements PlatformAdapter {
     try {
       const parent = await this.answered(token, channel, target, deadlineInMs)
       if ('kind' in parent) return parent
-      record = { ...await this.post(token, text, deadlineInMs), reply: { root: parent.root, parent: { uri: parent.uri, cid: parent.cid } } }
+      record = { ...await this.post(token, text, { deadlineInMs }), reply: { root: parent.root, parent: { uri: parent.uri, cid: parent.cid } } }
     } catch (error) {
       return refusedReply(classify(error, false))
     }
@@ -515,11 +551,26 @@ export class BlueskyAdapter implements PlatformAdapter {
   }
 
   postChangeRules(kind: ChannelKind) {
-    return kind === 'bluesky_account' ? { formats: ['post'], permission: postScope } : null
+    return kind === 'bluesky_account' ? { formats: ['post', 'thread'], permission: postScope } : null
   }
 
   async deletePost(_app: ResolvedProviderApp | null, input: DeletePostInput): Promise<DeletePostOutcome> {
-    return this.removePost(input.token, input.channel, input.postExternalId, 'post_gone')
+    const { token, channel, postExternalId: root } = input
+    const key = postAddress(root)?.rkey
+    const next = key && keyAfter(key, 1)
+    try {
+      // The rest of a thread goes first, its last post before the others: stopped halfway, trying again finds what is left.
+      const rest: string[] = []
+      for (let step = 1; next && step < threadParts.max; step++) {
+        const post = await this.own(token, channel, keyAfter(key, step)!)
+        if (post?.value.reply?.root.uri !== root) break
+        rest.push(keyAfter(key, step)!)
+      }
+      for (const rkey of rest.reverse()) await this.remove(token, channel, postCollection, rkey)
+    } catch (error) {
+      return refusedReply(classify(error, false)) as HideCommentOutcome
+    }
+    return this.removePost(token, channel, root, 'post_gone')
   }
 
   /** Bluesky has no answering window. A message may be deleted only from the account's own view, so none is deleted here. */

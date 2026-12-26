@@ -3,8 +3,8 @@
 ## Unreleased
 
 - **Bluesky through its own API** (`bluesky_account`): posts with text, up to
-  four images or one video, links, hashtags and mentions marked, a first
-  comment, comments read and answered at every depth, liked and deleted, posts
+  four images or one video, links, hashtags and mentions marked, threads
+  (`format: thread`) written whole or not at all, a first comment, comments read and answered at every depth, liked and deleted, posts
   deleted, direct messages, and account and post numbers (Bluesky counts no
   views). Free, with no app to register and no review: an account is connected
   with an app password (`POST /v1/tenants/:org/bluesky/accounts`), which is

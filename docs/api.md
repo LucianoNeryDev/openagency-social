@@ -221,7 +221,7 @@ again when the job runs. The channel list gives each kind's `formats`.
 | `linkedin_profile`, `linkedin_page` | `post` | as without a format | |
 | `pinterest_account` | `pin` | as without a format | |
 | `reddit_account` | `post` | as without a format | |
-| `bluesky_account` | `post` (the default) | text, up to 4 JPEG or PNG images, or one MP4 | the post |
+| `bluesky_account` | `post` (the default), `thread` | text, up to 4 JPEG or PNG images, or one MP4; with a thread, they go with its first post | the post, or a thread: see below |
 
 - **Instagram** (both the Page-linked and the Instagram-login kind) publishes
   each format through containers, as before. A `carousel` makes one
@@ -259,14 +259,17 @@ again when the job runs. The channel list gives each kind's `formats`.
   minutes](https://support.google.com/youtube/answer/15424877), read
   2026-12-14). The format only refuses, on submit, a wide (`aspect_ratio`)
   or longer (`video_too_long`) video.
-- **Threads on X and Threads**: with `format: thread` the content is split on
+- **Threads on X, Threads and Bluesky**: with `format: thread` the content is split on
   lines that hold only `---`; each part is trimmed and empty parts dropped.
   A thread has 2 to 25 posts (`400 invalid_thread`, `detail.parts`), and each
   is checked against the kind's `maxLength` in its `lengthUnit` (X's weighted
   length; `400 content_too_long` with `detail` `{part, length, maxLength,
-  lengthUnit}`); the whole text is not. The runner writes every post in the
+  lengthUnit}`); the whole text is not. On X and Threads the runner writes every post in the
   site's composer ("+" on X, "Add to thread" on Threads), media on the
-  first, and sends them with one click. The receipt is the first post. A
+  first, and sends them with one click. On Bluesky the whole thread is one
+  request that its server takes or refuses as one, and a thread takes no
+  `firstComment`; deleting it deletes every post of it. The receipt is the
+  first post. A
   runner released before post formats refuses a thread or TikTok photo post
   (the job fails as `runner_rejected`); see
   [docs/deploy.md](deploy.md#browser-runner) for the release order.
@@ -396,7 +399,7 @@ and never stored. Refusals: `400 login_refused` (wrong name or app password),
 `detail.until`, `503 platform_unavailable`. Posts take up to 300 characters,
 with up to 4 JPEG or PNG images (2 MB each) or one MP4 video (H.264 or HEVC,
 300 MB); links, `#hashtags` and `@handles` in the text are made tappable.
-Settings: `format` (`post`) and `firstComment` (300 characters). Its comments
+Settings: `format` (`post` or `thread`) and `firstComment` (300 characters, on a post). Its comments
 are read at every depth (as many as Bluesky lists for a thread, the newest 300
 kept), answered, liked and deleted, but not hidden, and its posts can be
 deleted, not edited. Bluesky counts no views: `views` is always in

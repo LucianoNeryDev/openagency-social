@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChannelKind } from '../src/db/schema.js'
 import { BlueskyAdapter } from '../src/platforms/bluesky/adapter.js'
 import { facetsOf } from '../src/platforms/bluesky/facets.js'
+import { contentId, keyAfter, recordKeys } from '../src/platforms/bluesky/records.js'
 import { PostGone, RateLimited, ReauthRequired, type MediaFile, type MediaInfo, type PublishInput, type ReplyInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { mediaFile } from './fixtures/media.js'
 
@@ -167,6 +168,43 @@ describe('publishing on Bluesky', () => {
       .toEqual({ kind: 'published', externalId: uri('p'), url: url('p') })
   })
 
+  const thread = { settings: { format: 'thread' }, content: 'Uno\n---\nDue\n---\nTre' }
+
+  it('writes a thread in one request, each post naming the first and the one before it', async () => {
+    const blob = { $type: 'blob', ref: { $link: 'bafkreibme22gw2h7y2h7tg2fhqotaqjucnbc24deqo72b6mkl2egezxhvy' }, mimeType: 'image/jpeg', size: 1 }
+    const { adapter, calls } = bluesky([json({ blob }), json({ results: [] })])
+    const outcome = await adapter.publish(app, post({ ...thread, media: [image('m1')] }))
+    expect(calls.map(call => call.name)).toEqual(['uploadBlob', 'applyWrites'])
+    const { repo, writes } = calls[1]!.body
+    const [first, second, third] = writes
+    expect(repo).toBe(me)
+    expect(writes.map((write: { $type: string }) => write.$type)).toEqual(Array(3).fill('com.atproto.repo.applyWrites#create'))
+    expect(writes.map((write: { value: { text: string } }) => write.value.text)).toEqual(['Uno', 'Due', 'Tre'])
+    expect(writes.map((write: { value: object }) => 'embed' in write.value)).toEqual([true, false, false])
+    const ref = (write: { rkey: string, value: Record<string, unknown> }) => ({ uri: uri(write.rkey), cid: contentId(write.value) })
+    expect(first.value.reply).toBeUndefined()
+    expect(second.value.reply).toEqual({ root: ref(first), parent: ref(first) })
+    expect(third.value.reply).toEqual({ root: ref(first), parent: ref(second) })
+    expect(first.value.createdAt < second.value.createdAt && second.value.createdAt < third.value.createdAt).toBe(true)
+    expect(outcome).toEqual({ kind: 'published', externalId: uri(first.rkey), url: url(first.rkey) })
+  })
+
+  it('is in doubt about a whole thread, never a part, and finds it by its first post', async () => {
+    expect(await bluesky([new Error('reset')]).adapter.publish(app, post(thread))).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
+    const { adapter } = bluesky([json({ records: [{ uri: uri('p'), cid: 'p', value: { text: 'Uno', createdAt: '2026-12-26T10:00:05.000Z' } }] })])
+    expect(await adapter.reconcile(app, { attemptId: 'a', channel, token, ...thread, since: new Date('2026-12-26T10:00:00Z'), excludeExternalIds: [] })).toMatchObject({ kind: 'published', externalId: uri('p') })
+  })
+
+  it('refuses a thread of one post, of too many, with a long one or with a first comment', () => {
+    const { adapter } = bluesky([])
+    const check = (content: string, settings = {}) => () => adapter.validateSettings('bluesky_account', { format: 'thread', ...settings }, [], content)
+    expect(check(`${'a'.repeat(300)}\n---\n${'b'.repeat(300)}`)).not.toThrow()
+    expect(check('Uno')).toThrow('2 to 25')
+    expect(check(Array(26).fill('Uno').join('\n---\n'))).toThrow('2 to 25')
+    expect(check(`Uno\n---\n${'b'.repeat(301)}`)).toThrow('Post 2')
+    expect(check(thread.content, { firstComment: 'Ciao' })).toThrow('no first comment')
+  })
+
   it('refuses what Bluesky would refuse', () => {
     const { adapter } = bluesky([])
     const check = (media: MediaInfo[], content = 'Ciao', settings = {}) => () => adapter.validateSettings('bluesky_account', settings, media, content)
@@ -262,6 +300,36 @@ describe('Bluesky comments', () => {
     expect(await adapter.deletePost(app, { channel, token, postExternalId: uri('post', anna) })).toMatchObject({ kind: 'failed', code: 'post_gone' })
     expect(await adapter.deletePost(app, { channel, token, postExternalId: `at://${me}/app.bsky.graph.follow/f1` })).toMatchObject({ kind: 'failed', code: 'post_gone' })
     expect(calls).toHaveLength(2)
+  })
+
+  it('deletes a whole thread, last post first, and stops at a post that is not part of it', async () => {
+    const [first, second, third, fourth] = recordKeys(4) as [string, string, string, string]
+    const record = (key: string, root: string) => json({ uri: uri(key), cid: key, value: { text: 'x', reply: { root: { uri: uri(root), cid: 'c' }, parent: { uri: uri(root), cid: 'c' } } } })
+    const { adapter, calls } = bluesky([record(second, first), record(third, first), record(fourth, 'other'), json({}), json({}), json({})])
+    expect(await adapter.deletePost(app, { channel, token, postExternalId: uri(first) })).toEqual({ kind: 'done' })
+    expect(calls.slice(3).map(call => call.body.rkey)).toEqual([third, second, first])
+    const failing = bluesky([record(second, first), refused('RecordNotFound'), refused('UpstreamFailure', 502)])
+    expect(await failing.adapter.deletePost(app, { channel, token, postExternalId: uri(first) })).toMatchObject({ kind: 'failed', retryable: true })
+    expect(failing.calls).toHaveLength(3)
+  })
+})
+
+describe('Bluesky records', () => {
+  it('gives a post the content ID Bluesky gave it', () => {
+    // A public post of Bluesky's own account, as its server gives it: text beyond ASCII, a link to a file, a mention and nested numbers.
+    expect(contentId({ text: 'Encrypted DMs from your Bluesky profile—now for Android and iOS!\n\nOur friends at Germ have built end-to-end encrypted messaging, including voice notes, on the same open protocol as Bluesky. Log in to Germ with your Bluesky account for fully private DMs.\n\nTry it: @germnetwork.com',
+      $type: 'app.bsky.feed.post', embed: { $type: 'app.bsky.embed.images', images: [{ alt: 'Graphic showing the Germ DM button at the top of a Bluesky profile.',
+        image: { ref: { $link: 'bafkreiau3zyexluy3ri4q4az2fiiagzsmn5x4drfv2pttv7z4bzxd7nopu' }, size: 1216309, $type: 'blob', mimeType: 'image/jpeg' }, aspectRatio: { width: 2400, height: 2400 } }] },
+      langs: ['en'], facets: [{ $type: 'app.bsky.richtext.facet', index: { byteEnd: 281, byteStart: 265 }, features: [{ did: 'did:plc:4yvwfwxfz5sney4twepuzdu7', $type: 'app.bsky.richtext.facet#mention' }] }],
+      createdAt: '2026-11-18T17:05:26.596Z' })).toBe('bafyreidmek54k7omtngzcobp6dwrszrcmulo77uhgo2uttgmm5vwkwcdda')
+  })
+
+  it('makes keys that sort in order and are one step apart', () => {
+    const keys = recordKeys(25)
+    expect([...keys].sort()).toEqual(keys)
+    expect(keys.every(key => /^[234567a-z]{13}$/.test(key))).toBe(true)
+    expect(keyAfter(keys[0]!, 24)).toBe(keys[24])
+    expect(keyAfter('post', 1)).toBeNull()
   })
 })
 
