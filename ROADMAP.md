@@ -208,14 +208,11 @@ Updated 2026-12-24.
   clearer errors from Meta on failed sends, documentation of the token
   types, quieter logs for a tenant without an organization, and templates
   and media so a conversation can be reopened after 24 hours.
-- Comments through Meta's webhooks instead of reading every watched post on
-  a schedule.
 - Media kept outside PostgreSQL, in object storage, so backups and restores
   stay small.
 - Official APIs for Threads and LinkedIn, then Google Business Profile and
   Bluesky.
 - Release 0.2.0, with tagged releases from then on.
-- Hiding comments.
 - Google Business Profile reviews: new reviews read, answered through the
   same decision, drafts, risk gate and approval as comments, and their
   ratings in the statistics. Needs Portal.

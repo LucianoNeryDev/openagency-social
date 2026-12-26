@@ -88,7 +88,7 @@ export const operations: Operation[] = [
   { method: 'get', path: '/v1/tenants/:org/conversations/:conversation', tag: 'Direct messages', summary: 'Read one conversation' },
   { method: 'get', path: '/v1/tenants/:org/conversations/:conversation/messages', tag: 'Direct messages', summary: 'A conversation\'s messages, newest first',
     query: queries.conversationMessages },
-  { method: 'post', path: '/v1/meta/notifications', tag: 'Notifications', summary: 'Pages and Instagram objects Meta says changed (IDs only)', body: bodies.metaNotifications },
+  { method: 'post', path: '/v1/meta/notifications', tag: 'Notifications', summary: 'Pages and Instagram accounts Meta says have new messages, or posts of theirs with a new comment (IDs only)', body: bodies.metaNotifications },
   { method: 'post', path: '/v1/whatsapp/notifications', tag: 'Notifications', summary: 'A WhatsApp notification as Meta sent it, with its X-Hub-Signature-256',
     rawBody: { contentType: 'application/json', description: 'The raw body Meta signed, at most 1.1 MB' } },
   { method: 'post', path: '/v1/tenants/:org/whatsapp/numbers', tag: 'Direct messages', summary: 'Connect a WhatsApp business number with an operator token',

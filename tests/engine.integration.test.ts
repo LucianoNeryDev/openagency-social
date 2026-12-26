@@ -28,6 +28,7 @@ import { CallBudget, maxShareDeferrals, pacificDay, shareRetryDelayMs } from '..
 import { collectDueChannelMetrics, readChannelMetrics } from '../src/channel-metrics.js'
 import { createEngineApp } from '../src/http/app.js'
 import { collectDueResponses, readResponses, watchResponses } from '../src/responses.js'
+import { notifyMeta } from '../src/conversations.js'
 import { checkDueTokens } from '../src/token-check.js'
 import { applyRetention } from '../src/retention.js'
 import { createServer } from 'node:http'
@@ -2041,6 +2042,45 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       await collectDueResponses(context)
       const [after] = await db.select().from(responseChecks)
       expect(after!.nextCheckAt.getTime() - now.getTime()).toBe(2 * minute)
+    })
+
+    it('reads a post\'s comments again, twice, when Meta says it has a new one', async () => {
+      const { channels: [channel], jobs: [job] } = await published()
+      await collectDueResponses(context)
+      const [done] = await db.select({ receipt: jobs.receipt }).from(jobs).where(eq(jobs.id, job!.id))
+      const posts = [done!.receipt!.externalId]
+      const checks = async () => (await collectDueResponses(context)).checked
+      const news = (over: object = {}) => notifyMeta(context, [{ object: 'page', id: channel!.externalId, posts, ...over }])
+      advance(minute)
+      // Another post, another Page, an Instagram account of the same number: nothing.
+      expect(await news({ posts: ['1_999'] })).toEqual({ channelIds: [], jobIds: [] })
+      expect(await news({ id: '404' })).toEqual({ channelIds: [], jobIds: [] })
+      expect(await news({ object: 'instagram' })).toEqual({ channelIds: [], jobIds: [] })
+      expect(await collectDueResponses(context)).toEqual({ checked: 0, failed: 0 })
+
+      expect(await news()).toEqual({ channelIds: [], jobIds: [job!.id] })
+      expect(await checks()).toBe(1)
+      advance(30_000)
+      expect(await checks()).toBe(1)
+      advance(30_000)
+      expect(await checks()).toBe(0)
+
+      // Another comment right after a read waits for the next one, and has its own second read.
+      await news()
+      expect(await checks()).toBe(1)
+      advance(10_000)
+      await news()
+      expect(await checks()).toBe(0)
+      advance(20_000)
+      expect(await checks()).toBe(1)
+      advance(30_000)
+      expect(await checks()).toBe(1)
+      advance(30_000)
+      expect(await checks()).toBe(0)
+      // A person watching the post keeps their five minutes.
+      const { watchUntil } = await watchResponses(context, org, [job!.id])
+      await news()
+      expect((await db.select().from(responseChecks))[0]!.watchUntil!.toISOString()).toBe(watchUntil)
     })
 
     it('keeps a read whose usage is high and pauses the app before Meta refuses', async () => {

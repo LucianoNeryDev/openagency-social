@@ -12,7 +12,7 @@ import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
 import { isSyntheticId } from './platforms/browser/protocol.js'
 import { RateLimited, ReauthRequired, type PlatformAdapter, type PlatformConversation, type PlatformMessage } from './platforms/types.js'
-import { decodeCursor, encodeCursor, responseRetryDelayMs } from './responses.js'
+import { decodeCursor, encodeCursor, notifyComments, responseRetryDelayMs } from './responses.js'
 import { messagesRetentionMs } from './retention.js'
 import { emitWebhookEvents } from './webhooks.js'
 import { markNeedsReauth } from './token-check.js'
@@ -98,18 +98,26 @@ export async function requestConversationSync(context: EngineContext, organizati
 /**
  * Meta's webhook told the dashboard that something changed on these Pages
  * or Instagram accounts; the dashboard forwards only their IDs. Nothing in
- * the notification is trusted: the matching channels are read again.
+ * the notification is trusted: the matching channels are read again, or, for
+ * an object that names `posts`, the comments of those posts.
  */
-export async function notifyMeta(context: EngineContext, objects: Array<{ object: 'page' | 'instagram', id: string }>) {
-  const pages = objects.filter(value => value.object === 'page').map(value => value.id)
-  const accounts = objects.filter(value => value.object === 'instagram').map(value => value.id)
-  const matching = or(
-    pages.length ? and(eq(channels.platform, 'meta'), eq(channels.kind, 'facebook_page'), inArray(channels.externalId, pages)) : undefined,
-    accounts.length ? and(inArray(channels.platform, ['meta', 'instagram']), eq(channels.kind, 'instagram_account'), inArray(channels.externalId, accounts)) : undefined)
-  if (!matching) return { channelIds: [] }
+export async function notifyMeta(context: EngineContext, objects: Array<{ object: 'page' | 'instagram', id: string, posts?: string[] }>) {
+  const jobIds: string[] = []
+  for (const { posts, ...object } of objects) if (posts) jobIds.push(...await notifyComments(context, metaChannels([object])!, posts))
+  const matching = metaChannels(objects.filter(value => !value.posts))
+  if (!matching) return { channelIds: [], jobIds }
   await ensureChecks(context, matching)
   const ids = context.db.select({ id: channels.id }).from(channels).where(matching)
-  return { channelIds: await makeDue(context.db, inArray(conversationChecks.channelId, ids), clock(context)) }
+  return { channelIds: await makeDue(context.db, inArray(conversationChecks.channelId, ids), clock(context)), jobIds }
+}
+
+/** The channels Meta's objects are; undefined for none. */
+function metaChannels(objects: Array<{ object: 'page' | 'instagram', id: string }>) {
+  const pages = objects.filter(value => value.object === 'page').map(value => value.id)
+  const accounts = objects.filter(value => value.object === 'instagram').map(value => value.id)
+  return or(
+    pages.length ? and(eq(channels.platform, 'meta'), eq(channels.kind, 'facebook_page'), inArray(channels.externalId, pages)) : undefined,
+    accounts.length ? and(inArray(channels.platform, ['meta', 'instagram']), eq(channels.kind, 'instagram_account'), inArray(channels.externalId, accounts)) : undefined)
 }
 
 type Channel = typeof channels.$inferSelect

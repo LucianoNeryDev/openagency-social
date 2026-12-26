@@ -44,7 +44,9 @@ export const bodies = {
   /** What a person found on the platform for an uncertain reply or message. */
   sendOutcome: z.strictObject({ outcome: z.enum(['sent', 'not_sent']) }),
   conversationSync: z.strictObject({ channelId: z.uuid().optional() }),
-  metaNotifications: z.strictObject({ objects: z.array(z.strictObject({ object: z.enum(['page', 'instagram']), id: z.string().regex(/^\d{1,30}$/) })).min(1).max(100) }),
+  metaNotifications: z.strictObject({ objects: z.array(z.strictObject({ object: z.enum(['page', 'instagram']), id: z.string().regex(/^\d{1,30}$/),
+    /** The posts that have a new comment, by any ID Meta gives them; without it, the messages have news. */
+    posts: z.array(z.string().regex(/^\d{1,30}(_\d{1,30})?$/)).min(1).max(100).optional() })).min(1).max(100) }),
   outboxAck: z.strictObject({ ids: z.array(z.uuid()).min(1).max(200) }),
   reconcileJob: z.strictObject({ organizationId }),
 }

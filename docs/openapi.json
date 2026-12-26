@@ -4793,7 +4793,7 @@
         "tags": [
           "Notifications"
         ],
-        "summary": "Pages and Instagram objects Meta says changed (IDs only)",
+        "summary": "Pages and Instagram accounts Meta says have new messages, or posts of theirs with a new comment (IDs only)",
         "requestBody": {
           "required": true,
           "content": {
@@ -4818,6 +4818,15 @@
                         "id": {
                           "type": "string",
                           "pattern": "^\\d{1,30}$"
+                        },
+                        "posts": {
+                          "minItems": 1,
+                          "maxItems": 100,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^\\d{1,30}(_\\d{1,30})?$"
+                          }
                         }
                       },
                       "required": [
