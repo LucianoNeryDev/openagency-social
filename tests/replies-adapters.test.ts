@@ -176,6 +176,30 @@ describe('Meta replies', () => {
     expect(await like(meta([]).adapter, true, igAccount)).toMatchObject({ code: 'not_supported' })
   })
 
+  it('turns the comments of an Instagram post off and on, and reads which it is', async () => {
+    const post = { channel: igAccount, token: 'token-abc', postExternalId: '17900' }
+    const { calls, adapter } = meta([json({ success: true }), json({ id: '17900', is_comment_enabled: false })])
+    expect(await adapter.setCommentsOpen(metaApp, { ...post, open: false })).toEqual({ kind: 'done' })
+    expect(await adapter.commentsOpen(metaApp, post)).toEqual({ kind: 'ok', open: false })
+    expect(calls.map(call => [call.method, call.url.pathname])).toEqual([['POST', '/v26.0/17900'], ['GET', '/v26.0/17900']])
+    expect(String(calls[0]!.body)).toContain('comment_enabled=false')
+    expect(calls[1]!.url.searchParams.get('fields')).toBe('is_comment_enabled')
+    const login = instagramLogin([json({ success: true }), json({ is_comment_enabled: true })])
+    expect(await login.adapter.setCommentsOpen(instagramApp, { ...post, open: true })).toEqual({ kind: 'done' })
+    expect(await login.adapter.commentsOpen(instagramApp, post)).toEqual({ kind: 'ok', open: true })
+    expect(login.calls[0]!.url.host).toBe('graph.instagram.com')
+    // What is gone is the post; an answer that does not say is no answer.
+    const gone = graphError(400, 100, { error_subcode: 33 })
+    expect(await meta([gone]).adapter.setCommentsOpen(metaApp, { ...post, open: false })).toMatchObject({ code: 'post_gone' })
+    expect(await meta([gone]).adapter.commentsOpen(metaApp, post)).toMatchObject({ code: 'post_gone' })
+    expect(await meta([json({ id: '17900' })]).adapter.commentsOpen(metaApp, post)).toMatchObject({ kind: 'failed', retryable: true })
+    expect(await meta([timeout]).adapter.setCommentsOpen(metaApp, { ...post, open: false })).toMatchObject({ retryable: true, code: 'platform_error' })
+    // Meta documents no switch for a Page's posts.
+    expect(adapter.switchesComments('facebook_page')).toBe(false)
+    expect(await meta([]).adapter.setCommentsOpen(metaApp, { ...post, channel: page, open: false })).toMatchObject({ code: 'not_supported' })
+    expect(await meta([]).adapter.commentsOpen(metaApp, { ...post, channel: page })).toMatchObject({ code: 'not_supported' })
+  })
+
   it('deletes a reply by its ID', async () => {
     const { calls, adapter } = meta([json({ success: true }), json({ success: true })])
     expect(await adapter.deleteReply(metaApp, { channel: page, token: 'token-abc', replyExternalId: '1_2_3' })).toEqual({ kind: 'done' })

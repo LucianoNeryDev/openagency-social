@@ -8,14 +8,14 @@ import { formatsOf } from '../formats.js'
 import { guardRateLimit, watchUsage } from '../meta/classify.js'
 import { instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics, orGone } from '../meta/metrics.js'
 import { downloadAttachment, findDirectMessage, metaMessagePhoto, metaMessageVideo, privateReplyDays, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage, sendPrivateReply } from '../meta/messages.js'
-import { deleteReply, hideComment, instagramFindReply, instagramReply } from '../meta/replies.js'
+import { deleteReply, hideComment, instagramCommentsOpen, instagramFindReply, instagramReply, setInstagramCommentsOpen } from '../meta/replies.js'
 import { instagramResponses } from '../meta/responses.js'
 import {
   ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
   type ConversationMessagesInput, type ConversationsInput, type ConversationsResult, type DeleteReplyInput, type DeleteReplyOutcome, type FindMessageInput, type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentInput, type HideCommentOutcome,
   type MediaInfo, type MediaDownloadInput, type MediaDownloadResult, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type PlatformAdapter, type PlatformMessage, type MetricsInput, type MetricsResult, type PublishInput,
   type PrivateReplyInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput,
-  type ResponsesResult, type SendMessageInput, type SendMessageOutcome, type ChannelTarget,
+  type ResponsesResult, type SendMessageInput, type SendMessageOutcome, type ChannelTarget, type CommentsOpenOutcome, type DeletePostInput, type SetCommentsOpenInput,
 } from '../types.js'
 
 export const defaultInstagramScopes = ['instagram_business_basic', 'instagram_business_content_publish', 'instagram_business_manage_insights',
@@ -158,6 +158,14 @@ export class InstagramLoginAdapter implements PlatformAdapter {
 
   async hideComment(_app: ResolvedProviderApp | null, input: HideCommentInput): Promise<HideCommentOutcome> {
     return hideComment(this.graph, { token: input.token }, input, 'instagram_business_manage_comments')
+  }
+
+  async commentsOpen(_app: ResolvedProviderApp | null, input: DeletePostInput): Promise<CommentsOpenOutcome> {
+    return instagramCommentsOpen(this.graph, { token: input.token }, input, 'instagram_business_manage_comments')
+  }
+
+  async setCommentsOpen(_app: ResolvedProviderApp | null, input: SetCommentsOpenInput): Promise<HideCommentOutcome> {
+    return setInstagramCommentsOpen(this.graph, { token: input.token }, input, 'instagram_business_manage_comments')
   }
 
   async deleteReply(_app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome> {

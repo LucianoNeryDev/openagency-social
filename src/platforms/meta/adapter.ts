@@ -10,7 +10,7 @@ import type {
   MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome,
   ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MessageRules, Place, PlaceInput, PrivateReplyInput, MetricsInput, MetricsResult, PlatformAdapter, PlatformMessage,
   PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyInput, ReplyOutcome, ReplyRules, ReplyTargetInput, ReplyTargetOutcome, ResolvedProviderApp,
-  ResponsesInput, ResponsesResult, SendMessageInput, SendMessageOutcome,
+  ResponsesInput, ResponsesResult, SendMessageInput, SendMessageOutcome, CommentsOpenOutcome, SetCommentsOpenInput,
 } from '../types.js'
 import { classify, guardRateLimit, watchUsage } from './classify.js'
 import { pickPost, pickStory, type PostCandidate } from '../post-match.js'
@@ -19,7 +19,7 @@ import { facebookActivity, instagramActivity } from './activity.js'
 import { InstagramPublisher, maxCarouselItems, maxCollaborators, maxUserTags, validateInstagram, type ContainerPoll } from './instagram.js'
 import { downloadAttachment, findDirectMessage, metaMessagePhoto, metaMessageVideo, privateReplyDays, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage, sendPrivateReply } from './messages.js'
 import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics, orGone } from './metrics.js'
-import { deletePagePost, deleteReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramFindReply, instagramReply, likeComment } from './replies.js'
+import { deletePagePost, deleteReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramCommentsOpen, instagramFindReply, instagramReply, likeComment, setInstagramCommentsOpen } from './replies.js'
 import { facebookResponses, instagramResponses } from './responses.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from './token-expiry.js'
 
@@ -502,6 +502,21 @@ export class MetaAdapter implements PlatformAdapter {
     const rules = metaReplyRules[input.channel.kind]
     if (!app || !rules) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
     return hideComment(this.graph, { token: input.token, appSecret: app.secret }, input, rules.permission)
+  }
+
+  /** Meta documents no such switch for a Page's posts. */
+  switchesComments(kind: ChannelKind) {
+    return kind === 'instagram_account'
+  }
+
+  async commentsOpen(app: ResolvedProviderApp | null, input: DeletePostInput): Promise<CommentsOpenOutcome> {
+    if (!app || !this.switchesComments(input.channel.kind)) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    return instagramCommentsOpen(this.graph, { token: input.token, appSecret: app.secret }, input, metaReplyRules.instagram_account!.permission)
+  }
+
+  async setCommentsOpen(app: ResolvedProviderApp | null, input: SetCommentsOpenInput): Promise<HideCommentOutcome> {
+    if (!app || !this.switchesComments(input.channel.kind)) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    return setInstagramCommentsOpen(this.graph, { token: input.token, appSecret: app.secret }, input, metaReplyRules.instagram_account!.permission)
   }
 
   likesComments(kind: ChannelKind) {

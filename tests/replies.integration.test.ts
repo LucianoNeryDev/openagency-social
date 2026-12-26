@@ -20,7 +20,7 @@ import { editPost } from '../src/post-editing.js'
 import { deleteSentReply, setCommentHidden, youtubeModerationsPerDay } from '../src/moderation.js'
 import { reconcileDueMessages } from '../src/messages.js'
 import type {
-  ConnectedAccount, DeletePostInput, EditPostInput, DeleteReplyInput, FindMessageInput, FindReplyInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, PlatformAdapter, PlatformResponse, PrivateReplyInput, PublishInput, ReplyInput, ReplyOutcome, ReplyTargetInput,
+  ConnectedAccount, DeletePostInput, EditPostInput, DeleteReplyInput, FindMessageInput, FindReplyInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, SetCommentsOpenInput, PlatformAdapter, PlatformResponse, PrivateReplyInput, PublishInput, ReplyInput, ReplyOutcome, ReplyTargetInput,
 } from '../src/platforms/types.js'
 import { pinProviderScopes, providerScopes } from '../src/provider-scopes.js'
 import {
@@ -28,6 +28,7 @@ import {
   replyReconcileDelaysMs, replyRequestKey, replyRetryDelayMs, replySubmissionSchema, resolveReply, runReplies, settleReply, submitReply, sweepReplies, type ReplySubmission,
 } from '../src/replies.js'
 import { YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
+import { readPostComments, setPostComments } from '../src/post-comments.js'
 import { setCommentLiked } from '../src/reactions.js'
 import { granted } from './fixtures/reservation.js'
 import { collectDueResponses, readResponses, storeResponses } from '../src/responses.js'
@@ -80,6 +81,12 @@ class FakeReplyPlatform implements PlatformAdapter {
       return this.created.length < there ? { kind: 'done' } : { kind: 'failed', retryable: false, code: 'comment_gone', detail: 'gone' }
     }
   }
+  switchCalls: SetCommentsOpenInput[] = []
+  open = true
+  switchWith: () => Promise<HideCommentOutcome> = async () => ({ kind: 'done' })
+  switchesComments = () => this.platform === 'meta'
+  async commentsOpen() { return { kind: 'ok' as const, open: this.open } }
+  async setCommentsOpen(_app: unknown, input: SetCommentsOpenInput) { this.switchCalls.push(input); this.open = input.open; return this.switchWith() }
   postChangeRules() { return { formats: this.platform === 'meta' ? ['post'] : ['video', 'short'], permission: 'publish_scope' } }
   async deletePost(_app: unknown, input: DeletePostInput) { this.postDeletes.push(input); return this.deletePostWith() }
   async editPost(_app: unknown, input: EditPostInput) { this.postEdits.push(input); return this.editPostWith() }
@@ -1471,6 +1478,42 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
       await expect(edit(job.id)).rejects.toMatchObject({ code: 'daily_limit' })
       expect(youtube.postEdits).toHaveLength(youtubeModerationsPerDay)
     })
+  })
+
+  it('turns the comments of a published post off and on, also during a pause, and stores only that it was asked', async () => {
+    const { job, channel } = await publishedPost(meta)
+    const set = (open: boolean, organizationId = org) => setPostComments(context, job.id, { organizationId, byUserId: 'user-1', open })
+    expect((await listChannels(context, org))[0]).toMatchObject({ switchesComments: true })
+    await setPublishing(context, org, true, [])
+    expect(await set(false)).toEqual({ comments: { open: false } })
+    expect(meta.switchCalls).toEqual([{ channel: expect.objectContaining({ id: channel.id }), token: 'token-secret', postExternalId: job.receipt!.externalId, open: false }])
+    expect(await readPostComments(context, job.id, { organizationId: org })).toEqual({ comments: { open: false } })
+    // Turned on again in the app: read, not remembered.
+    meta.open = true
+    expect(await readPostComments(context, job.id, { organizationId: org })).toEqual({ comments: { open: true } })
+    await set(true)
+    const logged = (await db.select().from(events)).filter(event => event.kind.startsWith('job.comments_'))
+    expect(logged.map(event => [event.kind, event.detail])).toEqual([['job.comments_closed', { postId: job.postId, byUserId: 'user-1' }], ['job.comments_opened', { postId: job.postId, byUserId: 'user-1' }]])
+
+    await expect(set(false, 'other-org')).rejects.toMatchObject({ status: 404 })
+    meta.switchWith = async () => ({ kind: 'failed', retryable: true, code: 'platform_error', detail: 'no' })
+    await expect(set(false)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    meta.switchWith = async () => ({ kind: 'failed', retryable: false, code: 'post_gone', detail: 'no' })
+    await expect(set(false)).rejects.toMatchObject({ code: 'post_gone' })
+    const asked = meta.switchCalls.length
+    const [{ payload }] = await db.select().from(jobs).where(eq(jobs.id, job.id)) as [typeof jobs.$inferSelect]
+    const change = (values: Partial<typeof jobs.$inferInsert>) => db.update(jobs).set(values).where(eq(jobs.id, job.id))
+    // Nobody comments on a story.
+    await change({ payload: { ...payload, settings: { format: 'story' } } })
+    await expect(set(false)).rejects.toMatchObject({ code: 'not_supported' })
+    await change({ payload, origin: 'platform' })
+    await expect(set(false)).rejects.toMatchObject({ code: 'not_published' })
+    await change({ origin: 'engine', deletedAt: now })
+    await expect(set(false)).rejects.toMatchObject({ code: 'post_gone' })
+    expect(meta.switchCalls).toHaveLength(asked)
+    await setPublishing(context, org, false, [])
+    const other = await publishedPost(youtube)
+    await expect(setPostComments(context, other.job.id, { organizationId: org, byUserId: 'user-1', open: false })).rejects.toMatchObject({ code: 'not_supported' })
   })
 
   it('hides so many YouTube comments a day, whatever became of each, as they share the quota comments are read with', async () => {

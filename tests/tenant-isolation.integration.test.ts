@@ -159,6 +159,8 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     await notFound('POST /v1/jobs/:id/reconcile', `/v1/jobs/${ids.job}/reconcile`, { body: { organizationId: b } })
     await notFound('POST /v1/jobs/:id/delete', `/v1/jobs/${ids.job}/delete`, { body: { organizationId: b, byUserId: 'user-b' } })
     await notFound('POST /v1/jobs/:id/edit', `/v1/jobs/${ids.job}/edit`, { body: { organizationId: b, byUserId: 'user-b', content: 'Hijacked' } })
+    await notFound('GET /v1/jobs/:id/comments', `/v1/jobs/${ids.job}/comments?organizationId=${b}`)
+    await notFound('PUT /v1/jobs/:id/comments', `/v1/jobs/${ids.job}/comments`, { body: { organizationId: b, byUserId: 'user-b', open: false } })
     await notFound('POST /v1/jobs/:id/retry', `/v1/jobs/${ids.job}/retry`, { body: { organizationId: b, approvedByUserId: 'user-b', approvedAt: now.toISOString() } })
     const replyText = 'Hijacked'
     const replyDigestB = replyDigest({ jobId: ids.job, parentExternalId: 'c-1', text: replyText })

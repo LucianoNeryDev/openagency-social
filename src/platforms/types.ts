@@ -531,6 +531,10 @@ export interface LikeCommentInput {
 }
 export type LikeCommentOutcome = HideCommentOutcome
 
+/** Whether people can comment on a post now; `post_gone`: the platform does not find it. */
+export type CommentsOpenOutcome = { kind: 'ok', open: boolean } | Extract<HideCommentOutcome, { kind: 'failed' }>
+export interface SetCommentsOpenInput extends DeletePostInput { open: boolean }
+
 /** What a message can be answered with in one tap: the reactions Messenger, Instagram and WhatsApp all offer first; Bluesky takes any emoji. */
 export const messageReactions = ['❤️', '👍', '😂', '😮', '😢', '🙏'] as const
 export type MessageReaction = typeof messageReactions[number]
@@ -824,6 +828,12 @@ export interface PlatformAdapter {
   likesComments?(kind: ChannelKind): boolean
   /** Likes a comment as the account, or takes the like back; the permission is the one replies need. */
   likeComment?(app: ResolvedProviderApp | null, input: LikeCommentInput): Promise<LikeCommentOutcome>
+  /** Whether people can comment on a post of the channel's; the permission is the one replies need. Absent, with `setCommentsOpen`, where the engine cannot switch them. */
+  commentsOpen?(app: ResolvedProviderApp | null, input: DeletePostInput): Promise<CommentsOpenOutcome>
+  /** Lets people comment on a post, or not; the comments that are there stay. */
+  setCommentsOpen?(app: ResolvedProviderApp | null, input: SetCommentsOpenInput): Promise<HideCommentOutcome>
+  /** Whether `setCommentsOpen` works on this kind, on a platform whose kinds differ; absent: on every kind. */
+  switchesComments?(kind: ChannelKind): boolean
   /**
    * Deletes a reply the channel itself wrote; nothing brings it back. Same
    * permission as `replyRules`. Absent where the engine cannot.

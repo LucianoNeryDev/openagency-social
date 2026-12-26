@@ -49,6 +49,8 @@ export interface ChannelView {
   privateReplies: PrivateReplyRules | null
   /** Whether comments on its posts can be hidden (src/moderation.ts): where the platform has it, while replies are available. */
   hidesComments: boolean
+  /** Whether people's comments on a post published from here can be turned off and on (src/post-comments.ts), under the same conditions. */
+  switchesComments: boolean
   /** Whether a reply sent from it can be deleted again (src/moderation.ts), under the same conditions. */
   deletesReplies: boolean
   /** The formats of the posts the engine published on it that can be deleted again (src/post-deletion.ts); empty when none can, or not now. */
@@ -274,6 +276,7 @@ export async function listChannels(context: EngineContext, organizationId: strin
       lengthUnit: limits.lengthUnit ?? 'characters', describesPhotos: limits.describesPhotos ?? false,
       replies: replying, privateReplies: answersPrivately ? privateRules as PrivateReplyRules : null, hidesComments: Boolean(adapter.hideComment && moderates) && replying.available,
       likesComments: Boolean(adapter.likeComment && adapter.likesComments?.(row.kind)) && replying.available,
+      switchesComments: Boolean(adapter.setCommentsOpen && (adapter.switchesComments?.(row.kind) ?? true)) && replying.available,
       deletesReplies: Boolean(adapter.deleteReply && moderates) && replying.available, deletesPosts: [...changeablePosts(context, row, 'deletePost')?.formats ?? []],
       editsPosts: [...changeablePosts(context, row, 'editPost')?.formats ?? []], messages: messageAvailability(context, row), access: accessView(row, now) }
   })

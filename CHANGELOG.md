@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Turning the comments of an Instagram post off and on** after it is out:
+  `GET` and `PUT /v1/jobs/:id/comments`, on channels that say
+  `switchesComments` ([docs](docs/api.md#comments-on-or-off)). Not yet tried on a
+  live account.
 - **The place of an Instagram post** (`settings.location`): photos, carousels
   and reels of an account linked to a Facebook Page can say they are at that
   Page's address, as "Aggiungi luogo" in the app. `GET …/channels/:id/place` names

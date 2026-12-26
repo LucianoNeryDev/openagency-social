@@ -26,6 +26,7 @@ import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
 import { listOutsidePosts } from '../outside-posts.js'
 import { readResponses, watchResponses } from '../responses.js'
 import { deletePost, deletePostSchema, listDeletedPosts } from '../post-deletion.js'
+import { readPostComments, readPostCommentsSchema, setPostComments, setPostCommentsSchema } from '../post-comments.js'
 import { editPost, editPostSchema } from '../post-editing.js'
 import { deleteMessageSchema, deleteSentMessage } from '../message-changes.js'
 import { likeCommentSchema, messageReactionSchema, setCommentLiked, setMessageReaction } from '../reactions.js'
@@ -394,6 +395,11 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   // Replaces the text of a post this engine published, on the platform. Repeating it changes nothing.
   router.post('/v1/jobs/:id/edit', authed(async event => editPost(context, z.uuid().parse(getRouterParam(event, 'id')),
     editPostSchema.parse(await readJson(event)))))
+  // Whether people can comment on a post this engine published: read from the platform, and switched there.
+  router.get('/v1/jobs/:id/comments', authed(async event => readPostComments(context, z.uuid().parse(getRouterParam(event, 'id')),
+    readPostCommentsSchema.parse(getQuery(event)))))
+  router.put('/v1/jobs/:id/comments', authed(async event => setPostComments(context, z.uuid().parse(getRouterParam(event, 'id')),
+    setPostCommentsSchema.parse(await readJson(event)))))
   router.post('/v1/jobs/:id/retry', authed(async event => retryJob(context, z.uuid().parse(getRouterParam(event, 'id')),
     retryJobSchema.parse(await readJson(event)))))
   router.post('/v1/jobs/:id/reconcile', authed(async event => {
