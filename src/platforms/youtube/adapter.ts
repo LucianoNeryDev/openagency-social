@@ -4,7 +4,7 @@ import { invalid } from '../../errors.js'
 import { checkFormat, formatOf, formatsOf } from '../formats.js'
 import { mediaFileBytes } from '../../media.js'
 import {
-  AttemptClosedError, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
+  AttemptClosedError, PostGone, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
   type PlatformPost, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
   type CommentInput, type CommentOutcome, type DeletePostInput, type DeletePostOutcome, type PostChangeRules, type EditPostInput, type EditPostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindReplyInput, type FindReplyOutcome, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
   type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp,
@@ -349,7 +349,9 @@ export class YoutubeAdapter implements PlatformAdapter {
     const { items } = statisticsSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/videos`, { app, token: input.token,
       query: { part: 'statistics', id: input.externalId } }))).payload)
     const statistics = items[0]?.statistics
-    if (!statistics) throw new Error('Video not found')
+    // Its owner is told of a private, unlisted or blocked video too: an empty list means there is none.
+    if (!items.length) throw new PostGone('Video not found')
+    if (!statistics) throw new Error('Video statistics missing')
     const values: MetricValues = {}
     const unavailable: MetricName[] = []
     for (const [name, value] of [['views', statistics.viewCount], ['likes', statistics.likeCount], ['comments', statistics.commentCount]] as const) {

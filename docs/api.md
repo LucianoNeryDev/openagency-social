@@ -497,6 +497,18 @@ the Page's posts can be read and this one cannot, else it is
 counts with [hidden comments](#hiding-a-comment). A paused tenant can still
 delete. The event log records `job.deleted` with IDs only.
 
+A post deleted on the platform itself gets `deletedAt` too: when its numbers
+had been read before and four reads in a row, over seven hours or more, no
+longer find it. YouTube says so outright; for a Page's post and an Instagram
+post the account's own recent posts must be readable without it, since Meta
+answers the same when a permission is missing. A Page's videos and reels, and
+the other platforms, are not looked at. Its `job.deleted` event has
+`detail.automatic: true`.
+
+`GET /v1/tenants/:org/deleted-posts?since=` lists the posts deleted since an
+instant, either way: `{posts: [{jobId, postId, channelId, deletedAt}]}`,
+oldest first, 500 at most.
+
 ### Editing a post
 
 `POST /v1/jobs/:id/edit` replaces on the platform, at once, the text of a post

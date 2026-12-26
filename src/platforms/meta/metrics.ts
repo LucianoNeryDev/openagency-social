@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { ChannelMetricName, ChannelMetricValues, MetricName, MetricValues } from '../../db/schema.js'
-import type { AccountMetricsResult, MetricsResult } from '../types.js'
+import { PostGone, type AccountMetricsResult, type MetricsResult } from '../types.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
 
 const count = z.number().int().nonnegative()
@@ -73,6 +73,25 @@ async function insights<N extends string>(graph: GraphClient, call: GraphCall, i
     if (values[name] === undefined) unavailable.push(name)
   }
   return { values, unavailable }
+}
+
+const recentPostsSchema = z.object({ data: z.array(z.object({ id: z.string() })) })
+
+/**
+ * Graph answers the same (code 100, subcode 33) for a post that is gone and
+ * for one the token may not see. So `read` finding none says the post is
+ * gone only when the account's own recent posts (`edge`) can be read and it
+ * is not among them.
+ */
+export async function orGone<T>(graph: GraphClient, call: GraphCall, edge: string, postId: string, read: () => Promise<T>): Promise<T> {
+  try {
+    return await read()
+  } catch (error) {
+    if (!(error instanceof GraphError) || error.failure.kind !== 'http' || error.failure.code !== 100 || error.failure.subcode !== 33) throw error
+    const recent = await graph.request('GET', edge, { ...call, query: { fields: 'id', limit: '100' } }).then(payload => recentPostsSchema.parse(payload).data, () => null)
+    if (!recent || recent.some(post => post.id === postId)) throw error
+    throw new PostGone('Post not found on the account')
+  }
 }
 
 /** Reactions, comments and shares need `pages_read_engagement`; views and reach need `read_insights`. */

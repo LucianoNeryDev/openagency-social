@@ -7,10 +7,11 @@ import type { Transaction } from './db/client.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
 import { notPaused, pauseForRateLimit, SlowDown } from './pause.js'
-import { RateLimited, ReauthRequired, type MetricsResult } from './platforms/types.js'
+import { PostGone, RateLimited, ReauthRequired, type MetricsResult } from './platforms/types.js'
 import { emitWebhookEvents, metricChanges, watchedPostMetricsIntervalMs, watchedPostMetricsWindowMs, webhookWatches } from './webhooks.js'
 import { markNeedsReauth } from './token-check.js'
 import { formatOf } from './platforms/formats.js'
+import { recordPostGone } from './post-deletion.js'
 
 /** Posts older than this are no longer refreshed; their last numbers stay. */
 export const metricsWindowMs = 90 * 86_400_000
@@ -19,6 +20,9 @@ export const metricsIntervalMs = 5 * 60_000
 export const metricsBatchSize = 20
 
 const hourMs = 60 * 60_000
+
+/** Reads in a row that find no post before it counts as deleted, if its numbers were ever read: with the retry delays, over seven hours. */
+export const goneReads = 4
 
 /** Hourly for two days, every six hours until day 14, then daily: numbers move fastest right after publishing. */
 export function nextCollection(publishedAt: Date, now: Date) {
@@ -59,7 +63,7 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
   const lastDays = context.db.select({ jobId: postMetricDays.jobId,
     day: sql<string | null>`to_char(max(${postMetricDays.day}), 'YYYY-MM-DD')`.as('day') })
     .from(postMetricDays).groupBy(postMetricDays.jobId).as('last_days')
-  const due = await context.db.select({ job: jobs, channel: channels, failureCount: postMetrics.failureCount, previous: postMetrics.values,
+  const due = await context.db.select({ job: jobs, channel: channels, failureCount: postMetrics.failureCount, lastError: postMetrics.lastError, previous: postMetrics.values,
     previousAt: postMetrics.collectedAt, lastDay: lastDays.day }).from(jobs)
     .innerJoin(channels, eq(channels.id, jobs.channelId))
     .leftJoin(postMetrics, eq(postMetrics.jobId, jobs.id))
@@ -73,7 +77,7 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
 
   let collected = 0
   let failed = 0
-  for (const { job, channel, failureCount, previous, previousAt, lastDay } of due) {
+  for (const { job, channel, failureCount, lastError, previous, previousAt, lastDay } of due) {
     if (budget && (!(await budget.allows(channel)) || !budget.take(channel))) continue
     const base = { jobId: job.id, organizationId: job.organizationId, channelId: channel.id }
     try {
@@ -126,12 +130,15 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
         continue
       }
       if (error instanceof ReauthRequired) await markNeedsReauth(context, channel, 'read_refused')
-      const failures = (failureCount ?? 0) + 1
+      // Counted apart from other failures: only an unbroken run of reads that find no post says it is gone.
+      const gone = error instanceof PostGone
+      const failures = gone && lastError !== error.message ? 1 : (failureCount ?? 0) + 1
       const finished = clock(context)
       const values = { nextCollectAt: new Date(finished.getTime() + metricsRetryDelayMs(failures)), failureCount: failures,
         lastError: (error instanceof Error ? error.message : 'Metrics collection failed').slice(0, 500), updatedAt: finished }
       await context.db.insert(postMetrics).values({ ...base, ...values }).onConflictDoUpdate({ target: postMetrics.jobId, set: values })
       log('warn', 'metrics collection failed', { jobId: job.id, failures, ...errorFields(error) })
+      if (gone && previousAt && failures >= goneReads && await recordPostGone(context, job.id)) log('info', 'post gone from the platform', { jobId: job.id, channelId: channel.id })
       failed++
     }
   }

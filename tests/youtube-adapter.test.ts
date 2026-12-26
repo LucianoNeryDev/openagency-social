@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { youtubeCutoffSeconds, type ReserveUnits } from '../src/budget.js'
 import { YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
 import { GoogleClient, GoogleError, type Stopwatch } from '../src/platforms/youtube/google.js'
-import { RateLimited, ReauthRequired, type MediaInfo, type PublishInput, type ResolvedProviderApp } from '../src/platforms/types.js'
+import { PostGone, RateLimited, ReauthRequired, type MediaInfo, type PublishInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { mediaFile } from './fixtures/media.js'
 import { granted } from './fixtures/reservation.js'
 
@@ -323,8 +323,10 @@ describe('YouTube metrics', () => {
   })
 
   it('fails when the video is gone', async () => {
-    const { adapter } = fakeGoogle([json({ items: [] })])
-    await expect(adapter.metrics(null, metricsInput)).rejects.toThrow('Video not found')
+    const { adapter } = fakeGoogle([json({ items: [] }), json({ items: [{ id: 'vid00000001' }] })])
+    await expect(adapter.metrics(null, metricsInput)).rejects.toBeInstanceOf(PostGone)
+    // A video without its numbers is there.
+    await expect(adapter.metrics(null, metricsInput)).rejects.not.toBeInstanceOf(PostGone)
   })
 
   it('reads the Analytics day rows by column name, maps watch time and skips today', async () => {

@@ -1,4 +1,4 @@
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, asc, eq, gte, isNull } from 'drizzle-orm'
 import { z } from 'zod'
 import { channelTarget } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
@@ -36,20 +36,46 @@ export async function deletePost(context: EngineContext, jobId: string, input: z
     throw postRefusal(outcome)
   }
 
+  const deleted = await settleDeleted(context, job.id, { byUserId: input.byUserId })
+  if (!deleted) throw notFound('Job')
+  return { job: jobView(deleted) }
+}
+
+/**
+ * A published post the platform no longer has, though nobody asked for it
+ * here: its owner deleted it on the platform, or the platform took it down
+ * (`collectDueMetrics`). Recorded as a deletion, so nothing reads or offers
+ * to change it any more.
+ */
+export async function recordPostGone(context: EngineContext, jobId: string) {
+  return settleDeleted(context, jobId, { automatic: true })
+}
+
+/** Records once that a job's post is deleted: its waiting first comment has nowhere to go, and what was read of its comments goes. */
+async function settleDeleted(context: EngineContext, jobId: string, by: { byUserId: string } | { automatic: true }) {
   const now = clock(context)
   return context.db.transaction(async transaction => {
-    const [current] = await transaction.select().from(jobs).where(eq(jobs.id, job.id)).for('update').limit(1)
-    if (!current) throw notFound('Job')
+    const [current] = await transaction.select().from(jobs).where(eq(jobs.id, jobId)).for('update').limit(1)
     // Another request for the same post was first.
-    if (current.deletedAt) return { job: jobView(current) }
-    // A first comment still waiting has nowhere to go.
+    if (!current || current.deletedAt) return current ?? null
+    // Only what this engine published, as `jobs_deleted` has it.
+    if (current.state !== 'published' || current.origin !== 'engine') return null
     const waiting = current.receipt?.firstComment?.state === 'pending' ? current.receipt.firstComment : null
     const receipt = waiting ? { ...current.receipt!, firstComment: { ...waiting, state: 'failed' as const, code: 'post_deleted', updatedAt: now.toISOString() } } : current.receipt
-    const [deleted] = await transaction.update(jobs).set({ deletedAt: now, receipt, updatedAt: now }).where(and(eq(jobs.id, job.id), isNull(jobs.deletedAt))).returning()
-    await transaction.delete(postResponses).where(eq(postResponses.jobId, job.id))
-    await recordEvent(transaction, { organizationId: input.organizationId, kind: 'job.deleted', jobId: job.id, channelId: channel.id,
-      detail: { postId: job.postId, byUserId: input.byUserId } })
-    await queueControlEvent(transaction, 'jobs.changed', input.organizationId, now)
-    return { job: jobView(deleted!) }
+    const [deleted] = await transaction.update(jobs).set({ deletedAt: now, receipt, updatedAt: now }).where(and(eq(jobs.id, jobId), isNull(jobs.deletedAt))).returning()
+    await transaction.delete(postResponses).where(eq(postResponses.jobId, jobId))
+    await recordEvent(transaction, { organizationId: current.organizationId, kind: 'job.deleted', jobId, channelId: current.channelId, detail: { postId: current.postId, ...by } })
+    await queueControlEvent(transaction, 'jobs.changed', current.organizationId, now)
+    return deleted!
   })
+}
+
+/** How many deletions one read lists. */
+const deletedPostsLimit = 500
+
+/** The tenant's posts deleted since a time, by a person here or on the platform, oldest first (docs/api.md#deleting-a-post). */
+export async function listDeletedPosts(context: EngineContext, organizationId: string, since: Date) {
+  const rows = await context.db.select({ jobId: jobs.id, postId: jobs.postId, channelId: jobs.channelId, deletedAt: jobs.deletedAt }).from(jobs)
+    .where(and(eq(jobs.organizationId, organizationId), gte(jobs.deletedAt, since))).orderBy(asc(jobs.deletedAt), asc(jobs.id)).limit(deletedPostsLimit)
+  return { posts: rows.map(row => ({ ...row, deletedAt: row.deletedAt!.toISOString() })) }
 }

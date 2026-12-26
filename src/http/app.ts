@@ -25,7 +25,7 @@ import { readMetricDays, readMetricHistory, readMetrics } from '../metrics.js'
 import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
 import { listOutsidePosts } from '../outside-posts.js'
 import { readResponses, watchResponses } from '../responses.js'
-import { deletePost, deletePostSchema } from '../post-deletion.js'
+import { deletePost, deletePostSchema, listDeletedPosts } from '../post-deletion.js'
 import { editPost, editPostSchema } from '../post-editing.js'
 import { deleteReplySchema, deleteSentReply, hideCommentSchema, setCommentHidden } from '../moderation.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
@@ -152,6 +152,11 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     const query = queries.metrics.parse(getQuery(event))
     const jobIds = z.array(z.uuid()).min(1).max(100).parse(query.jobIds.split(','))
     return { metrics: await readMetrics(context, organizationId.parse(getRouterParam(event, 'org')), jobIds) }
+  }))
+  // Posts deleted since a time, by a person or on the platform itself.
+  router.get('/v1/tenants/:org/deleted-posts', authed(async event => {
+    const query = queries.deletedPosts.parse(getQuery(event))
+    return listDeletedPosts(context, organizationId.parse(getRouterParam(event, 'org')), new Date(query.since))
   }))
   // Sample history of published jobs, oldest first.
   router.get('/v1/tenants/:org/metrics/history', authed(async event => {

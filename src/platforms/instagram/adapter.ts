@@ -6,7 +6,7 @@ import { instagramActivity } from '../meta/activity.js'
 import { InstagramPublisher, maxCarouselItems, validateInstagram, type ContainerPoll } from '../meta/instagram.js'
 import { formatsOf } from '../formats.js'
 import { guardRateLimit, watchUsage } from '../meta/classify.js'
-import { instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics } from '../meta/metrics.js'
+import { instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics, orGone } from '../meta/metrics.js'
 import { findDirectMessage, metaMessagePhoto, readConversationMessages, readConversations, sendDirectMessage } from '../meta/messages.js'
 import { deleteReply, hideComment, instagramFindReply, instagramReply } from '../meta/replies.js'
 import { instagramResponses } from '../meta/responses.js'
@@ -130,7 +130,8 @@ export class InstagramLoginAdapter implements PlatformAdapter {
   async metrics(_app: ResolvedProviderApp | null, input: MetricsInput): Promise<MetricsResult> {
     const call = { token: input.token, ...spendAfterFirst(input.spendCall), ...watchUsage(input.slowDown) }
     if (input.format === 'story') return guardRateLimit(() => instagramStoryMetrics(this.graph, call, input.externalId, input.publishedAt))
-    return guardRateLimit(() => instagramMediaMetrics(this.graph, call, input.externalId, input.format))
+    return guardRateLimit(() => orGone(this.graph, call, `/${input.channel.externalId}/media`, input.externalId,
+      () => instagramMediaMetrics(this.graph, call, input.externalId, input.format)))
   }
 
   async accountMetrics(_app: ResolvedProviderApp | null, input: AccountMetricsInput): Promise<AccountMetricsResult> {
