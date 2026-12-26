@@ -45,6 +45,17 @@
   LinkedIn and Bluesky get it with the photo. Channels say whether they take
   them (`describesPhotos`). Not through the browser yet
   ([docs](docs/api.md#jobs)).
+- **TikTok numbers through TikTok's Display API** (`tiktok_display`), read-only
+  beside the browser's `tiktok_account`: followers, following and video count,
+  and each video's views, likes, comments and shares. Connected with TikTok
+  Login Kit (`user.info.basic`, `user.info.stats`, `video.list`); the account's
+  videos are listed 20 a page and numbers are stored on the engine's own
+  snapshot schedule, since TikTok keeps no watch time, no day history and its
+  video list only 60 days. Publishing stays in the browser channel. Off until
+  `TIKTOK_REDIRECT_URI` and a `tiktok` provider app are set; a TikTok developer
+  app needs Sandbox (our own accounts as target users) or App Review
+  ([setup](docs/deploy.md), [limits](docs/platform-access.md)). Migration
+  `0056_tiktok_display`.
 - **Bluesky through its own API** (`bluesky_account`): posts with text, up to
   four images or one video, links, hashtags and mentions marked, threads
   (`format: thread`) written whole or not at all, a first comment, comments read and answered at every depth, liked and deleted, posts

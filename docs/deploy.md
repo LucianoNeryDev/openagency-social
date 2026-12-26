@@ -63,7 +63,7 @@ database readiness; `/readyz` also reports whether publishing keeps up
 | `TOKEN_KEYS`, `TOKEN_KEY_ACTIVE` | Encryption keyring for channel tokens, webhook secrets and linked-device sessions ([Rotating the token key](#rotating-the-token-key)) |
 | `PROVIDER_APP_SECRETS` | `{"<secret reference>": "<app secret>"}` |
 | `META_REDIRECT_URI` | The control plane's Meta OAuth callback |
-| `GOOGLE_REDIRECT_URI`, `INSTAGRAM_REDIRECT_URI`, `THREADS_REDIRECT_URI`, `LINKEDIN_REDIRECT_URI` | Optional OAuth callbacks; without them those channels can only be imported |
+| `GOOGLE_REDIRECT_URI`, `INSTAGRAM_REDIRECT_URI`, `THREADS_REDIRECT_URI`, `LINKEDIN_REDIRECT_URI`, `TIKTOK_REDIRECT_URI` | Optional OAuth callbacks; without them those channels can only be imported |
 | `PUBLIC_MEDIA_URL` | The control plane's signed media route ([docs/api.md](api.md)); Instagram, Threads and the runner fetch media from it |
 | `LINKEDIN_API_VERSION` | Optional: the `Linkedin-Version` (YYYYMM) to ask for instead of the engine's own (`202611`), which LinkedIn turns off a year or more after it came out |
 | `RUNNER_URL`, `RUNNER_TOKEN` | Optional browser runner |
@@ -335,6 +335,14 @@ node dist/cli/provider-app.js scopes --id youtube-agency --default          # un
   `profile` and `w_member_social`. The login lasts 60 days and cannot be
   renewed by the engine: the channel shows when it ends
   ([access](api.md)), and the member signs in again.
+- TikTok: a developer app from TikTok for Developers with the **Login Kit**
+  product and the scopes `user.info.basic`, `user.info.stats` and `video.list`.
+  Register it with `--platform tiktok`, its client key and secret, and
+  `TIKTOK_REDIRECT_URI` among its redirect URIs. TikTok says apps must not be
+  for private or personal use, so an analytics app for a few brands may stay
+  in **Sandbox** (up to 10 target users, the brand accounts connecting); going
+  live needs TikTok's App Review. The connected channel (`tiktok_display`)
+  reads numbers only: posting stays with the browser channel (`tiktok_account`).
 
 ## Importing channels
 
