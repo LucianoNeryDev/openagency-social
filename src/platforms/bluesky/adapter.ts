@@ -190,7 +190,7 @@ export class BlueskyAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: blueskyMaxLength, maxMedia: maxImages, describesPhotos: true, ...formatsOf('bluesky_account') }
+    return { maxLength: blueskyMaxLength, maxMedia: maxImages, firstCommentMaxLength: blueskyMaxLength, describesPhotos: true, ...formatsOf('bluesky_account') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {

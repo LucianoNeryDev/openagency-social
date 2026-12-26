@@ -123,6 +123,9 @@ describe('Threads posts', () => {
     expect(check('a'.repeat(500))).not.toThrow()
     expect(check(`${'a'.repeat(497)}👋`)).toThrow('too long')
     expect(check('x', [], { firstComment: 'b'.repeat(501) })).toThrow('too long')
+    expect(check('x', [], { firstComment: 'b'.repeat(500) })).not.toThrow()
+    // The channel says so to whoever writes one.
+    expect(adapter.limits().firstCommentMaxLength).toBe(500)
     expect(check('x', [], { format: 'thread' })).toThrow('publishes post')
     expect(check('x', [info('image/gif')])).toThrow('JPEG or PNG')
     expect(check('x', [info('image/png', { width: 2_000, height: 100 })])).toThrow('ten times')

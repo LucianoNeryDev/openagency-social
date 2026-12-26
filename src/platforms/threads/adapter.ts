@@ -170,7 +170,7 @@ export class ThreadsAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: threadsMaxLength, maxMedia: maxCarouselItems, describesPhotos: true, ...formatsOf('threads_profile') }
+    return { maxLength: threadsMaxLength, maxMedia: maxCarouselItems, firstCommentMaxLength: threadsMaxLength, describesPhotos: true, ...formatsOf('threads_profile') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {

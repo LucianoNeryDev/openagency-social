@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Channels say how long a first comment they take (`firstCommentMaxLength`):
+  Threads (500 characters) and Bluesky (300) through their own APIs. Without
+  it Portal could not offer one there.
 - **Link cards on Bluesky and LinkedIn** (`linkedin_member`): the first link of
   a post without photos or video, and of each post of a Bluesky thread, shows
   the page's title, description and picture, as from the app; both platforms'

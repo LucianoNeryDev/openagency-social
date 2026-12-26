@@ -254,6 +254,9 @@ describe('publishing on Bluesky', () => {
     expect(check([info('video/mp4')], '🎉'.repeat(300))).not.toThrow()
     expect(check([], 'a'.repeat(301))).toThrow('too long')
     expect(check([], 'Ciao', { firstComment: 'a'.repeat(301) })).toThrow('too long')
+    expect(check([], 'Ciao', { firstComment: 'a'.repeat(300) })).not.toThrow()
+    // The channel says so to whoever writes one.
+    expect(adapter.limits().firstCommentMaxLength).toBe(300)
     expect(check([info('video/mp4'), info('image/png')])).toThrow('one video')
     expect(check(Array.from({ length: 5 }, () => info('image/png')))).toThrow('at most 4')
     expect(check([info('image/png', { sizeBytes: 2_000_001 })])).toThrow('2 MB')
