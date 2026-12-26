@@ -13,7 +13,7 @@ import { disableChannel, finishConnect, listChannels, readPublishing, setPublish
 import type { EngineContext } from '../context.js'
 import { databaseTimeoutOf, EngineError, invalid } from '../errors.js'
 import { eraseTenant } from '../erasure.js'
-import { cancelJobs, listJobs, reconcileJob, resolveJob, resolveJobSchema, restoreJobs, submitJobs } from '../jobs/service.js'
+import { cancelJobs, listJobs, reconcileJob, resolveJob, resolveJobSchema, restoreJobs, retryJob, retryJobSchema, submitJobs } from '../jobs/service.js'
 import { answeringHealth, publishingHealth } from '../jobs/health.js'
 import type { WorkerHealth } from '../jobs/worker.js'
 import { errorFields, log } from '../log.js'
@@ -23,7 +23,11 @@ import { retryAfterSeconds } from '../pause.js'
 import { readChannelMetrics } from '../channel-metrics.js'
 import { readMetricDays, readMetricHistory, readMetrics } from '../metrics.js'
 import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
+import { listOutsidePosts } from '../outside-posts.js'
 import { readResponses, watchResponses } from '../responses.js'
+import { deletePost, deletePostSchema, listDeletedPosts } from '../post-deletion.js'
+import { editPost, editPostSchema } from '../post-editing.js'
+import { deleteReplySchema, deleteSentReply, hideCommentSchema, setCommentHidden } from '../moderation.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
@@ -34,6 +38,7 @@ import { ackDraftOutbox, listDraftOutbox } from '../answering/drafts.js'
 import { reviseDraft, reviseSchema } from '../answering/revise.js'
 import { deleteLearnedAnswer, deleteLearnedAnswers, learnedListQuery, learnedScopeQuery, learnedUpdateSchema, listLearnedAnswers,
   updateLearnedAnswer } from '../answering/learning.js'
+import { browserReading } from '../browser-reading.js'
 import { accountConnectSchema, accountSlotSchema, browserAccountSlot, browserRunnerInfo, checkBrowserLogin, connectBrowserAccount, listBrowserAccounts,
   startBrowserLogin } from '../vault.js'
 import { createWebhook, deleteWebhook, listDeliveries, listWebhooks, redeliver, rotateWebhookSecret, testWebhook, updateWebhook, webhookCreateSchema,
@@ -108,9 +113,11 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     setResponseStatus(event, result.created ? 201 : 200)
     return result
   }))
-  router.get('/v1/tenants/:org/browser-accounts', authed(async event => ({
-    accounts: await listBrowserAccounts(context.db, organizationId.parse(getRouterParam(event, 'org'))),
-  })))
+  router.get('/v1/tenants/:org/browser-accounts', authed(async event => {
+    const org = organizationId.parse(getRouterParam(event, 'org'))
+    const [accounts, reading] = [await listBrowserAccounts(context.db, org), await browserReading(context, org)]
+    return { accounts: accounts.map(account => ({ ...account, reading: reading.get(account.id) ?? null })) }
+  }))
   router.post('/v1/tenants/:org/browser-accounts/:account/login', authed(async event => startBrowserLogin(context,
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'account')))))
   router.get('/v1/tenants/:org/browser-accounts/:account/login/:action', authed(async event => checkBrowserLogin(context,
@@ -146,6 +153,11 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     const jobIds = z.array(z.uuid()).min(1).max(100).parse(query.jobIds.split(','))
     return { metrics: await readMetrics(context, organizationId.parse(getRouterParam(event, 'org')), jobIds) }
   }))
+  // Posts deleted since a time, by a person or on the platform itself.
+  router.get('/v1/tenants/:org/deleted-posts', authed(async event => {
+    const query = queries.deletedPosts.parse(getQuery(event))
+    return listDeletedPosts(context, organizationId.parse(getRouterParam(event, 'org')), new Date(query.since))
+  }))
   // Sample history of published jobs, oldest first.
   router.get('/v1/tenants/:org/metrics/history', authed(async event => {
     const query = queries.metricsHistory.parse(getQuery(event))
@@ -167,10 +179,17 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     return readResponses(context, organizationId.parse(getRouterParam(event, 'org')),
       { jobIds: query.jobIds ? [...new Set(query.jobIds)] : undefined, after: query.after, limit: query.limit })
   }))
+  // Posts made outside the engine whose comments it reads.
+  router.get('/v1/tenants/:org/outside-posts', authed(async event => listOutsidePosts(context, organizationId.parse(getRouterParam(event, 'org')))))
   router.post('/v1/tenants/:org/responses/watch', authed(async event => {
     const org = organizationId.parse(getRouterParam(event, 'org'))
     const body = bodies.watchResponses.parse(await readJson(event))
     return watchResponses(context, org, [...new Set(body.jobIds)])
+  }))
+  // Hides someone's comment on the platform, or shows it again. Repeating it changes nothing.
+  router.put('/v1/tenants/:org/responses/:response/hidden', authed(async event => {
+    const org = organizationId.parse(getRouterParam(event, 'org'))
+    return setCommentHidden(context, org, z.uuid().parse(getRouterParam(event, 'response')), hideCommentSchema.parse(await readJson(event)))
   }))
   // Approved comment replies, keyed by request key so a cancel reaches a submission whose answer was lost.
   router.post('/v1/tenants/:org/replies', authed(async event => {
@@ -192,6 +211,12 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     const key = requestKey.parse(getRouterParam(event, 'key'))
     const body = bodies.sendOutcome.parse(await readJson(event))
     return resolveReply(context, org, key, body.outcome)
+  }))
+  // Deletes a reply this engine sent, on the platform. Repeating it changes nothing.
+  router.post('/v1/tenants/:org/replies/:key/delete', authed(async event => {
+    const org = organizationId.parse(getRouterParam(event, 'org'))
+    const key = requestKey.parse(getRouterParam(event, 'key'))
+    return deleteSentReply(context, org, key, deleteReplySchema.parse(await readJson(event)))
   }))
   // An approved comment on a video the tenant does not own, sent at once; a known request key returns what became of it.
   router.post('/v1/tenants/:org/engagement-comments', authed(async event => {
@@ -326,6 +351,14 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'webhook')), z.uuid().parse(getRouterParam(event, 'delivery')))))
   router.post('/v1/jobs/:id/resolve', authed(async event => resolveJob(context, z.uuid().parse(getRouterParam(event, 'id')),
     resolveJobSchema.parse(await readJson(event)))))
+  // Deletes a post this engine published, on the platform. Repeating it changes nothing.
+  router.post('/v1/jobs/:id/delete', authed(async event => deletePost(context, z.uuid().parse(getRouterParam(event, 'id')),
+    deletePostSchema.parse(await readJson(event)))))
+  // Replaces the text of a post this engine published, on the platform. Repeating it changes nothing.
+  router.post('/v1/jobs/:id/edit', authed(async event => editPost(context, z.uuid().parse(getRouterParam(event, 'id')),
+    editPostSchema.parse(await readJson(event)))))
+  router.post('/v1/jobs/:id/retry', authed(async event => retryJob(context, z.uuid().parse(getRouterParam(event, 'id')),
+    retryJobSchema.parse(await readJson(event)))))
   router.post('/v1/jobs/:id/reconcile', authed(async event => {
     const body = bodies.reconcileJob.parse(await readJson(event))
     return reconcileJob(context, body.organizationId, z.uuid().parse(getRouterParam(event, 'id')))

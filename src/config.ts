@@ -77,9 +77,13 @@ const environmentSchema = z.object({
   RUNNER_TOKEN: singleLine.refine(value => value.length >= 32, 'runner token must be at least 32 characters').optional(),
   // Reads of comments and messages a day, per browser account (docs/deploy.md#browser-runner). 0: publish only.
   BROWSER_DAILY_READS: z.coerce.number().int().min(0).max(200).default(30),
+  // Reads the comments of posts made outside the engine too (docs/api.md, "Posts made elsewhere"). Off until the control plane shows them.
+  OUTSIDE_POSTS: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   // AI answers (ADR 0004). Without Anthropic no drafts are written; without Liquid every decision is `skipped` (a person decides).
   ANTHROPIC_API_KEY: z.preprocess(value => value === '' ? undefined : value, singleLine.optional()),
   LIQUID_API_KEY: z.preprocess(value => value === '' ? undefined : value, singleLine.optional()),
+  // X owned reads for our own posts (src/x-metrics.ts): a JSON token file outside the repo, mode 600.
+  X_METRICS_TOKEN_FILE: z.preprocess(value => value === '' ? undefined : value, singleLine.optional()),
   // Where the control plane hears that a pull is due (ADR 0005). Unset: no events, the control plane polls.
   CONTROL_PLANE_EVENTS_URL: z.preprocess(value => value === '' ? undefined : value, z.url().refine(value => controlPlaneUrlProblem(value) === null,
     'must be https, or http on a loopback address, without credentials or fragment').optional()),
@@ -122,9 +126,11 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env) {
     publicMediaUrl: value.PUBLIC_MEDIA_URL,
     runner: value.RUNNER_URL && value.RUNNER_TOKEN ? { url: value.RUNNER_URL, token: value.RUNNER_TOKEN } : undefined,
     browserDailyReads: value.BROWSER_DAILY_READS,
+    outsidePosts: value.OUTSIDE_POSTS,
     anthropicApiKey: value.ANTHROPIC_API_KEY,
     liquidApiKey: value.LIQUID_API_KEY,
     controlPlaneEventsUrl: value.CONTROL_PLANE_EVENTS_URL,
+    xMetrics: value.X_METRICS_TOKEN_FILE ? { tokenFile: value.X_METRICS_TOKEN_FILE } : undefined,
     worker: { enabled: value.WORKER_ENABLED, concurrency: value.WORKER_CONCURRENCY, slots: { video: value.WORKER_VIDEO_SLOTS, browser: value.WORKER_BROWSER_SLOTS }, pollMs: value.WORKER_POLL_MS, shutdownGraceMs: value.SHUTDOWN_GRACE_MS },
   }
 }

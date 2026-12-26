@@ -4,9 +4,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { finishConnect, setPublishing, startConnect } from '../src/channels.js'
 import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
-import { events, providerApps } from '../src/db/schema.js'
+import { channels, events, providerApps } from '../src/db/schema.js'
 import { engagementCommentDigest, engagementCommentRequestKey, engagementMaxAgeMs, sendEngagementComment, type EngagementCommentSubmission } from '../src/engagement.js'
 import type { CommentInput, CommentOutcome, ConnectedAccount, PlatformAdapter, PublishInput } from '../src/platforms/types.js'
+import { RunnerClient } from '../src/platforms/browser/runner-client.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
 const required = process.env.REQUIRE_DATABASE_TESTS === 'true'
@@ -44,7 +45,8 @@ describe.skipIf(!required)('engagement comments on PostgreSQL 17', { timeout: 30
   beforeAll(async () => {
     fixture = await postgresFixture()
     db = fixture.db
-    await db.insert(providerApps).values([{ id: 'google-agency', platform: 'youtube', externalAppId: '333', ownerKind: 'agency', secretRef: 'google-agency' }])
+    await db.insert(providerApps).values([{ id: 'x-fixture', platform: 'x', externalAppId: '444', ownerKind: 'agency', secretRef: 'x-fixture' },
+      { id: 'google-agency', platform: 'youtube', externalAppId: '333', ownerKind: 'agency', secretRef: 'google-agency' }])
   }, 120_000)
   afterAll(async () => { await fixture?.cleanup() }, 30_000)
 
@@ -73,6 +75,32 @@ describe.skipIf(!required)('engagement comments on PostgreSQL 17', { timeout: 30
     return { requestKey: engagementCommentRequestKey(options.organizationId ?? org, suggestionId, revision, digest), suggestionId, revision, digest, channelId,
       videoId, ...(options.parentCommentId ? { parentCommentId: options.parentCommentId } : {}), text, approvedByUserId: 'user-1', approvedAt: now.toISOString() }
   }
+
+  it('sends an approved X comment once through the runner without using a stored login', async () => {
+    const [channel] = await db.insert(channels).values({ organizationId: org, platform: 'x', kind: 'x_account',
+      providerAppId: 'x-fixture', externalId: 'example', name: 'Example' }).returning()
+    const calls: unknown[] = []
+    const videoId = (BigInt(now.getTime() - 1288834974657 - 1000) << 22n).toString()
+    const targetUrl = `https://x.com/other/status/${videoId}`
+    const url = `https://x.com/example/status/${BigInt(videoId) + 1n}`
+    context.runner = new RunnerClient({ url: 'http://localhost', token: '', fetch: async (_url, init) => {
+      calls.push(JSON.parse(String(init?.body)))
+      return Response.json({ url })
+    } })
+    const base = submission(channel!.id)
+    const digest = engagementCommentDigest({ videoId, targetUrl, text: base.text })
+    const input = { ...base, videoId, targetUrl, digest, requestKey: engagementCommentRequestKey(org, base.suggestionId, base.revision, digest) }
+    await expect(sendEngagementComment(context, org, { ...input, text: 'changed' })).rejects.toMatchObject({ code: 'digest_mismatch' })
+    await expect(sendEngagementComment(context, org, { ...input, revision: 2 })).rejects.toMatchObject({ code: 'request_key_mismatch' })
+    const longText = 'x'.repeat(281)
+    const longDigest = engagementCommentDigest({ videoId, targetUrl, text: longText })
+    await expect(sendEngagementComment(context, org, { ...input, text: longText, digest: longDigest,
+      requestKey: engagementCommentRequestKey(org, base.suggestionId, base.revision, longDigest) })).rejects.toMatchObject({ code: 'text_too_long' })
+    expect(calls).toEqual([])
+    expect(await sendEngagementComment(context, org, input)).toMatchObject({ created: true, comment: { state: 'sent', url } })
+    expect(await sendEngagementComment(context, org, input)).toMatchObject({ created: false, comment: { state: 'sent', url } })
+    expect(calls).toEqual([{ channelId: channel!.id, handle: 'example', targetUrl, text: input.text }])
+  })
 
   it('computes the digest and request key the dashboard computes', () => {
     // The same vector is checked in the dashboard's tests.

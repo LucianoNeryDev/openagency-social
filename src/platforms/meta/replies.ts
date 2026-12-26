@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
-import type { FindReplyInput, FindReplyOutcome, ReplyInput, ReplyOutcome, ReplyTargetInput, ReplyTargetOutcome } from '../types.js'
+import type { DeletePostInput, DeletePostOutcome, DeleteReplyInput, EditPostInput, EditPostOutcome, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, HideCommentInput, HideCommentOutcome, ReplyInput, ReplyOutcome, ReplyTargetInput, ReplyTargetOutcome } from '../types.js'
 import { rateLimited } from './classify.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
 
@@ -114,6 +114,67 @@ export async function instagramComment(graph: GraphClient, call: GraphCall, inpu
     return classifyReply(error, permission)
   }
   return { kind: 'sent', externalId: created.id }
+}
+
+const successSchema = z.object({ success: z.literal(true) })
+
+/**
+ * Hides a comment or shows it again: `POST /{comment-id}` with `is_hidden`
+ * on a Page's post, `hide` on Instagram media. Same permission as a reply.
+ */
+export async function hideComment(graph: GraphClient, call: GraphCall, input: HideCommentInput, permission: string): Promise<HideCommentOutcome> {
+  return switched(permission, () => graph.request('POST', `/${input.commentExternalId}`, { ...call,
+    form: { [input.channel.kind === 'instagram_account' ? 'hide' : 'is_hidden']: String(input.hidden) } }))
+}
+
+/**
+ * Deletes a reply of the account's: `DELETE /{comment-id}`, on both
+ * platforms. Instagram lets only the owner of the post delete a comment on
+ * it, which the account is. Same permission as a reply.
+ */
+export async function deleteReply(graph: GraphClient, call: GraphCall, input: DeleteReplyInput, permission: string): Promise<DeleteReplyOutcome> {
+  return switched(permission, () => graph.request('DELETE', `/${input.replyExternalId}`, call))
+}
+
+/**
+ * Deletes a Page's post: `DELETE /{page-post-id}`. Graph answers the same for
+ * a post that is gone and for one the token may not touch, so a post counts
+ * as gone only when the Page's posts can be read and this one cannot.
+ */
+export async function deletePagePost(graph: GraphClient, call: GraphCall, input: DeletePostInput, permission: string): Promise<DeletePostOutcome> {
+  const outcome = await switched(permission, () => graph.request('DELETE', `/${input.postExternalId}`, call))
+  if (outcome.kind !== 'failed' || outcome.code !== 'comment_gone') return outcome
+  const gone: DeletePostOutcome = { ...outcome, code: 'post_gone' }
+  try {
+    await graph.request('GET', `/${input.channel.externalId}/published_posts`, { ...call, query: { fields: 'id', limit: '1' } })
+  } catch {
+    return gone
+  }
+  try {
+    await graph.request('GET', `/${input.postExternalId}`, { ...call, query: { fields: 'id' } })
+    return gone
+  } catch (error) {
+    const read = classifyReply(error, 'pages_read_engagement')
+    return read.kind === 'failed' && read.code === 'comment_gone' ? { kind: 'done' } : gone
+  }
+}
+
+/** Replaces the text of a Page's post: `POST /{page-post-id}` with `message`. */
+export async function editPagePost(graph: GraphClient, call: GraphCall, input: EditPostInput, permission: string): Promise<EditPostOutcome> {
+  const outcome = await switched(permission, () => graph.request('POST', `/${input.postExternalId}`, { ...call, form: { message: input.content } }))
+  return outcome.kind === 'failed' && outcome.code === 'comment_gone' ? { ...outcome, code: 'post_gone' } : outcome
+}
+
+/** A request that can be made twice with the same end: one that may have been carried out is a failure to try again. */
+async function switched(permission: string, request: () => Promise<unknown>): Promise<HideCommentOutcome> {
+  try {
+    successSchema.parse(await request())
+  } catch (error) {
+    const outcome = classifyReply(error, permission)
+    if (outcome.kind === 'failed') return outcome.code === 'reply_not_allowed' ? { ...outcome, code: 'not_allowed' } : outcome
+    return { kind: 'failed', retryable: true, code: 'platform_error', detail: outcome.kind === 'uncertain' ? outcome.detail : 'Unexpected answer' }
+  }
+  return { kind: 'done' }
 }
 
 const time = (value: string | undefined) => {

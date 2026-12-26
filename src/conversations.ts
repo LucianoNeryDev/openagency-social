@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm'
 import { accessUsable } from './access.js'
-import type { CallBudget } from './budget.js'
+import { withinBudget, type CallBudget } from './budget.js'
 import { channelTarget } from './channels.js'
 import { clock, type EngineContext } from './context.js'
 import type { Executor } from './db/client.js'
@@ -183,7 +183,7 @@ async function syncChannel(context: EngineContext, channel: Channel, announceSin
   for (const conversation of listed.conversations) {
     const before = known.get(conversation.externalId)
     if (before !== undefined && before >= conversation.updatedAt.getTime()) continue
-    if (budget && !budget.take()) {
+    if (budget && !budget.take(channel)) {
       pending = true
       break
     }
@@ -204,7 +204,7 @@ async function syncChannel(context: EngineContext, channel: Channel, announceSin
 /**
  * Syncs due channels, one after another: each claimed under `FOR UPDATE SKIP
  * LOCKED` with a lease, so two workers never read the same channel at once.
- * Spends from the collectors' call budget; a channel the budget cannot pay
+ * Spends from the call budget of the channel's app; a channel the budget cannot pay
  * for is released for the next pass.
  */
 export async function collectDueConversations(context: EngineContext, budget?: CallBudget, limit = syncsPerPass) {
@@ -213,11 +213,12 @@ export async function collectDueConversations(context: EngineContext, budget?: C
   await ensureChecks(context)
   const now = clock(context)
   const leaseEnd = new Date(now.getTime() + syncLeaseMs)
+  const readable = await withinBudget(budget)
   const claimed = await context.db.transaction(async transaction => {
     const rows = await transaction.select({ check: conversationChecks, channel: channels }).from(conversationChecks)
       .innerJoin(channels, eq(channels.id, conversationChecks.channelId))
       .where(and(lte(conversationChecks.nextCheckAt, now), or(isNull(conversationChecks.backoffUntil), lte(conversationChecks.backoffUntil, now)), messaging, isNull(channels.browserAccountId),
-        accessUsable(now)))
+        accessUsable(now), readable))
       .orderBy(asc(conversationChecks.nextCheckAt)).limit(limit).for('update', { of: conversationChecks, skipLocked: true })
     if (rows.length) {
       await transaction.update(conversationChecks).set({ checkedAt: now, nextCheckAt: leaseEnd, updatedAt: now })
@@ -234,7 +235,7 @@ export async function collectDueConversations(context: EngineContext, budget?: C
       .set({ ...values, updatedAt: clock(context), nextCheckAt: sql`least(${values.nextCheckAt}::timestamptz,
         case when ${conversationChecks.nextCheckAt} < ${leaseEnd}::timestamptz then ${conversationChecks.nextCheckAt} end)` })
       .where(eq(conversationChecks.channelId, channel.id))
-    if (budget && (!(await budget.allows(channel.platform)) || !budget.take())) {
+    if (budget && (!(await budget.allows(channel)) || !budget.take(channel))) {
       // Not paid for: released as it was, for the next pass.
       await context.db.update(conversationChecks).set({ checkedAt: check.checkedAt, nextCheckAt: check.nextCheckAt, updatedAt: clock(context) })
         .where(eq(conversationChecks.channelId, channel.id))

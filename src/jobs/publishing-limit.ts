@@ -65,7 +65,7 @@ export async function checkInstagramLimit(executor: Executor, organizationId: st
   const sameAccount = executor.select({ id: channels.id }).from(channels)
     .where(and(eq(channels.organizationId, organizationId), eq(channels.kind, 'instagram_account'), eq(channels.externalId, channel.externalId)))
   const rows = await executor.select({ publishAt: jobs.publishAt }).from(jobs)
-    .where(and(eq(jobs.organizationId, organizationId), inArray(jobs.channelId, sameAccount), notInArray(jobs.state, ['cancelled', 'failed']),
+    .where(and(eq(jobs.organizationId, organizationId), inArray(jobs.channelId, sameAccount), notInArray(jobs.state, ['cancelled', 'failed']), eq(jobs.origin, 'engine'),
       gt(jobs.publishAt, new Date(publishAt.getTime() - instagramLimitWindowMs)),
       lt(jobs.publishAt, new Date(publishAt.getTime() + nextFreeHorizonMs + 2 * instagramLimitWindowMs))))
     .orderBy(asc(jobs.publishAt)).limit(10_000)

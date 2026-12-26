@@ -288,6 +288,10 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
     const question = await comment(recent, 'Do you ship to Spain?', { parent: parent.externalId })
     const thanks = await comment(recent, 'thanks a lot')
     await comment(old, 'Do you ship to France?')
+    // Edited since it was published: the answers go by what the post says now.
+    await db.update(jobs).set({ edit: { content: 'New collection out on Monday', at: now.toISOString() } }).where(eq(jobs.id, recent.id))
+    const abuse = await comment(recent, 'You are thieves')
+    await db.update(postResponses).set({ hiddenAt: now }).where(eq(postResponses.id, abuse.id))
     expect(await runAnswering(context)).toEqual({ drafted: 3, failed: 0 })
     const rows = await db.select().from(inboundDrafts)
     expect(rows.map(row => row.responseId).sort()).toEqual([parent.id, question.id, thanks.id].sort())
@@ -298,7 +302,7 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
     // No drafting call for the none item; the comment's context holds the post and its chain with the brand's reply.
     expect(drafter.inputs).toHaveLength(2)
     const input = drafter.inputs.find(value => value.comment?.text === 'Do you ship to Spain?')!
-    expect(input).toMatchObject({ post: 'New collection out now', maxLength: { value: 200, unit: 'characters' } })
+    expect(input).toMatchObject({ post: 'New collection out on Monday', maxLength: { value: 200, unit: 'characters' } })
     expect(input.thread!.map(item => [item.fromChannel, item.text])).toEqual([[false, 'Lovely colours'], [true, 'Thank you!']])
     expect((await listDraftOutbox(context, 10)).items.find(item => item.responseId === question.id)).toMatchObject({ jobId: recent.id, conversationId: null })
   })
@@ -397,6 +401,10 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
     await db.update(inboundDrafts).set({ riskScore: 30, riskLevel: 'medium' }).where(eq(inboundDrafts.id, draft!.id))
     await expect(submitReply(context, org, submission(asked.externalId))).rejects.toMatchObject({ code: 'guard_decision' })
     await db.update(inboundDrafts).set({ riskScore: draft!.riskScore, riskLevel: draft!.riskLevel }).where(eq(inboundDrafts.id, draft!.id))
+    // A comment a person hid is not answered by itself.
+    await db.update(postResponses).set({ hiddenAt: now }).where(eq(postResponses.id, asked.id))
+    await expect(submitReply(context, org, submission(asked.externalId))).rejects.toMatchObject({ code: 'guard_superseded' })
+    await db.update(postResponses).set({ hiddenAt: null }).where(eq(postResponses.id, asked.id))
     expect(await submitReply(context, org, submission(asked.externalId))).toMatchObject({ created: true, reply: { approvedVia: 'automation', draftId: draft!.id } })
     await expect(submitReply(context, org, submission(asked.externalId))).rejects.toMatchObject({ code: 'guard_used' })
     expect(await db.select().from(replies)).toHaveLength(1)

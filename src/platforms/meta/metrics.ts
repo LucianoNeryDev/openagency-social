@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { ChannelMetricName, ChannelMetricValues, MetricName, MetricValues } from '../../db/schema.js'
-import type { AccountMetricsResult, MetricsResult } from '../types.js'
+import { PostGone, type AccountMetricsResult, type MetricsResult } from '../types.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
 
 const count = z.number().int().nonnegative()
@@ -17,7 +17,7 @@ const facebookPostSchema = z.object({
   // Absent until the post is shared once.
   shares: z.object({ count }).optional(),
 })
-const instagramMediaSchema = z.object({ like_count: count.optional(), comments_count: count.optional() })
+const instagramMediaSchema = z.object({ like_count: count.optional(), comments_count: count.optional(), media_type: z.string().optional().catch(undefined) })
 const facebookPageSchema = z.object({ followers_count: count.optional(), fan_count: count.optional() })
 const instagramUserSchema = z.object({ followers_count: count.optional(), follows_count: count.optional(), media_count: count.optional() })
 
@@ -75,6 +75,25 @@ async function insights<N extends string>(graph: GraphClient, call: GraphCall, i
   return { values, unavailable }
 }
 
+const recentPostsSchema = z.object({ data: z.array(z.object({ id: z.string() })) })
+
+/**
+ * Graph answers the same (code 100, subcode 33) for a post that is gone and
+ * for one the token may not see. So `read` finding none says the post is
+ * gone only when the account's own recent posts (`edge`) can be read and it
+ * is not among them.
+ */
+export async function orGone<T>(graph: GraphClient, call: GraphCall, edge: string, postId: string, read: () => Promise<T>): Promise<T> {
+  try {
+    return await read()
+  } catch (error) {
+    if (!(error instanceof GraphError) || error.failure.kind !== 'http' || error.failure.code !== 100 || error.failure.subcode !== 33) throw error
+    const recent = await graph.request('GET', edge, { ...call, query: { fields: 'id', limit: '100' } }).then(payload => recentPostsSchema.parse(payload).data, () => null)
+    if (!recent || recent.some(post => post.id === postId)) throw error
+    throw new PostGone('Post not found on the account')
+  }
+}
+
 /** Reactions, comments and shares need `pages_read_engagement`; views and reach need `read_insights`. */
 export async function facebookPostMetrics(graph: GraphClient, call: GraphCall, postId: string): Promise<MetricsResult> {
   const post = facebookPostSchema.parse(await graph.request('GET', `/${postId}`, { ...call, query: {
@@ -91,17 +110,26 @@ export async function facebookPostMetrics(graph: GraphClient, call: GraphCall, p
  * Like and comment counts come with basic access; views, reach, shares and
  * saves need the insights permission (`instagram_manage_insights`, or
  * `instagram_business_manage_insights` with Instagram's own login).
- * `total_interactions` keeps the count for every media type. A reel also
- * reports its watch time and average watch time; Meta's reference names no
+ * `total_interactions` keeps the count for every media type. A feed post
+ * (one image or a carousel) also reports the profile visits and the follows
+ * it brought, which Meta gives for posts and stories, not for reels
+ * (https://developers.facebook.com/docs/instagram-platform/reference/instagram-media/insights,
+ * read 2026-12-24); a story is not asked for them. A reel also reports its watch time and average watch time; Meta's reference names no
  * unit for them, so the values are assumed to be milliseconds (unverified:
- * no live Graph call has confirmed the unit yet).
+ * no live Graph call has confirmed the unit yet). A post without a `format`
+ * is told apart by its `media_type`: every single video the engine publishes
+ * is a reel. (`media_product_type` says it outright, but Meta documents it
+ * for the Page-linked login only.) One whose type is not known is asked for
+ * neither set, since a refused name costs a request for each of the others.
  */
 export async function instagramMediaMetrics(graph: GraphClient, call: GraphCall, mediaId: string, format?: string): Promise<MetricsResult> {
-  const media = instagramMediaSchema.parse(await graph.request('GET', `/${mediaId}`, { ...call, query: { fields: 'like_count,comments_count' } }))
+  const media = instagramMediaSchema.parse(await graph.request('GET', `/${mediaId}`, { ...call, query: { fields: 'like_count,comments_count,media_type' } }))
+  const kind = format ?? (media.media_type === 'VIDEO' ? 'reel' : ['IMAGE', 'CAROUSEL_ALBUM'].includes(media.media_type ?? '') ? 'feed' : undefined)
   const names: Record<string, MetricName> = {
     views: 'views', reach: 'reach', likes: 'likes', comments: 'comments', shares: 'shares', saved: 'saves',
-    ...(format === 'reel' ? { ig_reels_avg_watch_time: 'igReelsAvgWatchTimeMs', ig_reels_video_view_total_time: 'igReelsVideoViewTotalTimeMs' } : {}),
+    ...(kind === 'reel' ? { ig_reels_avg_watch_time: 'igReelsAvgWatchTimeMs', ig_reels_video_view_total_time: 'igReelsVideoViewTotalTimeMs' } : {}),
     total_interactions: 'totalInteractions',
+    ...(kind === 'feed' || kind === 'carousel' ? { profile_visits: 'profileVisits', follows: 'follows' } : {}),
   }
   const measured = await insights(graph, call, mediaId, names)
   const values: MetricValues = { ...measured.values }

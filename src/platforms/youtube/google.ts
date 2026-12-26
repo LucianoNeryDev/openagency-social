@@ -30,6 +30,8 @@ export class GoogleError extends Error {
 }
 
 export interface GoogleRequest {
+  /** The provider app the request is made for: its units come from that app's daily share (src/budget.ts). */
+  app: { id: string } | null
   token?: string
   query?: Record<string, string>
   json?: unknown
@@ -110,7 +112,7 @@ export class GoogleClient {
     this.stopwatch = options.stopwatch ?? stopwatch
   }
 
-  request(method: 'GET' | 'POST' | 'PUT', target: string, call: GoogleRequest = {}): Promise<GoogleResponse> {
+  request(method: 'GET' | 'POST' | 'PUT' | 'DELETE', target: string, call: GoogleRequest): Promise<GoogleResponse> {
     return this.send(method, target, call, false)
   }
 
@@ -120,10 +122,10 @@ export class GoogleClient {
    * else can be sent that way.
    */
   probeUpload(session: string, token: string, sizeBytes: number): Promise<GoogleResponse> {
-    return this.send('PUT', session, { token, headers: { 'Content-Range': `bytes */${sizeBytes}` }, accept: [308] }, true)
+    return this.send('PUT', session, { app: null, token, headers: { 'Content-Range': `bytes */${sizeBytes}` }, accept: [308] }, true)
   }
 
-  private async send(method: 'GET' | 'POST' | 'PUT', target: string, call: GoogleRequest, probe: boolean): Promise<GoogleResponse> {
+  private async send(method: 'GET' | 'POST' | 'PUT' | 'DELETE', target: string, call: GoogleRequest, probe: boolean): Promise<GoogleResponse> {
     const url = new URL(target)
     if (url.protocol !== 'https:' || !allowedHosts.has(url.hostname)) throw new Error('Invalid Google URL')
     for (const [key, value] of Object.entries(call.query ?? {})) url.searchParams.set(key, value)
@@ -150,7 +152,7 @@ export class GoogleClient {
     // Started before the reservation's statement: the database's clock read its time after this, so the time since is never less than the day has moved on.
     const sinceReserving = this.stopwatch()
     // Analytics requests count on Google's Analytics quota, not the Data API share: they reserve nothing.
-    const reservation = (probe && units === 0) || url.hostname === analyticsHost ? undefined : await this.reserveFor(method, url, units)
+    const reservation = (probe && units === 0) || url.hostname === analyticsHost ? undefined : await this.reserveFor(call.app, method, url, units)
     // The day the units were counted on must still have more than the cut-off left as the request starts (src/budget.ts),
     // however long this process waited since the reservation committed, and the caller's deadline must not have passed.
     // Both are checked with nothing awaited between them and the send.
@@ -191,13 +193,13 @@ export class GoogleClient {
 
   /**
    * Fails closed: a reservation that fails (the count is unknown) refuses the
-   * request as one that never left this host; a refused one is YouTube's
-   * project-wide limit until the share resets. Either way nothing is sent.
+   * request as one that never left this host; a refused one is the
+   * app's limit until its share resets. Either way nothing is sent.
    */
-  private async reserveFor(method: string, url: URL, units: number) {
+  private async reserveFor(app: GoogleRequest['app'], method: string, url: URL, units: number) {
     let reservation
     try {
-      reservation = await this.reserve(units)
+      reservation = await this.reserve(units, { app: app?.id ?? null })
     } catch (error) {
       log('warn', 'youtube quota reservation failed; request not sent', { method, path: url.pathname, ...errorFields(error) })
       throw new GoogleError({ kind: 'unreachable' }, `Google ${method} ${url.pathname} not sent: the quota reservation failed`)
@@ -227,10 +229,10 @@ export class GoogleClient {
    * that comes after others (a thumbnail after its upload), so the first is
    * not sent when the last could not be. Fails closed, as `request` does.
    */
-  async checkShare(units: number, what: string) {
+  async checkShare(app: GoogleRequest['app'], units: number, what: string) {
     let reservation
     try {
-      reservation = await this.reserve(units, { check: true })
+      reservation = await this.reserve(units, { check: true, app: app?.id ?? null })
     } catch (error) {
       log('warn', 'youtube quota check failed; request not sent', { what, ...errorFields(error) })
       throw new GoogleError({ kind: 'unreachable' }, `${what} not sent: the quota check failed`)

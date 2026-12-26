@@ -1,17 +1,17 @@
 import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import { accessUsable } from './access.js'
-import { pacificDay } from './budget.js'
+import { pacificDay, withinBudget, type CallBudget } from './budget.js'
 import { clock, type EngineContext } from './context.js'
 import { channelMetrics, channels, jobs, postMetrics, postMetricDays, postMetricSamples, type Platform } from './db/schema.js'
 import type { Transaction } from './db/client.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
-import type { CallBudget } from './budget.js'
 import { notPaused, pauseForRateLimit, SlowDown } from './pause.js'
-import { RateLimited, ReauthRequired, type MetricsResult } from './platforms/types.js'
+import { PostGone, RateLimited, ReauthRequired, type MetricsResult } from './platforms/types.js'
 import { emitWebhookEvents, metricChanges, watchedPostMetricsIntervalMs, watchedPostMetricsWindowMs, webhookWatches } from './webhooks.js'
 import { markNeedsReauth } from './token-check.js'
 import { formatOf } from './platforms/formats.js'
+import { recordPostGone } from './post-deletion.js'
 
 /** Posts older than this are no longer refreshed; their last numbers stay. */
 export const metricsWindowMs = 90 * 86_400_000
@@ -20,6 +20,9 @@ export const metricsIntervalMs = 5 * 60_000
 export const metricsBatchSize = 20
 
 const hourMs = 60 * 60_000
+
+/** Reads in a row that find no post before it counts as deleted, if its numbers were ever read: with the retry delays, over seven hours. */
+export const goneReads = 4
 
 /** Hourly for two days, every six hours until day 14, then daily: numbers move fastest right after publishing. */
 export function nextCollection(publishedAt: Date, now: Date) {
@@ -49,7 +52,7 @@ export function nextDay(day: string) {
 /**
  * Reads the numbers of published posts that are due, one at a time. A
  * failure only delays that post; it never touches the job or the channel.
- * A read starts when the budget has a call left; each of its further
+ * A read starts when the budget of the channel's app has a call left; each of its further
  * requests (up to five on Meta) spends one more.
  */
 export async function collectDueMetrics(context: EngineContext, limit = metricsBatchSize, budget?: CallBudget) {
@@ -60,30 +63,29 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
   const lastDays = context.db.select({ jobId: postMetricDays.jobId,
     day: sql<string | null>`to_char(max(${postMetricDays.day}), 'YYYY-MM-DD')`.as('day') })
     .from(postMetricDays).groupBy(postMetricDays.jobId).as('last_days')
-  const due = await context.db.select({ job: jobs, channel: channels, failureCount: postMetrics.failureCount, previous: postMetrics.values,
+  const due = await context.db.select({ job: jobs, channel: channels, failureCount: postMetrics.failureCount, lastError: postMetrics.lastError, previous: postMetrics.values,
     previousAt: postMetrics.collectedAt, lastDay: lastDays.day }).from(jobs)
     .innerJoin(channels, eq(channels.id, jobs.channelId))
     .leftJoin(postMetrics, eq(postMetrics.jobId, jobs.id))
     .leftJoin(channelMetrics, eq(channelMetrics.channelId, channels.id))
     .leftJoin(lastDays, eq(lastDays.jobId, jobs.id))
-    .where(and(eq(jobs.state, 'published'), isNotNull(jobs.receipt), gt(jobs.publishAt, new Date(now.getTime() - metricsWindowMs)),
+    .where(and(eq(jobs.state, 'published'), isNull(jobs.deletedAt), isNotNull(jobs.receipt), gt(jobs.publishAt, new Date(now.getTime() - metricsWindowMs)),
       eq(channels.status, 'active'), inArray(channels.platform, platforms), isNotNull(channels.providerAppId), accessUsable(now),
-      or(isNull(postMetrics.jobId), lte(postMetrics.nextCollectAt, now)), notPaused(now)))
+      or(isNull(postMetrics.jobId), lte(postMetrics.nextCollectAt, now)), notPaused(now), await withinBudget(budget)))
     .orderBy(asc(sql`coalesce(${postMetrics.nextCollectAt}, ${jobs.publishAt})`))
     .limit(limit)
 
   let collected = 0
   let failed = 0
-  for (const { job, channel, failureCount, previous, previousAt, lastDay } of due) {
-    if (budget && !(await budget.allows(channel.platform))) continue
-    if (budget && !budget.take()) break
+  for (const { job, channel, failureCount, lastError, previous, previousAt, lastDay } of due) {
+    if (budget && (!(await budget.allows(channel)) || !budget.take(channel))) continue
     const base = { jobId: job.id, organizationId: job.organizationId, channelId: channel.id }
     try {
       const { app, token } = await channelDriver(context, context.db, channel)
       const slowDown = new SlowDown()
       const result = await context.adapters.get(channel.platform)!.metrics!(app, {
         channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token, externalId: job.receipt!.externalId,
-        spendCall: () => budget?.spend(), slowDown: slowDown.note, publishedAt: job.publishAt,
+        spendCall: () => budget?.spend(channel), slowDown: slowDown.note, publishedAt: job.publishAt,
         dayFrom: lastDay ? nextDay(lastDay) : pacificDay(job.publishAt),
         ...(formatOf(job.payload.settings) ? { format: formatOf(job.payload.settings)! } : {}),
       })
@@ -128,12 +130,15 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
         continue
       }
       if (error instanceof ReauthRequired) await markNeedsReauth(context, channel, 'read_refused')
-      const failures = (failureCount ?? 0) + 1
+      // Counted apart from other failures: only an unbroken run of reads that find no post says it is gone.
+      const gone = error instanceof PostGone
+      const failures = gone && lastError !== error.message ? 1 : (failureCount ?? 0) + 1
       const finished = clock(context)
       const values = { nextCollectAt: new Date(finished.getTime() + metricsRetryDelayMs(failures)), failureCount: failures,
         lastError: (error instanceof Error ? error.message : 'Metrics collection failed').slice(0, 500), updatedAt: finished }
       await context.db.insert(postMetrics).values({ ...base, ...values }).onConflictDoUpdate({ target: postMetrics.jobId, set: values })
       log('warn', 'metrics collection failed', { jobId: job.id, failures, ...errorFields(error) })
+      if (gone && previousAt && failures >= goneReads && await recordPostGone(context, job.id)) log('info', 'post gone from the platform', { jobId: job.id, channelId: channel.id })
       failed++
     }
   }

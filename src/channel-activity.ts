@@ -7,6 +7,8 @@ import { errorFields, log } from './log.js'
 import { pauseForRateLimit, SlowDown } from './pause.js'
 import { BrowserBlocked, RateLimited, ReauthRequired, type ChannelProfile, type PlatformPost } from './platforms/types.js'
 import { emitWebhookEvents } from './webhooks.js'
+import { readsOutsidePosts, takeOutsidePosts } from './outside-posts.js'
+import { findPostAddresses } from './post-addresses.js'
 import { markNeedsReauth } from './token-check.js'
 
 /** Post IDs remembered per account: far more than one read returns, so a post never comes back as new. */
@@ -47,7 +49,9 @@ export function newPosts(seen: string[] | null, posts: PlatformPost[], previousC
 }
 
 /**
- * Reads the profile and newest posts of one channel a webhook watches, and
+ * Reads the profile and newest posts of one channel a webhook watches, whose
+ * posts made elsewhere the engine reads (src/outside-posts.ts), or with a post
+ * whose address is still unknown (src/post-addresses.ts), and
  * queues `channel.profile.changed` and `channel.post.created` for what moved.
  * A failure is recorded on the activity row and never touches the channel;
  * a rate limit pauses the channel as the other reads do.
@@ -56,22 +60,26 @@ export async function collectChannelActivity(context: EngineContext, channel: ty
   watched: { profile: boolean, posts: boolean }, budget?: CallBudget) {
   const adapter = context.adapters.get(channel.platform)
   if (!adapter?.accountActivity || (!channel.providerAppId && !channel.browserAccountId)) return 'skipped' as const
-  if (budget && (!(await budget.allows(channel.platform)) || !budget.take())) return 'skipped' as const
+  if (budget && (!(await budget.allows(channel)) || !budget.take(channel))) return 'skipped' as const
   const [previous] = await context.db.select().from(channelActivity).where(eq(channelActivity.channelId, channel.id)).limit(1)
   const base = { channelId: channel.id, organizationId: channel.organizationId }
   try {
     const { app, token, browserAccount } = await channelDriver(context, context.db, channel)
     const slowDown = new SlowDown()
     const result = await adapter.accountActivity(app, { channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token, ...(browserAccount ? { browserAccount } : {}),
-      spendCall: () => budget?.spend(), slowDown: slowDown.note })
+      spendCall: () => budget?.spend(channel), slowDown: slowDown.note })
     const finished = clock(context)
     const profile: Record<string, string | null> = { ...result.profile }
     const changed = profileChanges(previous?.profile ?? null, result.profile)
     const created = newPosts(previous?.seenPostIds ?? null, result.posts, previous?.checkedAt ?? null)
     const seen = [...new Set([...result.posts.map(post => post.externalId), ...(previous?.seenPostIds ?? [])])].slice(0, maxSeenPosts)
     await context.db.transaction(async transaction => {
-      const values = { profile, seenPostIds: seen, checkedAt: finished, failureCount: 0, lastError: null, updatedAt: finished }
+      // Read only for a post's address, the account stays unwatched: a webhook's first read must find nothing remembered.
+      const remembered = watched.profile || watched.posts || readsOutsidePosts(context, channel) ? { profile, seenPostIds: seen, checkedAt: finished } : {}
+      const values = { ...remembered, failureCount: 0, lastError: null, updatedAt: finished }
       await transaction.insert(channelActivity).values({ ...base, ...values }).onConflictDoUpdate({ target: channelActivity.channelId, set: values })
+      // First, so that a post found here is known as the engine's below.
+      if (channel.browserAccountId) await findPostAddresses(transaction, channel, result.posts, finished)
       const event = { name: channel.name, platform: channel.platform, kind: channel.kind, channelId: channel.id }
       if (watched.profile && changed.length) {
         await emitWebhookEvents(transaction, { organizationId: channel.organizationId, type: 'channel.profile.changed', channelId: channel.id, occurredAt: finished,
@@ -80,7 +88,7 @@ export async function collectChannelActivity(context: EngineContext, channel: ty
       if (watched.posts && created.length) {
         // A post the engine published says which job it came from.
         const ours = await transaction.select({ id: jobs.id, postId: jobs.postId, externalId: sql<string>`${jobs.receipt}->>'externalId'` }).from(jobs)
-          .where(and(eq(jobs.channelId, channel.id), eq(jobs.state, 'published'),
+          .where(and(eq(jobs.channelId, channel.id), eq(jobs.state, 'published'), eq(jobs.origin, 'engine'),
             inArray(sql`${jobs.receipt}->>'externalId'`, created.map(post => post.externalId))))
         const byExternalId = new Map(ours.map(job => [job.externalId, job]))
         await emitWebhookEvents(transaction, { organizationId: channel.organizationId, type: 'channel.post.created', channelId: channel.id, occurredAt: finished,
@@ -88,6 +96,7 @@ export async function collectChannelActivity(context: EngineContext, channel: ty
             publishedAt: post.publishedAt?.toISOString() ?? null, ...(post.privacy ? { privacy: post.privacy } : {}),
             jobId: byExternalId.get(post.externalId)?.id ?? null, postId: byExternalId.get(post.externalId)?.postId ?? null })) })
       }
+      if (readsOutsidePosts(context, channel)) await takeOutsidePosts(transaction, channel, result.posts, finished)
     })
     await slowDown.apply(context.db, channel, finished)
     return 'read' as const

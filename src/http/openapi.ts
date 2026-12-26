@@ -3,10 +3,13 @@ import { accountConnectSchema, accountSlotSchema } from '../vault.js'
 import { answeringPutSchema } from '../answering/settings.js'
 import { reviseSchema } from '../answering/revise.js'
 import { learnedListQuery, learnedScopeQuery, learnedUpdateSchema } from '../answering/learning.js'
-import { resolveJobSchema } from '../jobs/service.js'
+import { resolveJobSchema, retryJobSchema } from '../jobs/service.js'
+import { deletePostSchema } from '../post-deletion.js'
+import { editPostSchema } from '../post-editing.js'
 import { messageSubmissionSchema } from '../messages.js'
 import { replySubmissionSchema } from '../replies.js'
 import { engagementCommentSchema } from '../engagement.js'
+import { deleteReplySchema, hideCommentSchema } from '../moderation.js'
 import { webhookCreateSchema, webhookUpdateSchema } from '../webhooks.js'
 import { whatsappConnectSchema } from '../whatsapp.js'
 import { bodies, organizationId, queries, requestKey, submitSchema } from './schemas.js'
@@ -62,17 +65,21 @@ export const operations: Operation[] = [
   { method: 'post', path: '/v1/jobs/restore', tag: 'Jobs', summary: 'Bring back jobs a pause cancelled', body: bodies.revision },
   { method: 'get', path: '/v1/jobs', tag: 'Jobs', summary: 'List a post\'s jobs', query: queries.jobs },
   { method: 'get', path: '/v1/engine/metrics', tag: 'Health', summary: 'Prometheus gauges for the queue, channels, replies, messages and webhooks', produces: 'text/plain' },
+  { method: 'get', path: '/v1/tenants/:org/deleted-posts', tag: 'Jobs', summary: 'Posts deleted since a time, by a person or on the platform', query: queries.deletedPosts },
   { method: 'get', path: '/v1/tenants/:org/metrics', tag: 'Analytics', summary: 'Latest numbers of published jobs', query: queries.metrics },
   { method: 'get', path: '/v1/tenants/:org/metrics/history', tag: 'Analytics', summary: 'Metric samples of published jobs, oldest first', query: queries.metricsHistory },
   { method: 'get', path: '/v1/tenants/:org/metrics/days', tag: 'Analytics', summary: 'Daily numbers of published jobs, oldest first', query: queries.metricsDays },
   { method: 'get', path: '/v1/tenants/:org/channel-metrics', tag: 'Analytics', summary: 'Account numbers and their history', query: queries.channelMetrics },
+  { method: 'get', path: '/v1/tenants/:org/outside-posts', tag: 'Comments', summary: 'Posts made outside the engine whose comments it reads' },
   { method: 'get', path: '/v1/tenants/:org/responses', tag: 'Comments', summary: 'Comments on published posts, and how reading them goes', query: queries.responses },
   { method: 'post', path: '/v1/tenants/:org/responses/watch', tag: 'Comments', summary: 'Read these posts\' comments every 30 seconds for five minutes', body: bodies.watchResponses },
+  { method: 'put', path: '/v1/tenants/:org/responses/:response/hidden', tag: 'Comments', summary: 'Hide a comment on the platform, or show it again', body: hideCommentSchema },
   { method: 'post', path: '/v1/tenants/:org/replies', tag: 'Comments', summary: 'Submit an approved comment reply', body: replySubmissionSchema, status: 201, repeat: 200 },
   { method: 'get', path: '/v1/tenants/:org/replies', tag: 'Comments', summary: 'Read replies by request key', query: queries.replies },
   { method: 'post', path: '/v1/tenants/:org/replies/:key/cancel', tag: 'Comments', summary: 'Cancel a reply, or a submission still on its way' },
   { method: 'post', path: '/v1/tenants/:org/replies/:key/resolve', tag: 'Comments', summary: 'Settle an uncertain reply', body: bodies.sendOutcome },
-  { method: 'post', path: '/v1/tenants/:org/engagement-comments', tag: 'Comments', summary: 'Send an approved comment on a video the tenant does not own', body: engagementCommentSchema, status: 201, repeat: 200 },
+  { method: 'post', path: '/v1/tenants/:org/replies/:key/delete', tag: 'Comments', summary: 'Delete a sent reply on the platform', body: deleteReplySchema },
+  { method: 'post', path: '/v1/tenants/:org/engagement-comments', tag: 'Comments', summary: 'Send an approved comment on a YouTube video or X post', body: engagementCommentSchema, status: 201, repeat: 200 },
   { method: 'get', path: '/v1/tenants/:org/conversations', tag: 'Direct messages', summary: 'List conversations', query: queries.conversations },
   { method: 'post', path: '/v1/tenants/:org/conversations/sync', tag: 'Direct messages', summary: 'Ask for a conversation read now', body: bodies.conversationSync },
   { method: 'get', path: '/v1/tenants/:org/conversations/:conversation', tag: 'Direct messages', summary: 'Read one conversation' },
@@ -111,6 +118,9 @@ export const operations: Operation[] = [
   { method: 'post', path: '/v1/tenants/:org/webhooks/:webhook/deliveries/:delivery/redeliver', tag: 'Webhooks', summary: 'Send a delivery again, same ID and body' },
   { method: 'post', path: '/v1/jobs/:id/resolve', tag: 'Jobs', summary: 'A person settles an uncertain job', body: resolveJobSchema },
   { method: 'post', path: '/v1/jobs/:id/reconcile', tag: 'Jobs', summary: 'Read the platform to settle an uncertain job', body: bodies.reconcileJob },
+  { method: 'post', path: '/v1/jobs/:id/retry', tag: 'Jobs', summary: 'Send one failed job again after approval', body: retryJobSchema },
+  { method: 'post', path: '/v1/jobs/:id/delete', tag: 'Jobs', summary: 'Delete a published post on the platform', body: deletePostSchema },
+  { method: 'post', path: '/v1/jobs/:id/edit', tag: 'Jobs', summary: 'Replace the text of a published post on the platform', body: editPostSchema },
 ]
 
 function jsonSchema(schema: Schema) {

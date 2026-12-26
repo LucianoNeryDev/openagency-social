@@ -1,5 +1,7 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
+import { postXComment, xStatus } from './x-comment.js'
+import { xWeightedLength } from './text-length.js'
 import { channelTarget, lockControls, readPublishing } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
 import { TransientCredentialError } from './credentials.js'
@@ -12,13 +14,13 @@ import type { CommentOutcome } from './platforms/types.js'
 import { replyAvailability } from './reply-availability.js'
 
 // Engagement comments (docs/api.md#engagement-comments): a comment the
-// control plane's owner approved, word for word, on a video the
+// control plane's owner approved, word for word, on a video or X post the
 // organization does not own. One request sends it at once: the engine has
 // no queue for these and never retries one. A request key is accepted once:
 // the engine records it in its event log before the platform request, so a
 // repeated request returns what became of the first and sends nothing.
 
-/** A video published longer ago than this is not commented on (`target_too_old`). */
+/** A video or post older than this is not commented on (`target_too_old`). */
 export const engagementMaxAgeMs = 7 * 86_400_000
 
 const videoId = z.string().regex(/^[\w-]{6,20}$/)
@@ -33,6 +35,8 @@ export const engagementCommentSchema = z.strictObject({
   /** The organization's channel that comments. */
   channelId: z.uuid(),
   videoId,
+  /** On X, videoId carries the status ID and this is the exact post link. */
+  targetUrl: z.string().max(2000).optional(),
   /** The comment it answers under, from the link's `lc=`; absent for a new top-level comment. */
   parentCommentId: commentId.optional(),
   // Already trimmed by the control plane: the digest covers the exact text.
@@ -42,8 +46,9 @@ export const engagementCommentSchema = z.strictObject({
 })
 export type EngagementCommentSubmission = z.infer<typeof engagementCommentSchema>
 
-/** The digest of what is sent: the video, the comment answered (or none) and the exact text. */
-export function engagementCommentDigest(input: { videoId: string, parentCommentId?: string | null, text: string }) {
+/** The digest binds the YouTube target or X post URL and the exact text. */
+export function engagementCommentDigest(input: { videoId: string, targetUrl?: string, parentCommentId?: string | null, text: string }) {
+  if (input.targetUrl !== undefined) return sha256Json(['x-comment-v1', input.targetUrl, input.text])
   return sha256Json(['engagement-comment-v1', input.videoId, input.parentCommentId ?? null, input.text])
 }
 
@@ -96,8 +101,8 @@ async function storedView(executor: Parameters<typeof advisoryLock>[0], organiza
  * key, then, under the key's lock and the tenant's controls lock: the key
  * is new (a known key returns what became of it), the channel is the
  * tenant's, active and allowed to comment, publishing is not paused and the
- * text fits. The acceptance commits before the platform request. The video's
- * age is read on the platform first: older than seven days sends nothing.
+ * text fits. The acceptance commits before the platform request. Check age
+ * from YouTube metadata or the timestamp in an X status ID before writing.
  */
 export async function sendEngagementComment(context: EngineContext, organizationId: string, input: EngagementCommentSubmission):
 Promise<{ comment: EngagementCommentView, created: boolean }> {
@@ -118,18 +123,30 @@ Promise<{ comment: EngagementCommentView, created: boolean }> {
     }
     const [channel] = await transaction.select().from(channels).where(and(eq(channels.id, input.channelId), eq(channels.organizationId, organizationId))).limit(1)
     if (!channel) throw notFound('Channel')
-    const adapter = context.adapters.get(channel.platform)
-    if (!adapter?.comment) throw conflict('not_supported', 'Comments on other accounts\' posts are not available on this channel')
-    const availability = replyAvailability(context, channel)
-    if (!availability.available) {
-      if (availability.reason === 'missing_permission') {
-        throw conflict('missing_permission', `Commenting needs the ${availability.permission} permission; connect the channel again`, { permission: availability.permission })
+    if (input.targetUrl !== undefined) {
+      if (channel.platform !== 'x' || channel.kind !== 'x_account' || input.parentCommentId || xStatus(input.targetUrl)?.id !== input.videoId) {
+        throw conflict('invalid_target', 'Expected an X post on an X channel')
       }
-      if (availability.reason === 'channel_inactive') throw conflict('channel_inactive', 'The channel needs to be reconnected')
-      throw conflict('not_supported', 'Comments are not available on this channel')
-    }
-    if (Array.from(input.text).length > availability.maxLength) {
-      throw new EngineError(400, 'text_too_long', `Comments on this channel are at most ${availability.maxLength} characters`, { maxLength: availability.maxLength })
+      if (channel.status !== 'active') throw conflict('channel_inactive', 'The channel needs to be reconnected')
+      if (!context.runner) throw conflict('client_unavailable', 'X client unavailable')
+      if (xWeightedLength(input.text) > 280) {
+        throw new EngineError(400, 'text_too_long', 'Comments on X are at most 280 characters', { maxLength: 280 })
+      }
+    } else {
+      if (channel.platform !== 'youtube') throw conflict('not_supported', 'Expected a YouTube channel')
+      const adapter = context.adapters.get(channel.platform)
+      if (!adapter?.comment) throw conflict('not_supported', 'Comments on other accounts\' posts are not available on this channel')
+      const availability = replyAvailability(context, channel)
+      if (!availability.available) {
+        if (availability.reason === 'missing_permission') {
+          throw conflict('missing_permission', `Commenting needs the ${availability.permission} permission; connect the channel again`, { permission: availability.permission })
+        }
+        if (availability.reason === 'channel_inactive') throw conflict('channel_inactive', 'The channel needs to be reconnected')
+        throw conflict('not_supported', 'Comments are not available on this channel')
+      }
+      if (Array.from(input.text).length > availability.maxLength) {
+        throw new EngineError(400, 'text_too_long', `Comments on this channel are at most ${availability.maxLength} characters`, { maxLength: availability.maxLength })
+      }
     }
     await lockControls(transaction, organizationId)
     const controls = await readPublishing(transaction, organizationId)
@@ -164,6 +181,11 @@ Promise<{ comment: EngagementCommentView, created: boolean }> {
 }
 
 async function sendAccepted(context: EngineContext, channel: typeof channels.$inferSelect, input: EngagementCommentSubmission, publishedAfter: Date): Promise<CommentOutcome> {
+  if (input.targetUrl !== undefined) {
+    const account = { channelId: channel.id, handle: channel.externalId }
+    return postXComment({ postComment: (targetUrl, text) => context.runner!.xComment({ ...account, targetUrl, text }) },
+      { ...account, targetUrl: input.targetUrl, text: input.text }, clock(context), publishedAfter)
+  }
   const adapter = adapterFor(context, channel.platform)
   let driver
   try {

@@ -10,6 +10,7 @@ import { errorFields, log } from '../log.js'
 import { loadMedia, publicMediaUrl } from '../media.js'
 import { CallBudget, maxShareDeferrals, shareRetryAt, YoutubeReadShare } from '../budget.js'
 import { collectDueChannelMetrics } from '../channel-metrics.js'
+import { collectXDayMetrics } from '../x-metrics.js'
 import { collectDueMetrics, metricsIntervalMs } from '../metrics.js'
 import { collectDueResponses, responsesIntervalMs } from '../responses.js'
 import { repliesIntervalMs, runReplies, sweepReplies } from '../replies.js'
@@ -80,7 +81,8 @@ export async function claimNext(context: EngineContext, lanes: readonly JobLane[
       if (reason) {
         const state: JobState = reason === 'paused' ? 'cancelled' : 'failed'
         log(reason === 'paused' ? 'info' : 'warn', 'job not started', { jobId: job.id, channelId: job.channelId, reason })
-        const [updated] = await transaction.update(jobs).set({ state, lastError: reason, updatedAt: now }).where(eq(jobs.id, job.id)).returning()
+        const [updated] = await transaction.update(jobs).set({ state, lastError: reason,
+          ...(state === 'failed' ? { failureCode: reason, failedAt: now } : {}), updatedAt: now }).where(eq(jobs.id, job.id)).returning()
         await recordEvent(transaction, { organizationId: job.organizationId, kind: `job.${state}`, jobId: job.id, channelId: job.channelId, detail: { reason } })
         await emitJobOutcome(transaction, updated!, now)
         return 'skipped' as const
@@ -252,7 +254,7 @@ export async function settleAttempt(context: EngineContext, claimed: ClaimedJob,
     if (outcome.kind === 'published') {
       const firstComment = await firstCommentOnPublish(transaction, job, now)
       values = { state: 'published', receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'worker', ...(firstComment ? { firstComment } : {}) },
-        lastError: null }
+        lastError: null, failureCode: null, failedAt: null }
     } else if (outcome.kind === 'uncertain') {
       values = { state: 'uncertain', lastError: outcome.code }
     } else if (outcome.retryable && outcome.heldBack) {
@@ -260,13 +262,13 @@ export async function settleAttempt(context: EngineContext, claimed: ClaimedJob,
       // (`shareRetryAt`, by the database's clock), a wait counted apart. After `maxShareDeferrals` waits, or when the next try would come after
       // its last start, it is never queued again: the refusal counts and the job ends now.
       const at = shareRetryAt(outcome.retryInMs, now)
-      values = job.shareDeferrals >= maxShareDeferrals ? { state: 'failed', lastError: `retries_exhausted:${outcome.code}` }
-        : at.getTime() > job.publishAt.getTime() + lastStartMs ? { state: 'failed', lastError: outcome.code }
-          : { state: 'queued', notBefore: at, lastError: outcome.code, attemptCount: Math.max(job.attemptCount - 1, 0), shareDeferrals: job.shareDeferrals + 1 }
+      values = job.shareDeferrals >= maxShareDeferrals ? { state: 'failed', lastError: `retries_exhausted:${outcome.code}`, failureCode: outcome.code, failedAt: now }
+        : at.getTime() > job.publishAt.getTime() + lastStartMs ? { state: 'failed', lastError: outcome.code, failureCode: outcome.code, failedAt: now }
+          : { state: 'queued', notBefore: at, lastError: outcome.code, failureCode: null, failedAt: null, attemptCount: Math.max(job.attemptCount - 1, 0), shareDeferrals: job.shareDeferrals + 1 }
     } else if (outcome.retryable && job.attemptCount < maxAttempts) {
-      values = { state: 'queued', notBefore: retryAt(job, outcome, now), lastError: outcome.code }
+      values = { state: 'queued', notBefore: retryAt(job, outcome, now), lastError: outcome.code, failureCode: null, failedAt: null }
     } else {
-      values = { state: 'failed', lastError: outcome.retryable ? `retries_exhausted:${outcome.code}` : outcome.code }
+      values = { state: 'failed', lastError: outcome.retryable ? `retries_exhausted:${outcome.code}` : outcome.code, failureCode: outcome.code, failedAt: now }
     }
     const [updated] = await transaction.update(jobs).set({ ...values, updatedAt: now }).where(eq(jobs.id, job.id)).returning()
     await emitJobOutcome(transaction, updated!, now)
@@ -331,6 +333,8 @@ export class Worker {
   private ticking = false
   private lastIdleRefresh = 0
   private lastMetrics = 0
+  private lastXMetricsDay = ''
+  private xMetrics: Promise<void> | undefined
   private lastResponses = 0
   private lastReplies = 0
   private lastConversations = 0
@@ -357,16 +361,16 @@ export class Worker {
   private webhooks: Promise<void> | undefined
   // AI answers: decides and drafts what the readers stored, after they committed. Holds no reading or sending code.
   private answering: Promise<void> | undefined
-  // The daily token check: one cheap read per channel, from the shared read budget.
+  // The daily token check: one cheap read per channel, from the read budget of the channel's app.
   private tokenCheck: Promise<void> | undefined
-  // Uncertain publish jobs: read the platform once the propagation window has passed, from the shared read budget.
+  // Uncertain publish jobs: read the platform once the propagation window has passed, from the read budget of the channel's app.
   private reconcile: Promise<void> | undefined
   // First comments on published posts: one after another, outside the job slots.
   private firstComments: Promise<void> | undefined
   /** Browser sends and reads, one after another: the runner does one thing at a time. */
   private browser: Promise<void> | undefined
-  // Post, account and comment reads share about 60 platform calls a minute; each request spends one. YouTube's channels
-  // are left out of a pass once its daily read share (in the database) has no unit left.
+  // Post, account and comment reads take about 60 platform calls a minute of each provider app; each request spends one.
+  // An app's YouTube channels are left out of a pass once its daily read share (in the database) has no unit left.
   private readonly budget: CallBudget
 
   constructor(private readonly context: EngineContext, private readonly options: { concurrency: number, pollMs: number, slots?: Partial<LaneSlots> }) {
@@ -406,7 +410,7 @@ export class Worker {
   async stop(graceMs = 25_000) {
     this.stopping = true
     clearInterval(this.timer)
-    const background = [this.metrics, this.responses, this.replies, this.conversations, this.messages, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile,
+    const background = [this.metrics, this.xMetrics, this.responses, this.replies, this.conversations, this.messages, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile,
       this.firstComments, this.browser]
     const settled = (ms: number) => Promise.race([
       Promise.allSettled([...this.running.keys(), ...background]).then(() => true),
@@ -459,6 +463,14 @@ export class Worker {
           .then(result => { if (result && (result.collected || result.failed)) log('info', 'channel metrics collected', result) })
           .catch(error => log('error', 'channel metrics pass failed', errorFields(error)))
           .finally(() => { this.metrics = undefined })
+      }
+      const today = clock(this.context).toISOString().slice(0, 10)
+      if (!this.xMetrics && this.lastXMetricsDay !== today) {
+        this.lastXMetricsDay = today
+        this.xMetrics = collectXDayMetrics(this.context)
+          .then(result => { if (!result.skipped) log('info', 'x metrics collected', { ...result }) })
+          .catch(error => log('error', 'x metrics pass failed', errorFields(error)))
+          .finally(() => { this.xMetrics = undefined })
       }
       if (!this.responses && Date.now() - this.lastResponses >= responsesIntervalMs) {
         this.lastResponses = Date.now()

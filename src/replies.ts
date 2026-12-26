@@ -1,8 +1,8 @@
-import { and, asc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, notInArray, or, sql } from 'drizzle-orm'
+import { and, asc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, or, sql } from 'drizzle-orm'
 import { accessState } from './access.js'
 import { z } from 'zod'
 import { browserAccountBlocked, browserSendsPerDay, browserSendsPerHour, recordBrowserProblem, takeBrowserLook } from './browser-pacing.js'
-import type { CallBudget } from './budget.js'
+import { withinBudget, type CallBudget } from './budget.js'
 import { channelTarget, lockControls, readPublishing } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
 import { TransientCredentialError } from './credentials.js'
@@ -135,6 +135,8 @@ export interface ReplyView {
   attemptedAt: string | null
   settledAt: string | null
   settledBy: string | null
+  /** When a person had the sent reply deleted on the platform again. */
+  deletedAt: string | null
   /** The collected response the sent reply became. */
   responseId: string | null
   /** What a person said about it while uncertain; `not_sent` on a `sent` reply is a confirmation that overrode them. */
@@ -157,7 +159,7 @@ export function replyView(reply: Reply, responseId: string | null = null): Reply
     errorCode: reply.errorCode, permission: reply.permission ? permissionName(reply.permission) : null, platformReplyId: reply.platformReplyId,
     url: reply.url, attemptCount: reply.attemptCount, reconciling: reply.reconciling, sendAt: reply.sendAt.toISOString(),
     attemptedAt: reply.attemptedAt?.toISOString() ?? null, settledAt: reply.settledAt?.toISOString() ?? null, settledBy: reply.settledBy ?? null,
-    responseId, resolution: reply.resolution ?? null, notSentAllowed: notSentAllowed(reply), updatedAt: reply.updatedAt.toISOString(),
+    deletedAt: reply.deletedAt?.toISOString() ?? null, responseId, resolution: reply.resolution ?? null, notSentAllowed: notSentAllowed(reply), updatedAt: reply.updatedAt.toISOString(),
   }
 }
 
@@ -169,7 +171,7 @@ function tombstoneView(row: typeof replyCancellations.$inferSelect, input?: Repl
     jobId: input?.jobId ?? null, channelId: null, parentExternalId: input?.parentExternalId ?? null, targetExternalId: null,
     approvedVia: input ? input.approvedVia ?? 'person' : null, draftId: input?.draftId ?? null, state: 'cancelled',
     errorCode: 'cancelled_before_submit', permission: null, platformReplyId: null, url: null, attemptCount: 0, reconciling: false,
-    sendAt: input ? new Date(input.sendAt).toISOString() : null, attemptedAt: null, settledAt: at, settledBy: null, responseId: null, resolution: null,
+    sendAt: input ? new Date(input.sendAt).toISOString() : null, attemptedAt: null, settledAt: at, settledBy: null, deletedAt: null, responseId: null, resolution: null,
     notSentAllowed: false, updatedAt: at,
   }
 }
@@ -301,7 +303,7 @@ export async function submitReply(context: EngineContext, organizationId: string
     if (channel.browserAccountId && await browserAccountBlocked(transaction, channel.browserAccountId, now)) {
       throw conflict('account_blocked', 'The site pushed back on this account; sign it in again or wait')
     }
-    if (job.state !== 'published' || !job.receipt) throw conflict('comment_gone', 'The post is not published on this channel')
+    if (job.state !== 'published' || !job.receipt || job.deletedAt) throw conflict('comment_gone', 'The post is not published on this channel')
     let thread = await threadTop(transaction, channel.id, job.id, input.parentExternalId, rules.deepThreads ?? false)
     // A browser answers under the comment itself, as a person would.
     if (thread && rules.exactTarget) thread = { target: input.parentExternalId, resolved: true }
@@ -664,19 +666,18 @@ async function rivalFor(executor: Executor, reply: Reply) {
  * as sent (overriding a person's "not sent", which stays recorded). Several,
  * or a rival reply, stop the checks (`ambiguous`); after the last check it
  * waits for a person. Never sends. Each page read is charged to the budget;
- * a platform out of its daily share is left out without holding up others.
+ * an app out of calls or of its daily share is left out without holding up others.
  */
 export async function reconcileDueReplies(context: EngineContext, budget?: CallBudget, limit = reconcilesPerPass, scope?: SendScope) {
   const now = clock(context)
-  const blocked = budget ? await budget.usedUp(context.adapters.keys()) : []
   const due = await context.db.select({ reply: replies, channel: channels, receipt: jobs.receipt }).from(replies)
     .innerJoin(channels, eq(channels.id, replies.channelId)).innerJoin(jobs, eq(jobs.id, replies.jobId))
-    .where(and(lookingFor, lte(replies.notBefore, now), blocked.length ? notInArray(channels.platform, blocked) : undefined, inScope(context, scope)))
+    .where(and(lookingFor, lte(replies.notBefore, now), await withinBudget(budget), inScope(context, scope)))
     .orderBy(asc(replies.notBefore)).limit(limit)
   let found = 0
   for (const { reply, channel, receipt } of due) {
-    // The minute bucket is shared by every platform: when it is empty, the rest wait for the next pass.
-    if (budget && !budget.take()) break
+    // Another app's channels may still be read; this one's wait for a later pass.
+    if (budget && !budget.take(channel)) continue
     const check = reply.reconcileCount + 1
     const attempted = (reply.attemptedAt ?? reply.updatedAt).getTime()
     const nextDelay = replyReconcileDelaysMs[check]
@@ -697,7 +698,7 @@ export async function reconcileDueReplies(context: EngineContext, budget?: CallB
       const result = await adapter.findReply(driver.app, { channel: channelTarget(channel), token: driver.token, postExternalId: receipt.externalId,
         targetExternalId: reply.targetExternalId, text: reply.text, since: new Date(attempted - replyReconcileSkewMs),
         ...(driver.browserAccount ? { browserAccount: driver.browserAccount, attemptId: `${reply.id}-${reply.attemptCount}` } : {}),
-        excludeExternalIds: others.flatMap(row => row.id ? [row.id] : []), ...(budget ? { spendCall: () => budget.spend() } : {}) })
+        excludeExternalIds: others.flatMap(row => row.id ? [row.id] : []), ...(budget ? { spendCall: () => budget.spend(channel) } : {}) })
       if (await recordLook(context, reply, result, nextDelay === undefined)) found++
     } catch (error) {
       if (error instanceof BrowserBlocked) await recordBrowserProblem(context, channel, error.code)

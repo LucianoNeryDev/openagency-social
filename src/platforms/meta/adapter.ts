@@ -1,12 +1,13 @@
 import { z } from 'zod'
 import type { ChannelKind } from '../../db/schema.js'
 import { invalid } from '../../errors.js'
+import { textLength } from '../../text-length.js'
 import { mediaFileBytes, maxVideoBytes } from '../../media.js'
 import { checkFormat, firstCommentSchema, formatOf, formatsOf } from '../formats.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import type {
-  AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput,
-  ConversationsResult, FindMessageInput, FindReplyInput, FindReplyOutcome, MediaInfo, MessageRules, MetricsInput, MetricsResult, PlatformAdapter, PlatformMessage,
+  AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput, HideCommentInput, HideCommentOutcome,
+  ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MessageRules, MetricsInput, MetricsResult, PlatformAdapter, PlatformMessage,
   PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyInput, ReplyOutcome, ReplyRules, ReplyTargetInput, ReplyTargetOutcome, ResolvedProviderApp,
   ResponsesInput, ResponsesResult, SendMessageInput, SendMessageOutcome,
 } from '../types.js'
@@ -15,9 +16,9 @@ import { pickPost, pickStory, type PostCandidate } from '../post-match.js'
 import { GraphClient, graphTime, spendAfterFirst, type GraphOptions } from './graph.js'
 import { facebookActivity, instagramActivity } from './activity.js'
 import { InstagramPublisher, maxCarouselItems, validateInstagram, type ContainerPoll } from './instagram.js'
-import { findDirectMessage, readConversationMessages, readConversations, sendDirectMessage } from './messages.js'
-import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics } from './metrics.js'
-import { facebookFindReply, facebookReply, facebookThreadTop, instagramFindReply, instagramReply } from './replies.js'
+import { findDirectMessage, metaMessagePhoto, readConversationMessages, readConversations, sendDirectMessage } from './messages.js'
+import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics, orGone } from './metrics.js'
+import { deletePagePost, deleteReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramFindReply, instagramReply } from './replies.js'
 import { facebookResponses, instagramResponses } from './responses.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from './token-expiry.js'
 
@@ -38,8 +39,8 @@ const metaReplyRules: Partial<Record<ChannelKind, ReplyRules>> = {
  * engine allows 2,000 characters. Instagram's is 1,000 UTF-8 bytes.
  */
 const metaMessageRules: Partial<Record<ChannelKind, MessageRules>> = {
-  facebook_page: { platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters' },
-  instagram_account: { platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes' },
+  facebook_page: { platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo: metaMessagePhoto },
+  instagram_account: { platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo: metaMessagePhoto },
 }
 
 const tokenSchema = z.object({ access_token: z.string().min(1), expires_in: z.number().optional() })
@@ -428,11 +429,15 @@ export class MetaAdapter implements PlatformAdapter {
     const call = { token: input.token, appSecret: app.secret, ...spendAfterFirst(input.spendCall), ...watchUsage(input.slowDown) }
     if (input.channel.kind === 'instagram_account') {
       if (input.format === 'story') return guardRateLimit(() => instagramStoryMetrics(this.graph, call, input.externalId, input.publishedAt))
-      return guardRateLimit(() => instagramMediaMetrics(this.graph, call, input.externalId, input.format))
+      return guardRateLimit(() => orGone(this.graph, call, `/${input.channel.externalId}/media`, input.externalId,
+        () => instagramMediaMetrics(this.graph, call, input.externalId, input.format)))
     }
     if (input.format === 'story') return facebookStoryMetrics()
     if (input.format === 'video' || input.format === 'reel') return guardRateLimit(() => facebookVideoMetrics(this.graph, call, input.externalId, input.format === 'reel'))
-    return guardRateLimit(() => facebookPostMetrics(this.graph, call, input.externalId))
+    // A post of the Page's names it in its ID, as `published_posts` lists it.
+    if (!input.externalId.startsWith(`${input.channel.externalId}_`)) return guardRateLimit(() => facebookPostMetrics(this.graph, call, input.externalId))
+    return guardRateLimit(() => orGone(this.graph, call, `/${input.channel.externalId}/published_posts`, input.externalId,
+      () => facebookPostMetrics(this.graph, call, input.externalId)))
   }
 
   async accountMetrics(app: ResolvedProviderApp | null, input: AccountMetricsInput): Promise<AccountMetricsResult> {
@@ -459,6 +464,49 @@ export class MetaAdapter implements PlatformAdapter {
 
   replyRules(kind: ChannelKind) {
     return metaReplyRules[kind] ?? null
+  }
+
+  async hideComment(app: ResolvedProviderApp | null, input: HideCommentInput): Promise<HideCommentOutcome> {
+    const rules = metaReplyRules[input.channel.kind]
+    if (!app || !rules) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    return hideComment(this.graph, { token: input.token, appSecret: app.secret }, input, rules.permission)
+  }
+
+  async deleteReply(app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome> {
+    const rules = metaReplyRules[input.channel.kind]
+    if (!app || !rules) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    return deleteReply(this.graph, { token: input.token, appSecret: app.secret }, input, rules.permission)
+  }
+
+  /** A Page's posts only: Meta documents neither the deletion nor the editing of its videos, reels and stories; on Instagram a deletion takes a permission the engine does not ask for, and a caption cannot be changed. */
+  postChangeRules(kind: ChannelKind): PostChangeRules | null {
+    return kind === 'facebook_page' ? { formats: ['post'], permission: 'pages_manage_posts' } : null
+  }
+
+  async deletePost(app: ResolvedProviderApp | null, input: DeletePostInput): Promise<DeletePostOutcome> {
+    const rules = this.pagePostRules(input)
+    if (!app || !rules) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    return deletePagePost(this.graph, { token: input.token, appSecret: app.secret }, input, rules.permission)
+  }
+
+  checkPostEdit(kind: ChannelKind, text: { content: string, title?: string }) {
+    if (text.title !== undefined) throw invalid('invalid_settings', 'A Facebook post has no title')
+    if (!text.content) throw invalid('content_required', 'A Facebook post needs text')
+    const { maxLength } = this.limits(kind)
+    const length = textLength(text.content, 'characters')
+    if (length > maxLength) throw invalid('content_too_long', 'Content is too long for a Facebook post', { length, maxLength, lengthUnit: 'characters' })
+  }
+
+  /** `POST /{page-post-id}` with the new `message`; Meta takes it only from the app that made the post. */
+  async editPost(app: ResolvedProviderApp | null, input: EditPostInput): Promise<EditPostOutcome> {
+    const rules = this.pagePostRules(input)
+    if (!app || !rules) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    return editPagePost(this.graph, { token: input.token, appSecret: app.secret }, input, rules.permission)
+  }
+
+  /** The rules for a Page's own post: its ID names its Page, any other object's does not. */
+  private pagePostRules(input: DeletePostInput) {
+    return input.postExternalId.startsWith(`${input.channel.externalId}_`) ? this.postChangeRules(input.channel.kind) : null
   }
 
   /** A first comment as the Page (`POST /{post-or-video-id}/comments`, `pages_manage_engagement`) or the Instagram account. */
@@ -511,7 +559,8 @@ export class MetaAdapter implements PlatformAdapter {
     const rules = this.messageRules(input.channel.kind)
     if (!app || !rules) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
     return sendDirectMessage(this.graph, { token: input.token, appSecret: app.secret },
-      { path: `/${messagingNode(input.channel)}/messages`, recipientExternalId: input.recipientExternalId, text: input.text, permission: rules.permission })
+      { path: `/${messagingNode(input.channel)}/messages`, recipientExternalId: input.recipientExternalId, text: input.text, photoUrl: input.photoUrl,
+        permission: rules.permission })
   }
 
   async findMessage(app: ResolvedProviderApp | null, input: FindMessageInput): Promise<FindReplyOutcome> {

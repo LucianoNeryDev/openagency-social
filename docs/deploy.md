@@ -70,6 +70,8 @@ database readiness; `/readyz` also reports whether publishing keeps up
 | `CONTROL_PLANE_EVENTS_URL` | Optional: the control plane's events route, `https:` or `http:` on loopback ([docs/api.md](api.md)) |
 | `WORKER_CONCURRENCY`, `WORKER_VIDEO_SLOTS`, `WORKER_BROWSER_SLOTS` | Optional, defaults 2, 1, 1: jobs at once for standard posts, video posts and browser jobs. Each lane has its own slots, so a few reels or a browser session cannot hold other posts past the one-hour lateness limit |
 | `BROWSER_DAILY_READS` | Optional, default 30, 0 to 200: reads of comments, messages and account pages per browser account per day. 0 turns reading off; approved answers still go out |
+| `OUTSIDE_POSTS` | Optional, `true` or `false` (default): also read the comments of posts made outside the engine ([posts made elsewhere](api.md#posts-made-elsewhere)). Turn it on once the control plane shows them. |
+| `X_METRICS_TOKEN_FILE` | Optional, default unset: path to a mode-600 JSON file holding X OAuth 2.0 PKCE user tokens per own account (`{"clientId": "…", "accounts": {"handle": {"userId": "…", "accessToken": "…", "refreshToken": "…", "expiresAt": "…"}}}`). Set, the daily X owned read writes one day row per own post (impressions, likes, replies, reposts, quotes, bookmarks, URL clicks) and the account's numbers; unset, the pass skips with one log line |
 | `SHUTDOWN_GRACE_MS` | Optional, default 25000: how long a stopping engine lets publishes finish (below) |
 | `DATABASE_POOL_MAX` | Optional, default 10: runtime connections in the pool (below) |
 | `DATABASE_STATEMENT_TIMEOUT_MS`, `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` | Optional: limits the pool sends over the database's for the runtime role (30 s and 60 s, [below](#database-timeouts)); 0 turns one off |
@@ -157,8 +159,8 @@ small batches, the rest in one transaction allowed 5 minutes a statement
 
 | Data | Kept | Setting |
 | --- | --- | --- |
-| Media no job names (`media`, `media_chunks`) | 7 days after the upload | `MEDIA_UNUSED_RETENTION_HOURS` (168) |
-| Media whose jobs are all settled | 30 days after the latest `publishAt` | `MEDIA_RETENTION_DAYS` (30) |
+| Media no job or photo message names (`media`, `media_chunks`) | 7 days after the upload | `MEDIA_UNUSED_RETENTION_HOURS` (168) |
+| Media whose jobs and photo messages are all settled | 30 days after the latest `publishAt` or `sendAt` | `MEDIA_RETENTION_DAYS` (30) |
 | Media of a queued, running or uncertain job | while the job is open | — |
 | Published, failed and cancelled jobs, with their attempts and post metrics | 400 days after `publishAt` | `JOBS_RETENTION_DAYS` (400, at least 30) |
 | Engine events (`events`) | 400 days | `EVENTS_RETENTION_DAYS` (400, at least 90) |
@@ -203,7 +205,7 @@ over it is refused with `413 storage_quota_exceeded`.
 
 The per-minute read budget and other quotas are counted in memory, so only
 one engine may run per database. YouTube's daily read units are counted in
-the database (`youtube_quota_days`, [api.md](api.md#youtubes-daily-read-share))
+the database (`youtube_app_quota_days`, [api.md](api.md#youtubes-daily-read-share))
 and survive a restart. At start the engine takes a
 PostgreSQL session advisory lock (`pg_try_advisory_lock`) on a connection of
 its own and holds it while it runs. When another engine holds it, the new one
@@ -355,10 +357,15 @@ checks).
 | `RUNNER_DISPLAY` | X display, default `:47`; with host networking it must not collide with a host display |
 
 One runner at a time works on `RUNNER_DATA_DIR`: the start waits up to a
-minute for the lock on `.runner.lock`, then ends with a line in the log. A
-runner that starts removes the `Singleton*` locks a killed Chromium left in the
-profiles. Chromium does so itself unless the host was renamed meanwhile; then
-it refused the profile for good.
+minute for the lock on `.runner.lock`, then ends with a line in the log. The
+runner removes the `Singleton*` locks a killed Chromium left in the profiles:
+at start, and again before each launch while no browser is open. Chromium
+clears a dead process's lock itself unless the host was renamed meanwhile; in
+the image it cannot ask about a lock it is unsure of (no dialog tool), so it
+exits 21 and the launch fails with `script_error`. Profile work (launch,
+close, remove) runs one operation at a time, closing the open browser before
+the next launch, so a watchdog closing a browser under a running script never
+meets the next one.
 
 Reach noVNC through an SSH forward to the port the runner was given in
 `RUNNER_NOVNC_PORT` (with 6081: `ssh -L 6081:127.0.0.1:6081 <host>`, then
@@ -426,3 +433,27 @@ password (given together or not at all), the login waits for a person to sign
 in on noVNC, and only the browser profile keeps the session. The control plane can
 do the same through the API, sealing the login where it is typed. The login itself starts
 from the API ([docs/api.md](api.md), browser accounts).
+
+## X engagement client
+
+The optional runner on the owner's host accepts a single authenticated
+`POST /v1/x-comment` from the engine per accepted X comment. It does not
+use the vault, browser login automation, the runner queue or its disk store.
+The owner binds one X account on that runner with `X_COMMENT_CHANNEL_ID`
+(the existing channel UUID), `X_COMMENT_HANDLE` (without @), and
+`X_COMMENT_CLIENT` (absolute executable path to the owner's unofficial
+client or its wrapper). A missing or mismatched binding refuses the send.
+Keep one channel per account. Deploy the runner before the engine.
+
+The executable receives one line of JSON on stdin containing `channelId`,
+`handle`, `targetUrl`, and `text`. Only PATH and the owner's `X_CLIENT_*`
+environment variables are inherited. Keep all X credentials there on the
+owner's machine. The executable must check the signed-in identity, send
+once without login or retries, and return a single JSON object on stdout.
+Success returns `{ "url": "https://x.com/example/status/2012345678901234568" }`
+for the bound handle. A refusal returns a `code` of `login_challenge`,
+`captcha`, `two_factor`, `rate_limited`, `needs_owner`, `client_unavailable`,
+`target_too_old` or `rejected`. Return `send_uncertain` when unsure.
+A timeout (15 seconds), invalid response or unconfirmed write is uncertain.
+No diagnostic output is forwarded. No X credentials belong on the engine
+or dashboard.

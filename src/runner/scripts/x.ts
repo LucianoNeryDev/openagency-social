@@ -1,12 +1,14 @@
 import type { Page } from 'playwright-core'
 import type { Profiles } from '../browser.js'
 import type { Script, ScriptContext } from '../executor.js'
-import { answerTotp, clickable, codeInput, ensureLogin, findOwnPost, hasCookie, linkMatching, need, open, postParts, typeInto, waitPressable } from './common.js'
+import { postAddresses } from '../../platforms/browser/own-posts.js'
+import { answerTotp, clickable, codeInput, ensureLogin, findOwnPost, hasCookie, holdsText, linkMatching, need, open, postParts, typeInto, waitPressable, writtenSince } from './common.js'
 
 // X's web app, driven like a person would, without the API. Selectors follow
 // x.com as of 2026-10 (its data-testid attributes are stable across
 // languages); when they drift the script stops for a person before posting.
 const site = ['https://x.com']
+const { writtenAt } = postAddresses.x
 const signedIn = (page: Page) => hasCookie(page, site, ['auth_token'])
 
 async function login(page: Page, context: ScriptContext) {
@@ -39,6 +41,7 @@ export function xScripts(profiles: Profiles): Record<'login' | 'publish_post', S
       const { action } = context
       // A thread (`format: thread`) is written in one composer, a post per part, and sent with one click; media go with the first.
       const parts = postParts(action)
+      const started = Date.now()
       const page = await profiles.page(action.account.id)
       await login(page, context)
       await open(page, 'https://x.com/compose/post')
@@ -63,6 +66,7 @@ export function xScripts(profiles: Profiles): Record<'login' | 'publish_post', S
       await waitPressable(page, context, post, 'post button stays disabled (upload or length)')
 
       await clickable(context, post, 'something covers the post button')
+      await holdsText(context, parts.map((text, index) => ({ editor: dialog.locator(`[data-testid="tweetTextarea_${index}"]`), text })))
       context.visible()
       await post.first().click()
       // The toast's "View" link carries the new post's ID; for a thread it may name a later post, so the profile is read instead.
@@ -74,7 +78,7 @@ export function xScripts(profiles: Profiles): Record<'login' | 'publish_post', S
 
       // The receipt is the thread's first post, recognised by its text.
       await page.goto(`https://x.com/${action.account.handle}`, { waitUntil: 'domcontentloaded' })
-      const found = await findOwnPost(page.locator('article[data-testid="tweet"]'), 'a[href*="/status/"]', /\/status\/(\d+)/, parts[0]!)
+      const found = await findOwnPost(page.locator('article[data-testid="tweet"]'), 'a[href*="/status/"]', /\/status\/(\d+)/, parts[0]!, id => writtenSince(started, writtenAt(id)))
       if (found) return { externalId: found[1]!, url: `https://x.com/${action.account.handle}/status/${found[1]}` }
       // Posted (the composer closed) but the receipt could not be read: the runner's action ID stands in.
       return undefined

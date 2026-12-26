@@ -5,7 +5,7 @@ import type { Profiles } from '../src/runner/browser.js'
 import type { PlatformScripts, Script, ScriptContext } from '../src/runner/executor.js'
 import { outlineOf } from '../src/runner/outline.js'
 import { withSocial } from '../src/runner/social/index.js'
-import { mediaNumber } from '../src/runner/social/sites/threads.js'
+import { mediaNumber } from '../src/platforms/browser/own-posts.js'
 import { runnerResultSchema } from '../src/platforms/browser/protocol.js'
 import type { BrowserPlatform } from '../src/db/schema.js'
 

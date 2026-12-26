@@ -23,6 +23,8 @@ export interface EngineContext {
   runner?: RunnerClient
   /** Reads a day per browser account (src/browser-pacing.ts); the default where absent, 0 for none. */
   browserDailyReads?: number
+  /** Whether the comments of posts made outside the engine are read too (src/outside-posts.ts). */
+  outsidePosts?: boolean
   /** Sends webhook requests; the public-HTTPS-only sender when absent. */
   webhookSender?: WebhookSender
   /** The decision model (Liquid AI); without it every decision is `skipped`. */
@@ -31,6 +33,8 @@ export interface EngineContext {
   draftModel?: DraftModel
   /** WhatsApp accounts linked by QR code (ADR 0007). */
   whatsappLinks?: WhatsAppLinks
+  /** X owned reads for our own posts (src/x-metrics.ts); absent without X_METRICS_TOKEN_FILE. */
+  xMetrics?: { tokenFile: string }
   now?: () => Date
   /** How long media, jobs and events are kept (src/retention.ts); the defaults where absent. */
   retention?: Partial<RetentionSettings>

@@ -221,6 +221,16 @@ export interface JobReceipt {
   firstComment?: FirstCommentReceipt
 }
 
+/** What a person made the published post say instead (src/post-editing.ts); without a title, the video kept the one it had. */
+export interface JobEdit {
+  content: string
+  title?: string
+  at: string
+}
+
+export const jobOrigins = ['engine', 'platform'] as const
+export type JobOrigin = typeof jobOrigins[number]
+
 export const jobs = pgTable('jobs', {
   id: uuid('id').primaryKey().defaultRandom(),
   organizationId: text('organization_id').notNull(),
@@ -228,6 +238,8 @@ export const jobs = pgTable('jobs', {
   revision: integer('revision').notNull(),
   channelId: uuid('channel_id').notNull().references(() => channels.id),
   action: text('action').$type<'publish'>().notNull().default('publish'),
+  // `platform`: a post made elsewhere, stored already published so that its comments are read (src/outside-posts.ts).
+  origin: text('origin').$type<JobOrigin>().notNull().default('engine'),
   // Set at submit from the channel and media (src/jobs/service.ts).
   lane: text('lane').$type<JobLane>().notNull().default('standard'),
   payload: jsonb('payload').$type<JobPayload>().notNull(),
@@ -241,6 +253,13 @@ export const jobs = pgTable('jobs', {
   shareDeferrals: integer('share_deferrals').notNull().default(0),
   receipt: jsonb('receipt').$type<JobReceipt>(),
   lastError: text('last_error'),
+  // Why the job failed (the base code, without the `retries_exhausted:` prefix) and when it was last marked failed (src/jobs/worker.ts).
+  failureCode: text('failure_code'),
+  failedAt: timestamp('failed_at', { withTimezone: true }),
+  // When a person had the published post deleted on the platform again, or it was found gone from it (src/post-deletion.ts); its state stays `published`, as it was.
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  // The text the published post was given since; `payload` keeps what was approved and sent.
+  edit: jsonb('edit').$type<JobEdit>(),
   // The worker's looks at an uncertain job (src/jobs/auto-reconcile.ts): how many so far, and when the next is due (null: after the propagation window).
   autoReconcileCount: integer('auto_reconcile_count').notNull().default(0),
   autoReconcileAt: timestamp('auto_reconcile_at', { withTimezone: true }),
@@ -249,6 +268,9 @@ export const jobs = pgTable('jobs', {
 }, table => [
   check('jobs_state', oneOf('state', jobStates)),
   check('jobs_action', oneOf('action', ['publish'])),
+  check('jobs_origin', sql`origin = 'engine' or (origin = 'platform' and state = 'published')`),
+  check('jobs_deleted', sql`deleted_at is null or (state = 'published' and origin = 'engine')`),
+  check('jobs_edit', sql`edit is null or (state = 'published' and origin = 'engine' and jsonb_typeof(edit) = 'object' and pg_column_size(edit) <= 262144)`),
   check('jobs_lane', oneOf('lane', jobLanes)),
   check('jobs_revision', sql`revision > 0`),
   check('jobs_payload_size', sql`pg_column_size(payload) <= 262144`),
@@ -256,13 +278,15 @@ export const jobs = pgTable('jobs', {
   index('jobs_due').on(table.notBefore).where(sql`state = 'queued'`),
   index('jobs_uncertain').on(table.updatedAt).where(sql`state = 'uncertain'`),
   index('jobs_post').on(table.organizationId, table.postId),
+  index('jobs_outside').on(table.organizationId, table.publishAt).where(sql`origin = 'platform'`),
   // A tenant's jobs newest first: the whole-tenant responses status list.
   index('jobs_organization_publish').on(table.organizationId, table.publishAt, table.id),
   // Retention (src/retention.ts): settled jobs go JOBS_RETENTION_DAYS after their publishAt, the oldest first.
   index('jobs_settled_publish').on(table.publishAt).where(sql`state in ('published', 'failed', 'cancelled')`),
 ])
 
-export const metricNames = ['views', 'reach', 'likes', 'comments', 'shares', 'saves', 'igReelsAvgWatchTimeMs', 'igReelsVideoViewTotalTimeMs', 'totalInteractions'] as const
+export const metricNames = ['views', 'reach', 'likes', 'comments', 'shares', 'saves', 'igReelsAvgWatchTimeMs', 'igReelsVideoViewTotalTimeMs', 'totalInteractions',
+  'profileVisits', 'follows'] as const
 export type MetricName = typeof metricNames[number]
 export type MetricValues = Partial<Record<MetricName, number>>
 
@@ -302,8 +326,13 @@ export const postMetricSamples = pgTable('post_metric_samples', {
   index('post_metric_samples_channel').on(table.channelId),
 ])
 
-/** The platform's own day numbers (YouTube Analytics): `watchTimeSeconds` is minutes watched x 60, `avgViewDurationSeconds` stays seconds. */
-export const dayMetricNames = ['views', 'likes', 'comments', 'shares', 'watchTimeSeconds', 'avgViewDurationSeconds'] as const
+/**
+ * The platform's own day numbers (YouTube Analytics; X's daily owned reads):
+ * `watchTimeSeconds` is minutes watched x 60, `avgViewDurationSeconds` stays
+ * seconds; X adds impressions, replies, reposts, quotes, bookmarks and URL clicks.
+ */
+export const dayMetricNames = ['views', 'likes', 'comments', 'shares', 'watchTimeSeconds', 'avgViewDurationSeconds',
+  'impressions', 'replies', 'reposts', 'quotes', 'bookmarks', 'urlClicks'] as const
 export type DayMetricName = typeof dayMetricNames[number]
 export type DayMetricValues = Partial<Record<DayMetricName, number>>
 
@@ -386,6 +415,8 @@ export const postResponses = pgTable('post_responses', {
   // Written by the channel's own account (the brand's replies). Says nothing about other commenters. Null for a
   // response stored before the engine told the brand's own comments apart, until it is read again.
   fromChannel: boolean('from_channel'),
+  // When it was hidden from here (src/moderation.ts); null when it was not, or was shown again. Reads do not change it.
+  hiddenAt: timestamp('hidden_at', { withTimezone: true }),
 }, table => [
   check('post_responses_text_length', sql`char_length(text) <= 5000`),
   // Also the channel index: the channel cascade and the disabled-channel sweep use its leading column.
@@ -475,6 +506,8 @@ export const replies = pgTable('replies', {
   permission: text('permission'),
   platformReplyId: text('platform_reply_id'),
   url: text('url'),
+  // When a person had it deleted on the platform again (src/moderation.ts); its state stays `sent`, as it was.
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
   settledBy: text('settled_by').$type<'worker' | 'reconcile' | 'operator'>(),
   settledAt: timestamp('settled_at', { withTimezone: true }),
   createdAt: createdAt(),
@@ -719,6 +752,8 @@ export const outgoingMessages = pgTable('outgoing_messages', {
   revision: integer('revision').notNull(),
   digest: text('digest').notNull(),
   text: text('text').notNull(),
+  // A photo in place of text. Not a reference: retention deletes the file later, and the message stays.
+  mediaId: uuid('media_id'),
   approvedByUserId: text('approved_by_user_id').notNull(),
   approvedAt: timestamp('approved_at', { withTimezone: true }).notNull(),
   // `automation`: the dashboard approved an engine draft automatically; the engine checked its own record of it (`draft_id`).
@@ -759,7 +794,7 @@ export const outgoingMessages = pgTable('outgoing_messages', {
   check('outgoing_messages_delivery_status', sql`delivery_status is null or delivery_status in ('sent', 'delivered', 'read', 'failed')`),
   check('outgoing_messages_revision', sql`revision > 0`),
   check('outgoing_messages_hashes', sql`request_key ~ '^[0-9a-f]{64}$' and digest ~ '^[0-9a-f]{64}$'`),
-  check('outgoing_messages_text_length', sql`char_length(text) between 1 and 5000`),
+  check('outgoing_messages_text_length', sql`case when media_id is null then char_length(text) between 1 and 5000 else text = '' and draft_id is null end`),
   check('outgoing_messages_counts', sql`attempt_count >= 0 and reconcile_count >= 0 and reconcile_misses >= 0`),
   check('outgoing_messages_settled_by', sql`settled_by is null or settled_by in ('worker', 'reconcile', 'operator')`),
   check('outgoing_messages_resolution', sql`resolution is null or resolution in ('sent', 'not_sent')`),
@@ -768,6 +803,8 @@ export const outgoingMessages = pgTable('outgoing_messages', {
   uniqueIndex('outgoing_messages_draft').on(table.draftId).where(sql`draft_id is not null`),
   unique('outgoing_messages_request_key').on(table.requestKey),
   unique('outgoing_messages_revision_unique').on(table.organizationId, table.messageId, table.revision),
+  // Retention asks which messages still need a file.
+  index('outgoing_messages_media').on(table.mediaId).where(sql`media_id is not null`),
   index('outgoing_messages_due').on(table.notBefore).where(sql`state = 'queued' or reconciling`),
   index('outgoing_messages_open').on(table.leaseUntil).where(sql`state = 'sending'`),
   // Limits count a channel's recent messages; stored messages link back by platform ID, which one outgoing message holds at most.
@@ -1155,10 +1192,23 @@ export const runnerProfileRemovals = pgTable('runner_profile_removals', {
 ])
 
 /**
- * YouTube's daily read share (src/budget.ts): the units reserved on each
- * Pacific day, the day Google resets the project's quota on. Every request
- * to Google adds its units here before it is sent. Not tenant data: the
- * quota belongs to the engine's Google project.
+ * YouTube's daily read share (src/budget.ts): the units each provider app
+ * reserved on each Pacific day, the day Google resets a project's quota on.
+ * Every request to Google adds its units here before it is sent. Requests
+ * without an app share the row whose `provider_app_id` is null.
+ */
+export const youtubeAppQuotaDays = pgTable('youtube_app_quota_days', {
+  day: date('day').notNull(),
+  providerAppId: text('provider_app_id').references(() => providerApps.id, { onDelete: 'cascade' }),
+  units: integer('units').notNull().default(0),
+}, table => [
+  unique('youtube_app_quota_days_app_day').on(table.providerAppId, table.day).nullsNotDistinct(),
+])
+
+/**
+ * The same count before it was kept per app: written by no release after
+ * migration `0042`, and kept so that the release before it can be deployed
+ * again.
  */
 export const youtubeQuotaDays = pgTable('youtube_quota_days', {
   day: date('day').primaryKey(),

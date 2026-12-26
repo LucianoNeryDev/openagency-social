@@ -4,9 +4,9 @@ import { invalid } from '../../errors.js'
 import { checkFormat, formatOf, formatsOf } from '../formats.js'
 import { mediaFileBytes } from '../../media.js'
 import {
-  AttemptClosedError, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
+  AttemptClosedError, PostGone, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
   type PlatformPost, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
-  type CommentInput, type CommentOutcome, type FindReplyInput, type FindReplyOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
+  type CommentInput, type CommentOutcome, type DeletePostInput, type DeletePostOutcome, type PostChangeRules, type EditPostInput, type EditPostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindReplyInput, type FindReplyOutcome, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
   type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp,
   type ResponsesInput, type ResponsesResult,
 } from '../types.js'
@@ -49,6 +49,10 @@ export const shortMaxMs = 180_000
 /** YouTube rejects angle brackets in titles and descriptions. */
 const plain = (value: string) => !/[<>]/.test(value)
 
+function checkDescription(content: string) {
+  if (!plain(content) || Buffer.byteLength(content) > 5_000) throw invalid('content_too_long', 'YouTube descriptions are up to 5,000 bytes, without < or >')
+}
+
 export const youtubeSettingsSchema = z.strictObject({
   // `short` asks for a Short: the video must be vertical or square and at most three minutes. `video` (or none) takes any video.
   format: z.enum(['video', 'short']).optional(),
@@ -83,6 +87,11 @@ const channelStatisticsSchema = z.object({ items: z.array(z.object({ statistics:
   viewCount: statisticSchema, subscriberCount: statisticSchema, hiddenSubscriberCount: z.boolean().optional(), videoCount: statisticSchema,
 }).optional() })).max(1).default([]) })
 const optionalText = z.string().optional().nullable()
+/** A video's snippet with everything an update of it can write (`editPost`); what else it says is left out. */
+const videoSnippetSchema = z.object({ items: z.array(z.object({ id: z.string(), snippet: z.object({
+  channelId: z.string(), title: z.string(), categoryId: z.string(), tags: z.array(z.string()).optional(),
+  defaultLanguage: z.string().optional(), defaultAudioLanguage: z.string().optional(),
+}) })).max(50) })
 const thumbnailSchema = z.object({ url: optionalText }).optional()
 const channelProfileSchema = z.object({ items: z.array(z.object({
   snippet: z.object({ title: optionalText, description: optionalText, customUrl: optionalText,
@@ -178,12 +187,12 @@ export class YoutubeAdapter implements PlatformAdapter {
 
   async finishConnect(app: ResolvedProviderApp, code: string): Promise<ConnectedAccount[]> {
     if (!this.options.redirectUri) throw invalid('unsupported_channel', 'YouTube login is not configured on this engine')
-    const token = tokenSchema.parse((await this.google.request('POST', tokenUrl, { form: {
+    const token = tokenSchema.parse((await this.google.request('POST', tokenUrl, { app, form: {
       code, client_id: app.externalAppId, client_secret: app.secret, redirect_uri: this.options.redirectUri, grant_type: 'authorization_code',
     } })).payload)
     if (!token.refresh_token) throw invalid('invalid_state', 'Google did not grant offline access; connect again')
     // Google's own quota refusal is a limit like the share's (src/channels.ts answers both with a restart).
-    const { items } = channelListSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/channels`, { token: token.access_token,
+    const { items } = channelListSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/channels`, { app, token: token.access_token,
       query: { part: 'snippet', mine: 'true', maxResults: '50' } }))).payload)
     const expiresAt = new Date(Date.now() + token.expires_in * 1000)
     return items.map(item => ({ kind: 'youtube_channel' as const, externalId: item.id, name: item.snippet?.title ?? item.id,
@@ -194,7 +203,7 @@ export class YoutubeAdapter implements PlatformAdapter {
   async refreshCredential(app: ResolvedProviderApp, credential: ChannelCredential): Promise<ChannelCredential> {
     if (!credential.refreshToken) throw new ReauthRequired('No refresh token stored')
     try {
-      const token = tokenSchema.parse((await this.google.request('POST', tokenUrl, { form: {
+      const token = tokenSchema.parse((await this.google.request('POST', tokenUrl, { app, form: {
         client_id: app.externalAppId, client_secret: app.secret, refresh_token: credential.refreshToken, grant_type: 'refresh_token',
       } })).payload)
       return { accessToken: token.access_token, ...(token.refresh_token ? { refreshToken: token.refresh_token } : {}),
@@ -222,19 +231,17 @@ export class YoutubeAdapter implements PlatformAdapter {
     checkVideo(media[0]!, youtubeVideoRules)
     if (formatOf(settings) === 'short') checkShort(media[0]!)
     if (media[1] && media[1].sizeBytes > maxThumbnailBytes) throw invalid('unsupported_media', 'YouTube thumbnails may be up to 2 MB')
-    if (content !== undefined && (!plain(content) || Buffer.byteLength(content) > 5_000)) {
-      throw invalid('content_too_long', 'YouTube descriptions are up to 5,000 bytes, without < or >')
-    }
+    if (content !== undefined) checkDescription(content)
   }
 
-  async publish(_app: ResolvedProviderApp | null, input: PublishInput): Promise<PublishOutcome> {
+  async publish(app: ResolvedProviderApp | null, input: PublishInput): Promise<PublishOutcome> {
     const settings = youtubeSettingsSchema.parse(input.settings)
     const [video, thumbnail] = input.media
     if (!video || video.mimeType !== 'video/mp4') return { kind: 'failed', retryable: false, code: 'media_required', detail: 'YouTube posts need one MP4 video' }
     // The thumbnail is charged to the daily share (thumbnails.set, 50 units): a post whose thumbnail the share cannot take now waits, before anything is sent.
     if (thumbnail) {
       try {
-        await this.google.checkShare(youtubeWriteUnits, 'the thumbnail')
+        await this.google.checkShare(app, youtubeWriteUnits, 'the thumbnail')
       } catch (error) {
         return classify(error, false)
       }
@@ -244,7 +251,7 @@ export class YoutubeAdapter implements PlatformAdapter {
     let session: string
     try {
       const opened = await this.google.request('POST', uploadUrl, {
-        token: input.token, query: { uploadType: 'resumable', part: 'snippet,status' },
+        app, token: input.token, query: { uploadType: 'resumable', part: 'snippet,status' },
         headers: { 'X-Upload-Content-Type': video.mimeType, 'X-Upload-Content-Length': String(video.sizeBytes) },
         json: {
           snippet: { title: settings.title, description: input.content, ...(settings.tags.length ? { tags: settings.tags } : {}),
@@ -270,7 +277,7 @@ export class YoutubeAdapter implements PlatformAdapter {
         await input.heartbeat?.()
         // The last chunk completes the upload, and that creates the video.
         if (sent + chunk.length >= video.sizeBytes) await input.beforeVisible?.()
-        const reply = await this.google.request('PUT', session, { token: input.token, bytes: { data: chunk, type: video.mimeType }, accept: [308],
+        const reply = await this.google.request('PUT', session, { app, token: input.token, bytes: { data: chunk, type: video.mimeType }, accept: [308],
           headers: { 'Content-Range': `bytes ${sent}-${sent + chunk.length - 1}/${video.sizeBytes}` }, timeoutMs: this.options.uploadTimeoutMs ?? 8 * 60_000 })
         sent += chunk.length
         if (reply.status === 308 && reply.headers.get('range') !== `bytes=0-${sent - 1}`) throw new GoogleError({ kind: 'lost' }, 'YouTube did not keep the whole chunk')
@@ -286,7 +293,7 @@ export class YoutubeAdapter implements PlatformAdapter {
       return classify(error, true)
     }
 
-    await this.setThumbnail(created.id, thumbnail, input.token)
+    await this.setThumbnail(app, created.id, thumbnail, input.token)
     return { kind: 'published', externalId: created.id, url: `https://youtu.be/${created.id}` }
   }
 
@@ -308,26 +315,26 @@ export class YoutubeAdapter implements PlatformAdapter {
    * was checked before the upload, so it is refused here only when the
    * share ran out (or the day closed) during the upload.
    */
-  private async setThumbnail(videoId: string, thumbnail: MediaFile | undefined, token: string) {
+  private async setThumbnail(app: ResolvedProviderApp | null, videoId: string, thumbnail: MediaFile | undefined, token: string) {
     if (!thumbnail) return
     await mediaFileBytes(thumbnail).then(data => this.google.request('POST', 'https://www.googleapis.com/upload/youtube/v3/thumbnails/set', {
-      token, query: { videoId }, bytes: { data, type: thumbnail.mimeType },
+      app, token, query: { videoId }, bytes: { data, type: thumbnail.mimeType },
     })).catch((error: unknown) => {
       if (error instanceof RateLimited) log('warn', 'youtube thumbnail not set: the daily share refused it after the upload', { videoId })
     })
   }
 
-  async checkCredential(_app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string }) {
-    await guardQuota(() => this.google.request('GET', `${api}/channels`, { token: input.token, query: { part: 'id', id: input.channel.externalId } }))
+  async checkCredential(app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string }) {
+    await guardQuota(() => this.google.request('GET', `${api}/channels`, { app, token: input.token, query: { part: 'id', id: input.channel.externalId } }))
   }
 
-  async reconcile(_app: ResolvedProviderApp | null, input: ReconcileInput): Promise<ReconcileOutcome> {
+  async reconcile(app: ResolvedProviderApp | null, input: ReconcileInput): Promise<ReconcileOutcome> {
     const settings = youtubeSettingsSchema.parse(input.settings)
-    const { items } = channelListSchema.parse((await this.google.request('GET', `${api}/channels`, { token: input.token,
+    const { items } = channelListSchema.parse((await this.google.request('GET', `${api}/channels`, { app, token: input.token,
       query: { part: 'contentDetails', id: input.channel.externalId } })).payload)
     const uploads = items[0]?.contentDetails?.relatedPlaylists.uploads
     if (!uploads) return { kind: 'ambiguous', detail: 'The channel has no uploads playlist' }
-    const recent = playlistSchema.parse((await this.google.request('GET', `${api}/playlistItems`, { token: input.token,
+    const recent = playlistSchema.parse((await this.google.request('GET', `${api}/playlistItems`, { app, token: input.token,
       query: { part: 'snippet', playlistId: uploads, maxResults: '50' } })).payload)
     const matches = recent.items.map(item => item.snippet).filter(item => item.title === settings.title
       && !input.excludeExternalIds.includes(item.resourceId.videoId)
@@ -338,18 +345,20 @@ export class YoutubeAdapter implements PlatformAdapter {
   }
 
   /** View, like and comment counts from the Data API; `youtube.readonly` is enough. The Analytics day rows are read after, and never fail these. */
-  async metrics(_app: ResolvedProviderApp | null, input: MetricsInput): Promise<MetricsResult> {
-    const { items } = statisticsSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/videos`, { token: input.token,
+  async metrics(app: ResolvedProviderApp | null, input: MetricsInput): Promise<MetricsResult> {
+    const { items } = statisticsSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/videos`, { app, token: input.token,
       query: { part: 'statistics', id: input.externalId } }))).payload)
     const statistics = items[0]?.statistics
-    if (!statistics) throw new Error('Video not found')
+    // Its owner is told of a private, unlisted or blocked video too: an empty list means there is none.
+    if (!items.length) throw new PostGone('Video not found')
+    if (!statistics) throw new Error('Video statistics missing')
     const values: MetricValues = {}
     const unavailable: MetricName[] = []
     for (const [name, value] of [['views', statistics.viewCount], ['likes', statistics.likeCount], ['comments', statistics.commentCount]] as const) {
       if (value === undefined) unavailable.push(name)
       else values[name] = value
     }
-    const days = await this.dayMetrics(input)
+    const days = await this.dayMetrics(app, input)
     return days === undefined ? { values, unavailable } : { values, unavailable, days }
   }
 
@@ -362,11 +371,11 @@ export class YoutubeAdapter implements PlatformAdapter {
    * read retries. Google adds a row only for days that had activity, and
    * the rows are read by header name, never by position.
    */
-  private async dayMetrics(input: MetricsInput): Promise<Array<{ day: string, values: DayMetricValues }> | undefined> {
+  private async dayMetrics(app: ResolvedProviderApp | null, input: MetricsInput): Promise<Array<{ day: string, values: DayMetricValues }> | undefined> {
     if (!input.dayFrom) return undefined
     const today = pacificDay(new Date())
     try {
-      const { columnHeaders, rows } = analyticsSchema.parse((await this.google.request('GET', analyticsApi, { token: input.token, query: {
+      const { columnHeaders, rows } = analyticsSchema.parse((await this.google.request('GET', analyticsApi, { app, token: input.token, query: {
         ids: 'channel==MINE', startDate: input.dayFrom, endDate: today, dimensions: 'day', filters: `video==${input.externalId}`,
         metrics: 'views,likes,comments,shares,estimatedMinutesWatched,averageViewDuration',
       } })).payload)
@@ -393,8 +402,8 @@ export class YoutubeAdapter implements PlatformAdapter {
   }
 
   /** Subscribers, total views and video count of the channel. A hidden subscriber count is unavailable. */
-  async accountMetrics(_app: ResolvedProviderApp | null, input: AccountMetricsInput): Promise<AccountMetricsResult> {
-    const { items } = channelStatisticsSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/channels`, { token: input.token,
+  async accountMetrics(app: ResolvedProviderApp | null, input: AccountMetricsInput): Promise<AccountMetricsResult> {
+    const { items } = channelStatisticsSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/channels`, { app, token: input.token,
       query: { part: 'statistics', id: input.channel.externalId } }))).payload)
     const statistics = items[0]?.statistics
     if (!statistics) throw new Error('Channel not found')
@@ -414,8 +423,8 @@ export class YoutubeAdapter implements PlatformAdapter {
    * owner, so an upload shows before it goes public). Two requests, a quota
    * unit each; a search would cost a hundred.
    */
-  async accountActivity(_app: ResolvedProviderApp | null, input: AccountActivityInput): Promise<AccountActivityResult> {
-    const { items: [item] } = channelProfileSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/channels`, { token: input.token,
+  async accountActivity(app: ResolvedProviderApp | null, input: AccountActivityInput): Promise<AccountActivityResult> {
+    const { items: [item] } = channelProfileSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/channels`, { app, token: input.token,
       query: { part: 'snippet,contentDetails', id: input.channel.externalId } }))).payload)
     if (!item) throw new Error('Channel not found')
     const snippet = item.snippet
@@ -425,7 +434,7 @@ export class YoutubeAdapter implements PlatformAdapter {
     const uploads = item.contentDetails?.relatedPlaylists?.uploads
     if (!uploads) return { profile, posts: [] }
     input.spendCall?.()
-    const result = uploadsSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/playlistItems`, { token: input.token,
+    const result = uploadsSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/playlistItems`, { app, token: input.token,
       query: { part: 'snippet,contentDetails,status', playlistId: uploads, maxResults: String(activityPostsPerRead) } }))).payload)
     return { profile, posts: result.items.map((upload): PlatformPost => {
       const published = upload.contentDetails.videoPublishedAt ?? upload.snippet?.publishedAt
@@ -440,13 +449,13 @@ export class YoutubeAdapter implements PlatformAdapter {
    * thread). `youtube.readonly` is enough; comments turned off or a removed
    * video are unavailable.
    */
-  async responses(_app: ResolvedProviderApp | null, input: ResponsesInput): Promise<ResponsesResult> {
+  async responses(app: ResolvedProviderApp | null, input: ResponsesInput): Promise<ResponsesResult> {
     const responses: PlatformResponse[] = []
     let pageToken: string | undefined
     for (let page = 0; page < commentPages; page++) {
       let result: z.infer<typeof commentThreadsSchema>
       try {
-        result = commentThreadsSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/commentThreads`, { token: input.token, query: {
+        result = commentThreadsSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/commentThreads`, { app, token: input.token, query: {
           part: 'snippet,replies', videoId: input.externalId, order: 'time', maxResults: '100', textFormat: 'plainText', ...(pageToken ? { pageToken } : {}),
         } }))).payload)
       } catch (error) {
@@ -486,10 +495,10 @@ export class YoutubeAdapter implements PlatformAdapter {
    * `comments.insert` with the top-level comment as `parentId`: 50 units of the daily share, reserved before it is sent, and sent only
    * while the reply's deadline has not passed (`deadlineInMs`).
    */
-  async reply(_app: ResolvedProviderApp | null, input: ReplyInput): Promise<ReplyOutcome> {
+  async reply(app: ResolvedProviderApp | null, input: ReplyInput): Promise<ReplyOutcome> {
     let created: z.infer<typeof commentSchema>
     try {
-      created = commentSchema.parse((await this.google.request('POST', `${api}/comments`, { token: input.token, query: { part: 'snippet' },
+      created = commentSchema.parse((await this.google.request('POST', `${api}/comments`, { app, token: input.token, query: { part: 'snippet' },
         json: { snippet: { parentId: input.targetExternalId, textOriginal: input.text } }, ...(input.deadlineInMs ? { deadlineInMs: input.deadlineInMs } : {}) })).payload)
     } catch (error) {
       return classifyReply(error)
@@ -498,15 +507,83 @@ export class YoutubeAdapter implements PlatformAdapter {
   }
 
   /**
+   * `comments.setModerationStatus`: 50 units, reserved like a reply's. Hidden is `heldForReview`, which takes the comment off the video
+   * and leaves it to be shown again; never `rejected`, which YouTube does not let anyone take back.
+   */
+  async hideComment(app: ResolvedProviderApp | null, input: HideCommentInput): Promise<HideCommentOutcome> {
+    try {
+      await this.google.request('POST', `${api}/comments/setModerationStatus`, { app, token: input.token,
+        query: { id: input.commentExternalId, moderationStatus: input.hidden ? 'heldForReview' : 'published' } })
+    } catch (error) {
+      return switchRefusal(error)
+    }
+    return { kind: 'done' }
+  }
+
+  postChangeRules(): PostChangeRules {
+    return { formats: ['video', 'short'], permission: youtubeReplyScope }
+  }
+
+  /** `videos.delete`: 50 units, reserved like a reply's. */
+  async deletePost(app: ResolvedProviderApp | null, input: DeletePostInput): Promise<DeletePostOutcome> {
+    try {
+      await this.google.request('DELETE', `${api}/videos`, { app, token: input.token, query: { id: input.postExternalId } })
+    } catch (error) {
+      // YouTube has a reason of its own for a video that is not there, apart from one that is not the channel's.
+      if (error instanceof GoogleError && error.failure.kind === 'http' && error.failure.reason === 'videoNotFound') return { kind: 'done' }
+      return switchRefusal(error)
+    }
+    return { kind: 'done' }
+  }
+
+  checkPostEdit(_kind: ChannelKind, text: { content: string, title?: string }) {
+    if (text.title !== undefined && !youtubeSettingsSchema.shape.title.safeParse(text.title).success) throw invalid('invalid_settings', 'YouTube needs a title of up to 100 characters, without < or >')
+    checkDescription(text.content)
+  }
+
+  /**
+   * `videos.update` of the snippet, 50 units, after `videos.list` (1 unit): YouTube clears what an update leaves out, so the tags,
+   * category and languages the video has now are sent back with the new title and description.
+   */
+  async editPost(app: ResolvedProviderApp | null, input: EditPostInput): Promise<EditPostOutcome> {
+    try {
+      const { items } = videoSnippetSchema.parse((await this.google.request('GET', `${api}/videos`, { app, token: input.token, query: { part: 'snippet', id: input.postExternalId } })).payload)
+      const video = items.find(item => item.id === input.postExternalId)
+      if (!video) return { kind: 'failed', retryable: false, code: 'post_gone', detail: 'The channel does not find the video' }
+      const { channelId, ...snippet } = video.snippet
+      if (channelId !== input.channel.externalId) return { kind: 'failed', retryable: false, code: 'not_supported', detail: 'The video is not the channel\'s' }
+      await this.google.request('PUT', `${api}/videos`, { app, token: input.token, query: { part: 'snippet' },
+        json: { id: video.id, snippet: { ...snippet, title: input.title ?? snippet.title, description: input.content } } })
+    } catch (error) {
+      if (error instanceof GoogleError && error.failure.kind === 'http' && error.failure.reason === 'videoNotFound') return { kind: 'failed', retryable: false, code: 'post_gone', detail: error.message }
+      return switchRefusal(error)
+    }
+    return { kind: 'done' }
+  }
+
+  /** `comments.delete`: 50 units, reserved like a reply's. YouTube takes it only from the comment's author. */
+  async deleteReply(app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome> {
+    try {
+      await this.google.request('DELETE', `${api}/comments`, { app, token: input.token, query: { id: input.replyExternalId } })
+    } catch (error) {
+      const outcome = switchRefusal(error)
+      // One reason for a comment that is not there and for one that is not the channel's.
+      return error instanceof GoogleError && error.failure.kind === 'http' && error.failure.reason === 'processingFailure' && !outcome.retryable
+        ? { ...outcome, code: 'comment_gone' } : outcome
+    }
+    return { kind: 'done' }
+  }
+
+  /**
    * An approved comment on a video the channel does not own (src/engagement.ts). First `videos.list` (1 unit) reads when the video was
    * published: gone, private or published before `publishedAfter` sends nothing (`video_gone`, `target_too_old`). Then one write of 50
    * units, reserved before it is sent like a reply's: `commentThreads.insert` for a new top-level comment, or `comments.insert` under the
    * comment a link's `lc=` names. Both need `youtube.force-ssl`, the reply permission.
    */
-  async comment(_app: ResolvedProviderApp | null, input: CommentInput): Promise<CommentOutcome> {
+  async comment(app: ResolvedProviderApp | null, input: CommentInput): Promise<CommentOutcome> {
     let published: z.infer<typeof videoPublishedSchema>
     try {
-      published = videoPublishedSchema.parse((await this.google.request('GET', `${api}/videos`, { token: input.token,
+      published = videoPublishedSchema.parse((await this.google.request('GET', `${api}/videos`, { app, token: input.token,
         query: { part: 'snippet', id: input.videoExternalId, fields: 'items(id,snippet(publishedAt))' } })).payload)
     } catch (error) {
       return readRefusal(error)
@@ -520,10 +597,10 @@ export class YoutubeAdapter implements PlatformAdapter {
     let created: string
     try {
       if (input.parentExternalId) {
-        created = commentSchema.parse((await this.google.request('POST', `${api}/comments`, { token: input.token, query: { part: 'snippet' },
+        created = commentSchema.parse((await this.google.request('POST', `${api}/comments`, { app, token: input.token, query: { part: 'snippet' },
           json: { snippet: { parentId: input.parentExternalId, textOriginal: input.text } } })).payload).id
       } else {
-        created = createdThreadSchema.parse((await this.google.request('POST', `${api}/commentThreads`, { token: input.token, query: { part: 'snippet' },
+        created = createdThreadSchema.parse((await this.google.request('POST', `${api}/commentThreads`, { app, token: input.token, query: { part: 'snippet' },
           json: { snippet: { videoId: input.videoExternalId, topLevelComment: { snippet: { textOriginal: input.text } } } } })).payload).snippet.topLevelComment.id
       }
     } catch (error) {
@@ -533,12 +610,12 @@ export class YoutubeAdapter implements PlatformAdapter {
   }
 
   /** The channel's replies under a comment (`comments.list`, 1 unit a page), for an uncertain send. */
-  async findReply(_app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome> {
+  async findReply(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome> {
     const candidates: ReplyCandidate[] = []
     let pageToken: string | undefined
     for (let page = 0; page < commentPages; page++) {
       if (page > 0) input.spendCall?.()
-      const result = repliesSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/comments`, { token: input.token, query: {
+      const result = repliesSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/comments`, { app, token: input.token, query: {
         part: 'snippet', parentId: input.targetExternalId, maxResults: '100', textFormat: 'plainText', ...(pageToken ? { pageToken } : {}),
       } }))).payload)
       for (const comment of result.items) {
@@ -613,6 +690,13 @@ function classifyReply(error: unknown): ReplyOutcome {
   if (refusal) return { kind: 'failed', retryable: false, code: refusal, detail }
   if (failure.status === 404) return { kind: 'failed', retryable: false, code: 'comment_gone', detail }
   return { kind: 'failed', retryable: false, code: 'rejected', detail }
+}
+
+/** A refused request that can be made twice with the same end: one that may have been carried out is a failure to try again. */
+function switchRefusal(error: unknown): Extract<HideCommentOutcome, { kind: 'failed' }> {
+  const outcome = classifyReply(error)
+  if (outcome.kind === 'failed') return outcome.code === 'reply_not_allowed' || outcome.code === 'rejected' ? { ...outcome, code: 'not_allowed' } : outcome
+  return { kind: 'failed', retryable: true, code: 'platform_error', detail: outcome.kind === 'uncertain' ? outcome.detail : 'Unexpected answer' }
 }
 
 /** Quota and rate errors pause reads on the channel instead of counting as failures; a refused token (401) needs a new login. */

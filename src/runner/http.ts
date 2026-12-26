@@ -2,6 +2,8 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { createApp, createRouter, defineEventHandler, getQuery, getRequestHeader, getRouterParam, readRawBody, setResponseStatus, type H3Event } from 'h3'
 import { z, ZodError } from 'zod'
 import { errorFields, log } from '../log.js'
+import { xRequest } from '../x-comment.js'
+import { runXClient } from './x-comment.js'
 import { actionRequestSchema, actionView, type ActionStore } from './actions.js'
 import type { Profiles } from './browser.js'
 
@@ -13,6 +15,11 @@ export function createRunnerApp(store: ActionStore, token: string, wake: () => v
   router.get('/healthz', defineEventHandler(() => ({ ok: true })))
   // What the engine needs to seal a login for this runner, and where a person takes over.
   router.get('/v1/info', authed(async () => info))
+  router.post('/v1/x-comment', authed(async (event) => {
+    const raw = await readRawBody(event, false)
+    if (!raw || raw.length > 64_000) throw new HttpError(400, 'invalid_request')
+    return runXClient(xRequest.parse(JSON.parse(Buffer.from(raw).toString('utf8'))))
+  }))
   router.post('/v1/actions', authed(async (event) => {
     const raw = await readRawBody(event, false)
     if (!raw || raw.length > 256_000) throw new HttpError(400, 'invalid_request')

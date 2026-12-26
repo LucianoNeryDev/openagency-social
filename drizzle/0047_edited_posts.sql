@@ -1,0 +1,2 @@
+ALTER TABLE "jobs" ADD COLUMN "edit" jsonb;--> statement-breakpoint
+ALTER TABLE "jobs" ADD CONSTRAINT "jobs_edit" CHECK (edit is null or (state = 'published' and origin = 'engine' and jsonb_typeof(edit) = 'object' and pg_column_size(edit) <= 262144));

@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { BrowserContext } from 'playwright-core'
 import { describe, expect, it, vi } from 'vitest'
 import { runnerKeyPair, sealSecret } from '../src/crypto/sealed.js'
 import { ActionStore, actionRequestSchema, actionView, type ActionRequest } from '../src/runner/actions.js'
 import { Profiles } from '../src/runner/browser.js'
-import { Executor, ScriptError, type Script } from '../src/runner/executor.js'
+import { Executor, ScriptError, type Script, type ScriptContext } from '../src/runner/executor.js'
 import { screenOf } from '../src/runner/outline.js'
 import { totp } from '../src/runner/totp.js'
 
@@ -110,6 +111,23 @@ describe('runner actions', () => {
     const two = after.submit(request())
     await executor(after, async (context) => { context.visible(); throw new Error('lost') }).instance.tick()
     expect(after.get(two.id)).toMatchObject({ state: 'uncertain', error: { code: 'script_error' } })
+  })
+
+  it('says it restarted when it is stopped at work, and starts nothing more', async () => {
+    const stopped = async (script: (stop: () => void, context: ScriptContext) => void) => {
+      const store = new ActionStore(file())
+      const action = store.submit(request())
+      const next = store.submit(request({ actionId: 'attempt-2' }))
+      const { instance } = executor(store, async (context) => { script(() => instance.stop(), context) })
+      await instance.tick()
+      await instance.tick()
+      expect(store.get(next.id)!.state).toBe('queued')
+      return actionView(store.get(action.id)!)
+    }
+    expect(await stopped((stop) => { stop(); throw new Error('Target page, context or browser has been closed') }))
+      .toMatchObject({ state: 'failed', visible: false, error: { code: 'runner_restarted' } })
+    expect(await stopped((stop, context) => { stop(); context.visible() })).toMatchObject({ state: 'failed', visible: false, error: { code: 'runner_restarted' } })
+    expect(await stopped((stop, context) => { context.visible(); stop(); throw new Error('closed') })).toMatchObject({ state: 'uncertain', visible: true })
   })
 
   it('waits for a person and gives up after the takeover window', async () => {
@@ -266,6 +284,67 @@ describe('runner profiles', () => {
     expect(readdirSync(join(directory, accountId))).toEqual(['Default'])
     expect(readFileSync(join(directory, accountId, 'Default', 'Cookies'), 'utf8')).toBe('session')
     expect(profiles.clearStaleLocks()).toBe(0)
+  })
+
+  const otherAccount = '7c2a5d1f-9b63-4e4d-8c8f-3a2b4d5e6f70'
+  function fakeContext(close: () => Promise<void> = async () => undefined) {
+    return { close, pages: () => [], browser: () => null, newPage: vi.fn() } as unknown as BrowserContext
+  }
+
+  it('clears the lock of a dead browser before opening its profile again', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'profiles-'))
+    mkdirSync(join(directory, accountId, 'Default'), { recursive: true })
+    writeFileSync(join(directory, accountId, 'Default', 'Cookies'), 'session')
+    // Left by a browser that exited 21 on a lock it could not attribute to a dead process.
+    symlinkSync('runner-3126', join(directory, accountId, 'SingletonLock'))
+    symlinkSync('1234567890', join(directory, accountId, 'SingletonCookie'))
+    symlinkSync('/tmp/gone/SingletonSocket', join(directory, accountId, 'SingletonSocket'))
+    const seen: string[][] = []
+    const launch = vi.fn(async (dir: string) => {
+      seen.push(readdirSync(dir))
+      return fakeContext()
+    })
+    const profiles = new Profiles(directory, undefined, launch)
+    await profiles.context(accountId)
+    expect(seen).toEqual([['Default']])
+    expect(readFileSync(join(directory, accountId, 'Default', 'Cookies'), 'utf8')).toBe('session')
+    await profiles.context(accountId)
+    expect(launch).toHaveBeenCalledTimes(1)
+    await profiles.close()
+  })
+
+  it('runs profile operations one at a time, closing before the next launch', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'profiles-'))
+    const order: string[] = []
+    let active = 0
+    let most = 0
+    const step = async (name: string) => {
+      active++
+      most = Math.max(most, active)
+      order.push(name)
+      await new Promise(resolve => setTimeout(resolve, 5))
+      active--
+    }
+    const launch = vi.fn(async (dir: string) => {
+      const name = dir === join(directory, accountId) ? 'A' : 'B'
+      await step(`launch ${name}`)
+      return fakeContext(async () => { await step(`close ${name}`) })
+    })
+    const profiles = new Profiles(directory, undefined, launch)
+    await Promise.all([profiles.context(accountId), profiles.context(otherAccount), profiles.close(), profiles.context(accountId)])
+    expect(most).toBe(1)
+    expect(launch).toHaveBeenCalledTimes(3)
+    expect(order).toEqual(['launch A', 'close A', 'launch B', 'close B', 'launch A'])
+  })
+
+  it('opens one browser when two actions ask for the same profile at once', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'profiles-'))
+    const launch = vi.fn(async () => fakeContext())
+    const profiles = new Profiles(directory, undefined, launch)
+    const [one, two] = await Promise.all([profiles.context(accountId), profiles.context(accountId)])
+    expect(one).toBe(two)
+    expect(launch).toHaveBeenCalledTimes(1)
+    await profiles.close()
   })
 })
 

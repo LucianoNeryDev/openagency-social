@@ -64,6 +64,8 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     const [job] = await db.insert(jobs).values({ organizationId: a, postId: ids.postId, revision: 1, channelId: channel!.id, payload, payloadHash: hex(),
       publishAt: now, notBefore: now, state: 'published', receipt: { externalId: '100000000000001_1', settledBy: 'worker' } }).returning()
     ids.job = job!.id
+    await db.insert(jobs).values({ organizationId: a, postId: 'platform:outside-a', revision: 1, channelId: channel!.id, origin: 'platform', payload, payloadHash: hex(),
+      publishAt: now, notBefore: now, state: 'published', receipt: { externalId: 'outside-a', settledBy: 'worker' } })
     const [file] = await db.insert(media).values({ organizationId: a, name: 'menu.png', mimeType: 'image/png', sizeBytes: 4, sha256: hex() }).returning()
     ids.media = file!.id
     const [account] = await db.insert(browserAccounts).values({ organizationId: a, platform: 'tiktok', handle: 'fictional.bakery',
@@ -119,8 +121,15 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     expect(await call('GET /v1/tenants/:org/metrics/history', tenantB(`/metrics/history?jobIds=${ids.job}`))).toEqual({ status: 200, body: { history: [] } })
     expect(await call('GET /v1/tenants/:org/metrics/days', tenantB(`/metrics/days?jobIds=${ids.job}`))).toEqual({ status: 200, body: { days: [] } })
     expect(await call('GET /v1/tenants/:org/channel-metrics', tenantB(`/channel-metrics?channelIds=${ids.channel}`))).toEqual({ status: 200, body: { channels: [] } })
+    await db.update(jobs).set({ deletedAt: now }).where(eq(jobs.id, ids.job!))
+    const since = `since=${new Date(now.getTime() - 60_000).toISOString()}`
+    expect(await call('GET /v1/tenants/:org/deleted-posts', tenantB(`/deleted-posts?${since}`))).toEqual({ status: 200, body: { posts: [] } })
+    expect(await call('GET /v1/tenants/:org/deleted-posts', `/v1/tenants/${a}/deleted-posts?${since}`)).toMatchObject({ body: { posts: [{ jobId: ids.job }] } })
+    await db.update(jobs).set({ deletedAt: null }).where(eq(jobs.id, ids.job!))
     expect(await call('GET /v1/tenants/:org/responses', tenantB(`/responses?jobIds=${ids.job}`)))
       .toEqual({ status: 200, body: { responses: [], status: [], cursor: null } })
+    expect(await call('GET /v1/tenants/:org/outside-posts', tenantB('/outside-posts'))).toEqual({ status: 200, body: { posts: [] } })
+    expect(await call('GET /v1/tenants/:org/outside-posts', `/v1/tenants/${a}/outside-posts`)).toMatchObject({ body: { posts: [{ externalId: 'outside-a' }] } })
     expect(await call('GET /v1/tenants/:org/replies', tenantB(`/replies?requestKeys=${ids.replyKey}`))).toEqual({ status: 200, body: { replies: [] } })
     expect(await call('GET /v1/tenants/:org/conversations', tenantB('/conversations'))).toMatchObject({ status: 200, body: { conversations: [] } })
     expect(await call('GET /v1/tenants/:org/messages', tenantB(`/messages?requestKeys=${ids.messageKey}`))).toEqual({ status: 200, body: { messages: [] } })
@@ -147,6 +156,9 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     await notFound('POST /v1/jobs/restore', '/v1/jobs/restore', { body: { organizationId: b, postId: ids.postId, revision: 1 } })
     await notFound('POST /v1/jobs/:id/resolve', `/v1/jobs/${ids.job}/resolve`, { body: { organizationId: b, outcome: 'not_published', resolvedByUserId: 'user-b' } })
     await notFound('POST /v1/jobs/:id/reconcile', `/v1/jobs/${ids.job}/reconcile`, { body: { organizationId: b } })
+    await notFound('POST /v1/jobs/:id/delete', `/v1/jobs/${ids.job}/delete`, { body: { organizationId: b, byUserId: 'user-b' } })
+    await notFound('POST /v1/jobs/:id/edit', `/v1/jobs/${ids.job}/edit`, { body: { organizationId: b, byUserId: 'user-b', content: 'Hijacked' } })
+    await notFound('POST /v1/jobs/:id/retry', `/v1/jobs/${ids.job}/retry`, { body: { organizationId: b, approvedByUserId: 'user-b', approvedAt: now.toISOString() } })
     const replyText = 'Hijacked'
     const replyDigestB = replyDigest({ jobId: ids.job, parentExternalId: 'c-1', text: replyText })
     await notFound('POST /v1/tenants/:org/replies', tenantB('/replies'), { body: { requestKey: replyRequestKey(b, 'reply-b', 1, replyDigestB), replyId: 'reply-b',
@@ -154,6 +166,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
       sendAt: now.toISOString() } })
     await notFound('POST /v1/tenants/:org/replies/:key/cancel', tenantB(`/replies/${ids.replyKey}/cancel`))
     await notFound('POST /v1/tenants/:org/replies/:key/resolve', tenantB(`/replies/${ids.replyKey}/resolve`), { body: { outcome: 'sent' } })
+    await notFound('POST /v1/tenants/:org/replies/:key/delete', tenantB(`/replies/${ids.replyKey}/delete`), { body: { byUserId: 'user-b' } })
     const commentDigestB = engagementCommentDigest({ videoId: 'videoTenantA', text: replyText })
     await notFound('POST /v1/tenants/:org/engagement-comments', tenantB('/engagement-comments'), { body: {
       requestKey: engagementCommentRequestKey(b, ids.channel, 1, commentDigestB), suggestionId: ids.channel, revision: 1, digest: commentDigestB,
@@ -169,6 +182,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     await notFound('POST /v1/tenants/:org/messages', tenantB('/messages'), { body: { requestKey: messageRequestKey(b, 'message-b', 1, messageDigestB),
       messageId: 'message-b', revision: 1, digest: messageDigestB, conversationId: ids.conversation, text: 'Hijacked', approvedByUserId: 'user-b',
       approvedAt: now.toISOString(), sendAt: now.toISOString() } })
+    await notFound('PUT /v1/tenants/:org/responses/:response/hidden', tenantB(`/responses/${ids.response}/hidden`), { body: { hidden: true, byUserId: 'user-b' } })
     await notFound('POST /v1/tenants/:org/messages/:key/cancel', tenantB(`/messages/${ids.messageKey}/cancel`))
     await notFound('POST /v1/tenants/:org/messages/:key/resolve', tenantB(`/messages/${ids.messageKey}/resolve`), { body: { outcome: 'sent' } })
     await notFound('PATCH /v1/tenants/:org/learned-answers/:id', tenantB(`/learned-answers/${ids.learned}`), { body: { replyText: 'Changed' } })

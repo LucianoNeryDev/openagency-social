@@ -1,15 +1,15 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { sql } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { toNodeListener } from 'h3'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { AiCallOutcome } from '../src/answering/ai-calls.js'
 import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
 import {
-  channelKinds, channels, channelStatuses, conversations, events, inboundDrafts, jobStates, jobs, outgoingMessages, outgoingMessageStates, platforms,
-  providerApps, replies, replyStates, webhookDeliveries, webhookDeliveryStates,
+  browserPlatforms, channelKinds, channels, channelStatuses, conversations, events, inboundDrafts, jobStates, jobs, outgoingMessages, outgoingMessageStates, platforms,
+  providerApps, replies, replyStates, webhookDeliveries, webhookDeliveryStates, youtubeAppQuotaDays,
 } from '../src/db/schema.js'
 import { eraseTenant } from '../src/erasure.js'
 import { createEngineApp } from '../src/http/app.js'
@@ -86,14 +86,21 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
     const lines = response.text.split('\n').filter(Boolean)
     const samples = lines.filter(line => !line.startsWith('#'))
     expect(samples.every(line => sampleLine.test(line))).toBe(true)
-    expect(samples.every(line => line.endsWith(' 0'))).toBe(true)
+    // But the YouTube units left, which are the whole share while nothing was read.
+    const unitsLeft = 'openagency_social_youtube_units_left_least 2500'
+    expect(samples).toContain(unitsLeft)
+    expect(samples.filter(line => line !== unitsLeft).every(line => line.endsWith(' 0'))).toBe(true)
     expect(response.text).toContain('# HELP openagency_social_jobs_oldest_due_seconds ')
     expect(response.text).toContain('# TYPE openagency_social_jobs_oldest_due_seconds gauge')
 
     const expected = channelKinds.length * jobStates.length + 1 + 1 + replyStates.length + outgoingMessageStates.length
       + platforms.length * channelStatuses.length + platforms.length * 2 + webhookDeliveryStates.length
+      // Browser accounts left alone, and channels whose comments or messages are not read.
+      + browserPlatforms.length * 3
       // Model calls by kind and outcome (no revision failed series), input and output tokens of the drafting and revision calls, and the decisions' cost.
       + 3 * 2 - 1 + 2 + 2 + 1
+      // The YouTube units left and the apps with none.
+      + 2
     expect(samples).toHaveLength(expected)
     expect(response.text).not.toContain('openagency_social_ai_calls{kind="revision",outcome="failed"}')
     expect(valueOf(response.text, 'openagency_social_ai_input_tokens{kind="draft"}')).toBe(0)
@@ -106,6 +113,25 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
     expect(valueOf(response.text, 'openagency_social_jobs_oldest_due_seconds')).toBe(0)
     expect(valueOf(response.text, 'openagency_social_channels{platform="youtube",status="needs_reauth"}')).toBe(0)
     expect(valueOf(response.text, 'openagency_social_webhook_deliveries{state="failed"}')).toBe(0)
+  })
+
+  it('says what the YouTube app with the fewest units has left today, and how many have none, naming none', async () => {
+    const least = 'openagency_social_youtube_units_left_least'
+    const usedUp = 'openagency_social_youtube_apps_used_up'
+    await db.insert(providerApps).values({ id: 'google-busy', platform: 'youtube', externalAppId: 'google-busy-client', ownerKind: 'agency', secretRef: 'google-agency' })
+    try {
+      // 1 January 2030, 02:00 in Los Angeles; the day before is used up and no longer counts.
+      await db.insert(youtubeAppQuotaDays).values([{ day: '2029-12-31', providerAppId: 'google-agency', units: 2_500 },
+        { day: '2030-01-01', providerAppId: 'google-agency', units: 40 }, { day: '2030-01-01', providerAppId: 'google-busy', units: 2_100 }])
+      const { text } = await metrics()
+      expect([valueOf(text, least), valueOf(text, usedUp)]).toEqual([400, 0])
+      expect(text).not.toContain('google-busy')
+      await db.update(youtubeAppQuotaDays).set({ units: 2_500 }).where(eq(youtubeAppQuotaDays.providerAppId, 'google-busy'))
+      const spent = (await metrics()).text
+      expect([valueOf(spent, least), valueOf(spent, usedUp)]).toEqual([0, 1])
+    } finally {
+      await fixture.migrator.query("truncate youtube_app_quota_days; delete from provider_apps where id = 'google-busy'")
+    }
   })
 
   it('counts a filled database by kind, state, platform and status, and ages the oldest due job', async () => {

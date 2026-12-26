@@ -6,18 +6,20 @@ import { disableChannel, finishConnect, importChannel, listChannels, setPublishi
 import { channelAccessToken, readCredential, refreshIdleCredentials } from '../src/credentials.js'
 import { resolveProviderApp, type EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
-import { channelActivity, webhookDeliveries, webhooks, type WebhookEventType, attempts, browserAccounts, channelCredentials, channelMetrics, channelMetricSamples, channels, events, jobs, media, postMetrics, postMetricDays, postMetricSamples,
+import { channelActivity, webhookDeliveries, webhooks, type WebhookEventType, attempts, browserAccounts, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents, events, jobs, media, postMetrics, postMetricDays, postMetricSamples,
   postResponses, providerApps, responseChecks } from '../src/db/schema.js'
 import * as schema from '../src/db/schema.js'
-import { cancelJobs, listJobs, payloadHash, reconcileJob, resolveJob, restoreJobs, submitJobs, type SubmitInput } from '../src/jobs/service.js'
+import { cancelJobs, listJobs, payloadHash, reconcileJob, resolveJob, restoreJobs, retryJob, submitJobs, type SubmitInput } from '../src/jobs/service.js'
 import { autoReconcileJobs, maxAutoReconciles } from '../src/jobs/auto-reconcile.js'
 import { claimNext, executeClaimed, interrupted, lastStartMs, markSent, maxAttempts, requeueUnsent, settleAttempt, sweep, Worker } from '../src/jobs/worker.js'
+import { enableControlEvents } from '../src/control-events.js'
 import { pauseForRateLimit } from '../src/pause.js'
 import { EngineError } from '../src/errors.js'
 import { publishingHealth } from '../src/jobs/health.js'
-import { AttemptClosedError } from '../src/platforms/types.js'
+import { AttemptClosedError, PostGone } from '../src/platforms/types.js'
 import { maxImageBytes, mediaChunkBytes, mediaFileBytes, mediaSignature, publicMediaKey, readMedia, storeMedia } from '../src/media.js'
 import { collectDueMetrics, nextDay, readMetricDays, readMetricHistory, readMetrics } from '../src/metrics.js'
+import { listDeletedPosts } from '../src/post-deletion.js'
 import {
   RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelCredential, type ConnectedAccount, type MediaInfo, type MetricsInput,
   type MetricsResult, type PlatformAdapter, type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileOutcome, type ResponsesInput, type ResponsesResult,
@@ -838,8 +840,136 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       await submitJobs(context, input)
       advance(3 * 60 * 60_000)
       expect(await claimNext(context)).toBeNull()
-      expect((await listJobs(context, org, input.postId)).jobs[0]).toMatchObject({ state: 'failed', lastError: 'too_late' })
+      expect((await listJobs(context, org, input.postId)).jobs[0]).toMatchObject({ state: 'failed', lastError: 'too_late',
+        failureCode: 'too_late', failedAt: now.toISOString() })
       expect(adapter.published).toHaveLength(0)
+    })
+
+    // E154: a failed job keeps its failure code and failed time; a retry after approval queues it again; a pending job is refused.
+    it('keeps the base failure code and failed time, and sends one failed job again on approval', async () => {
+      const [channel] = await connect()
+      const input = submission([channel!.id])
+      await submitJobs(context, input)
+      advance(60 * 60_000)
+      // Due at once after each failure (retryAt in the past), so every attempt closes inside the hour the job stays valid.
+      adapter.outcomes = Array.from({ length: maxAttempts }, () => ({ kind: 'failed' as const, retryable: true, code: 'runner_unreachable', detail: 'browser down', retryAt: new Date(now.getTime()) }))
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        await runDue()
+        if ((await listJobs(context, org, input.postId)).jobs[0]!.state === 'failed') break
+        advance(60_000)
+      }
+      const job = (await listJobs(context, org, input.postId)).jobs[0]!
+      expect(job.state).toBe('failed')
+      expect(job).toMatchObject({ lastError: 'retries_exhausted:runner_unreachable', failureCode: 'runner_unreachable', failedAt: expect.any(String) })
+      // A retry with a time too soon is refused, nothing changes.
+      await expect(retryJob(context, job.id, { organizationId: org, approvedByUserId: 'user-1', approvedAt: now.toISOString(),
+        publishAt: new Date(now.getTime() + 60_000).toISOString() })).rejects.toMatchObject({ code: 'publish_at_too_soon' })
+      // The same job cannot be queued twice: a second retry while one is pending is refused.
+      const retried = await retryJob(context, job.id, { organizationId: org, approvedByUserId: 'user-2', approvedAt: now.toISOString(),
+        publishAt: new Date(now.getTime() + 10 * 60_000).toISOString() })
+      expect(retried.job).toMatchObject({ id: job.id, state: 'queued', attemptCount: 0, lastError: null, failureCode: null, failedAt: null })
+      await expect(retryJob(context, job.id, { organizationId: org, approvedByUserId: 'user-2', approvedAt: now.toISOString() }))
+        .rejects.toMatchObject({ code: 'retry_pending' })
+      // The retried post goes out at its new time.
+      advance(10 * 60_000)
+      adapter.outcomes = [{ kind: 'published', externalId: 'post-1', url: 'https://example.test/1' }]
+      expect(await runDue()).toMatchObject({ kind: 'published' })
+      expect(adapter.published.at(-1)?.content).toBe(input.content)
+    })
+
+    it('does not send a failed job again once a later revision was submitted to the channel', async () => {
+      const [first, second] = await connect(['Bottega', 'Forno'])
+      const input = submission([first!.id, second!.id])
+      await submitJobs(context, input)
+      advance(3 * 60 * 60_000)
+      while (await claimNext(context)) { /* too late: both fail */ }
+      const failed = (await listJobs(context, org, input.postId)).jobs
+      expect(failed.map(job => job.state)).toEqual(['failed', 'failed'])
+      const retry = (channelId: string) => retryJob(context, failed.find(job => job.channelId === channelId)!.id,
+        { organizationId: org, approvedByUserId: 'user-1', approvedAt: now.toISOString() })
+
+      await submitJobs(context, submission([first!.id], { postId: input.postId, revision: 2, content: 'Ciao Bergamo' }))
+      await expect(retry(first!.id)).rejects.toMatchObject({ code: 'newer_revision', detail: { revision: 2 } })
+      // Nor once a person withdrew the later one: the earlier was replaced all the same.
+      await cancelJobs(context, org, input.postId, 2)
+      await expect(retry(first!.id)).rejects.toMatchObject({ code: 'newer_revision' })
+      expect((await listJobs(context, org, input.postId)).jobs.filter(job => job.state === 'queued')).toEqual([])
+      // The channel the later revision did not go to keeps its retry.
+      expect(await retry(second!.id)).toMatchObject({ job: { state: 'queued' } })
+    })
+
+    it('leaves posts made outside the engine out of the daily limit of a retry', async () => {
+      const [channel] = await connect()
+      const input = submission([channel!.id])
+      await submitJobs(context, input)
+      advance(3 * 60 * 60_000)
+      expect(await claimNext(context)).toBeNull()
+      const job = (await listJobs(context, org, input.postId)).jobs[0]!
+      await setPublishing(context, org, false, [], 1)
+      const payload = { content: 'Fatto a mano', mediaIds: [], settings: {}, approvedByUserId: '', approvedAt: now.toISOString() }
+      await db.insert(jobs).values({ organizationId: org, postId: 'platform:p1', revision: 1, channelId: channel!.id, origin: 'platform', state: 'published',
+        lane: 'standard', payload, payloadHash: 'a'.repeat(64), publishAt: now, notBefore: now, receipt: { externalId: 'p1', settledBy: 'worker' } })
+      const again = { organizationId: org, approvedByUserId: 'user-1', approvedAt: now.toISOString() }
+      expect(await retryJob(context, job.id, again)).toMatchObject({ job: { state: 'queued' } })
+    })
+
+    // E154 second review regressions: a retry clears the automatic reconciliation
+    // and nudges the control plane; it refuses media that expired or need PUBLIC_MEDIA_URL.
+    it('clears automatic reconciliation and nudges the control plane when a failed job is retried', async () => {
+      enableControlEvents(true)
+      try {
+        const [channel] = await connect()
+        const input = submission([channel!.id])
+        await submitJobs(context, input)
+        advance(3 * 60 * 60_000)
+        expect(await claimNext(context)).toBeNull()
+        const job = (await listJobs(context, org, input.postId)).jobs[0]!
+        expect(job).toMatchObject({ state: 'failed', failureCode: 'too_late' })
+        await db.update(jobs).set({ autoReconcileCount: 4, autoReconcileAt: new Date(now.getTime() + 3_600_000) }).where(eq(jobs.id, job.id))
+        const [before] = await db.select().from(controlEvents).where(and(eq(controlEvents.type, 'jobs.changed'), eq(controlEvents.organizationId, org)))
+        await retryJob(context, job.id, { organizationId: org, approvedByUserId: 'user-1', approvedAt: now.toISOString() })
+        const [retried] = await db.select().from(jobs).where(eq(jobs.id, job.id))
+        expect(retried).toMatchObject({ state: 'queued', attemptCount: 0, shareDeferrals: 0, autoReconcileCount: 0, autoReconcileAt: null })
+        const [after] = await db.select().from(controlEvents).where(and(eq(controlEvents.type, 'jobs.changed'), eq(controlEvents.organizationId, org)))
+        expect(after!.generation).toBe((before?.generation ?? 0) + 1)
+      } finally {
+        enableControlEvents(false)
+      }
+    })
+
+    it('refuses to retry a failed job whose media expired, and leaves it failed', async () => {
+      const [channel] = await connect()
+      const image = await storeMedia(context, org, 'a.png', 'image/png', png)
+      const input = submission([channel!.id], { mediaIds: [image.id] })
+      await submitJobs(context, input)
+      advance(3 * 60 * 60_000)
+      expect(await claimNext(context)).toBeNull()
+      const job = (await listJobs(context, org, input.postId)).jobs[0]!
+      expect(job).toMatchObject({ state: 'failed', failureCode: 'too_late' })
+      // Retention deletes the file after mediaDays: gone before the retry.
+      await db.delete(media).where(eq(media.id, image.id))
+      await expect(retryJob(context, job.id, { organizationId: org, approvedByUserId: 'user-1', approvedAt: now.toISOString() }))
+        .rejects.toMatchObject({ code: 'not_found' })
+      expect((await listJobs(context, org, input.postId)).jobs[0]).toMatchObject({ state: 'failed', failureCode: 'too_late' })
+    })
+
+    it('refuses to retry a failed job that posts fetched media without PUBLIC_MEDIA_URL, and accepts it once it is back', async () => {
+      const [channel] = await connect()
+      const video = await storeMedia(context, org, 'clip.mp4', 'video/mp4', Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypisom'), randomBytes(64)]))
+      context.publicMedia = { baseUrl: 'https://dash-api.example.com/api/social/media', key: publicMediaKey('s'.repeat(44)), lifetimeMs: 60 * 60_000 }
+      const input = submission([channel!.id], { mediaIds: [video.id], channels: [{ channelId: channel!.id, settings: { format: 'reel' } }] })
+      await submitJobs(context, input)
+      context.publicMedia = undefined
+      advance(3 * 60 * 60_000)
+      expect(await claimNext(context)).toBeNull()
+      const job = (await listJobs(context, org, input.postId)).jobs[0]!
+      expect(job).toMatchObject({ state: 'failed', failureCode: 'too_late' })
+      await expect(retryJob(context, job.id, { organizationId: org, approvedByUserId: 'user-1', approvedAt: now.toISOString() }))
+        .rejects.toMatchObject({ code: 'public_media_unavailable' })
+      expect((await listJobs(context, org, input.postId)).jobs[0]).toMatchObject({ state: 'failed' })
+      context.publicMedia = { baseUrl: 'https://dash-api.example.com/api/social/media', key: publicMediaKey('s'.repeat(44)), lifetimeMs: 60 * 60_000 }
+      const retried = await retryJob(context, job.id, { organizationId: org, approvedByUserId: 'user-1', approvedAt: now.toISOString() })
+      expect(retried.job).toMatchObject({ id: job.id, state: 'queued' })
     })
 
     it('holds a job back while a rate limit pauses its channel, and tries it when waiting would make it too late', async () => {
@@ -1003,7 +1133,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect((await listJobs(context, org, metaPost.postId)).jobs[0]).toMatchObject({ state: 'uncertain' })
 
       // YouTube's share is spent: one pass reaches the Meta job.
-      const spent = new CallBudget(60, 20, () => now.getTime(), { youtube: { hasUnitLeft: async () => false } })
+      const spent = new CallBudget(60, 20, () => now.getTime(), { youtube: { hasUnitLeft: async () => false, usedUp: async () => 'all' } })
       adapter.reconcileOutcome = { kind: 'published', externalId: 'meta-found' }
       expect(await autoReconcileJobs(context, spent)).toEqual({ checked: 1, published: 1, failed: 0, undecided: 0 })
       expect((await listJobs(context, org, metaPost.postId)).jobs[0]).toMatchObject({ state: 'published', receipt: { externalId: 'meta-found' } })
@@ -1522,6 +1652,48 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect((await listJobs(context, org, job.postId)).jobs[0]).toMatchObject({ state: 'published' })
     })
 
+    it('records a post deleted on the platform after four reads in a row without it, and lists it', async () => {
+      const { job, channel } = await published()
+      const gone = async () => { throw new PostGone('Post not found on the account') }
+      const next = async () => {
+        const [row] = await db.select().from(postMetrics)
+        if (row) advance(row.nextCollectAt.getTime() - now.getTime() + 1_000)
+        return collectDueMetrics(context)
+      }
+      const deletedAt = async () => (await listJobs(context, org, job.postId)).jobs[0]!.deletedAt
+      const since = new Date(now)
+      await next()
+      adapter.metricsWith = gone
+      for (let read = 0; read < 3; read++) await next()
+      // A read that fails for another reason breaks the run.
+      adapter.metricsWith = async () => { throw new Error('down') }
+      await next()
+      adapter.metricsWith = gone
+      for (let read = 0; read < 3; read++) await next()
+      expect(await deletedAt()).toBeNull()
+      expect(await listDeletedPosts(context, org, since)).toEqual({ posts: [] })
+      expect(await next()).toEqual({ collected: 0, failed: 1 })
+      expect(await deletedAt()).toBe(now.toISOString())
+      expect(await listDeletedPosts(context, org, since)).toEqual({ posts: [{ jobId: job.id, postId: job.postId, channelId: channel.id, deletedAt: now.toISOString() }] })
+      expect(await listDeletedPosts(context, 'other-org', since)).toEqual({ posts: [] })
+      expect(await listDeletedPosts(context, org, new Date(now.getTime() + 1))).toEqual({ posts: [] })
+      expect(await db.select({ detail: events.detail }).from(events).where(eq(events.kind, 'job.deleted'))).toEqual([{ detail: { postId: job.postId, automatic: true } }])
+      // The numbers read so far stay, and it is not read again.
+      expect(await readMetrics(context, org, [job.id])).toMatchObject([{ values: { likes: 3 } }])
+      expect(await next()).toEqual({ collected: 0, failed: 0 })
+    })
+
+    it('never takes a post whose numbers were never read for deleted', async () => {
+      const { job } = await published()
+      adapter.metricsWith = async () => { throw new PostGone('Post not found on the account') }
+      for (let read = 0; read < 6; read++) {
+        await collectDueMetrics(context)
+        advance(25 * 60 * 60_000)
+      }
+      expect((await db.select().from(postMetrics))[0]!.failureCount).toBe(6)
+      expect((await listJobs(context, org, job.postId)).jobs[0]).toMatchObject({ state: 'published', deletedAt: null })
+    })
+
     it('leaves out a post never read successfully, inactive channels and posts past the window', async () => {
       adapter.metricsWith = async () => { throw new Error('down') }
       const { job, channel } = await published()
@@ -1652,13 +1824,32 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
 
     it('leaves out a platform whose daily share has no unit left, as it does YouTube\'s', async () => {
       await published(['One', 'Two'])
-      const usedUp = new CallBudget(1_000, 1_000, () => 0, { meta: { hasUnitLeft: async () => false } })
+      const usedUp = new CallBudget(1_000, 1_000, () => 0, { meta: { hasUnitLeft: async () => false, usedUp: async () => 'all' } })
       expect(await collectDueMetrics(context, 20, usedUp)).toEqual({ collected: 0, failed: 0 })
       expect(await collectDueChannelMetrics(context, usedUp)).toEqual({ collected: 0, failed: 0 })
       expect(adapter.metricsCalls).toHaveLength(0)
       expect(adapter.accountCalls).toHaveLength(0)
       // Nothing was read, so the minute bucket is untouched.
-      expect(Array.from({ length: 1_000 }, () => usedUp.take()).every(Boolean)).toBe(true)
+      expect(Array.from({ length: 1_000 }, () => usedUp.take({ providerAppId: 'meta-agency' })).every(Boolean)).toBe(true)
+    })
+
+    it('keeps reading for one provider app while another is out of calls, however much of its work is due', async () => {
+      const { channels: connected } = await published(['One', 'Two', 'Three'])
+      const [one, two, other] = connected.map(channel => channel.id)
+      await db.update(channels).set({ providerAppId: 'meta-tenant' }).where(eq(channels.id, other!))
+      // The busy app's channels come first in every pass, and a pass of one would only ever reach them.
+      await db.update(channels).set({ createdAt: new Date(now.getTime() - 60 * minute) }).where(inArray(channels.id, [one!, two!]))
+      await db.update(jobs).set({ publishAt: new Date(now.getTime() - 90 * minute) }).where(inArray(jobs.channelId, [one!, two!]))
+      const budget = new CallBudget(60, 3, () => 0)
+      for (let call = 0; call < 3; call++) expect(budget.take({ providerAppId: 'meta-agency' })).toBe(true)
+      expect(await collectDueMetrics(context, 1, budget)).toEqual({ collected: 1, failed: 0 })
+      expect(await collectDueChannelMetrics(context, budget, 1)).toEqual({ collected: 1, failed: 0 })
+      expect(await collectDueResponses(context, budget, 1)).toEqual({ checked: 1, failed: 0 })
+      const read = [adapter.metricsCalls, adapter.accountCalls, adapter.responseCalls].map(calls => calls.map(call => call.channel.id))
+      expect(read).toEqual([[other], [other], [other]])
+      // The other app is out of calls now too; the first one's work was never lost.
+      expect(await collectDueMetrics(context, 20, budget)).toEqual({ collected: 0, failed: 0 })
+      expect(await collectDueMetrics(context, 20, new CallBudget(60, 3, () => 0))).toEqual({ collected: 2, failed: 0 })
     })
 
     it('pauses every read on a rate-limited channel for an hour', async () => {
@@ -1692,7 +1883,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       // This reader does not say whether the brand wrote a response: it stays unknown.
       expect(initial.responses[0]).toEqual({ id: expect.any(String), jobId: job!.id, channelId: channel!.id, platform: 'meta', externalId: expect.any(String),
         parentExternalId: null, author: { name: 'Mario Rossi', handle: null }, text: expect.any(String), likeCount: 0, replyCount: 0,
-        publishedAt: firstSeen.toISOString(), firstSeenAt: firstSeen.toISOString(), updatedAt: firstSeen.toISOString(), url: null, fromChannel: null, replyId: null })
+        publishedAt: firstSeen.toISOString(), firstSeenAt: firstSeen.toISOString(), updatedAt: firstSeen.toISOString(), url: null, fromChannel: null, replyId: null, hidden: false })
       expect(initial.status).toEqual([{ jobId: job!.id, state: 'ok', reason: null, checkedAt: firstSeen.toISOString(),
         nextCheckAt: new Date(firstSeen.getTime() + 2 * minute).toISOString() }])
       expect(initial.cursor).toEqual(expect.any(String))

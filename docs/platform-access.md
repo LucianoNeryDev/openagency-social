@@ -16,7 +16,7 @@ app. Plan a week or more for both.
 | Permission | Used for | Engine feature |
 | --- | --- | --- |
 | `pages_show_list` | Listing the Pages the person manages at connect | Connect |
-| `pages_manage_posts` | Publishing to a Page (`POST /{page}/feed`, `/{page}/photos`) | Publishing |
+| `pages_manage_posts` | Publishing to a Page (`POST /{page}/feed`, `/{page}/photos`) and deleting or editing such a post | Publishing |
 | `pages_read_engagement`, `read_insights` | Post and Page numbers | Statistics |
 | `pages_read_user_content` | Comments under the Page's posts | Comments |
 | `pages_manage_engagement` | Replying to comments | Comment replies (only when replies are on) |
@@ -59,7 +59,7 @@ scale and is not meant for production.
 | --- | --- |
 | `youtube.upload` | Uploading videos |
 | `youtube.readonly` | The channel, its uploads and numbers |
-| `youtube.force-ssl` | Replying to comments (only when replies are on) |
+| `youtube.force-ssl` | Replying to comments, deleting such a reply or a video published from here, and hiding a comment (only when replies are on) |
 
 A Google Cloud project whose OAuth consent screen is in **Testing** limits
 sign-in to listed test users, and its **refresh tokens expire after 7 days**,

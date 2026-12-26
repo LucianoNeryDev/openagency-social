@@ -2,11 +2,91 @@
 
 ## Unreleased
 
+- A post its owner deleted on YouTube, a Facebook Page or Instagram itself
+  gets `deletedAt` after four reads in a row that no longer find it, and is
+  not read again. `GET /v1/tenants/:org/deleted-posts?since=` lists the posts
+  deleted either way ([docs/api.md](docs/api.md#deleting-a-post)).
+- Sending a failed job again (`POST /v1/jobs/:id/retry`) is refused with
+  `409 newer_revision` once a later revision of the post was submitted to the
+  channel: both could have gone out. The channel's daily limit there no longer
+  counts posts made outside the engine, as at submission.
+- Photos in direct messages: `POST /v1/tenants/:org/messages` takes `mediaId`
+  in place of text on Messenger, Instagram and WhatsApp business numbers;
+  channels say so in `messages.photo`. Sent once like any message; one whose
+  answer was lost waits for a person when the conversation shows a photo.
+  Migration `0048_message_photos` ([docs/api.md](docs/api.md#photos)).
+- Editing a post: `POST /v1/jobs/:id/edit` replaces the text of a post
+  published from here on a Facebook Page, or a YouTube video's title and
+  description (there with hidden comments, 10 a day per Google project). The
+  job gets `editedAt`, channels `editsPosts`, and answers to comments go by the
+  new text. Migration `0047_edited_posts`
+  ([docs/api.md](docs/api.md#editing-a-post)).
+- Deleting a post: `POST /v1/jobs/:id/delete` takes a post published from here
+  off a Facebook Page, or a video off YouTube (there with hidden comments, 10
+  a day per Google project). The job gets `deletedAt`, channels
+  `deletesPosts`, and its comments go. Migration `0046_deleted_posts`
+  ([docs/api.md](docs/api.md#deleting-a-post)).
+- Browser runner, publishing: a post goes out only while the site's composer
+  holds exactly the approved text; otherwise a person is asked. A post read
+  back from the profile must have been written by that action, by the time in
+  its ID: a pinned post, or TikTok's previous video while the new one is
+  processed, is no longer taken for it. A runner that is stopped at work says
+  so (`runner_restarted`), and what had not gone out is tried again. Needs a
+  new runner image.
+- Deleting a reply: `POST /v1/tenants/:org/replies/:requestKey/delete` takes a
+  reply sent from here off Facebook, Instagram or YouTube (there with hidden
+  comments, 10 a day per Google project). The reply gets `deletedAt`, channels
+  `deletesReplies`, and what it taught the learned answers is forgotten.
+  Migration `0045_deleted_replies`
+  ([docs/api.md](docs/api.md#deleting-a-reply)).
+- Browser accounts: a post that went out before the site gave it an address
+  (TikTok, while it processes a video; LinkedIn, without its notice) gets its `externalId` and `url` from the
+  account's page later, so its comments are read; an uncertain publish whose
+  post is there becomes `published`. What an X, Threads or TikTok
+  account reposted no longer counts as its own new post
+  ([docs/api.md](docs/api.md#comments-and-direct-messages-of-browser-accounts)).
+- Failed jobs carry the base `failureCode` and `failedAt` (when the job last
+  failed) beside `lastError`, returned by `GET /v1/jobs` and the job actions.
+  `POST /v1/jobs/:id/retry` sends one failed job again after a person's
+  approval, through the same checks as a submission; a job already queued,
+  running or uncertain is refused (`409 retry_pending`).
+- Hiding a comment: `PUT /v1/tenants/:org/responses/:response/hidden` hides
+  someone's comment on a Facebook Page's or Instagram account's post, or under a
+  YouTube video (held for review, 10 a day per Google project), or shows it
+  again. Responses carry `hidden`, channels `hidesComments`. A hidden comment
+  gets no draft and no automatic answer. Migration `0044_hidden_comments`
+  ([docs/api.md](docs/api.md#hiding-a-comment)).
+- Comments on posts made elsewhere ([docs/api.md](docs/api.md#posts-made-elsewhere)):
+  with `OUTSIDE_POSTS=true` the engine also reads, and answers once approved,
+  the comments of posts made on the platform's own app or before the account
+  was connected. `GET /v1/tenants/:org/outside-posts` lists them. Off by
+  default, until Portal shows them. Migration `0043_outside_posts`.
+- Post metrics: an Instagram image or carousel also reports the profile
+  visits and the follows it brought (`profileVisits`, `follows`), and a reel
+  published without a `format` its watch time, which only a post marked as a
+  reel had ([docs/api.md](docs/api.md#post-metrics)). Not yet read from a
+  live account.
 - Browser runner: a profile locked by a killed Chromium opens again. After the
   host was renamed, Chromium took the old lock for another computer's and
   every read and send of that account failed, through every restart. The runner
   removes such locks when it starts, and holds a lock on its data directory so
   that it never removes a live one's.
+- Whether a browser account is being read: `GET /v1/tenants/:org/browser-accounts`
+  answers `reading` for each, with the reads of the day, the next one, and
+  whether comments and messages arrive
+  ([docs/api.md](docs/api.md#whether-an-account-is-being-read)). A site that
+  changed its page failed reads one by one and nothing said so. The engine's
+  metrics gain `openagency_social_browser_accounts_blocked` and
+  `openagency_social_browser_channels_unread`.
+- Read budgets per provider app: the minute budget of the collectors' reads
+  and YouTube's daily share of 2,500 units are counted for each provider app
+  instead of once for the engine, and a pass leaves out the apps that have
+  used theirs up, so one busy app no longer delays the comments, messages and
+  numbers of the others' channels. `GET /v1/engine/metrics` adds the YouTube
+  units left to the app with the fewest and the apps with none
+  ([docs/api.md](docs/api.md#youtubes-daily-read-share)). Migration
+  `0042_youtube_app_quota_days`; `youtube_quota_days` stays, unused, for the
+  release before it.
 - Browser runner: the start waits up to a minute for the display and the VNC
   port instead of one second. On a busy disk it gave up at once and ended the
   container without a line in the log; now it also says what is missing.

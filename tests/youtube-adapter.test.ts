@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { youtubeCutoffSeconds, type ReserveUnits } from '../src/budget.js'
 import { YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
 import { GoogleClient, GoogleError, type Stopwatch } from '../src/platforms/youtube/google.js'
-import { RateLimited, ReauthRequired, type MediaInfo, type PublishInput, type ResolvedProviderApp } from '../src/platforms/types.js'
+import { PostGone, RateLimited, ReauthRequired, type MediaInfo, type PublishInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { mediaFile } from './fixtures/media.js'
 import { granted } from './fixtures/reservation.js'
 
@@ -277,7 +277,7 @@ describe('YouTube upload-status probe', () => {
   it('is the only request sent without a reservation: no write can ask to be', async () => {
     const fetcher = vi.fn<typeof fetch>()
     const client = new GoogleClient({ fetch: fetcher, reserve: async () => { throw new Error('Connection terminated unexpectedly') } })
-    const call = { json: {}, unreserved: true }
+    const call = { app: null, json: {}, unreserved: true }
     for (const [method, url] of [
       ['POST', 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable'],
       ['PUT', session],
@@ -323,8 +323,10 @@ describe('YouTube metrics', () => {
   })
 
   it('fails when the video is gone', async () => {
-    const { adapter } = fakeGoogle([json({ items: [] })])
-    await expect(adapter.metrics(null, metricsInput)).rejects.toThrow('Video not found')
+    const { adapter } = fakeGoogle([json({ items: [] }), json({ items: [{ id: 'vid00000001' }] })])
+    await expect(adapter.metrics(null, metricsInput)).rejects.toBeInstanceOf(PostGone)
+    // A video without its numbers is there.
+    await expect(adapter.metrics(null, metricsInput)).rejects.not.toBeInstanceOf(PostGone)
   })
 
   it('reads the Analytics day rows by column name, maps watch time and skips today', async () => {
@@ -474,7 +476,7 @@ describe('YouTube read share', () => {
   const reconcileInput = { attemptId: 'attempt-1', channel, token: 'ya29.access', content: 'desc', settings, since: new Date('2026-10-25T10:00:00Z'), excludeExternalIds: [] }
   const resetsAt = new Date('2030-01-02T08:00:00Z')
   const refused: ReserveUnits = async () => ({ reserved: false, resetsAt })
-  const failing: ReserveUnits = async () => { throw new Error('permission denied for table youtube_quota_days') }
+  const failing: ReserveUnits = async () => { throw new Error('permission denied for table youtube_app_quota_days') }
   // Every path that sends a request to Google, as the engine's callers use it.
   const paths = (adapter: YoutubeAdapter) => ({
     'connect (code exchange and channel discovery)': () => adapter.finishConnect(app, 'code-1'),

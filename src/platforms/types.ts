@@ -87,6 +87,14 @@ export class ReauthRequired extends Error {
   }
 }
 
+/** Thrown by `metrics` when the platform says, to the account that owns it, that the post no longer exists. Never for a read that may only lack a permission. */
+export class PostGone extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'PostGone'
+  }
+}
+
 export interface ChannelTarget {
   id: string
   kind: ChannelKind
@@ -463,6 +471,51 @@ export interface FirstCommentInput {
   text: string
 }
 
+export interface HideCommentInput {
+  channel: ChannelTarget
+  token: string
+  /** The comment, someone else's, on the channel's own post. */
+  commentExternalId: string
+  hidden: boolean
+}
+/** Setting it twice changes nothing, so an answer that was lost is a failure worth trying again, never `uncertain`. */
+export type HideCommentOutcome =
+  | { kind: 'done' }
+  | Extract<ReplyOutcome, { kind: 'failed' }>
+
+export interface DeleteReplyInput {
+  channel: ChannelTarget
+  token: string
+  /** The reply, which this engine sent from the channel. */
+  replyExternalId: string
+}
+/** `comment_gone`: the platform no longer knows the reply, or does not say so apart from another refusal; the caller looks. */
+export type DeleteReplyOutcome = HideCommentOutcome
+
+export interface DeletePostInput {
+  channel: ChannelTarget
+  token: string
+  /** The post, which this engine published on the channel: the ID from the job receipt. */
+  postExternalId: string
+}
+/** `done` also when the platform shows that the post is no longer there; `post_gone`: it does not find it, and nothing shows why. */
+export type DeletePostOutcome = HideCommentOutcome
+
+export interface EditPostInput extends DeletePostInput {
+  /** The whole text the post has from now on (a video's description). */
+  content: string
+  /** A video's title; the one it has stays without it. */
+  title?: string
+}
+/** `done` also when the post said that already; `post_gone`: the platform does not find it. */
+export type EditPostOutcome = HideCommentOutcome
+
+/** Which of a channel kind's published posts can be deleted and edited: the `settings.format`s, and the scope it takes. The first is a post that names none. */
+export interface PostChangeRules {
+  formats: readonly string[]
+  permission: string
+}
+
 /** What sending a direct message on a channel kind needs. */
 export interface MessageRules {
   platform: MessagingPlatform
@@ -480,6 +533,13 @@ export interface MessageRules {
   inbound?: 'read' | 'webhook' | 'browser'
   /** `false`: the platform has no 24-hour answering window. */
   window?: false
+  /** The photos a message may be, one each; none without it. */
+  photo?: PhotoRules
+}
+
+export interface PhotoRules {
+  mimeTypes: readonly string[]
+  maxBytes: number
 }
 
 export interface ConversationsInput {
@@ -536,7 +596,10 @@ export interface SendMessageInput {
   token: string
   /** The participant's PSID or IGSID; on WhatsApp their phone number (wa_id) or business-scoped user ID. */
   recipientExternalId: string
+  /** Empty when the message is a photo. */
   text: string
+  /** A photo in place of text: a signed, short-lived link the platform fetches. */
+  photoUrl?: string
   /** The engine's outgoing message, for platforms that echo a tag in their status reports (WhatsApp's `biz_opaque_callback_data`). */
   outgoingId?: string
   /** The person's newest stored message, which a platform with read receipts marks as read once the answer is accepted. */
@@ -562,6 +625,8 @@ export interface FindMessageInput {
   attemptId?: string
   conversationExternalId: string
   text: string
+  /** The message was a photo: look for the account's messages with an image and no text. */
+  photo?: true
   /** Only messages created at or after this instant. */
   since: Date
   /** Message IDs other outgoing messages of the channel already hold. */
@@ -625,6 +690,25 @@ export interface PlatformAdapter {
    * the engine does not comment on others' posts.
    */
   comment?(app: ResolvedProviderApp | null, input: CommentInput): Promise<CommentOutcome>
+  /**
+   * Hides someone's comment on the channel's own post from everyone but its
+   * author and their friends, or shows it again. Same permission as
+   * `replyRules`. Absent where the platform's API has no such thing.
+   */
+  hideComment?(app: ResolvedProviderApp | null, input: HideCommentInput): Promise<HideCommentOutcome>
+  /**
+   * Deletes a reply the channel itself wrote; nothing brings it back. Same
+   * permission as `replyRules`. Absent where the engine cannot.
+   */
+  deleteReply?(app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome>
+  /** Which posts `deletePost` and `editPost` take on this channel kind; null when none. */
+  postChangeRules?(kind: ChannelKind): PostChangeRules | null
+  /** Deletes a post the engine published on the channel; nothing brings it back. Absent where the engine cannot. */
+  deletePost?(app: ResolvedProviderApp | null, input: DeletePostInput): Promise<DeletePostOutcome>
+  /** Refuses (`EngineError`) a text the platform would not take in place of a published post's. */
+  checkPostEdit?(kind: ChannelKind, text: { content: string, title?: string }): void
+  /** Replaces the text of a post the engine published on the channel; its media stay. Absent where the engine cannot. */
+  editPost?(app: ResolvedProviderApp | null, input: EditPostInput): Promise<EditPostOutcome>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
   findReply?(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome>
   /** Reads up a deep thread to its top-level comment (where `ReplyRules.deepThreads`). Reads only. */
@@ -635,7 +719,7 @@ export interface PlatformAdapter {
   conversations?(app: ResolvedProviderApp | null, input: ConversationsInput): Promise<ConversationsResult>
   /** The newest messages of one conversation (20 at most), newest first. Reads only. */
   conversationMessages?(app: ResolvedProviderApp | null, input: ConversationMessagesInput): Promise<PlatformMessage[]>
-  /** Sends one text message to the participant: a single platform request. */
+  /** Sends one text message, or one photo, to the participant: a single platform request. */
   sendMessage?(app: ResolvedProviderApp | null, input: SendMessageInput): Promise<SendMessageOutcome>
   /** Looks in the conversation for a message the channel's own account sent with this text, for an uncertain send. */
   findMessage?(app: ResolvedProviderApp | null, input: FindMessageInput): Promise<FindReplyOutcome>

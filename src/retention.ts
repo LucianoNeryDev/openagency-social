@@ -51,8 +51,8 @@ const mediaPerPass = 50
 const settledJobStates = ['published', 'failed', 'cancelled'] as const
 
 /**
- * Media no queued, running or uncertain job refers to, and no job published
- * (or due) within `mediaDays`, once older than `unusedMediaHours`: a file no
+ * Media no queued, running or uncertain job (or photo message) refers to, and
+ * no job published or message sent (or due) within `mediaDays`, once older than `unusedMediaHours`: a file no
  * post ever used goes after that, one used by a post `mediaDays` after it.
  * Each file is locked, checked again and deleted in its own transaction; a
  * submission locks the media it names, so it either sees the file gone or
@@ -63,7 +63,9 @@ async function expireMedia(context: EngineContext, now: number, settings: Retent
   const usedSince = new Date(now - settings.mediaDays * dayMs)
   const unreferenced = sql`not exists (select 1 from ${jobs} where ${jobs.organizationId} = ${media.organizationId}
     and jsonb_exists(${jobs.payload}->'mediaIds', ${media.id}::text)
-    and (${jobs.state} not in ('published', 'failed', 'cancelled') or ${jobs.publishAt} >= ${usedSince}))`
+    and (${jobs.state} not in ('published', 'failed', 'cancelled') or ${jobs.publishAt} >= ${usedSince}))
+    and not exists (select 1 from ${outgoingMessages} where ${outgoingMessages.mediaId} = ${media.id}
+    and (${outgoingMessages.state} in ('queued', 'sending', 'uncertain') or ${outgoingMessages.sendAt} >= ${usedSince}))`
   const candidates = await context.db.select({ id: media.id, organizationId: media.organizationId, sizeBytes: media.sizeBytes }).from(media)
     .where(and(lt(media.createdAt, uploadedBefore), unreferenced)).orderBy(media.createdAt).limit(mediaPerPass)
   let deleted = 0

@@ -11,13 +11,14 @@ import {
 } from '../src/conversations.js'
 import type { Database } from '../src/db/client.js'
 import {
-  channels, conversationChecks, conversations, directMessages, events, outgoingMessageCancellations, outgoingMessages, providerApps, webhookDeliveries,
+  channels, conversationChecks, conversations, directMessages, events, media, outgoingMessageCancellations, outgoingMessages, providerApps, webhookDeliveries,
 } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
 import {
   cancelMessage, claimNextMessage, executeMessage, listOutgoingMessages, messageDigest, messageReconcileDelaysMs, messageRequestKey, reconcileDueMessages,
   resolveMessage, runMessages, submitMessage, sweepMessages, type MessageSubmission,
 } from '../src/messages.js'
+import { publicMediaKey, storeMedia } from '../src/media.js'
 import { pickOwnReply } from '../src/platforms/reply-match.js'
 import {
   RateLimited, type ConnectedAccount, type ConversationMessagesInput, type ConversationsResult, type FindMessageInput, type PlatformAdapter,
@@ -56,7 +57,8 @@ class FakeMessenger implements PlatformAdapter {
   // Replies are here only so a refused reply permission can be told apart from a messaging one.
   replyRules() { return { permission: 'pages_manage_engagement', maxLength: 50 } }
   async reply() { return { kind: 'sent' as const, externalId: 'reply-1' } }
-  messageRules(kind: string) { return kind === 'facebook_page' ? { platform: 'messenger' as const, permission: 'pages_messaging', maxLength: 50, unit: 'characters' as const } : null }
+  messageRules(kind: string) { return kind === 'facebook_page' ? { platform: 'messenger' as const, permission: 'pages_messaging', maxLength: 50, unit: 'characters' as const,
+    photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 1_000 } } : null }
 
   /** The person writes in their conversation (the first one by default). */
   inbound(text: string, conversation = 't_1') {
@@ -70,9 +72,9 @@ class FakeMessenger implements PlatformAdapter {
     thread.conversation.updatedAt = at
   }
   /** Meta stores the brand's message; its answer may still be lost on the way back. */
-  create(text: string, conversation = 't_1') {
+  create(text: string, conversation = 't_1', attachments: PlatformMessage['attachments'] = []) {
     const thread = this.threads.find(value => value.conversation.externalId === conversation)!
-    const message = { externalId: `m_${++this.next}`, fromChannel: true, text, attachments: [], sentAt: this.now() }
+    const message = { externalId: `m_${++this.next}`, fromChannel: true, text, attachments, sentAt: this.now() }
     thread.messages.push(message)
     thread.conversation.updatedAt = this.now()
     return message
@@ -90,11 +92,11 @@ class FakeMessenger implements PlatformAdapter {
   async sendMessage(_app: unknown, input: SendMessageInput): Promise<SendMessageOutcome> {
     this.sendCalls.push(input)
     if (this.sendWith) return this.sendWith(input)
-    return { kind: 'sent', externalId: this.create(input.text).externalId }
+    return { kind: 'sent', externalId: this.create(input.text, 't_1', input.photoUrl ? [{ type: 'image' }] : []).externalId }
   }
   async findMessage(_app: unknown, input: FindMessageInput) {
     this.findCalls.push(input)
-    const messages = await this.conversationMessages(null, input)
+    const messages = (await this.conversationMessages(null, input)).filter(message => !input.photo || message.attachments.some(value => value.type === 'image'))
     return pickOwnReply(messages.map(message => ({ id: message.externalId, text: message.text, createdAt: message.sentAt.getTime(), own: message.fromChannel })), input)
   }
 }
@@ -151,6 +153,16 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     return { requestKey: messageRequestKey(options.organizationId ?? org, messageId, revision, digest), messageId, revision, digest, conversationId, text,
       approvedByUserId: 'user-1', approvedAt: now.toISOString(), sendAt: (options.sendAt ?? new Date(now.getTime() + minute)).toISOString() }
   }
+
+  /** The tenant's PNG of this many bytes, sent as a photo. */
+  async function photoFor(conversationId: string, options: { bytes?: number, organizationId?: string } = {}) {
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc((options.bytes ?? 100) - 8)])
+    const file = await storeMedia(context, options.organizationId ?? org, 'menu.png', 'image/png', png)
+    const digest = messageDigest({ conversationId, text: '', mediaId: file.id })
+    const base = messageFor(conversationId)
+    return { ...base, digest, requestKey: messageRequestKey(org, base.messageId, 1, digest), text: '', mediaId: file.id }
+  }
+  const publicMedia = () => ({ baseUrl: 'https://dash-api.example.com/api/social/media', key: publicMediaKey('s'.repeat(48)), lifetimeMs: hour })
 
   const outgoing = async (requestKey: string) => (await db.select().from(outgoingMessages).where(eq(outgoingMessages.requestKey, requestKey)))[0]
   const deliveries = async () => (await db.select().from(webhookDeliveries)).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()).map(row => row.payload)
@@ -240,6 +252,90 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     ;[check] = await db.select().from(conversationChecks)
     expect(check).toMatchObject({ rateLimitCount: 0, backoffUntil: null, failureCount: 0 })
     await expect(requestConversationSync(context, 'other-org', channel.id)).rejects.toMatchObject({ status: 404 })
+  })
+
+  it('sends a photo once by a signed link, and stores no link', async () => {
+    const { channel, conversation } = await conversationWithInbound()
+    // Without a public address the platform could not fetch it.
+    const input = await photoFor(conversation.id)
+    expect((await listChannels(context, org))[0]!.messages).toEqual({ available: true, maxLength: 50 })
+    await expect(submitMessage(context, org, input)).rejects.toMatchObject({ code: 'photo_not_supported' })
+    context.publicMedia = publicMedia()
+    expect((await listChannels(context, org))[0]!.messages).toMatchObject({ available: true, photo: { maxBytes: 1_000 } })
+    expect(await submitMessage(context, org, input)).toMatchObject({ created: true, message: { state: 'queued', mediaId: input.mediaId } })
+    expect(await submitMessage(context, org, input)).toMatchObject({ created: false })
+    advance(minute)
+    expect(await runMessages(context)).toMatchObject({ sent: 1 })
+    expect(await runMessages(context)).toMatchObject({ sent: 0 })
+    expect(meta.sendCalls).toHaveLength(1)
+    const url = new URL(meta.sendCalls[0]!.photoUrl!)
+    expect(url.pathname).toBe(`/api/social/media/${org}/${input.mediaId}`)
+    expect(url.searchParams.get('signature')).toBeTruthy()
+    expect(meta.sendCalls[0]).toMatchObject({ text: '', recipientExternalId: person })
+    expect(await outgoing(input.requestKey)).toMatchObject({ state: 'sent', text: '', mediaId: input.mediaId, channelId: channel.id })
+    expect(JSON.stringify(await db.select().from(events))).not.toContain('signature')
+  })
+
+  it('refuses a photo of another tenant, too large or that is a video, and stores nothing', async () => {
+    context.publicMedia = publicMedia()
+    const { conversation } = await conversationWithInbound()
+    await expect(submitMessage(context, org, await photoFor(conversation.id, { bytes: 1_001 }))).rejects.toMatchObject({ code: 'photo_too_large', detail: { maxBytes: 1_000 } })
+    await expect(submitMessage(context, org, await photoFor(conversation.id, { organizationId: 'org-other' }))).rejects.toMatchObject({ status: 404 })
+    const video = await photoFor(conversation.id)
+    await db.update(media).set({ mimeType: 'video/mp4' }).where(eq(media.id, video.mediaId))
+    await expect(submitMessage(context, org, video)).rejects.toMatchObject({ code: 'unsupported_media' })
+    // The digest names the file: another one under the same key is refused.
+    const photo = await photoFor(conversation.id)
+    await expect(submitMessage(context, org, { ...photo, mediaId: (await photoFor(conversation.id)).mediaId })).rejects.toMatchObject({ code: 'digest_mismatch' })
+    expect(await db.select().from(outgoingMessages)).toEqual([])
+  })
+
+  it('never settles an uncertain photo by itself: a photo in the conversation is for a person to recognise', async () => {
+    context.publicMedia = publicMedia()
+    const { conversation } = await conversationWithInbound()
+    const input = await photoFor(conversation.id)
+    const { message } = await submitMessage(context, org, input)
+    meta.sendWith = async () => ({ kind: 'uncertain', code: 'response_lost', detail: 'lost' })
+    advance(minute)
+    await runMessages(context)
+    // Someone at the brand sent a photo from the phone in the same minutes.
+    meta.create('', 't_1', [{ type: 'image' }])
+    expect(await reconcileAll(message.id!)).toMatchObject({ state: 'uncertain', errorCode: 'ambiguous', reconciling: false, platformMessageId: null })
+    expect(meta.findCalls[0]).toMatchObject({ photo: true })
+    expect(meta.sendCalls).toHaveLength(1)
+    expect(await resolveMessage(context, org, input.requestKey, 'sent')).toMatchObject({ message: { state: 'sent' } })
+  })
+
+  it('keeps the file of a photo until it is long sent, and a missing file sends nothing', async () => {
+    context.publicMedia = publicMedia()
+    const { conversation } = await conversationWithInbound()
+    const input = await photoFor(conversation.id)
+    const { message } = await submitMessage(context, org, input)
+    await db.update(media).set({ createdAt: new Date(now.getTime() - 60 * day) })
+    const files = async () => (await db.select({ id: media.id }).from(media)).length
+    await applyRetention(context)
+    expect(await files()).toBe(1)
+    advance(minute)
+    await runMessages(context)
+    advance(29 * day)
+    await applyRetention(context)
+    expect(await files()).toBe(1)
+    advance(2 * day)
+    await applyRetention(context)
+    expect(await files()).toBe(0)
+    expect(await db.select().from(outgoingMessages).where(eq(outgoingMessages.id, message.id!))).toMatchObject([{ state: 'sent', mediaId: input.mediaId }])
+
+    meta.inbound('Mi mandi il menu?')
+    advance(2 * minute)
+    await requestConversationSync(context, org)
+    await collectDueConversations(context)
+    const gone = await photoFor(conversation.id)
+    await submitMessage(context, org, gone)
+    await db.delete(media).where(eq(media.id, gone.mediaId))
+    advance(minute)
+    await runMessages(context)
+    expect(await outgoing(gone.requestKey)).toMatchObject({ state: 'failed', errorCode: 'photo_gone' })
+    expect(meta.sendCalls).toHaveLength(1)
   })
 
   it('sends a message once at sendAt, tells webhooks, and links it when the sync reads it back', async () => {

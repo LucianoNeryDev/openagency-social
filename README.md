@@ -35,7 +35,8 @@ platform's terms ([risks](docs/architecture.md#official-apis-and-the-browser-run
 | YouTube | Videos | Channel and videos | Read and reply | — |
 | WhatsApp business numbers (Cloud API) | — | — | — | Yes |
 | WhatsApp accounts linked by QR code (experimental, unofficial) | — | — | — | Yes |
-| TikTok, X, LinkedIn (profiles and Pages), Threads, Pinterest, Reddit | Through the browser runner (experimental, unofficial) | — | — | — |
+| TikTok, LinkedIn (profiles and Pages), Threads, Pinterest, Reddit | Through the browser runner (experimental, unofficial) | — | — | — |
+| X | Through the browser runner (experimental, unofficial) | Daily post numbers and the account's numbers, read through X's API with a user token (`X_METRICS_TOKEN_FILE`) | — | — |
 
 Across all of them:
 

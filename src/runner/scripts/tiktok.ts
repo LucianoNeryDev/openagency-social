@@ -1,8 +1,9 @@
 import type { Page } from 'playwright-core'
 import type { Profiles } from '../browser.js'
 import { ScriptError, type Script, type ScriptContext } from '../executor.js'
+import { postAddresses } from '../../platforms/browser/own-posts.js'
 import { totp } from '../totp.js'
-import { clickable, clickIfVisible } from './common.js'
+import { clickable, clickIfVisible, holdsText, writtenSince } from './common.js'
 
 // TikTok's web UI, driven like a person would. Selectors follow TikTok Studio
 // as of 2026-10; when they drift the script stops for a person (needs_human)
@@ -60,6 +61,30 @@ async function closeModals(page: Page) {
   }
 }
 
+const { writtenAt } = postAddresses.tiktok
+
+/**
+ * The newest video or photo post on the account's profile, if this action
+ * made it. The first one there may be pinned, and a new one takes a while to
+ * show: until then the newest is the one before. Null when it does not show
+ * in about two minutes.
+ */
+async function newestPost(page: Page, handle: string, started: number) {
+  for (let tries = 0; tries < 6; tries++) {
+    if (tries) await page.waitForTimeout(20_000)
+    // The post is out by now: a profile that does not load only leaves its address unknown.
+    if (!await page.goto(`https://www.tiktok.com/@${handle}`, { waitUntil: 'domcontentloaded' }).catch(() => null)) continue
+    const links = page.locator('a[href*="/video/"], a[href*="/photo/"]')
+    await links.first().waitFor({ state: 'attached', timeout: 30_000 }).catch(() => undefined)
+    const posts = (await links.evaluateAll(nodes => nodes.map(node => node.getAttribute('href') ?? ''))).flatMap((href) => {
+      const [, owner, kind, id] = href.match(/\/@([^/]+)\/(video|photo)\/(\d+)/) ?? []
+      return id && owner!.toLowerCase() === handle.toLowerCase() && writtenSince(started, writtenAt(id)) ? [{ kind: kind!, id }] : []
+    })
+    if (posts.length) return posts.reduce((newest, post) => BigInt(post.id) > BigInt(newest.id) ? post : newest)
+  }
+  return null
+}
+
 export function tiktokScripts(profiles: Profiles): Record<'login' | 'publish_post', Script> {
   return {
     async login(context) {
@@ -75,6 +100,7 @@ export function tiktokScripts(profiles: Profiles): Record<'login' | 'publish_pos
         throw new ScriptError('unsupported_media', 'TikTok photo posts take 1 to 35 JPEG or PNG images')
       }
       if (!photo && (context.files.length !== 1 || action.media[0]?.mimeType !== 'video/mp4')) throw new ScriptError('unsupported_media', 'TikTok posts need exactly one MP4 video')
+      const started = Date.now()
       const page = await profiles.page(action.account.id)
       await login(page, context)
       await page.goto(studioUpload, { waitUntil: 'domcontentloaded' })
@@ -102,6 +128,7 @@ export function tiktokScripts(profiles: Profiles): Record<'login' | 'publish_pos
 
       await closeModals(page)
       await clickable(context, post, 'a pop-up covers the post button', () => closeModals(page))
+      await holdsText(context, [{ editor: caption, text: action.content }])
       context.visible()
       await post.click()
       // TikTok may ask to confirm before posting while its content check runs.
@@ -109,11 +136,9 @@ export function tiktokScripts(profiles: Profiles): Record<'login' | 'publish_pos
       if (await confirm.isVisible({ timeout: 5_000 }).catch(() => false)) await confirm.click()
       await page.waitForURL(/tiktokstudio\/content|\/@/, { timeout: 120_000 })
 
-      // The newest post on the profile is the receipt (a photo post's link says /photo/); reconcile checks the caption later.
-      await page.goto(`https://www.tiktok.com/@${action.account.handle}`, { waitUntil: 'domcontentloaded' })
-      const href = await page.locator('a[href*="/video/"], a[href*="/photo/"]').first().getAttribute('href', { timeout: 30_000 }).catch(() => null)
-      const match = href?.match(/\/(video|photo)\/(\d+)/)
-      return match ? { externalId: match[2]!, url: `https://www.tiktok.com/@${action.account.handle}/${match[1]}/${match[2]}` } : undefined
+      // Its newest post on the profile is the receipt (a photo post's link says /photo/). Published but not shown there yet: the runner's action ID stands in.
+      const published = await newestPost(page, action.account.handle, started)
+      return published ? { externalId: published.id, url: `https://www.tiktok.com/@${action.account.handle}/${published.kind}/${published.id}` } : undefined
     },
   }
 }

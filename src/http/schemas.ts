@@ -53,6 +53,7 @@ export const queries = {
   mediaUpload: z.object({ name: z.string().min(1).max(255).regex(/^[^/\\\r\n]+$/) }),
   jobs: z.object({ organizationId, postId: identifier }),
   metrics: z.object({ jobIds: z.string().max(4_000) }),
+  deletedPosts: z.object({ since: z.iso.datetime() }),
   metricsHistory: z.object({ jobIds: uuidList(20) }),
   metricsDays: z.object({ jobIds: uuidList(20), days: z.coerce.number().int().min(1).max(90).default(30) }),
   channelMetrics: z.object({ channelIds: uuidList(100).optional(), days: z.coerce.number().int().min(1).max(maxHistoryDays).default(30) }),
