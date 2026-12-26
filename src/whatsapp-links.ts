@@ -12,7 +12,7 @@ import {
   linkedMessageId, linkedRecipientPattern, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedSocket,
   type LinkedStatus, type LinkedTransport, type LinkedUpload,
 } from './platforms/whatsapp/linked.js'
-import { byteLimit } from './platforms/meta/media.js'
+import { byteLimit, exactLength } from './platforms/meta/media.js'
 import { applyChanges } from './message-changes.js'
 import type { DeleteMessageInput, DeleteMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
@@ -282,6 +282,8 @@ export class WhatsAppLinks {
     if (!connection || !socket) throw new EngineError(503, 'platform_unavailable', 'WhatsApp is not connected; try again', undefined, 60)
     const media = await this.openMedia(connection.store, input.linkedMedia, input.messageExternalId)
     if (!media) return { kind: 'unavailable', reason: 'gone' }
+    const sizeBytes = media.sizeBytes ?? null
+    if (sizeBytes !== null && sizeBytes > input.maxBytes) return { kind: 'unavailable', reason: 'too_large' }
     let body
     try {
       body = await socket.download(media, AbortSignal.timeout(downloadTimeoutMs))
@@ -289,7 +291,8 @@ export class WhatsAppLinks {
       log('warn', 'whatsapp file not read', { channelId: input.channel.id, ...errorFields(error) })
       throw new EngineError(503, 'platform_unavailable', 'WhatsApp did not hand over the file; try again', undefined, 60)
     }
-    return body ? { kind: 'ok', mimeType: media.mimeType, sizeBytes: null, body: body.pipeThrough(byteLimit(input.maxBytes)) } : { kind: 'unavailable', reason: 'gone' }
+    if (!body) return { kind: 'unavailable', reason: 'gone' }
+    return { kind: 'ok', mimeType: media.mimeType, sizeBytes, body: body.pipeThrough(sizeBytes === null ? byteLimit(input.maxBytes) : exactLength(sizeBytes)) }
   }
 
   /**

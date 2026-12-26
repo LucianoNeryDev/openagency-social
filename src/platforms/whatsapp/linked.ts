@@ -27,6 +27,8 @@ export interface LinkedMedia {
   /** Base64. */
   mediaKey: string
   mimeType: string
+  /** Of a video or a voice message, as its sender wrote it: a player reads those in parts, which takes their length. */
+  sizeBytes?: number
 }
 
 /** The `mediaId` of an attachment whose reference is the message's `linkedMedia`. */

@@ -5,6 +5,8 @@
 - **Videos are read in parts** (`Range` on `GET …/media/:id`): iPhones and
   Safari play no video without it, and no browser could skip ahead. The
   dashboard has to pass the header on.
+- Videos and voice messages received on a **linked WhatsApp number** say how long
+  they are, so they can be read in parts too. Only those received from now on.
 - **Tagging people in an Instagram photo, reel or story** (`settings.userTags`),
   on a photo at the point they are. Channels that take it say `maxUserTags`
   ([docs](docs/api.md#people-tagged-on-instagram)). Not yet tried on a live
