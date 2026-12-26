@@ -3,7 +3,7 @@ import type { ChannelKind } from '../src/db/schema.js'
 import { BlueskyAdapter } from '../src/platforms/bluesky/adapter.js'
 import { facetsOf } from '../src/platforms/bluesky/facets.js'
 import { contentId, keyAfter, recordKeys } from '../src/platforms/bluesky/records.js'
-import { PostGone, RateLimited, ReauthRequired, type MediaFile, type MediaInfo, type PublishInput, type ReplyInput, type ResolvedProviderApp } from '../src/platforms/types.js'
+import { PostGone, RateLimited, ReauthRequired, type MediaFile, type MediaInfo, type MessageReaction, type PublishInput, type ReplyInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { mediaFile } from './fixtures/media.js'
 
 const app: ResolvedProviderApp = { id: 'bluesky', platform: 'bluesky', externalAppId: 'bsky.social', secret: '', settings: {} }
@@ -430,5 +430,31 @@ describe('Bluesky messages', () => {
     expect(await bluesky([new Error('reset')]).adapter.sendMessage(app, send)).toMatchObject({ kind: 'failed', retryable: true })
     expect(await bluesky([there, new Error('reset')]).adapter.sendMessage(app, send)).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
     expect(await bluesky([refused('InvalidToken', 401, 'Bad token scope')]).adapter.sendMessage(app, send)).toMatchObject({ code: 'missing_permission', permission: 'com.atproto.appPassPrivileged' })
+  })
+
+  it('puts one reaction on a message, in place of the account\'s earlier one', async () => {
+    const there = json({ convo: { id: 'c1' } })
+    const left = (...reactions: Array<[string, string]>) => json({ message: { id: 'm1', reactions: reactions.map(([value, did]) => ({ value, sender: { did }, createdAt: '2026-12-26T10:00:00Z' })) } })
+    const react = async (reaction: MessageReaction | null, ...answers: Parameters<typeof bluesky>[0]) => {
+      const { adapter, calls } = bluesky([there, ...answers])
+      const outcome = await adapter.reactToMessage(app, { channel, token, recipientExternalId: anna, messageExternalId: 'm1', reaction })
+      return { outcome, asked: calls.slice(1).map(({ url, body }) => [url.pathname.split('.').at(-1), (body as { value: string }).value]), first: calls[1]?.body }
+    }
+    const added = await react('👍', left(), left(['👍', me]))
+    expect(added).toMatchObject({ outcome: { kind: 'done' }, first: { convoId: 'c1', messageId: 'm1', value: '❤️' } })
+    expect(added.asked).toEqual([['removeReaction', '❤️'], ['addReaction', '👍']])
+    // The person's own, and one of the account's that is not offered here, are left alone; a heart spelled the other way goes.
+    expect((await react('👍', left(['❤', me], ['🔥', me], ['😂', anna]), left(), left())).asked).toEqual([['removeReaction', '❤️'], ['removeReaction', '❤'], ['addReaction', '👍']])
+    expect((await react('❤️', left(['❤', me]))).asked).toEqual([['removeReaction', '👍']])
+    expect((await react(null, left(['🙏', me], ['🔥', me]), left())).asked).toEqual([['removeReaction', '❤️'], ['removeReaction', '🙏']])
+  })
+
+  it('says why a reaction was refused, and that a lost one can be asked again', async () => {
+    const react = (...answers: Parameters<typeof bluesky>[0]) => bluesky(answers).adapter.reactToMessage(app, { channel, token, recipientExternalId: anna, messageExternalId: 'm1', reaction: '👍' })
+    const there = json({ convo: { id: 'c1' } })
+    expect(await react(there, refused('ReactionMessageDeleted'))).toMatchObject({ kind: 'failed', retryable: false })
+    expect(await react(there, refused('BlockedActor'))).toMatchObject({ kind: 'failed', code: 'recipient_unavailable' })
+    expect(await react(there, refused('InvalidToken', 401, 'Bad token scope'))).toMatchObject({ code: 'missing_permission', permission: 'com.atproto.appPassPrivileged' })
+    expect(await react(there, json({ message: { id: 'm1' } }), new Error('reset'))).toMatchObject({ kind: 'failed', retryable: true })
   })
 })

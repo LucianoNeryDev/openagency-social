@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Reactions on Bluesky messages**: the same six as on Messenger, Instagram
+  and WhatsApp, one at a time
+  ([docs](docs/api.md#reacting-to-a-message)). Not yet tried on a live account.
 - **The story or post an Instagram message is about**: a message that answers a
   story, names the account in one or shares a post says so, and opens it while
   Instagram still has it. Before, "Quanto costa?" came without what it asked about and a mention as

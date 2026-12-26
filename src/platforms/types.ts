@@ -503,7 +503,7 @@ export interface LikeCommentInput {
 }
 export type LikeCommentOutcome = HideCommentOutcome
 
-/** What a message can be answered with in one tap: the reactions Messenger, Instagram and WhatsApp all offer first. */
+/** What a message can be answered with in one tap: the reactions Messenger, Instagram and WhatsApp all offer first; Bluesky takes any emoji. */
 export const messageReactions = ['❤️', '👍', '😂', '😮', '😢', '🙏'] as const
 export type MessageReaction = typeof messageReactions[number]
 

@@ -6,7 +6,7 @@ import { toNodeListener } from 'h3'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { listChannels } from '../src/channels.js'
 import type { EngineContext } from '../src/context.js'
-import { collectDueConversations, listConversations } from '../src/conversations.js'
+import { collectDueConversations, listConversations, listConversationMessages } from '../src/conversations.js'
 import { channelAccessToken } from '../src/credentials.js'
 import type { Database } from '../src/db/client.js'
 import { channels, providerApps } from '../src/db/schema.js'
@@ -14,6 +14,7 @@ import { createEngineApp } from '../src/http/app.js'
 import { submitJobs } from '../src/jobs/service.js'
 import { claimNext, executeClaimed } from '../src/jobs/worker.js'
 import { listOutgoingMessages, messageDigest, messageRequestKey, runMessages, submitMessage } from '../src/messages.js'
+import { setMessageReaction } from '../src/reactions.js'
 import { BlueskyAdapter } from '../src/platforms/bluesky/adapter.js'
 import { listReplies, replyDigest, replyRequestKey, runReplies, submitReply } from '../src/replies.js'
 import { collectDueResponses, readResponses } from '../src/responses.js'
@@ -32,7 +33,7 @@ class FakeBluesky {
   lifetime = 7_200
   sessions = 0
   posts: Array<{ uri: string, cid: string, author: { did: string, handle: string }, record: any, indexedAt: string }> = []
-  messages: Array<{ $type: string, id: string, rev: string, text: string, sender: { did: string }, sentAt: string }> = []
+  messages: Array<{ $type: string, id: string, rev: string, text: string, sender: { did: string }, sentAt: string, reactions: Array<{ value: string, sender: { did: string } }> }> = []
 
   private session() {
     this.sessions++
@@ -70,11 +71,16 @@ class FakeBluesky {
     if (method === 'chat.bsky.convo.getConvoForMembers') return reply({ convo })
     if (method === 'chat.bsky.convo.getMessages') return reply({ messages: [...this.messages].reverse() })
     if (method === 'chat.bsky.convo.sendMessage') return reply(this.write(me, body.message.text))
+    if (method === 'chat.bsky.convo.addReaction' || method === 'chat.bsky.convo.removeReaction') {
+      const message = this.messages.find(value => value.id === body.messageId)!
+      message.reactions = [...message.reactions.filter(reaction => reaction.value !== body.value || reaction.sender.did !== me), ...(method.endsWith('addReaction') ? [{ value: body.value, sender: { did: me } }] : [])]
+      return reply({ message })
+    }
     throw new Error(`Unexpected request ${method}`)
   }) as typeof fetch
 
   write(did: string, text: string) {
-    const message = { $type: 'chat.bsky.convo.defs#messageView', id: `m${this.messages.length + 1}`, rev: 'r', text, sender: { did }, sentAt: new Date().toISOString() }
+    const message = { $type: 'chat.bsky.convo.defs#messageView', id: `m${this.messages.length + 1}`, rev: 'r', text, sender: { did }, sentAt: new Date().toISOString(), reactions: [] }
     this.messages.push(message)
     return message
   }
@@ -121,7 +127,7 @@ describe.skipIf(!required)('Bluesky accounts', () => {
     const { status, body } = await post({ identifier: '@bottega.bsky.social', appPassword })
     expect(status).toBe(201)
     expect(body.channels).toMatchObject([{ platform: 'bluesky', kind: 'bluesky_account', externalId: me, name: '@bottega.bsky.social', status: 'active', maxLength: 300, maxMedia: 4,
-      replies: { available: true, maxLength: 300 }, messages: { available: true, maxLength: 1_000 }, likesComments: true, deletesReplies: true, hidesComments: false, deletesPosts: ['post', 'thread'], editsPosts: [] }])
+      replies: { available: true, maxLength: 300 }, messages: { available: true, maxLength: 1_000, reactions: ['❤️', '👍', '😂', '😮', '😢', '🙏'] }, likesComments: true, deletesReplies: true, hidesComments: false, deletesPosts: ['post', 'thread'], editsPosts: [] }])
     expect(JSON.stringify(body)).not.toMatch(/access\.|refresh-|abcd/)
     const { rows } = await fixture.migrator.query(`select row_to_json(c)::text as row from channel_credentials c union all select row_to_json(c)::text from channels c
       union all select row_to_json(e)::text from events e union all select row_to_json(p)::text from provider_apps p`)
@@ -205,5 +211,13 @@ describe.skipIf(!required)('Bluesky accounts', () => {
     await runMessages(context)
     expect(await listOutgoingMessages(context, org, { limit: 10 })).toMatchObject([{ state: 'sent' }])
     expect(bluesky.messages.map(message => message.text)).toEqual(['Siete aperti domenica?', 'Sì, fino alle 19.'])
+
+    // One reaction at a time, taken away as easily.
+    const { messages } = await listConversationMessages(context, org, conversation!.id, { limit: 10 })
+    const question = messages.find(message => message.direction === 'in')!
+    for (const reaction of ['👍', '❤️'] as const) await setMessageReaction(context, org, conversation!.id, question.id, { reaction, byUserId: 'user-1' })
+    expect(bluesky.messages[0]!.reactions).toEqual([{ value: '❤️', sender: { did: me } }])
+    await setMessageReaction(context, org, conversation!.id, question.id, { reaction: null, byUserId: 'user-1' })
+    expect(bluesky.messages[0]!.reactions).toEqual([])
   })
 })

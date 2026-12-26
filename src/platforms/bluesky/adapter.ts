@@ -4,15 +4,16 @@ import { EngineError, invalid } from '../../errors.js'
 import { activityPostsPerRead, clipText } from '../activity.js'
 import { checkFormat, firstCommentSchema, formatOf, formatsOf, splitThread, threadParts } from '../formats.js'
 import { mediaFileBytes } from '../../media.js'
+import { reactionRefusal } from '../meta/messages.js'
 import { pickPost } from '../post-match.js'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import {
-  PostGone, ReauthRequired, type AccessExpiry, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult,
+  messageReactions, PostGone, ReauthRequired, type AccessExpiry, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult,
   type ChannelCredential, type ChannelLimits, type ChannelTarget, type ConnectedAccount, type ConversationMessagesInput, type ConversationsInput,
   type ConversationsResult, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindMessageInput,
   type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentOutcome, type LikeCommentInput, type LikeCommentOutcome, type MediaFile,
-  type MediaInfo, type MessageRules, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformMessage, type PlatformPostType,
+  type MediaInfo, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformMessage, type PlatformPostType,
   type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome,
   type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome,
 } from '../types.js'
@@ -74,6 +75,9 @@ const blobSchema = z.looseObject({ $type: z.literal('blob') })
 const jobSchema = z.object({ jobId: z.string().min(1).max(500).optional(), state: z.string().optional(), blob: blobSchema.optional(), error: optionalText, message: optionalText, failureCode: optionalText })
 const chatMessageSchema = z.object({ $type: z.string().optional(), id: z.string().min(1).max(400), text: z.string().optional(), sentAt: z.string().max(40),
   sender: z.object({ did: z.string() }).optional(), embed: z.unknown().optional() })
+const reactedSchema = z.object({ message: z.object({ reactions: z.array(z.object({ value: z.string().max(64), sender: z.object({ did: z.string() }) })).max(1_000).default([]) }) })
+/** An emoji without the mark that asks for its coloured form, which some apps leave out. */
+const plainEmoji = (value: string) => value.replaceAll('\uFE0F', '')
 const conversationSchema = z.object({
   id: z.string().min(1).max(400), kind: z.object({ $type: z.string().optional() }).optional(), lastMessage: z.object({ sentAt: z.string().max(40).optional() }).optional(),
   members: z.array(z.object({ did, handle: optionalText, displayName: optionalText })).max(100),
@@ -596,7 +600,7 @@ export class BlueskyAdapter implements PlatformAdapter {
 
   /** Bluesky has no answering window. A message may be deleted only from the account's own view, so none is deleted here. */
   messageRules(kind: ChannelKind): MessageRules | null {
-    return kind === 'bluesky_account' ? { platform: 'bluesky', permission: messageScope, maxLength: messageMaxLength, unit: 'characters', window: false } : null
+    return kind === 'bluesky_account' ? { platform: 'bluesky', permission: messageScope, maxLength: messageMaxLength, unit: 'characters', window: false, reactions: true } : null
   }
 
   /** Conversations with one person, message requests included. */
@@ -649,6 +653,31 @@ export class BlueskyAdapter implements PlatformAdapter {
       return { kind: 'sent', externalId: id }
     } catch (error) {
       return refusedMessage(error, true)
+    }
+  }
+
+  /**
+   * Bluesky keeps several reactions of one person on a message, the engine one:
+   * the others it offers are taken away first. Each answer shows the message's
+   * reactions, and each request may be repeated.
+   */
+  async reactToMessage(_app: ResolvedProviderApp | null, input: MessageReactionInput): Promise<MessageReactionOutcome> {
+    const call = { token: input.token, service: 'chat' as const }
+    try {
+      const { convo } = z.object({ convo: z.object({ id: z.string().min(1) }) }).parse(await this.client.query('chat.bsky.convo.getConvoForMembers', { ...call, query: { members: [input.recipientExternalId] } }))
+      const ask = async (action: 'addReaction' | 'removeReaction', value: string) => reactedSchema.parse(await this.client.procedure(`chat.bsky.convo.${action}`, { ...call,
+        json: { convoId: convo.id, messageId: input.messageExternalId, value } })).message.reactions
+      const wanted = input.reaction && plainEmoji(input.reaction)
+      const offered = messageReactions.map(plainEmoji)
+      // Any other one: when it was not there nothing changes, and the answer says which are.
+      const there = await ask('removeReaction', messageReactions.find(value => value !== input.reaction)!)
+      // Taken away as it is written there: a heart has two spellings. One put in Bluesky's app that is not offered here stays.
+      const mine = there.filter(reaction => reaction.sender.did === input.channel.externalId && offered.includes(plainEmoji(reaction.value))).map(reaction => reaction.value)
+      for (const value of mine) if (plainEmoji(value) !== wanted) await ask('removeReaction', value)
+      if (input.reaction && !mine.some(value => plainEmoji(value) === wanted)) await ask('addReaction', input.reaction)
+      return { kind: 'done' }
+    } catch (error) {
+      return reactionRefusal(refusedMessage(error, false))
     }
   }
 
