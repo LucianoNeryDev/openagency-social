@@ -39,6 +39,8 @@ export interface ChannelView {
   maxCollaborators?: number
   /** How many people a single photo, a reel or a story can tag (`settings.userTags`); absent where none. */
   maxUserTags?: number
+  /** A post can say the place it is at (`settings.location`, src/places.ts); absent where not. */
+  takesLocation?: true
   /** Whether a photo's description (`mediaDescriptions`) goes with its posts. */
   describesPhotos: boolean
   /** Whether people can reply to comments on it, and why not. */

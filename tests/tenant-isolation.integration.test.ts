@@ -146,6 +146,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
       expect({ route, status: result.status, error: result.body?.error }).toEqual({ route, status: 404, error: 'not_found' })
     }
     await notFound('POST /v1/connect/start', '/v1/connect/start', { body: { organizationId: b, providerAppId: 'tenant-a-app' } })
+    await notFound('GET /v1/tenants/:org/channels/:channel/place', tenantB(`/channels/${ids.channel}/place`))
     await notFound('POST /v1/tenants/:org/channels/:channel/disable', tenantB(`/channels/${ids.channel}/disable`))
     await notFound('GET /v1/tenants/:org/media/:media', tenantB(`/media/${ids.media}`))
     await notFound('POST /v1/tenants/:org/browser-accounts/:account/login', tenantB(`/browser-accounts/${ids.browserAccount}/login`))

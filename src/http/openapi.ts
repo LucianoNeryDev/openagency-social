@@ -51,6 +51,7 @@ export const operations: Operation[] = [
   { method: 'post', path: '/v1/tenants/:org/bluesky/accounts', tag: 'Channels', summary: 'Connect a Bluesky account with an app password', body: blueskyConnectSchema, status: 201 },
   { method: 'get', path: '/v1/tenants/:org/channels', tag: 'Channels', summary: 'List the tenant\'s channels' },
   { method: 'post', path: '/v1/tenants/:org/channels/:channel/disable', tag: 'Channels', summary: 'Disable a channel and delete its credential and third-party data' },
+  { method: 'get', path: '/v1/tenants/:org/channels/:channel/place', tag: 'Channels', summary: 'Read the account\'s own place, for a post to say it is at' },
   { method: 'get', path: '/v1/tenants/:org/publishing', tag: 'Publishing', summary: 'Read pause, daily limit and time zone' },
   { method: 'put', path: '/v1/tenants/:org/publishing', tag: 'Publishing', summary: 'Set pause, daily limit and time zone', body: bodies.publishing },
   { method: 'post', path: '/v1/tenants/:org/media', tag: 'Media', summary: 'Upload a media file', query: queries.mediaUpload, status: 201,

@@ -360,10 +360,24 @@ export interface ChannelLimits {
   maxCollaborators?: number
   /** How many people a single photo, a reel or a story can tag (`settings.userTags`); absent where none. */
   maxUserTags?: number
+  /** A post can say the place it is at (`settings.location`), which `place` names; absent where not. */
+  takesLocation?: true
   /** The post formats the kind publishes (`settings.format`), src/platforms/formats.ts. */
   formats?: string[]
   /** Whether a photo's description (alternative text) goes with it; absent: it is left out. */
   describesPhotos?: boolean
+}
+
+export interface PlaceInput {
+  channel: ChannelTarget
+  token: string
+}
+
+/** A place a post can say it is at: the platform's ID, and what a person recognises it by. */
+export interface Place {
+  id: string
+  name: string
+  address: string | null
 }
 
 /** What a reply on a channel kind needs: the permission the grant must hold, and the longest text. */
@@ -829,6 +843,8 @@ export interface PlatformAdapter {
    * `externalId` is the message's. Absent where the platform has no such thing.
    */
   replyPrivately?(app: ResolvedProviderApp | null, input: PrivateReplyInput): Promise<ReplyOutcome>
+  /** The account's own place (where `ChannelLimits.takesLocation`), or null when it has none. Reads only; throws as `metrics` does. */
+  place?(app: ResolvedProviderApp | null, input: PlaceInput): Promise<Place | null>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
   findReply?(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome>
   /** Reads up a deep thread to its top-level comment (where `ReplyRules.deepThreads`). Reads only. */

@@ -8,7 +8,7 @@ import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import type {
   AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome,
   MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome,
-  ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MessageRules, PrivateReplyInput, MetricsInput, MetricsResult, PlatformAdapter, PlatformMessage,
+  ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MessageRules, Place, PlaceInput, PrivateReplyInput, MetricsInput, MetricsResult, PlatformAdapter, PlatformMessage,
   PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyInput, ReplyOutcome, ReplyRules, ReplyTargetInput, ReplyTargetOutcome, ResolvedProviderApp,
   ResponsesInput, ResponsesResult, SendMessageInput, SendMessageOutcome,
 } from '../types.js'
@@ -61,6 +61,8 @@ const pageSchema = z.object({
   access_token: z.string().min(1).optional(),
   instagram_business_account: z.object({ id: z.string().regex(/^\d+$/), username: z.string().max(100).optional() }).optional(),
 })
+const placeSchema = z.object({ id: z.string().regex(/^\d+$/), name: z.string().min(1).max(1000),
+  location: z.object({ street: z.string().optional(), city: z.string().optional(), latitude: z.number().optional(), longitude: z.number().optional() }).optional().catch(undefined) })
 /** The apps a Page is subscribed to, and to what. */
 const subscribedAppsSchema = z.object({ data: z.array(z.object({ id: z.string(), subscribed_fields: z.array(z.string()).default([]) })) })
 const debugTokenSchema = z.object({ data: z.object({
@@ -221,7 +223,16 @@ export class MetaAdapter implements PlatformAdapter {
 
   limits(kind: ChannelKind): ChannelLimits {
     if (kind === 'facebook_page') return { maxLength: 63_206, maxMedia: 10, titleMaxLength: 255, describesPhotos: true, ...formatsOf(kind) }
-    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, describesPhotos: true, ...formatsOf('instagram_account') }
+    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, takesLocation: true, describesPhotos: true, ...formatsOf('instagram_account') }
+  }
+
+  /** The Page an Instagram account is linked to, when it has an address on the map: `me` with its Page token (`messagingNode`). */
+  async place(app: ResolvedProviderApp | null, input: PlaceInput): Promise<Place | null> {
+    if (!app || input.channel.kind !== 'instagram_account') return null
+    const page = placeSchema.parse(await guardRateLimit(() => this.graph.request('GET', '/me', { token: input.token, appSecret: app.secret, query: { fields: 'id,name,location' } })))
+    const { location } = page
+    if (location?.latitude === undefined || location.longitude === undefined) return null
+    return { id: page.id, name: page.name, address: [location.street, location.city].flatMap(part => part?.trim() || []).join(', ') || null }
   }
 
   /**
@@ -231,7 +242,7 @@ export class MetaAdapter implements PlatformAdapter {
    * PNG photo, or one MP4 of 3 to 60 seconds, without text.
    */
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[]) {
-    if (kind === 'instagram_account') return validateInstagram(settings, media)
+    if (kind === 'instagram_account') return validateInstagram(settings, media, true)
     if (kind !== 'facebook_page') throw invalid('unsupported_channel', 'Publishing to this channel kind is not supported yet')
     checkFormat(kind, settings)
     const parsed = facebookSettingsSchema.safeParse(settings)

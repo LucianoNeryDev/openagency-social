@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The place of an Instagram post** (`settings.location`): photos, carousels
+  and reels of an account linked to a Facebook Page can say they are at that
+  Page's address, as "Aggiungi luogo" in the app. `GET …/channels/:id/place` names
+  it, and channels that take it say `takesLocation`
+  ([docs](docs/api.md#the-place-of-an-instagram-post)). Not yet tried on a live
+  account.
 - **Answering a comment in private** (`private: true` on a reply): one direct
   message to whoever wrote a comment on a Facebook Page's or Instagram
   account's post, within a week, as "Invia messaggio" in the apps. Channels that

@@ -191,6 +191,40 @@ describe('Instagram formats', () => {
     }
   })
 
+  it('says the place of a photo, a carousel or a reel, on the container that is published', async () => {
+    const location = { id: '101', name: 'Trattoria da Rosa' }
+    for (const [settings, media] of [[{ location }, [jpeg()]], [{ location }, [jpeg(), jpeg()]], [{ format: 'reel', location }, [mp4()]]] as const) expect(ig(settings, [...media])).toBe('ok')
+    expect(ig({ format: 'story', location }, [jpeg()])).toBe('invalid_settings')
+    for (const wrong of ['101', { id: '101' }, { ...location, id: 'da-rosa' }, { ...location, name: ' ' }, { ...location, city: 'Reggio' }]) expect(ig({ location: wrong }, [jpeg()])).toBe('invalid_settings')
+    // The reference names it for accounts linked to a Page.
+    const login = new InstagramLoginAdapter({ version: 'v26.0' })
+    expect(() => login.validateSettings('instagram_account', { location }, [jpeg()])).toThrow('linked to a Facebook Page')
+    expect(login.limits()).not.toHaveProperty('takesLocation')
+    expect(adapter.limits('instagram_account').takesLocation).toBe(true)
+    expect(adapter.limits('facebook_page')).not.toHaveProperty('takesLocation')
+
+    const sent = meta([json({ id: '901' }), json({ id: '902' }), json({ status_code: 'FINISHED' }), json({ status_code: 'FINISHED' }), json({ id: '900' }), json({ status_code: 'FINISHED' }), json({ id: '18000' }), json({})])
+    expect(await sent.adapter.publish(app, input({ channel: igChannel, media: [file('i1', 'image/jpeg'), file('i2', 'image/jpeg')], settings: { location } }))).toMatchObject({ kind: 'published' })
+    expect(sent.calls.flatMap(call => call.body instanceof URLSearchParams && call.body.has('location_id') ? [[call.body.get('media_type'), call.body.get('location_id')]] : []))
+      .toEqual([['CAROUSEL', '101']])
+    const photo = meta([json({ id: '900' }), json({ status_code: 'FINISHED' }), json({ id: '18000' }), json({})])
+    await photo.adapter.publish(app, input({ channel: igChannel, media: [file('i1', 'image/jpeg')], settings: { location } }))
+    expect((photo.calls[0]!.body as URLSearchParams).get('location_id')).toBe('101')
+  })
+
+  it('reads the linked Page as the account\'s own place, only with a point on the map', async () => {
+    const at = { street: 'Via Roma 1', city: 'Reggio Emilia', latitude: 44.69, longitude: 10.63 }
+    const read = async (page: object, channel: typeof igChannel = igChannel) => {
+      const { adapter: reader, calls } = meta([json({ id: '101', name: 'Trattoria da Rosa', ...page })])
+      return { place: await reader.place(app, { channel, token: 'page-token' }), calls }
+    }
+    const { place, calls } = await read({ location: at })
+    expect(place).toEqual({ id: '101', name: 'Trattoria da Rosa', address: 'Via Roma 1, Reggio Emilia' })
+    expect(new URL(calls[0]!.url).pathname).toBe('/v26.0/me')
+    expect((await read({ location: { latitude: 44.69, longitude: 10.63 } })).place).toEqual({ id: '101', name: 'Trattoria da Rosa', address: null })
+    for (const location of [undefined, { city: 'Reggio Emilia' }]) expect((await read({ location })).place).toBeNull()
+  })
+
   it('publishes nothing when Instagram refuses an invited account', async () => {
     const { adapter, calls } = meta([json({ error: { message: 'Invalid user', type: 'OAuthException', code: 100 } }, 400)])
     expect(await adapter.publish(app, input({ channel: igChannel, media: [file('i1', 'image/jpeg')], settings: { collaborators: ['nobody'] } })))
