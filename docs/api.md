@@ -315,7 +315,8 @@ held while publishing is paused), `sending` (its request is out), `posted` or
   It may be out; it is never sent again, and nothing is written after it.
 - `too_late`: not finished within 24 hours of `publishAt`.
 - `channel_inactive` (a refused token also makes the channel `needs_reauth`,
-  `detail.reason` `thread_refused`), `post_deleted`, `post_gone`, or the
+  `detail.reason` `thread_refused`), `post_deleted`, `stopped_to_delete` (stopped
+  for a deletion the platform then refused), `post_gone`, or the
   platform's refusal. One answered before anything was made (a rate limit, or
   a post before it that Threads does not find yet) is tried again after 1 and
   2 minutes, three tries for each post.
@@ -483,7 +484,9 @@ Never for `uncertain`, which may be out (`409 follow_up_uncertain`), nor where
 asking again cannot help (`post_deleted`, `post_gone`, `comment_gone`,
 `not_supported`, `invalid_settings`, `invalid_thread`) or nothing failed:
 `409 nothing_to_retry`. `409 paused` while publishing is paused and
-`409 channel_inactive` until the channel is reconnected. Asking again while it
+`409 channel_inactive` until the channel is reconnected. A thread stopped for a
+deletion answers `409 thread_in_progress` for two minutes, in case it still goes
+through. Asking again while it
 is waiting, on its way or done changes nothing and gives the job as it is. It
 records `job.follow_up_retried` (`detail` `{followUp, code,
 approvedByUserId}`).

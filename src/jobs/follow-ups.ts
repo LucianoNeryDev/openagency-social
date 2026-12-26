@@ -9,7 +9,7 @@ import { channels, jobs, type JobPayload, type JobReceipt } from '../db/schema.j
 import { conflict, notFound } from '../errors.js'
 import { firstCommentOnPublish } from './first-comment.js'
 import { jobView } from './service.js'
-import { threadOnPublish } from './thread-posts.js'
+import { threadOnPublish, threadStoppedToDelete } from './thread-posts.js'
 
 /** What is still to be written after a job's post is out, for its receipt: its first comment, or the rest of its thread. */
 export async function followUpsOnPublish(executor: Executor, job: { organizationId: string, channelId: string, payload: JobPayload, publishAt: Date }, now: Date): Promise<Pick<JobReceipt, 'firstComment' | 'thread'>> {
@@ -29,6 +29,9 @@ export function retryableFollowUp(job: Pick<typeof jobs.$inferSelect, 'state' | 
   const again = (value: { state: string, code?: string } | undefined) => value?.state === 'failed' && value.code !== undefined && !finalCodes.has(value.code)
   return again(thread) ? 'thread' : again(firstComment) ? 'firstComment' : null
 }
+
+/** How long a deletion may take: until then a thread stopped for it does not go on. */
+const deletionMs = 2 * 60_000
 
 export const retryFollowUpSchema = z.strictObject({
   organizationId: z.string().min(1).max(200),
@@ -56,6 +59,9 @@ export async function retryFollowUp(context: EngineContext, jobId: string, input
     if (!followUp) {
       throw current?.code === 'uncertain' ? conflict('follow_up_uncertain', 'It may already be on the platform: look there first')
         : conflict('nothing_to_retry', 'This post has nothing that can be tried again')
+    }
+    if (current?.code === threadStoppedToDelete && now.getTime() - Date.parse(current.updatedAt) < deletionMs) {
+      throw conflict('thread_in_progress', 'Its post is being deleted right now; look again in two minutes')
     }
     const controls = await readPublishing(transaction, input.organizationId)
     if (controls.paused || controls.pausedChannelIds.includes(job.channelId)) throw conflict('paused', 'Publishing is paused')

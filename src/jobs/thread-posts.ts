@@ -174,13 +174,16 @@ async function finish(context: EngineContext, jobId: string, outcome: ReplyOutco
   return settled && { state: settled.state, posted: outcome.kind === 'sent' }
 }
 
+/** Why a thread stopped whose post was about to be deleted: `post_deleted` once it is, or it can go on when the platform refused. */
+export const threadStoppedToDelete = 'stopped_to_delete'
+
 /**
  * Stops a thread that still has posts to write, before its post is deleted.
  * Gives the posts written after the first (none for any other post); null
  * when one is being written right now.
  */
 export async function stopThread(context: EngineContext, jobId: string) {
-  await settle(context, jobId, 'pending', thread => ({ ...thread, state: 'failed', code: 'post_deleted' }))
+  await settle(context, jobId, 'pending', thread => ({ ...thread, state: 'failed', code: threadStoppedToDelete }))
   const [job] = await context.db.select({ receipt: jobs.receipt }).from(jobs).where(eq(jobs.id, jobId)).limit(1)
   const thread = job?.receipt?.thread
   return thread?.state === 'sending' ? null : thread?.externalIds ?? []

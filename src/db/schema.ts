@@ -232,7 +232,7 @@ export interface ThreadReceipt {
   total: number
   /** Platform IDs of the posts written after the first, in order. */
   externalIds: string[]
-  /** Why it stopped: `uncertain` (the next post may be out; nothing more is written), `too_late`, `channel_inactive`, `post_deleted`, or the platform's refusal. */
+  /** Why it stopped: `uncertain` (the next post may be out; nothing more is written), `too_late`, `channel_inactive`, `post_deleted`, `stopped_to_delete` (its post was to be deleted, and is still there), or the platform's refusal. */
   code?: string
   /** Tries of the next post so far. */
   tries: number

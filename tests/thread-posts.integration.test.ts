@@ -274,6 +274,20 @@ describe.skipIf(!required)('threads written one post at a time, on PostgreSQL 17
     expect(adapter.written).toHaveLength(2)
   })
 
+  it('can go on when the platform refused to delete its post, but not while it is being deleted', async () => {
+    const { id } = await published()
+    const retry = () => retryFollowUp(context, id, { organizationId: org, approvedByUserId: 'user-2', approvedAt: now.toISOString() })
+    await postThreads(context, () => adapter.written.length > 0)
+    adapter.deletion = { kind: 'failed', retryable: false, code: 'platform_refused', detail: 'no' }
+    await expect(deletePost(context, id, { organizationId: org, byUserId: 'user-1' })).rejects.toMatchObject({ code: 'platform_refused' })
+    expect(await read(id)).toMatchObject({ deletedAt: null, receipt: { thread: { state: 'failed', code: 'stopped_to_delete', externalIds: ['101'] } } })
+    await expect(retry()).rejects.toMatchObject({ status: 409, code: 'thread_in_progress' })
+    advance(3 * 60_000)
+    await retry()
+    expect(await postThreads(context)).toMatchObject({ posted: 1, finished: 1 })
+    expect(await thread(id)).toMatchObject({ state: 'posted', externalIds: ['101', '102'] })
+  })
+
   it('is refused at submission without the permission to reply', async () => {
     const channel = await connect('threads_profile', ['threads_content_publish'])
     await expect(submit(channel.id)).rejects.toMatchObject({ status: 409, code: 'missing_permission', detail: { permission: 'threads_manage_replies' } })
