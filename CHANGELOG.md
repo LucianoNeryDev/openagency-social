@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Inviting collaborators to an Instagram post**: up to three accounts on a
+  post, carousel or reel (`settings.collaborators`), as from the app. Channels
+  that take it say `maxCollaborators`
+  ([docs](docs/api.md#collaborators-on-instagram)). Not yet tried on a live
+  account.
 - **A photo or video of one chat no longer holds up the others**: texts are sent
   apart from files, which Meta reads whole before it answers. In the same chat a
   text still waits for the file approved before it.

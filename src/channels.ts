@@ -35,6 +35,8 @@ export interface ChannelView {
   titleMaxLength?: number
   /** The longest `firstComment` setting, counted in `lengthUnit`; absent where none is taken, and on Facebook and Instagram (2,200 characters). */
   firstCommentMaxLength?: number
+  /** How many accounts a post can invite as co-authors (`settings.collaborators`); absent where none. */
+  maxCollaborators?: number
   /** Whether a photo's description (`mediaDescriptions`) goes with its posts. */
   describesPhotos: boolean
   /** Whether people can reply to comments on it, and why not. */

@@ -16,7 +16,7 @@ import { classify, guardRateLimit, watchUsage } from './classify.js'
 import { pickPost, pickStory, type PostCandidate } from '../post-match.js'
 import { GraphClient, graphTime, spendAfterFirst, type GraphCall, type GraphOptions } from './graph.js'
 import { facebookActivity, instagramActivity } from './activity.js'
-import { InstagramPublisher, maxCarouselItems, validateInstagram, type ContainerPoll } from './instagram.js'
+import { InstagramPublisher, maxCarouselItems, maxCollaborators, validateInstagram, type ContainerPoll } from './instagram.js'
 import { downloadAttachment, findDirectMessage, metaMessagePhoto, metaMessageVideo, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage } from './messages.js'
 import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics, orGone } from './metrics.js'
 import { deletePagePost, deleteReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramFindReply, instagramReply, likeComment } from './replies.js'
@@ -221,7 +221,7 @@ export class MetaAdapter implements PlatformAdapter {
 
   limits(kind: ChannelKind): ChannelLimits {
     if (kind === 'facebook_page') return { maxLength: 63_206, maxMedia: 10, titleMaxLength: 255, describesPhotos: true, ...formatsOf(kind) }
-    return { maxLength: 2_200, maxMedia: maxCarouselItems, describesPhotos: true, ...formatsOf('instagram_account') }
+    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, describesPhotos: true, ...formatsOf('instagram_account') }
   }
 
   /**

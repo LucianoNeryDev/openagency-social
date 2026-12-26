@@ -134,6 +134,44 @@ describe('Instagram formats', () => {
     expect(ig({ format: 'feed', shareToFeed: true }, [jpeg()])).toBe('invalid_settings')
   })
 
+  it('invites up to three accounts to a feed post, carousel or reel, never to a story', () => {
+    const three = ['miniworlddev', 'Orb.Vora', 'pixel_legends']
+    expect(ig({ collaborators: three }, [jpeg()])).toBe('ok')
+    expect(ig({ format: 'carousel', collaborators: three }, [jpeg(), mp4()])).toBe('ok')
+    expect(ig({ format: 'reel', collaborators: ['miniworlddev'], shareToFeed: false }, [mp4()])).toBe('ok')
+    expect(ig({ format: 'story', collaborators: ['miniworlddev'] }, [jpeg()])).toBe('invalid_settings')
+    for (const collaborators of [[], [...three, 'fourth'], ['same', 'SAME'], ['@name'], ['a name'], ['x'.repeat(31)], ['name', ''], 'name']) {
+      expect(ig({ collaborators }, [jpeg()])).toBe('invalid_settings')
+    }
+    expect(() => adapter.validateSettings('instagram_account', { collaborators: ['@name'] }, [jpeg()])).toThrow('without @')
+    expect(adapter.limits('instagram_account').maxCollaborators).toBe(3)
+    expect(new InstagramLoginAdapter({ version: 'v26.0' }).limits().maxCollaborators).toBe(3)
+    expect(adapter.limits('facebook_page')).not.toHaveProperty('maxCollaborators')
+  })
+
+  it('sends the invitations with the container that is published, not with a carousel\'s items', async () => {
+    const ready = () => json({ status_code: 'FINISHED' })
+    const settings = { collaborators: ['miniworlddev', 'orbvora'] }
+    const invited = JSON.stringify(settings.collaborators)
+    const sent = (call: { body?: unknown }) => (call.body as URLSearchParams).get('collaborators')
+    const feed = meta([json({ id: '900' }), ready(), json({ id: '18000' }), json({})])
+    await feed.adapter.publish(app, input({ channel: igChannel, media: [file('i1', 'image/jpeg')], settings }))
+    expect(sent(feed.calls[0]!)).toBe(invited)
+    const reel = meta([json({ id: '900' }), ready(), json({ id: '18000' }), json({})])
+    await reel.adapter.publish(app, input({ channel: igChannel, media: [file('v1', 'video/mp4')], settings }))
+    expect(sent(reel.calls[0]!)).toBe(invited)
+    const carousel = meta([json({ id: '901' }), json({ id: '902' }), ready(), ready(), json({ id: '903' }), ready(), json({ id: '18002' }), json({})])
+    await carousel.adapter.publish(app, input({ channel: igChannel, media: [file('i1', 'image/jpeg'), file('i2', 'image/jpeg')], settings }))
+    expect([sent(carousel.calls[0]!), sent(carousel.calls[1]!), sent(carousel.calls[4]!)]).toEqual([null, null, invited])
+  })
+
+  it('publishes nothing when Instagram refuses an invited account', async () => {
+    const { adapter, calls } = meta([json({ error: { message: 'Invalid user', type: 'OAuthException', code: 100 } }, 400)])
+    expect(await adapter.publish(app, input({ channel: igChannel, media: [file('i1', 'image/jpeg')], settings: { collaborators: ['nobody'] } })))
+      .toMatchObject({ kind: 'failed', retryable: false })
+    expect(calls).toHaveLength(1)
+  })
+
   it('publishes a story without its caption, an image or a video', async () => {
     const image = meta([json({ id: '900' }), json({ status_code: 'FINISHED' }), json({ id: '18000' }), json({ permalink: 'https://www.instagram.com/stories/b/1/' })])
     expect(await image.adapter.publish(app, input({ channel: igChannel, media: [file('s1', 'image/jpeg')], settings: { format: 'story' } })))

@@ -356,6 +356,8 @@ export interface ChannelLimits {
   titleMaxLength?: number
   /** The longest `firstComment` setting, counted in `lengthUnit`; left out on Facebook and Instagram, whose limit callers already know. */
   firstCommentMaxLength?: number
+  /** How many accounts a post can invite as co-authors (`settings.collaborators`); absent where none. */
+  maxCollaborators?: number
   /** The post formats the kind publishes (`settings.format`), src/platforms/formats.ts. */
   formats?: string[]
   /** Whether a photo's description (alternative text) goes with it; absent: it is left out. */
