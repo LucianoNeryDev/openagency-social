@@ -68,12 +68,13 @@ export async function browserAccountBlocked(executor: Executor, accountId: strin
 /**
  * What a site's pushing back costs the account: a check or a rate limit
  * leaves it alone for a day or half a day, doubling with each one in a row to a
- * week; a sign-out asks for a new login; a runner too old for the request is
- * tried again in six hours. Other failures cost nothing here.
+ * week; a sign-out asks for a new login; a runner too old for the request, or
+ * unable to open the account's browser, is tried again in six hours. Other
+ * failures cost nothing here.
  */
 export async function recordBrowserProblem(context: EngineContext, channel: { id: string, organizationId: string, browserAccountId: string | null }, code: string) {
   const accountId = channel.browserAccountId
-  if (!accountId || !['challenge', 'signed_out', 'rate_limited', 'runner_outdated'].includes(code)) return
+  if (!accountId || !['challenge', 'signed_out', 'rate_limited', 'runner_outdated', 'browser_failed'].includes(code)) return
   const problem = code as BrowserProblem
   const now = clock(context)
   const base = problem === 'challenge' ? dayMs : problem === 'rate_limited' ? 12 * hourMs : problem === 'signed_out' ? dayMs : 6 * hourMs

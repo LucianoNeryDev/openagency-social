@@ -607,7 +607,7 @@ export const browserAccounts = pgTable('browser_accounts', {
   unique('browser_accounts_organization_platform_handle').on(table.organizationId, table.platform, table.handle),
 ])
 
-export const browserProblems = ['challenge', 'signed_out', 'rate_limited', 'layout_changed', 'runner_outdated'] as const
+export const browserProblems = ['challenge', 'signed_out', 'rate_limited', 'layout_changed', 'runner_outdated', 'browser_failed'] as const
 export type BrowserProblem = typeof browserProblems[number]
 
 /**

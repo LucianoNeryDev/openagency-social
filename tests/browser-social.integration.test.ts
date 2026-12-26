@@ -31,7 +31,7 @@ class FakeRunner {
   private readonly actions = new Map<string, RunnerAction>()
   results: Partial<Record<string, RunnerResult>> = {}
   /** The outcome of the next actions of a kind, instead of success. */
-  failing: Partial<Record<string, { state: 'failed' | 'uncertain', code: string }>> = {}
+  failing: Partial<Record<string, { state: 'failed' | 'uncertain', code: string, detail?: string }>> = {}
   /** Conversations whose page cannot be read. */
   unreadable = new Set<string>()
 
@@ -40,11 +40,11 @@ class FakeRunner {
   async submit(body: unknown) {
     const action = body as Submitted
     this.submitted.push(action)
-    const failure = this.unreadable.has(action.request?.conversationId ?? '') ? { state: 'failed' as const, code: 'layout_changed' } : this.failing[action.kind]
+    const failure: { state: 'failed' | 'uncertain', code: string, detail?: string } | undefined = this.unreadable.has(action.request?.conversationId ?? '') ? { state: 'failed' as const, code: 'layout_changed' } : this.failing[action.kind]
     const stored: RunnerAction = {
       id: randomUUID(), actionId: action.actionId, kind: action.kind, accountId: action.account.id, state: failure?.state ?? 'succeeded',
       visible: action.kind === 'reply_comment' || action.kind === 'send_message',
-      ...(failure ? { error: { code: failure.code, detail: 'as the test asked' } } : {}),
+      ...(failure ? { error: { code: failure.code, detail: failure.detail ?? 'as the test asked' } } : {}),
       ...(!failure && this.results[action.kind] ? { result: this.results[action.kind] } : {}),
     }
     this.actions.set(stored.id, stored)
@@ -195,6 +195,26 @@ describe.runIf(required)('browser accounts: reading and answering', () => {
     const login = await startBrowserLogin(context, org, account.accountId)
     await checkBrowserLogin(context, org, account.accountId, login.runnerActionId)
     expect(await listBrowserAccounts(db, org)).toMatchObject([{ problem: null, blockedUntil: null }])
+    await reply(job.id)
+  })
+
+  it('leaves an account alone for six hours when its browser does not open', async () => {
+    const account = await connect()
+    const job = await publishedPost(account.channelId)
+    const closed = { state: 'failed' as const, code: 'script_error', detail: 'browserType.launchPersistentContext: Target page, context or browser has been closed' }
+    runner.failing = { read_conversations: closed, read_comments: closed }
+    await collectBrowserReads(context)
+    expect(await listBrowserAccounts(db, org)).toMatchObject([{ status: 'active', problem: 'browser_failed', blockedUntil: expect.any(Date) }])
+    await expect(reply(job.id)).rejects.toMatchObject({ code: 'account_blocked' })
+    const reads = runner.submitted.length
+    await readAll()
+    expect(runner.submitted).toHaveLength(reads)
+
+    runner.failing = {}
+    runner.results = { read_comments: { kind: 'comments', comments: [comment] }, read_conversations: { kind: 'conversations', conversations: [] } }
+    advance(7 * hour)
+    await readAll()
+    expect(runner.submitted.length).toBeGreaterThan(reads)
     await reply(job.id)
   })
 

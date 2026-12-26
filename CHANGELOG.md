@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A signed-in account whose browser does not open on the runner now says so
+  (`problem: browser_failed` in the accounts' list), instead of looking like
+  a site that changed its page. Its reads and answers wait six hours at a
+  time, and a post is tried again rather than failing at once. Works with the
+  runner already installed. Migration `0054_browser_failed`.
 - **LinkedIn profiles through LinkedIn's own API** (`linkedin_member`), beside
   the browser: posts with text, up to 20 images or one video, edited and
   deleted afterwards. Free with any LinkedIn app, no approval needed

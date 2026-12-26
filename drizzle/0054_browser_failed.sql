@@ -1,0 +1,2 @@
+ALTER TABLE "browser_pacing" DROP CONSTRAINT "browser_pacing_problem";--> statement-breakpoint
+ALTER TABLE "browser_pacing" ADD CONSTRAINT "browser_pacing_problem" CHECK (problem in ('challenge', 'signed_out', 'rate_limited', 'layout_changed', 'runner_outdated', 'browser_failed'));
