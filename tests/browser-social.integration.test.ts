@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { browserReading, browserReadingCounts } from '../src/browser-reading.js'
+import { browserReading, browserReadingCounts, browserScheduledPosts } from '../src/browser-reading.js'
 import { collectBrowserReads } from '../src/browser-reads.js'
 import type { EngineContext } from '../src/context.js'
 import { listConversations } from '../src/conversations.js'
@@ -216,6 +216,16 @@ describe.runIf(required)('browser accounts: reading and answering', () => {
     await readAll()
     expect(runner.submitted.length).toBeGreaterThan(reads)
     await reply(job.id)
+  })
+
+  it('says what each account has waiting to go out, and when the first is due', async () => {
+    const { accountId, channelId } = await connect()
+    expect((await browserScheduledPosts(db, org)).size).toBe(0)
+    const sent = await publishedPost(channelId)
+    const at = (hours: number) => new Date(now.getTime() + hours * hour)
+    await db.insert(jobs).values([at(30), at(5)].map(publishAt => ({ ...sent, id: randomUUID(), receipt: null, postId: `post-${randomUUID()}`, state: 'queued' as const, publishAt, notBefore: publishAt })))
+    expect(await browserScheduledPosts(db, org)).toEqual(new Map([[accountId, { posts: 2, nextAt: at(5) }]]))
+    expect((await browserScheduledPosts(db, 'someone-else')).size).toBe(0)
   })
 
   it('keeps a rate limit through a new sign-in', async () => {
