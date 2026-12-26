@@ -3,7 +3,7 @@ import { queueControlEvent } from './control-events.js'
 import { recordEvent } from './context.js'
 import type { Executor } from './db/client.js'
 import { attempts, channels, jobs } from './db/schema.js'
-import { firstCommentOnPublish } from './jobs/first-comment.js'
+import { followUpsOnPublish } from './jobs/follow-ups.js'
 import { splitThread } from './platforms/formats.js'
 import { postAddress } from './platforms/browser/own-posts.js'
 import { captionPrefixLength, normalizeCaption } from './platforms/post-match.js'
@@ -78,8 +78,7 @@ async function setAddress(executor: Executor, job: typeof jobs.$inferSelect, add
 
 /** An uncertain job whose post is there was published: settled as reconcile does (./jobs/service.ts). Not seeing it never settles anything. */
 async function settlePublished(executor: Executor, job: typeof jobs.$inferSelect, address: Address, now: Date) {
-  const firstComment = await firstCommentOnPublish(executor, job, now)
-  const [updated] = await executor.update(jobs).set({ state: 'published', receipt: { ...address, settledBy: 'reconcile', ...(firstComment ? { firstComment } : {}) },
+  const [updated] = await executor.update(jobs).set({ state: 'published', receipt: { ...address, settledBy: 'reconcile', ...await followUpsOnPublish(executor, job, now) },
     lastError: null, failureCode: null, failedAt: null, updatedAt: now }).where(and(eq(jobs.id, job.id), eq(jobs.state, 'uncertain'))).returning()
   if (!updated) return false
   await recordEvent(executor, { organizationId: job.organizationId, kind: 'job.reconciled.published', jobId: job.id, channelId: job.channelId, detail: { automatic: true } })

@@ -12,8 +12,8 @@ import { changeablePosts } from './changeable-posts.js'
 import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import { retryAfterSeconds } from './pause.js'
-import { RateLimited, type ChannelTarget, type ConnectedAccount } from './platforms/types.js'
-import { messageAvailability, replyAvailability, type MessageAvailability, type ReplyAvailability } from './reply-availability.js'
+import { RateLimited, type ChannelTarget, type ConnectedAccount, type ReplyAudience } from './platforms/types.js'
+import { messageAvailability, privateReplyAvailability, replyAvailability, type MessageAvailability, type PrivateReplyRules, type ReplyAvailability } from './reply-availability.js'
 import type { LengthUnit } from './text-length.js'
 import { forgetChannelConversations, forgetChannelResponses } from './retention.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
@@ -35,12 +35,26 @@ export interface ChannelView {
   titleMaxLength?: number
   /** The longest `firstComment` setting, counted in `lengthUnit`; absent where none is taken, and on Facebook and Instagram (2,200 characters). */
   firstCommentMaxLength?: number
+  /** How many accounts a post can invite as co-authors (`settings.collaborators`); absent where none. */
+  maxCollaborators?: number
+  /** How many people a single photo, a reel or a story can tag (`settings.userTags`); absent where none. */
+  maxUserTags?: number
+  /** A post can say the place it is at (`settings.location`, src/places.ts); absent where not. */
+  takesLocation?: true
+  /** Who a post can leave its replies to (`settings.replyAudience`); absent where it cannot say. */
+  replyAudiences?: readonly ReplyAudience[]
+  /** The longest topic a post can carry (`settings.topic`), in characters; absent where none. */
+  topicMaxLength?: number
   /** Whether a photo's description (`mediaDescriptions`) goes with its posts. */
   describesPhotos: boolean
   /** Whether people can reply to comments on it, and why not. */
   replies: ReplyAvailability
+  /** Whether a comment can be answered with a direct message to whoever wrote it, how long that may be and until when; null when not. */
+  privateReplies: PrivateReplyRules | null
   /** Whether comments on its posts can be hidden (src/moderation.ts): where the platform has it, while replies are available. */
   hidesComments: boolean
+  /** Whether people's comments on a post published from here can be turned off and on (src/post-comments.ts), under the same conditions. */
+  switchesComments: boolean
   /** Whether a reply sent from it can be deleted again (src/moderation.ts), under the same conditions. */
   deletesReplies: boolean
   /** The formats of the posts the engine published on it that can be deleted again (src/post-deletion.ts); empty when none can, or not now. */
@@ -260,11 +274,13 @@ export async function listChannels(context: EngineContext, organizationId: strin
     const adapter = adapterFor(context, row.platform)
     const limits = adapter.limits(row.kind)
     const replying = replyAvailability(context, row)
+    const { available: answersPrivately, ...privateRules } = privateReplyAvailability(context, row)
     const moderates = adapter.moderates?.(row.kind) ?? true
     return { id: row.id, platform: row.platform, kind: row.kind, name: row.name, externalId: row.externalId, status: row.status, ...limits,
       lengthUnit: limits.lengthUnit ?? 'characters', describesPhotos: limits.describesPhotos ?? false,
-      replies: replying, hidesComments: Boolean(adapter.hideComment && moderates) && replying.available,
+      replies: replying, privateReplies: answersPrivately ? privateRules as PrivateReplyRules : null, hidesComments: Boolean(adapter.hideComment && moderates) && replying.available,
       likesComments: Boolean(adapter.likeComment && adapter.likesComments?.(row.kind)) && replying.available,
+      switchesComments: Boolean(adapter.setCommentsOpen && (adapter.switchesComments?.(row.kind) ?? true)) && replying.available,
       deletesReplies: Boolean(adapter.deleteReply && moderates) && replying.available, deletesPosts: [...changeablePosts(context, row, 'deletePost')?.formats ?? []],
       editsPosts: [...changeablePosts(context, row, 'editPost')?.formats ?? []], messages: messageAvailability(context, row), access: accessView(row, now) }
   })

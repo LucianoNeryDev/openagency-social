@@ -326,6 +326,41 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     expect(new URL(meta.sendCalls[0]!.videoUrl!).pathname).toBe(`/api/social/media/${org}/${input.mediaId}`)
   })
 
+  it('lets a slow photo or video hold up no other chat, and no text of its own overtake it', async () => {
+    context.publicMedia = publicMedia()
+    await connect()
+    meta.inbound('Avete il menu?')
+    meta.inbound('Siete aperti?', 't_2')
+    advance(10_000)
+    await collectDueConversations(context)
+    const { conversations: listed } = await listConversations(context, org, { limit: 10 })
+    const rows = await db.select().from(conversations)
+    const [own, other] = ['t_1', 't_2'].map(id => listed.find(value => value.id === rows.find(row => row.externalId === id)!.id)!.id)
+    await submitMessage(context, org, await photoFor(own!))
+    advance(1)
+    await submitMessage(context, org, messageFor(own!, { text: 'Eccolo' }))
+    advance(1)
+    await submitMessage(context, org, messageFor(other!, { text: 'Sì' }))
+    let finish = () => {}
+    const slow = new Promise<void>(resolve => { finish = resolve })
+    let sent = 0
+    meta.sendWith = async (input) => {
+      if (input.photoUrl) await slow
+      return { kind: 'sent', externalId: `m_sent_${++sent}` }
+    }
+    advance(minute)
+    // Due and not yet on its way, it already holds back the text of its own chat.
+    expect(await runMessages(context, undefined, 'texts')).toMatchObject({ sent: 1 })
+    expect(meta.sendCalls.map(call => call.text)).toEqual(['Sì'])
+    const files = runMessages(context, undefined, 'files')
+    await expect.poll(() => meta.sendCalls.length).toBe(2)
+    expect(await runMessages(context, undefined, 'texts')).toMatchObject({ sent: 0 })
+    finish()
+    expect(await files).toMatchObject({ sent: 1 })
+    expect(await runMessages(context, undefined, 'texts')).toMatchObject({ sent: 1 })
+    expect(meta.sendCalls.map(call => call.text)).toEqual(['Sì', '', 'Eccolo'])
+  })
+
   it('refuses a photo of another tenant, too large or that is a video where none is taken, and stores nothing', async () => {
     context.publicMedia = publicMedia()
     const { conversation } = await conversationWithInbound()

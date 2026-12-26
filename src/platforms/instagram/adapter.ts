@@ -3,19 +3,19 @@ import type { ChannelKind } from '../../db/schema.js'
 import { invalid } from '../../errors.js'
 import { GraphClient, GraphError, spendAfterFirst, type GraphOptions } from '../meta/graph.js'
 import { instagramActivity } from '../meta/activity.js'
-import { InstagramPublisher, maxCarouselItems, validateInstagram, type ContainerPoll } from '../meta/instagram.js'
+import { InstagramPublisher, maxCarouselItems, maxCollaborators, maxUserTags, validateInstagram, type ContainerPoll } from '../meta/instagram.js'
 import { formatsOf } from '../formats.js'
 import { guardRateLimit, watchUsage } from '../meta/classify.js'
 import { instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics, orGone } from '../meta/metrics.js'
-import { downloadAttachment, findDirectMessage, metaMessagePhoto, metaMessageVideo, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage } from '../meta/messages.js'
-import { deleteReply, hideComment, instagramFindReply, instagramReply } from '../meta/replies.js'
+import { downloadAttachment, findDirectMessage, metaMessagePhoto, metaMessageVideo, privateReplyDays, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage, sendPrivateReply } from '../meta/messages.js'
+import { deleteReply, hideComment, instagramCommentsOpen, instagramFindReply, instagramReply, setInstagramCommentsOpen } from '../meta/replies.js'
 import { instagramResponses } from '../meta/responses.js'
 import {
   ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
   type ConversationMessagesInput, type ConversationsInput, type ConversationsResult, type DeleteReplyInput, type DeleteReplyOutcome, type FindMessageInput, type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentInput, type HideCommentOutcome,
   type MediaInfo, type MediaDownloadInput, type MediaDownloadResult, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type PlatformAdapter, type PlatformMessage, type MetricsInput, type MetricsResult, type PublishInput,
-  type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput,
-  type ResponsesResult, type SendMessageInput, type SendMessageOutcome, type ChannelTarget,
+  type PrivateReplyInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput,
+  type ResponsesResult, type SendMessageInput, type SendMessageOutcome, type ChannelTarget, type CommentsOpenOutcome, type DeletePostInput, type SetCommentsOpenInput,
 } from '../types.js'
 
 export const defaultInstagramScopes = ['instagram_business_basic', 'instagram_business_content_publish', 'instagram_business_manage_insights',
@@ -32,7 +32,7 @@ const meSchema = z.object({ user_id: z.union([z.string(), z.number()]).transform
 
 /** Direct messages with Instagram's own login: at most 1,000 UTF-8 bytes of text. */
 const instagramMessageRules: MessageRules = { platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes',
-  photo: metaMessagePhoto, video: metaMessageVideo, reactions: true, quotes: true }
+  photo: metaMessagePhoto, video: metaMessageVideo, reactions: true, quotes: true, privateReplyDays }
 
 /** Long-lived tokens last 60 days; renew them with plenty of margin. */
 const refreshBeforeMs = 10 * 86_400_000
@@ -103,7 +103,7 @@ export class InstagramLoginAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: 2_200, maxMedia: maxCarouselItems, describesPhotos: true, ...formatsOf('instagram_account') }
+    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, describesPhotos: true, ...formatsOf('instagram_account') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[]) {
@@ -160,6 +160,14 @@ export class InstagramLoginAdapter implements PlatformAdapter {
     return hideComment(this.graph, { token: input.token }, input, 'instagram_business_manage_comments')
   }
 
+  async commentsOpen(_app: ResolvedProviderApp | null, input: DeletePostInput): Promise<CommentsOpenOutcome> {
+    return instagramCommentsOpen(this.graph, { token: input.token }, input, 'instagram_business_manage_comments')
+  }
+
+  async setCommentsOpen(_app: ResolvedProviderApp | null, input: SetCommentsOpenInput): Promise<HideCommentOutcome> {
+    return setInstagramCommentsOpen(this.graph, { token: input.token }, input, 'instagram_business_manage_comments')
+  }
+
   async deleteReply(_app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome> {
     return deleteReply(this.graph, { token: input.token }, input, 'instagram_business_manage_comments')
   }
@@ -190,6 +198,10 @@ export class InstagramLoginAdapter implements PlatformAdapter {
     return sendDirectMessage(this.graph, { token: input.token },
       { path: '/me/messages', recipientExternalId: input.recipientExternalId, text: input.text, photoUrl: input.photoUrl, videoUrl: input.videoUrl, quotedExternalId: input.quoted?.externalId,
         permission: instagramMessageRules.permission })
+  }
+
+  async replyPrivately(_app: ResolvedProviderApp | null, input: PrivateReplyInput): Promise<ReplyOutcome> {
+    return sendPrivateReply(this.graph, { token: input.token }, { ...input, path: '/me/messages', permission: instagramMessageRules.permission })
   }
 
   async reactToMessage(_app: ResolvedProviderApp | null, input: MessageReactionInput): Promise<MessageReactionOutcome> {

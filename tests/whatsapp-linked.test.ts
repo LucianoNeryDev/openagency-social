@@ -42,6 +42,11 @@ describe('messages of a linked WhatsApp', () => {
       expect(message.media).toBeUndefined()
     }
     expect(linkedMessage({ ...base, message: { audioMessage: { ...file, mimetype: '<script>' } } }, own)!.media!.mimeType).toBe('application/octet-stream')
+    // A player reads videos and voice messages in parts, which takes their length; other files come whole without one.
+    const video = (fileLength: number | null) => linkedMessage({ ...base, message: { videoMessage: { ...file, mimetype: 'video/mp4', fileLength } } }, own)!.media
+    expect(video(5_000)).toMatchObject({ type: 'video', sizeBytes: 5_000 })
+    for (const length of [null, 0, -5]) expect(video(length)).not.toHaveProperty('sizeBytes')
+    expect(linkedMessage({ ...base, message: { documentMessage: { ...file, fileLength: 5_000 } } }, own)!.media).not.toHaveProperty('sizeBytes')
   })
 
   it('says which message it answers, but not for an answer to a status', () => {

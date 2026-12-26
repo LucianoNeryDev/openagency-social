@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+- **Threads of several posts through Threads' own API** (`format: thread` on a
+  `threads_profile`), until now only for accounts connected in the browser. The
+  job publishes the first post, the worker writes the others under it one at a
+  time, each at most once; `receipt.thread` says how far it got
+  ([docs](docs/api.md#threads-written-one-post-at-a-time)). Not yet tried on a
+  live account.
+- **Who can reply, and a post's topic** (`settings.replyAudience`,
+  `settings.topic`): a post on Threads' own API or on Bluesky can leave its
+  replies to who it mentions, who the account follows or its followers, on
+  Bluesky to nobody; a Threads post can carry a topic. Channels that take them
+  say `replyAudiences` and `topicMaxLength`
+  ([docs](docs/api.md#who-can-reply)). Not yet tried on a live account.
+- **Turning the comments of an Instagram post off and on** after it is out:
+  `GET` and `PUT /v1/jobs/:id/comments`, on channels that say
+  `switchesComments` ([docs](docs/api.md#comments-on-or-off)). Not yet tried on a
+  live account.
+- **The place of an Instagram post** (`settings.location`): photos, carousels
+  and reels of an account linked to a Facebook Page can say they are at that
+  Page's address, as "Aggiungi luogo" in the app. `GET …/channels/:id/place` names
+  it, and channels that take it say `takesLocation`
+  ([docs](docs/api.md#the-place-of-an-instagram-post)). Not yet tried on a live
+  account.
+- **Answering a comment in private** (`private: true` on a reply): one direct
+  message to whoever wrote a comment on a Facebook Page's or Instagram
+  account's post, within a week, as "Invia messaggio" in the apps. Channels that
+  take it say `privateReplies`
+  ([docs](docs/api.md#answering-a-comment-in-private)). Not yet tried on a live
+  account. Migration `0056_private_replies`.
+- **Videos are read in parts** (`Range` on `GET …/media/:id`): iPhones and
+  Safari play no video without it, and no browser could skip ahead. The
+  dashboard has to pass the header on.
+- Videos and voice messages received on a **linked WhatsApp number** say how long
+  they are, so they can be read in parts too. Only those received from now on.
+- **Tagging people in an Instagram photo, reel or story** (`settings.userTags`),
+  on a photo at the point they are. Channels that take it say `maxUserTags`
+  ([docs](docs/api.md#people-tagged-on-instagram)). Not yet tried on a live
+  account.
+- **Inviting collaborators to an Instagram post**: up to three accounts on a
+  post, carousel or reel (`settings.collaborators`), as from the app. Channels
+  that take it say `maxCollaborators`
+  ([docs](docs/api.md#collaborators-on-instagram)). Not yet tried on a live
+  account.
+- **A photo or video of one chat no longer holds up the others**: texts are sent
+  apart from files, which Meta reads whole before it answers. In the same chat a
+  text still waits for the file approved before it.
 - **Answering one message of a chat**: a text can quote an earlier message on
   Messenger, Instagram, WhatsApp and Bluesky, and a message says which one it
   answers. Channels that can say `messages.quotes`

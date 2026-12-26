@@ -9,7 +9,7 @@ import type { EngineContext } from '../src/context.js'
 import { runnerKeyPair } from '../src/crypto/sealed.js'
 import type { Database } from '../src/db/client.js'
 import { CallBudget, type ReserveUnits } from '../src/budget.js'
-import { channels, events, jobs, postResponses, providerApps, replies, replyCancellations, responseChecks } from '../src/db/schema.js'
+import { channels, conversationChecks, conversations, directMessages, events, jobs, outgoingMessages, postResponses, providerApps, replies, replyCancellations, responseChecks } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
 import { listJobs, submitJobs } from '../src/jobs/service.js'
 import { claimNext, executeClaimed } from '../src/jobs/worker.js'
@@ -18,15 +18,17 @@ import { replyAvailability } from '../src/reply-availability.js'
 import { deletePost } from '../src/post-deletion.js'
 import { editPost } from '../src/post-editing.js'
 import { deleteSentReply, setCommentHidden, youtubeModerationsPerDay } from '../src/moderation.js'
+import { reconcileDueMessages } from '../src/messages.js'
 import type {
-  ConnectedAccount, DeletePostInput, EditPostInput, DeleteReplyInput, FindReplyInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, PlatformAdapter, PlatformResponse, PublishInput, ReplyInput, ReplyOutcome, ReplyTargetInput,
+  ConnectedAccount, DeletePostInput, EditPostInput, DeleteReplyInput, FindMessageInput, FindReplyInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, SetCommentsOpenInput, PlatformAdapter, PlatformResponse, PrivateReplyInput, PublishInput, ReplyInput, ReplyOutcome, ReplyTargetInput,
 } from '../src/platforms/types.js'
 import { pinProviderScopes, providerScopes } from '../src/provider-scopes.js'
 import {
   cancelReply, claimNextReply, executeReply, listReplies, maxReplyAttempts, maxReplyLatenessMs, reconcileDueReplies, replyDigest, replyLastStartMs,
-  replyReconcileDelaysMs, replyRequestKey, replyRetryDelayMs, resolveReply, runReplies, settleReply, submitReply, sweepReplies, type ReplySubmission,
+  replyReconcileDelaysMs, replyRequestKey, replyRetryDelayMs, replySubmissionSchema, resolveReply, runReplies, settleReply, submitReply, sweepReplies, type ReplySubmission,
 } from '../src/replies.js'
 import { YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
+import { readPostComments, setPostComments } from '../src/post-comments.js'
 import { setCommentLiked } from '../src/reactions.js'
 import { granted } from './fixtures/reservation.js'
 import { collectDueResponses, readResponses, storeResponses } from '../src/responses.js'
@@ -79,6 +81,12 @@ class FakeReplyPlatform implements PlatformAdapter {
       return this.created.length < there ? { kind: 'done' } : { kind: 'failed', retryable: false, code: 'comment_gone', detail: 'gone' }
     }
   }
+  switchCalls: SetCommentsOpenInput[] = []
+  open = true
+  switchWith: () => Promise<HideCommentOutcome> = async () => ({ kind: 'done' })
+  switchesComments = () => this.platform === 'meta'
+  async commentsOpen() { return { kind: 'ok' as const, open: this.open } }
+  async setCommentsOpen(_app: unknown, input: SetCommentsOpenInput) { this.switchCalls.push(input); this.open = input.open; return this.switchWith() }
   postChangeRules() { return { formats: this.platform === 'meta' ? ['post'] : ['video', 'short'], permission: 'publish_scope' } }
   async deletePost(_app: unknown, input: DeletePostInput) { this.postDeletes.push(input); return this.deletePostWith() }
   async editPost(_app: unknown, input: EditPostInput) { this.postEdits.push(input); return this.editPostWith() }
@@ -732,6 +740,141 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     }
   })
 
+  describe('in private', () => {
+    const privately = (jobId: string, parentExternalId: string, options: { text?: string } = {}): ReplySubmission => {
+      const base = replyFor(jobId, parentExternalId, options)
+      const digest = replyDigest({ ...base, private: true })
+      return { ...base, private: true, digest, requestKey: replyRequestKey(org, base.replyId, base.revision, digest) }
+    }
+    let sentPrivately: PrivateReplyInput[]
+    let answer: (input: PrivateReplyInput) => Promise<ReplyOutcome>
+    beforeEach(() => {
+      sentPrivately = []
+      answer = async () => ({ kind: 'sent', externalId: `mid-${sentPrivately.length}` })
+      Object.assign(meta, {
+        messageRules: () => ({ platform: 'messenger', permission: 'pages_messaging', maxLength: 30, unit: 'characters', privateReplyDays: 7 }),
+        sendMessage: async () => { throw new Error('no direct message here') },
+        replyPrivately: async (_app: unknown, input: PrivateReplyInput) => { sentPrivately.push(input); return answer(input) },
+      })
+    })
+    /** The channel's conversations read at `now`, with the messages the brand sent. */
+    async function conversationsRead(channelId: string, sent: Array<{ id: string, text: string }>) {
+      await db.insert(conversationChecks).values({ channelId, organizationId: org, nextCheckAt: now, checkedAt: now })
+        .onConflictDoUpdate({ target: conversationChecks.channelId, set: { checkedAt: now, lastError: null } })
+      const [conversation] = await db.insert(conversations).values({ organizationId: org, channelId, platform: 'messenger', externalId: `t-${randomUUID()}`, updatedTime: now, lastMessageAt: now }).returning()
+      if (sent.length) {
+        await db.insert(directMessages).values(sent.map(message => ({ organizationId: org, channelId, conversationId: conversation!.id, externalId: message.id, direction: 'out' as const,
+          text: message.text, sentAt: now, firstSeenAt: now })))
+      }
+      return conversation!.id
+    }
+
+    it('sends one direct message for a comment, beside the reply under it, and links its conversation', async () => {
+      const { job, channel } = await publishedPost()
+      expect((await listChannels(context, org))[0]!.privateReplies).toEqual({ maxLength: 30, unit: 'characters', withinDays: 7 })
+      await createWebhook(context, org, { url: 'https://hooks.example.com/x', eventTypes: ['reply.sent'], channelIds: null, description: null })
+      const input = privately(job.id, 'c1-r1')
+      expect(input.digest).toBe(createHash('sha256').update(JSON.stringify(['social-reply-private-v1', job.id, 'c1-r1', 'Grazie mille!'])).digest('hex'))
+      const { reply } = await submitReply(context, org, input)
+      // Addressed by the comment itself, never by its thread.
+      expect(reply).toMatchObject({ state: 'queued', private: true, parentExternalId: 'c1-r1', targetExternalId: 'c1-r1', conversationId: null })
+      expect(await submitReply(context, org, input)).toMatchObject({ created: false })
+      await expect(submitReply(context, org, { ...input, private: undefined })).rejects.toMatchObject({ code: 'digest_mismatch' })
+      await expect(submitReply(context, org, privately(job.id, 'c1-r1', { text: 'Ancora' }))).rejects.toMatchObject({ code: 'already_replied_privately' })
+      const open = await submitReply(context, org, replyFor(job.id, 'c1-r1', { text: 'Le abbiamo scritto' }))
+      advance(minute)
+      expect(await runReplies(context)).toMatchObject({ sent: 2 })
+      expect(sentPrivately).toEqual([expect.objectContaining({ commentExternalId: 'c1-r1', text: 'Grazie mille!' })])
+      expect(meta.replyCalls).toHaveLength(1)
+      // A receiver can tell a direct message from an answer under the comment.
+      const told = new Map((await db.select().from(webhookDeliveries)).map(row => [row.payload.data.requestKey, row.payload.data]))
+      expect(told.get(input.requestKey)).toMatchObject({ private: true, platformReplyId: 'mid-1' })
+      expect(told.get(open.reply.requestKey)).not.toHaveProperty('private')
+      expect(await view(open.reply.requestKey)).toMatchObject({ state: 'sent', private: false, conversationId: null })
+      expect(await view(input.requestKey)).toMatchObject({ state: 'sent', platformReplyId: 'mid-1', conversationId: null, responseId: null })
+      const conversation = await conversationsRead(channel.id, [{ id: 'mid-1', text: 'Grazie mille!' }])
+      expect(await view(input.requestKey)).toMatchObject({ conversationId: conversation, responseId: null })
+      await expect(submitReply(context, org, privately(job.id, 'c1-r1', { text: 'Ancora' }))).rejects.toMatchObject({ code: 'already_replied_privately' })
+      await expect(deleteSentReply(context, org, input.requestKey, { byUserId: 'user-1' })).rejects.toMatchObject({ code: 'not_supported' })
+      expect(meta.deleteCalls).toEqual([])
+    })
+
+    it('refuses what the platform would: a long text, the brand\'s own comment, one older than a week, a channel without messages', async () => {
+      const { job, channel } = await publishedPost()
+      await expect(submitReply(context, org, privately(job.id, 'c1', { text: 'x'.repeat(31) }))).rejects.toMatchObject({ status: 400, code: 'text_too_long' })
+      expect(replySubmissionSchema.safeParse({ ...privately(job.id, 'c1'), approvedVia: 'automation', draftId: randomUUID() }).success).toBe(false)
+      await db.update(postResponses).set({ fromChannel: true }).where(eq(postResponses.externalId, 'c1-r1'))
+      await expect(submitReply(context, org, privately(job.id, 'c1-r1'))).rejects.toMatchObject({ code: 'own_comment' })
+      await db.update(postResponses).set({ publishedAt: new Date(now.getTime() - 7 * 24 * hour) }).where(eq(postResponses.externalId, 'c1'))
+      await expect(submitReply(context, org, privately(job.id, 'c1'))).rejects.toMatchObject({ code: 'comment_too_old' })
+      await db.update(channels).set({ refusedScopes: ['pages_messaging'] }).where(eq(channels.id, channel.id))
+      await expect(submitReply(context, org, privately(job.id, 'c1'))).rejects.toMatchObject({ code: 'missing_permission' })
+      expect((await listChannels(context, org))[0]).toMatchObject({ privateReplies: null, replies: { available: true } })
+      expect(await db.select().from(replies)).toEqual([])
+    })
+
+    it('looks for an uncertain one among the messages the channel reads, and never sends it again', async () => {
+      const { job, channel } = await publishedPost()
+      answer = async () => ({ kind: 'uncertain', code: 'response_lost', detail: 'lost' })
+      const { reply } = await submitReply(context, org, privately(job.id, 'c1'))
+      advance(minute)
+      await runReplies(context)
+      expect(await view(reply.requestKey)).toMatchObject({ state: 'uncertain', reconciling: true })
+      // Conversations not read since: no look counts, however many pass.
+      for (let pass = 0; pass < 5; pass++) { advance(3 * minute); await runReplies(context) }
+      const [waiting] = await db.select().from(replies)
+      expect(waiting).toMatchObject({ reconcileCount: 0, reconcileMisses: 0, reconciling: true })
+      await conversationsRead(channel.id, [{ id: 'mid-other', text: 'Altro' }])
+      advance(3 * minute)
+      await runReplies(context)
+      expect((await db.select().from(replies))[0]).toMatchObject({ reconcileCount: 1, reconcileMisses: 1 })
+      const conversation = await conversationsRead(channel.id, [{ id: 'mid-9', text: 'Grazie  mille!' }])
+      advance(hour)
+      await runReplies(context)
+      expect(await view(reply.requestKey)).toMatchObject({ state: 'sent', platformReplyId: 'mid-9', settledBy: 'reconcile', conversationId: conversation })
+      expect(sentPrivately).toHaveLength(1)
+      expect(meta.findCalls).toEqual([])
+    })
+
+    it('leaves it to a person when another with the same text may own the message', async () => {
+      const { job, channel } = await publishedPost()
+      answer = async () => ({ kind: 'uncertain', code: 'response_lost', detail: 'lost' })
+      const first = await submitReply(context, org, privately(job.id, 'c1'))
+      const second = await submitReply(context, org, privately(job.id, 'c1-r1'))
+      advance(minute)
+      await runReplies(context)
+      advance(minute)
+      await conversationsRead(channel.id, [{ id: 'mid-1', text: 'Grazie mille!' }])
+      await runReplies(context)
+      for (const { reply } of [first, second]) expect(await view(reply.requestKey)).toMatchObject({ state: 'uncertain', errorCode: 'ambiguous', reconciling: false, notSentAllowed: true })
+    })
+
+    it('is not taken for a chat message with the same words the platform did not confirm', async () => {
+      const { job, channel } = await publishedPost()
+      const { reply } = await submitReply(context, org, privately(job.id, 'c1'))
+      advance(minute)
+      await runReplies(context)
+      const conversationId = await conversationsRead(channel.id, [{ id: 'mid-1', text: 'Grazie mille!' }])
+      const looks: FindMessageInput[] = []
+      Object.assign(meta, { findMessage: async (_app: unknown, input: FindMessageInput) => { looks.push(input); return { kind: 'found', externalId: 'mid-2' } } })
+      const uncertain = async (requestKey: string) => (await db.insert(outgoingMessages).values({ organizationId: org, channelId: channel.id, conversationId, requestKey: requestKey.repeat(64),
+        messageId: randomUUID(), revision: 1, digest: 'd'.repeat(64), text: 'Grazie mille!', approvedByUserId: 'user-1', approvedAt: now, sendAt: now, state: 'uncertain', reconciling: true,
+        notBefore: now, attemptCount: 1, attemptedAt: now }).returning())[0]!
+      const stored = async (id: string) => (await db.select().from(outgoingMessages).where(eq(outgoingMessages.id, id)))[0]!
+      // The private reply's own message is known: the look leaves it out.
+      const message = await uncertain('a')
+      await reconcileDueMessages(context)
+      expect(looks[0]!.excludeExternalIds).toEqual(['mid-1'])
+      expect(await stored(message.id)).toMatchObject({ state: 'sent', platformMessageId: 'mid-2' })
+      // Not known: a match may be either one's, and a person says which.
+      await db.update(replies).set({ state: 'uncertain', platformReplyId: null, reconciling: true, notBefore: new Date(now.getTime() + hour) }).where(eq(replies.requestKey, reply.requestKey))
+      Object.assign(meta, { findMessage: async () => ({ kind: 'found', externalId: 'mid-3' }) })
+      const second = await uncertain('b')
+      await reconcileDueMessages(context)
+      expect(await stored(second.id)).toMatchObject({ state: 'uncertain', errorCode: 'ambiguous', platformMessageId: null })
+    })
+  })
+
   // B4, I2 and I1.
   describe('near its deadline (sendAt + 1h)', () => {
     const row = async (requestKey: string) => (await db.select().from(replies).where(eq(replies.requestKey, requestKey)))[0]!
@@ -1335,6 +1478,42 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
       await expect(edit(job.id)).rejects.toMatchObject({ code: 'daily_limit' })
       expect(youtube.postEdits).toHaveLength(youtubeModerationsPerDay)
     })
+  })
+
+  it('turns the comments of a published post off and on, also during a pause, and stores only that it was asked', async () => {
+    const { job, channel } = await publishedPost(meta)
+    const set = (open: boolean, organizationId = org) => setPostComments(context, job.id, { organizationId, byUserId: 'user-1', open })
+    expect((await listChannels(context, org))[0]).toMatchObject({ switchesComments: true })
+    await setPublishing(context, org, true, [])
+    expect(await set(false)).toEqual({ comments: { open: false } })
+    expect(meta.switchCalls).toEqual([{ channel: expect.objectContaining({ id: channel.id }), token: 'token-secret', postExternalId: job.receipt!.externalId, open: false }])
+    expect(await readPostComments(context, job.id, { organizationId: org })).toEqual({ comments: { open: false } })
+    // Turned on again in the app: read, not remembered.
+    meta.open = true
+    expect(await readPostComments(context, job.id, { organizationId: org })).toEqual({ comments: { open: true } })
+    await set(true)
+    const logged = (await db.select().from(events)).filter(event => event.kind.startsWith('job.comments_'))
+    expect(logged.map(event => [event.kind, event.detail])).toEqual([['job.comments_closed', { postId: job.postId, byUserId: 'user-1' }], ['job.comments_opened', { postId: job.postId, byUserId: 'user-1' }]])
+
+    await expect(set(false, 'other-org')).rejects.toMatchObject({ status: 404 })
+    meta.switchWith = async () => ({ kind: 'failed', retryable: true, code: 'platform_error', detail: 'no' })
+    await expect(set(false)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    meta.switchWith = async () => ({ kind: 'failed', retryable: false, code: 'post_gone', detail: 'no' })
+    await expect(set(false)).rejects.toMatchObject({ code: 'post_gone' })
+    const asked = meta.switchCalls.length
+    const [{ payload }] = await db.select().from(jobs).where(eq(jobs.id, job.id)) as [typeof jobs.$inferSelect]
+    const change = (values: Partial<typeof jobs.$inferInsert>) => db.update(jobs).set(values).where(eq(jobs.id, job.id))
+    // Nobody comments on a story.
+    await change({ payload: { ...payload, settings: { format: 'story' } } })
+    await expect(set(false)).rejects.toMatchObject({ code: 'not_supported' })
+    await change({ payload, origin: 'platform' })
+    await expect(set(false)).rejects.toMatchObject({ code: 'not_published' })
+    await change({ origin: 'engine', deletedAt: now })
+    await expect(set(false)).rejects.toMatchObject({ code: 'post_gone' })
+    expect(meta.switchCalls).toHaveLength(asked)
+    await setPublishing(context, org, false, [])
+    const other = await publishedPost(youtube)
+    await expect(setPostComments(context, other.job.id, { organizationId: org, byUserId: 'user-1', open: false })).rejects.toMatchObject({ code: 'not_supported' })
   })
 
   it('hides so many YouTube comments a day, whatever became of each, as they share the quota comments are read with', async () => {

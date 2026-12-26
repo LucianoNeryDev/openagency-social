@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, or, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import { accessState } from './access.js'
 import { z } from 'zod'
 import { browserAccountBlocked, browserSendsPerDay, browserSendsPerHour, recordBrowserProblem, takeBrowserLook } from './browser-pacing.js'
@@ -9,7 +10,7 @@ import { windowOpenUntil } from './conversations.js'
 import { TransientCredentialError } from './credentials.js'
 import type { Executor } from './db/client.js'
 import {
-  channels, conversationChecks, conversations, directMessages, media, outgoingMessageCancellations, outgoingMessages, type OutgoingMessageState,
+  channels, conversationChecks, conversations, directMessages, media, outgoingMessageCancellations, outgoingMessages, replies, type OutgoingMessageState,
 } from './db/schema.js'
 import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { advisoryLock, dashboardIdentifier, hex64, isUniqueViolation, sendRetryDelayMs, sha256Json } from './exactly-once.js'
@@ -55,7 +56,8 @@ const messagesPerPass = 10
 const reconcilesPerPass = 5
 /** As replies (src/replies.ts): browser sends go out apart, one at a time. */
 const browserLookWindowMs = 2 * 24 * hourMs
-type SendScope = 'api' | 'browser'
+/** `texts` and `files` are the two halves of `api`, whose sends the worker runs side by side. */
+type SendScope = 'api' | 'browser' | 'texts' | 'files'
 
 export { messageDigest }
 
@@ -414,7 +416,7 @@ export async function claimNextMessage(context: EngineContext, scope?: SendScope
     const result = await context.db.transaction(async transaction => {
       const now = clock(context)
       const [message] = await transaction.select().from(outgoingMessages)
-        .where(and(eq(outgoingMessages.state, 'queued'), lte(outgoingMessages.notBefore, now), inScope(context, scope)))
+        .where(and(eq(outgoingMessages.state, 'queued'), lte(outgoingMessages.notBefore, now), inScope(context, scope), notExists(aheadInConversation(context, now))))
         .orderBy(asc(outgoingMessages.notBefore)).limit(1).for('update', { skipLocked: true })
       if (!message) return null
       // The settings lock before the controls lock, in the order a submission takes them.
@@ -474,11 +476,24 @@ export async function executeMessage(context: EngineContext, claimed: ClaimedMes
   return outcome
 }
 
-/** Messages of browser channels only, of the others only, or all. */
+const ahead = alias(outgoingMessages, 'ahead')
+/**
+ * A file of the same conversation on its way, or due before this text, and the
+ * other way round: the two go out side by side, and what was approved first
+ * arrives first. Two texts, or two files, already go one after the other.
+ */
+function aheadInConversation(context: EngineContext, now: Date) {
+  return context.db.select({ id: ahead.id }).from(ahead).where(and(eq(ahead.conversationId, outgoingMessages.conversationId), sql`(${ahead.mediaId} is null) <> (${outgoingMessages.mediaId} is null)`,
+    or(eq(ahead.state, 'sending'), and(eq(ahead.state, 'queued'), lte(ahead.notBefore, now),
+      sql`(${ahead.notBefore}, ${ahead.createdAt}, ${ahead.id}) < (${outgoingMessages.notBefore}, ${outgoingMessages.createdAt}, ${outgoingMessages.id})`))))
+}
+
+/** Messages of browser channels only, of the others only (their texts, or their photos and videos), or all. */
 function inScope(context: EngineContext, scope: SendScope | undefined) {
   if (!scope) return undefined
   const browser = context.db.select({ id: channels.id }).from(channels).where(and(eq(channels.id, outgoingMessages.channelId), isNotNull(channels.browserAccountId)))
-  return scope === 'browser' ? exists(browser) : notExists(browser)
+  if (scope === 'browser') return exists(browser)
+  return and(notExists(browser), scope === 'texts' ? isNull(outgoingMessages.mediaId) : scope === 'files' ? isNotNull(outgoingMessages.mediaId) : undefined)
 }
 
 const isVideoType = (mimeType: string) => mimeType.startsWith('video/')
@@ -671,7 +686,8 @@ const lookingFor = and(eq(outgoingMessages.reconciling, true), inArray(outgoingM
 /**
  * Another message that may own a match: in the same conversation, with the
  * same normalised text, attempted late enough to fall in the same window,
- * and still unsettled or sent without a platform ID.
+ * and still unsettled or sent without a platform ID. A private reply to a
+ * comment is a message too, and which conversation it is in is not known.
  */
 async function rivalFor(executor: Executor, message: Outgoing) {
   const attempted = (message.attemptedAt ?? message.updatedAt).getTime()
@@ -680,6 +696,9 @@ async function rivalFor(executor: Executor, message: Outgoing) {
     gte(outgoingMessages.attemptedAt, new Date(attempted - 2 * messageReconcileSkewMs)),
     or(inArray(outgoingMessages.state, ['sending', 'uncertain']), and(eq(outgoingMessages.state, 'failed'), eq(outgoingMessages.reconciling, true)),
       and(eq(outgoingMessages.state, 'sent'), isNull(outgoingMessages.platformMessageId)))))
+  others.push(...await executor.select({ id: replies.id, text: replies.text }).from(replies).where(and(eq(replies.channelId, message.channelId), eq(replies.private, true),
+    gte(replies.attemptedAt, new Date(attempted - 2 * messageReconcileSkewMs)),
+    or(inArray(replies.state, ['sending', 'uncertain']), and(eq(replies.state, 'failed'), eq(replies.reconciling, true)), and(eq(replies.state, 'sent'), isNull(replies.platformReplyId))))))
   const text = normalizeReplyText(message.text)
   return others.find(other => normalizeReplyText(other.text) === text) ?? null
 }
@@ -721,6 +740,8 @@ export async function reconcileDueMessages(context: EngineContext, budget?: Call
         if (!await takeBrowserLook(context, channel)) throw new BrowserBlocked('account_blocked', 'The account is not to be read now')
         const others = await context.db.select({ id: outgoingMessages.platformMessageId }).from(outgoingMessages)
           .where(and(eq(outgoingMessages.channelId, channel.id), ne(outgoingMessages.id, message.id), isNotNull(outgoingMessages.platformMessageId)))
+        others.push(...await context.db.select({ id: replies.platformReplyId }).from(replies)
+          .where(and(eq(replies.channelId, channel.id), eq(replies.private, true), isNotNull(replies.platformReplyId))))
         result = await adapter.findMessage(driver.app, { channel: channelTarget(channel), token: driver.token, conversationExternalId: conversation.externalId,
           text: message.text, ...(message.mediaId ? { file: true as const } : {}), since: new Date(attempted - messageReconcileSkewMs), excludeExternalIds: others.flatMap(row => row.id ? [row.id] : []),
           ...(driver.browserAccount ? { browserAccount: driver.browserAccount, attemptId: `${message.id}-${message.attemptCount}` } : {}) })

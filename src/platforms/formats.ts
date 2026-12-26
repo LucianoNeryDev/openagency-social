@@ -13,7 +13,7 @@ export const postFormats: Partial<Record<ChannelKind, readonly string[]>> = {
   youtube_channel: ['video', 'short'],
   x_account: ['post', 'thread'],
   threads_account: ['post', 'thread'],
-  threads_profile: ['post'],
+  threads_profile: ['post', 'thread'],
   tiktok_account: ['video', 'photo'],
   linkedin_profile: ['post'],
   linkedin_page: ['post'],
@@ -55,6 +55,8 @@ export const firstCommentSchema = z.string().trim().min(1).max(10_000).refine(te
 /** Lines holding only `---` separate the posts of a thread. */
 const separator = /^[ \t]*---[ \t]*$/m
 export const threadParts = { min: 2, max: 25 }
+/** Kinds whose platform takes a thread one post at a time: the job publishes the first, src/jobs/thread-posts.ts the rest. */
+export const oneByOneThreads: ReadonlySet<ChannelKind> = new Set(['threads_profile'])
 
 /** A thread's posts: the content split on lines that hold only `---`, each trimmed, empty ones dropped. */
 export function splitThread(content: string): string[] {

@@ -17,7 +17,7 @@ import { cancelJobs, listJobs, reconcileJob, resolveJob, resolveJobSchema, resto
 import { answeringHealth, publishingHealth } from '../jobs/health.js'
 import type { WorkerHealth } from '../jobs/worker.js'
 import { errorFields, log } from '../log.js'
-import { maxMediaBytes, readMedia, storeMedia } from '../media.js'
+import { byteRange, maxMediaBytes, readMedia, storeMedia } from '../media.js'
 import { RateLimited } from '../platforms/types.js'
 import { retryAfterSeconds } from '../pause.js'
 import { readChannelMetrics } from '../channel-metrics.js'
@@ -26,9 +26,11 @@ import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
 import { listOutsidePosts } from '../outside-posts.js'
 import { readResponses, watchResponses } from '../responses.js'
 import { deletePost, deletePostSchema, listDeletedPosts } from '../post-deletion.js'
+import { readPostComments, readPostCommentsSchema, setPostComments, setPostCommentsSchema } from '../post-comments.js'
 import { editPost, editPostSchema } from '../post-editing.js'
 import { deleteMessageSchema, deleteSentMessage } from '../message-changes.js'
 import { likeCommentSchema, messageReactionSchema, setCommentLiked, setMessageReaction } from '../reactions.js'
+import { channelPlace } from '../places.js'
 import { deleteReplySchema, deleteSentReply, hideCommentSchema, setCommentHidden } from '../moderation.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
@@ -87,6 +89,8 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.get('/v1/tenants/:org/channels', authed(async event => ({ channels: await listChannels(context, organizationId.parse(getRouterParam(event, 'org'))) })))
   router.post('/v1/tenants/:org/channels/:channel/disable', authed(async event => disableChannel(context,
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
+  router.get('/v1/tenants/:org/channels/:channel/place', authed(async event => channelPlace(context,
+    organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
   router.get('/v1/tenants/:org/publishing', authed(async event => readPublishing(context.db, organizationId.parse(getRouterParam(event, 'org')))))
   router.put('/v1/tenants/:org/publishing', authed(async event => {
     const body = bodies.publishing.parse(await readJson(event))
@@ -99,12 +103,20 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     setResponseStatus(event, 201)
     return storeMedia(context, org, name, String(getRequestHeader(event, 'content-type') ?? '').split(';')[0]!.trim(), event.node.req)
   }))
-  // Bytes for the dashboard's signed public media route.
+  // Bytes for the dashboard's previews and its signed public media route, whole or the part a video player asks for.
   router.get('/v1/tenants/:org/media/:media', authed(async event => {
     const file = await readMedia(context.db, organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'media')))
-    setResponseHeaders(event, { 'content-type': file.mimeType, 'content-length': file.sizeBytes, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+    const range = byteRange(getRequestHeader(event, 'range'), file.sizeBytes)
+    setResponseHeaders(event, { 'content-type': file.mimeType, 'accept-ranges': 'bytes', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+    if (range === 'unsatisfiable') {
+      setResponseStatus(event, 416)
+      setResponseHeaders(event, { 'content-range': `bytes */${file.sizeBytes}` })
+      return ''
+    }
+    if (range) setResponseStatus(event, 206)
+    setResponseHeaders(event, { 'content-length': range ? range.end - range.start + 1 : file.sizeBytes, ...(range ? { 'content-range': `bytes ${range.start}-${range.end}/${file.sizeBytes}` } : {}) })
     // A failure part way through closes the connection, so the reader sees a short file.
-    await pipeline(Readable.from(file.chunks()), event.node.res).catch(() => undefined)
+    await pipeline(Readable.from(range ? file.part(range) : file.chunks()), event.node.res).catch(() => undefined)
   }))
 
   // Browser accounts: adding one and signing it in. A login arrives sealed to the runner's key, never in the clear.
@@ -383,6 +395,11 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   // Replaces the text of a post this engine published, on the platform. Repeating it changes nothing.
   router.post('/v1/jobs/:id/edit', authed(async event => editPost(context, z.uuid().parse(getRouterParam(event, 'id')),
     editPostSchema.parse(await readJson(event)))))
+  // Whether people can comment on a post this engine published: read from the platform, and switched there.
+  router.get('/v1/jobs/:id/comments', authed(async event => readPostComments(context, z.uuid().parse(getRouterParam(event, 'id')),
+    readPostCommentsSchema.parse(getQuery(event)))))
+  router.put('/v1/jobs/:id/comments', authed(async event => setPostComments(context, z.uuid().parse(getRouterParam(event, 'id')),
+    setPostCommentsSchema.parse(await readJson(event)))))
   router.post('/v1/jobs/:id/retry', authed(async event => retryJob(context, z.uuid().parse(getRouterParam(event, 'id')),
     retryJobSchema.parse(await readJson(event)))))
   router.post('/v1/jobs/:id/reconcile', authed(async event => {

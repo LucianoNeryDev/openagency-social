@@ -134,6 +134,104 @@ describe('Instagram formats', () => {
     expect(ig({ format: 'feed', shareToFeed: true }, [jpeg()])).toBe('invalid_settings')
   })
 
+  it('invites up to three accounts to a feed post, carousel or reel, never to a story', () => {
+    const three = ['miniworlddev', 'Orb.Vora', 'pixel_legends']
+    expect(ig({ collaborators: three }, [jpeg()])).toBe('ok')
+    expect(ig({ format: 'carousel', collaborators: three }, [jpeg(), mp4()])).toBe('ok')
+    expect(ig({ format: 'reel', collaborators: ['miniworlddev'], shareToFeed: false }, [mp4()])).toBe('ok')
+    expect(ig({ format: 'story', collaborators: ['miniworlddev'] }, [jpeg()])).toBe('invalid_settings')
+    for (const collaborators of [[], [...three, 'fourth'], ['same', 'SAME'], ['@name'], ['a name'], ['x'.repeat(31)], ['name', ''], 'name']) {
+      expect(ig({ collaborators }, [jpeg()])).toBe('invalid_settings')
+    }
+    expect(() => adapter.validateSettings('instagram_account', { collaborators: ['@name'] }, [jpeg()])).toThrow('without @')
+    expect(adapter.limits('instagram_account').maxCollaborators).toBe(3)
+    expect(new InstagramLoginAdapter({ version: 'v26.0' }).limits().maxCollaborators).toBe(3)
+    expect(adapter.limits('facebook_page')).not.toHaveProperty('maxCollaborators')
+  })
+
+  it('sends the invitations with the container that is published, not with a carousel\'s items', async () => {
+    const ready = () => json({ status_code: 'FINISHED' })
+    const settings = { collaborators: ['miniworlddev', 'orbvora'] }
+    const invited = JSON.stringify(settings.collaborators)
+    const sent = (call: { body?: unknown }) => (call.body as URLSearchParams).get('collaborators')
+    const feed = meta([json({ id: '900' }), ready(), json({ id: '18000' }), json({})])
+    await feed.adapter.publish(app, input({ channel: igChannel, media: [file('i1', 'image/jpeg')], settings }))
+    expect(sent(feed.calls[0]!)).toBe(invited)
+    const reel = meta([json({ id: '900' }), ready(), json({ id: '18000' }), json({})])
+    await reel.adapter.publish(app, input({ channel: igChannel, media: [file('v1', 'video/mp4')], settings }))
+    expect(sent(reel.calls[0]!)).toBe(invited)
+    const carousel = meta([json({ id: '901' }), json({ id: '902' }), ready(), ready(), json({ id: '903' }), ready(), json({ id: '18002' }), json({})])
+    await carousel.adapter.publish(app, input({ channel: igChannel, media: [file('i1', 'image/jpeg'), file('i2', 'image/jpeg')], settings }))
+    expect([sent(carousel.calls[0]!), sent(carousel.calls[1]!), sent(carousel.calls[4]!)]).toEqual([null, null, invited])
+  })
+
+  it('tags people at a point of a single photo, and by name on a reel or a story', async () => {
+    const at = { username: 'orb.vora', x: 0.25, y: 0.8 }
+    const name = { username: 'orb.vora' }
+    expect(ig({ userTags: [at] }, [jpeg()])).toBe('ok')
+    expect(ig({ format: 'reel', userTags: [name] }, [mp4()])).toBe('ok')
+    expect(ig({ format: 'story', userTags: [name] }, [jpeg()])).toBe('ok')
+    // A photo needs the point, a reel and a story take none, a carousel takes no tags.
+    expect(ig({ userTags: [name] }, [jpeg()])).toBe('invalid_settings')
+    expect(ig({ format: 'reel', userTags: [at] }, [mp4()])).toBe('invalid_settings')
+    expect(ig({ format: 'story', userTags: [at] }, [jpeg()])).toBe('invalid_settings')
+    expect(ig({ format: 'carousel', userTags: [at] }, [jpeg(), jpeg()])).toBe('invalid_settings')
+    expect(ig({ userTags: [at] }, [jpeg(), jpeg()])).toBe('invalid_settings')
+    for (const userTags of [[], [{ ...at, x: 1.01 }], [{ ...at, y: -0.1 }], [at, { ...at, username: 'ORB.VORA' }], [{ ...at, username: '@orb' }], [{ ...at, id: 1 }],
+      Array.from({ length: 21 }, (_, index) => ({ ...at, username: `name${index}` }))]) expect(ig({ userTags }, [jpeg()])).toBe('invalid_settings')
+    expect(adapter.limits('instagram_account').maxUserTags).toBe(20)
+    expect(new InstagramLoginAdapter({ version: 'v26.0' }).limits().maxUserTags).toBe(20)
+    expect(adapter.limits('facebook_page')).not.toHaveProperty('maxUserTags')
+
+    for (const [settings, media] of [[{ userTags: [at] }, file('i1', 'image/jpeg')], [{ format: 'reel', userTags: [name] }, file('v1', 'video/mp4')],
+      [{ format: 'story', userTags: [name] }, file('i1', 'image/jpeg')]] as const) {
+      const sent = meta([json({ id: '900' }), json({ status_code: 'FINISHED' }), json({ id: '18000' }), json({})])
+      expect(await sent.adapter.publish(app, input({ channel: igChannel, media: [media], settings }))).toMatchObject({ kind: 'published' })
+      expect((sent.calls[0]!.body as URLSearchParams).get('user_tags')).toBe(JSON.stringify(settings.userTags))
+    }
+  })
+
+  it('says the place of a photo, a carousel or a reel, on the container that is published', async () => {
+    const location = { id: '101', name: 'Trattoria da Rosa' }
+    for (const [settings, media] of [[{ location }, [jpeg()]], [{ location }, [jpeg(), jpeg()]], [{ format: 'reel', location }, [mp4()]]] as const) expect(ig(settings, [...media])).toBe('ok')
+    expect(ig({ format: 'story', location }, [jpeg()])).toBe('invalid_settings')
+    for (const wrong of ['101', { id: '101' }, { ...location, id: 'da-rosa' }, { ...location, name: ' ' }, { ...location, city: 'Reggio' }]) expect(ig({ location: wrong }, [jpeg()])).toBe('invalid_settings')
+    // The reference names it for accounts linked to a Page.
+    const login = new InstagramLoginAdapter({ version: 'v26.0' })
+    expect(() => login.validateSettings('instagram_account', { location }, [jpeg()])).toThrow('linked to a Facebook Page')
+    expect(login.limits()).not.toHaveProperty('takesLocation')
+    expect(adapter.limits('instagram_account').takesLocation).toBe(true)
+    expect(adapter.limits('facebook_page')).not.toHaveProperty('takesLocation')
+
+    const sent = meta([json({ id: '901' }), json({ id: '902' }), json({ status_code: 'FINISHED' }), json({ status_code: 'FINISHED' }), json({ id: '900' }), json({ status_code: 'FINISHED' }), json({ id: '18000' }), json({})])
+    expect(await sent.adapter.publish(app, input({ channel: igChannel, media: [file('i1', 'image/jpeg'), file('i2', 'image/jpeg')], settings: { location } }))).toMatchObject({ kind: 'published' })
+    expect(sent.calls.flatMap(call => call.body instanceof URLSearchParams && call.body.has('location_id') ? [[call.body.get('media_type'), call.body.get('location_id')]] : []))
+      .toEqual([['CAROUSEL', '101']])
+    const photo = meta([json({ id: '900' }), json({ status_code: 'FINISHED' }), json({ id: '18000' }), json({})])
+    await photo.adapter.publish(app, input({ channel: igChannel, media: [file('i1', 'image/jpeg')], settings: { location } }))
+    expect((photo.calls[0]!.body as URLSearchParams).get('location_id')).toBe('101')
+  })
+
+  it('reads the linked Page as the account\'s own place, only with a point on the map', async () => {
+    const at = { street: 'Via Roma 1', city: 'Reggio Emilia', latitude: 44.69, longitude: 10.63 }
+    const read = async (page: object, channel: typeof igChannel = igChannel) => {
+      const { adapter: reader, calls } = meta([json({ id: '101', name: 'Trattoria da Rosa', ...page })])
+      return { place: await reader.place(app, { channel, token: 'page-token' }), calls }
+    }
+    const { place, calls } = await read({ location: at })
+    expect(place).toEqual({ id: '101', name: 'Trattoria da Rosa', address: 'Via Roma 1, Reggio Emilia' })
+    expect(new URL(calls[0]!.url).pathname).toBe('/v26.0/me')
+    expect((await read({ location: { latitude: 44.69, longitude: 10.63 } })).place).toEqual({ id: '101', name: 'Trattoria da Rosa', address: null })
+    for (const location of [undefined, { city: 'Reggio Emilia' }]) expect((await read({ location })).place).toBeNull()
+  })
+
+  it('publishes nothing when Instagram refuses an invited account', async () => {
+    const { adapter, calls } = meta([json({ error: { message: 'Invalid user', type: 'OAuthException', code: 100 } }, 400)])
+    expect(await adapter.publish(app, input({ channel: igChannel, media: [file('i1', 'image/jpeg')], settings: { collaborators: ['nobody'] } })))
+      .toMatchObject({ kind: 'failed', retryable: false })
+    expect(calls).toHaveLength(1)
+  })
+
   it('publishes a story without its caption, an image or a video', async () => {
     const image = meta([json({ id: '900' }), json({ status_code: 'FINISHED' }), json({ id: '18000' }), json({ permalink: 'https://www.instagram.com/stories/b/1/' })])
     expect(await image.adapter.publish(app, input({ channel: igChannel, media: [file('s1', 'image/jpeg')], settings: { format: 'story' } })))

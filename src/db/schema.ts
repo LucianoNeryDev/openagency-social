@@ -218,11 +218,33 @@ export interface FirstCommentReceipt {
   updatedAt: string
 }
 
+/**
+ * The posts of a thread after its first, on a channel whose platform takes
+ * them one at a time (src/jobs/thread-posts.ts): `pending` between two of
+ * them, `sending` while one's request is out, then `posted` or `failed`. It
+ * never changes the job's own state.
+ */
+export interface ThreadReceipt {
+  state: 'pending' | 'sending' | 'posted' | 'failed'
+  /** The posts of the whole thread, its first included. */
+  total: number
+  /** Platform IDs of the posts written after the first, in order. */
+  externalIds: string[]
+  /** Why it stopped: `uncertain` (the next post may be out; nothing more is written), `too_late`, `channel_inactive`, `post_deleted`, or the platform's refusal. */
+  code?: string
+  /** Tries of the next post so far. */
+  tries: number
+  /** Not before this instant (a retry). */
+  notBefore?: string
+  updatedAt: string
+}
+
 export interface JobReceipt {
   externalId: string
   url?: string
   settledBy: 'worker' | 'reconcile' | 'operator'
   firstComment?: FirstCommentReceipt
+  thread?: ThreadReceipt
 }
 
 /** What a person made the published post say instead (src/post-editing.ts); without a title, the video kept the one it had. */
@@ -485,6 +507,8 @@ export const replies = pgTable('replies', {
   parentExternalId: text('parent_external_id').notNull(),
   targetExternalId: text('target_external_id').notNull(),
   text: text('text').notNull(),
+  // A direct message to whoever wrote the comment, in place of a reply under it: its platform ID is then the message's.
+  private: boolean('private').notNull().default(false),
   approvedByUserId: text('approved_by_user_id').notNull(),
   approvedAt: timestamp('approved_at', { withTimezone: true }).notNull(),
   // As for outgoing messages: `automation` with the engine draft it sends.
@@ -527,6 +551,7 @@ export const replies = pgTable('replies', {
   check('replies_settled_by', sql`settled_by is null or settled_by in ('worker', 'reconcile', 'operator')`),
   check('replies_resolution', sql`resolution is null or resolution in ('sent', 'not_sent')`),
   check('replies_approved_via', sql`approved_via in ('person', 'automation') and (approved_via = 'automation') = (draft_id is not null)`),
+  check('replies_private', sql`not private or approved_via = 'person'`),
   uniqueIndex('replies_draft').on(table.draftId).where(sql`draft_id is not null`),
   unique('replies_request_key').on(table.requestKey),
   unique('replies_revision_unique').on(table.organizationId, table.replyId, table.revision),

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { and, eq } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { finishConnect, setPublishing, startConnect } from '../src/channels.js'
+import { finishConnect, listChannels, setPublishing, startConnect } from '../src/channels.js'
 import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
 import { channels, events, jobs, postMetrics, providerApps } from '../src/db/schema.js'
@@ -10,8 +10,9 @@ import { reconcileJob, resolveJob, submitJobs, type SubmitInput } from '../src/j
 import { claimNext, executeClaimed } from '../src/jobs/worker.js'
 import { storeMedia } from '../src/media.js'
 import { collectDueMetrics, metricsWindowMs } from '../src/metrics.js'
+import { channelPlace } from '../src/places.js'
 import type {
-  ConnectedAccount, FirstCommentInput, MetricsInput, MetricsResult, PlatformAdapter, PublishOutcome, ReconcileOutcome, ReplyOutcome,
+  ConnectedAccount, FirstCommentInput, MetricsInput, MetricsResult, Place, PlaceInput, PlatformAdapter, PublishOutcome, ReconcileOutcome, ReplyOutcome,
 } from '../src/platforms/types.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
@@ -94,6 +95,27 @@ describe.skipIf(!required)('post formats on PostgreSQL 17', () => {
   }
 
   const read = async (id: string) => (await db.select().from(jobs).where(eq(jobs.id, id)))[0]!
+
+  it('reads the account\'s own place each time it is asked, for its own tenant, and stores nothing', async () => {
+    const channel = await connect()
+    await expect(channelPlace(context, org, channel.id)).rejects.toMatchObject({ status: 409, code: 'not_supported' })
+    const place = { id: '101', name: 'Bottega', address: 'Via Roma 1, Reggio Emilia' }
+    const asked: PlaceInput[] = []
+    let answer = async (): Promise<Place | null> => place
+    Object.assign(adapter, { limits: () => ({ maxLength: 100, maxMedia: 2, takesLocation: true as const }),
+      place: async (_app: unknown, input: PlaceInput) => { asked.push(input); return answer() } })
+    expect((await listChannels(context, org))[0]).toMatchObject({ takesLocation: true })
+    expect(await channelPlace(context, org, channel.id)).toEqual({ place })
+    expect(asked[0]).toMatchObject({ token: 'token-secret', channel: { kind: 'facebook_page' } })
+    answer = async () => null
+    expect(await channelPlace(context, org, channel.id)).toEqual({ place: null })
+    answer = async () => { throw new Error('boom') }
+    await expect(channelPlace(context, org, channel.id)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    await expect(channelPlace(context, 'org-other', channel.id)).rejects.toMatchObject({ status: 404 })
+    await db.update(channels).set({ status: 'needs_reauth' }).where(eq(channels.id, channel.id))
+    await expect(channelPlace(context, org, channel.id)).rejects.toMatchObject({ status: 409, code: 'channel_inactive' })
+    expect(asked).toHaveLength(3)
+  })
 
   it('posts the first comment once, after the post, and never again', async () => {
     const id = await published()
