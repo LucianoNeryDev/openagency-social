@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Tagging people in an Instagram photo, reel or story** (`settings.userTags`),
+  on a photo at the point they are. Channels that take it say `maxUserTags`
+  ([docs](docs/api.md#people-tagged-on-instagram)). Not yet tried on a live
+  account.
 - **Inviting collaborators to an Instagram post**: up to three accounts on a
   post, carousel or reel (`settings.collaborators`), as from the app. Channels
   that take it say `maxCollaborators`

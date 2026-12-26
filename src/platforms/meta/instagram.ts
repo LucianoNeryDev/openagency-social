@@ -44,10 +44,23 @@ const collaboratorsSchema = z.array(z.string().regex(/^[A-Za-z0-9._]{1,30}$/)).m
   .refine(names => new Set(names.map(name => name.toLowerCase())).size === names.length, 'the same account twice').optional()
 
 /**
+ * People tagged in a photo, a reel or a story (`user_tags`, same reference,
+ * read 2026-12-26): public usernames, on a photo with the point it shows
+ * (`x` from the left and `y` from the top, 0 to 1), which the reference
+ * requires there and does not take on a reel. It says nothing of a carousel's
+ * items, so a carousel takes none. It gives no maximum: 20 is what the app
+ * allows on a post, and Instagram has the last word.
+ */
+export const maxUserTags = 20
+const tagPoint = z.number().min(0).max(1)
+const userTagsSchema = z.array(z.strictObject({ username: z.string().regex(/^[A-Za-z0-9._]{1,30}$/), x: tagPoint.optional(), y: tagPoint.optional() })).min(1).max(maxUserTags)
+  .refine(tags => new Set(tags.map(tag => tag.username.toLowerCase())).size === tags.length, 'the same account twice').optional()
+
+/**
  * Instagram settings, for every format. Which ones a format takes is checked
  * by `validateInstagram`: image posts take `format`, `firstComment` and
- * `collaborators`, reels also `shareToFeed` and `thumbOffsetMs`, stories only
- * `format`.
+ * `collaborators`, a single photo also `userTags`, reels all of them with
+ * `shareToFeed` and `thumbOffsetMs`, stories only `format` and `userTags`.
  */
 const instagramSettingsSchema = z.strictObject({
   format: z.enum(['feed', 'carousel', 'reel', 'story']).optional(),
@@ -57,14 +70,15 @@ const instagramSettingsSchema = z.strictObject({
   thumbOffsetMs: z.number().int().min(0).max(15 * 60_000).optional(),
   firstComment: firstCommentSchema,
   collaborators: collaboratorsSchema,
+  userTags: userTagsSchema,
 })
 type InstagramSettings = z.infer<typeof instagramSettingsSchema>
 export type InstagramFormat = NonNullable<InstagramSettings['format']>
 const formatSettings: Record<InstagramFormat, ReadonlySet<string>> = {
-  feed: new Set(['format', 'firstComment', 'collaborators']),
+  feed: new Set(['format', 'firstComment', 'collaborators', 'userTags']),
   carousel: new Set(['format', 'firstComment', 'collaborators']),
-  reel: new Set(['format', 'shareToFeed', 'thumbOffsetMs', 'firstComment', 'collaborators']),
-  story: new Set(['format']),
+  reel: new Set(['format', 'shareToFeed', 'thumbOffsetMs', 'firstComment', 'collaborators', 'userTags']),
+  story: new Set(['format', 'userTags']),
 }
 
 /** Instagram's limits for API-published feed images. */
@@ -146,11 +160,17 @@ export function validateInstagram(settings: Record<string, unknown>, media: Medi
   if (!parsed.success && allowed.has('collaborators') && parsed.error.issues.some(issue => issue.path[0] === 'collaborators')) {
     throw invalid('invalid_settings', `collaborators is 1 to ${maxCollaborators} different Instagram usernames, without @`)
   }
-  if (!parsed.success || Object.keys(settings).some(key => !allowed.has(key))) {
-    if (format === 'reel') throw invalid('invalid_settings', 'Instagram reels take only format, shareToFeed, thumbOffsetMs, firstComment and collaborators')
-    if (format === 'story') throw invalid('invalid_settings', 'Instagram stories take only format')
-    throw invalid('invalid_settings', 'Instagram image posts take no channel settings but format, firstComment and collaborators')
+  if (!parsed.success && allowed.has('userTags') && parsed.error.issues.some(issue => issue.path[0] === 'userTags')) {
+    throw invalid('invalid_settings', `userTags is 1 to ${maxUserTags} different Instagram accounts: {username, x, y}, the username without @`)
   }
+  if (!parsed.success || Object.keys(settings).some(key => !allowed.has(key))) {
+    if (format === 'reel') throw invalid('invalid_settings', 'Instagram reels take only format, shareToFeed, thumbOffsetMs, firstComment, collaborators and userTags')
+    if (format === 'story') throw invalid('invalid_settings', 'Instagram stories take only format and userTags')
+    throw invalid('invalid_settings', 'Instagram image posts take no channel settings but format, firstComment and collaborators, and userTags on a single photo')
+  }
+  const tags = parsed.data.userTags ?? []
+  if (format === 'feed' && tags.some(tag => tag.x === undefined || tag.y === undefined)) throw invalid('invalid_settings', 'People tagged in an Instagram photo need x and y')
+  if (format !== 'feed' && tags.some(tag => tag.x !== undefined || tag.y !== undefined)) throw invalid('invalid_settings', 'People tagged in an Instagram reel or story take no x and y')
   switch (format) {
     case 'reel':
       if (!isVideo(media[0]!) || media.length > 2 || (media[1] && media[1].mimeType !== 'image/jpeg')) {
@@ -215,6 +235,7 @@ export class InstagramPublisher {
     const described = (file: MediaFile): Record<string, string> => file.description ? { alt_text: file.description } : {}
     // On the container that is published, never on a carousel's items. A name Instagram refuses fails here, with nothing visible yet.
     const invited: Record<string, string> = settings.collaborators ? { collaborators: JSON.stringify(settings.collaborators) } : {}
+    const tagged: Record<string, string> = settings.userTags ? { user_tags: JSON.stringify(settings.userTags) } : {}
     let containerId: string
     try {
       if (format === 'reel') {
@@ -222,14 +243,14 @@ export class InstagramPublisher {
         containerId = await container({
           media_type: 'REELS', video_url: input.media[0]!.publicUrl!, caption: input.content,
           share_to_feed: String(settings.shareToFeed ?? true),
-          ...(cover ? { cover_url: cover } : settings.thumbOffsetMs === undefined ? {} : { thumb_offset: String(settings.thumbOffsetMs) }), ...invited,
+          ...(cover ? { cover_url: cover } : settings.thumbOffsetMs === undefined ? {} : { thumb_offset: String(settings.thumbOffsetMs) }), ...invited, ...tagged,
         })
       } else if (format === 'story') {
         // A story publishes no caption.
         const file = input.media[0]!
-        containerId = await container({ media_type: 'STORIES', ...(isVideo(file) ? { video_url: file.publicUrl! } : { image_url: file.publicUrl! }) })
+        containerId = await container({ media_type: 'STORIES', ...(isVideo(file) ? { video_url: file.publicUrl! } : { image_url: file.publicUrl! }), ...tagged })
       } else if (format === 'feed') {
-        containerId = await container({ image_url: input.media[0]!.publicUrl!, caption: input.content, ...described(input.media[0]!), ...invited })
+        containerId = await container({ image_url: input.media[0]!.publicUrl!, caption: input.content, ...described(input.media[0]!), ...invited, ...tagged })
       } else {
         // Each item is its own container; videos are VIDEO items, never reels (reels cannot be in a carousel).
         const children: string[] = []

@@ -358,6 +358,8 @@ export interface ChannelLimits {
   firstCommentMaxLength?: number
   /** How many accounts a post can invite as co-authors (`settings.collaborators`); absent where none. */
   maxCollaborators?: number
+  /** How many people a single photo, a reel or a story can tag (`settings.userTags`); absent where none. */
+  maxUserTags?: number
   /** The post formats the kind publishes (`settings.format`), src/platforms/formats.ts. */
   formats?: string[]
   /** Whether a photo's description (alternative text) goes with it; absent: it is left out. */

@@ -3,7 +3,7 @@ import type { ChannelKind } from '../../db/schema.js'
 import { invalid } from '../../errors.js'
 import { GraphClient, GraphError, spendAfterFirst, type GraphOptions } from '../meta/graph.js'
 import { instagramActivity } from '../meta/activity.js'
-import { InstagramPublisher, maxCarouselItems, maxCollaborators, validateInstagram, type ContainerPoll } from '../meta/instagram.js'
+import { InstagramPublisher, maxCarouselItems, maxCollaborators, maxUserTags, validateInstagram, type ContainerPoll } from '../meta/instagram.js'
 import { formatsOf } from '../formats.js'
 import { guardRateLimit, watchUsage } from '../meta/classify.js'
 import { instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics, orGone } from '../meta/metrics.js'
@@ -103,7 +103,7 @@ export class InstagramLoginAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, describesPhotos: true, ...formatsOf('instagram_account') }
+    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, describesPhotos: true, ...formatsOf('instagram_account') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[]) {

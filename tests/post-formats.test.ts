@@ -165,6 +165,32 @@ describe('Instagram formats', () => {
     expect([sent(carousel.calls[0]!), sent(carousel.calls[1]!), sent(carousel.calls[4]!)]).toEqual([null, null, invited])
   })
 
+  it('tags people at a point of a single photo, and by name on a reel or a story', async () => {
+    const at = { username: 'orb.vora', x: 0.25, y: 0.8 }
+    const name = { username: 'orb.vora' }
+    expect(ig({ userTags: [at] }, [jpeg()])).toBe('ok')
+    expect(ig({ format: 'reel', userTags: [name] }, [mp4()])).toBe('ok')
+    expect(ig({ format: 'story', userTags: [name] }, [jpeg()])).toBe('ok')
+    // A photo needs the point, a reel and a story take none, a carousel takes no tags.
+    expect(ig({ userTags: [name] }, [jpeg()])).toBe('invalid_settings')
+    expect(ig({ format: 'reel', userTags: [at] }, [mp4()])).toBe('invalid_settings')
+    expect(ig({ format: 'story', userTags: [at] }, [jpeg()])).toBe('invalid_settings')
+    expect(ig({ format: 'carousel', userTags: [at] }, [jpeg(), jpeg()])).toBe('invalid_settings')
+    expect(ig({ userTags: [at] }, [jpeg(), jpeg()])).toBe('invalid_settings')
+    for (const userTags of [[], [{ ...at, x: 1.01 }], [{ ...at, y: -0.1 }], [at, { ...at, username: 'ORB.VORA' }], [{ ...at, username: '@orb' }], [{ ...at, id: 1 }],
+      Array.from({ length: 21 }, (_, index) => ({ ...at, username: `name${index}` }))]) expect(ig({ userTags }, [jpeg()])).toBe('invalid_settings')
+    expect(adapter.limits('instagram_account').maxUserTags).toBe(20)
+    expect(new InstagramLoginAdapter({ version: 'v26.0' }).limits().maxUserTags).toBe(20)
+    expect(adapter.limits('facebook_page')).not.toHaveProperty('maxUserTags')
+
+    for (const [settings, media] of [[{ userTags: [at] }, file('i1', 'image/jpeg')], [{ format: 'reel', userTags: [name] }, file('v1', 'video/mp4')],
+      [{ format: 'story', userTags: [name] }, file('i1', 'image/jpeg')]] as const) {
+      const sent = meta([json({ id: '900' }), json({ status_code: 'FINISHED' }), json({ id: '18000' }), json({})])
+      expect(await sent.adapter.publish(app, input({ channel: igChannel, media: [media], settings }))).toMatchObject({ kind: 'published' })
+      expect((sent.calls[0]!.body as URLSearchParams).get('user_tags')).toBe(JSON.stringify(settings.userTags))
+    }
+  })
+
   it('publishes nothing when Instagram refuses an invited account', async () => {
     const { adapter, calls } = meta([json({ error: { message: 'Invalid user', type: 'OAuthException', code: 100 } }, 400)])
     expect(await adapter.publish(app, input({ channel: igChannel, media: [file('i1', 'image/jpeg')], settings: { collaborators: ['nobody'] } })))
