@@ -520,6 +520,8 @@ describe('Meta metrics', () => {
       for (const answer of [json({ data: [{ id: postId }] }), missing(), graphError(403, 10)]) {
         const error = await fakeGraph([missing(), answer]).adapter.metrics(app, metricsInput(kind, postId)).catch((value: unknown) => value)
         expect(error).toBeInstanceOf(GraphError)
+        // The log names the subcode, which tells a missing post from any other refusal.
+        expect((error as Error).message).toMatch(/returned 400 \(code 100\/33\)$/)
       }
       // Any other refusal is a failed read, and asks nothing more.
       const other = fakeGraph([graphError(400, 100)])

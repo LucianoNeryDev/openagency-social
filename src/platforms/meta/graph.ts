@@ -185,7 +185,7 @@ export class GraphClient {
         kind: 'http', status: response.status, code: error?.code, subcode: error?.error_subcode,
         transient: error?.is_transient === true || response.status >= 500,
         message: redactText(error?.message ?? `HTTP ${response.status}`, secrets).slice(0, 500),
-      }, `Graph ${method} ${path} returned ${response.status}${error?.code === undefined ? '' : ` (code ${error.code})`}`, usage)
+      }, `Graph ${method} ${path} returned ${response.status}${error?.code === undefined ? '' : ` (code ${error.code}${error.error_subcode === undefined ? '' : `/${error.error_subcode}`})`}`, usage)
     }
     return payload
   }
