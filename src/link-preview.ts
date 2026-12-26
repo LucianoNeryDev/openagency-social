@@ -53,8 +53,13 @@ function tagEnd(html: string, from: number) {
 /** The page's meta tags by `property` or `name`, the first of each, and its title. Read by hand: it goes through a page once, whatever is in it. */
 export function pageMeta(html: string) {
   const values = new Map<string, string>()
-  const lower = html.toLowerCase()
-  for (let at = lower.indexOf('<meta'); at !== -1;) {
+  // Looked for in the page itself: lowercasing it all moves what follows a letter that grows (`İ`).
+  const find = (what: string, from: number) => {
+    const pattern = new RegExp(what, 'gi')
+    pattern.lastIndex = from
+    return pattern.exec(html)?.index ?? -1
+  }
+  for (let at = find('<meta', 0); at !== -1;) {
     const end = tagEnd(html, at + 5)
     if (end !== -1) {
       const attributes = new Map<string, string>()
@@ -63,11 +68,11 @@ export function pageMeta(html: string) {
       const content = decoded(attributes.get('content') ?? '')
       if (name && content && !values.has(name)) values.set(name, content)
     }
-    at = lower.indexOf('<meta', end === -1 ? at + maxTagLength : end)
+    at = find('<meta', end === -1 ? at + maxTagLength : end)
   }
-  const open = lower.indexOf('<title')
+  const open = find('<title', 0)
   const start = open === -1 ? -1 : tagEnd(html, open + 6)
-  const close = start === -1 ? -1 : lower.indexOf('</title', start)
+  const close = start === -1 ? -1 : find('</title', start)
   return { values, title: close === -1 ? '' : decoded(html.slice(start + 1, Math.min(close, start + maxTagLength))) }
 }
 
@@ -120,7 +125,7 @@ export function createLinkPreviewReader(options: { timeoutMs?: number,
       for await (const part of response as AsyncIterable<Buffer>) {
         parts.push(part)
         size += part.length
-        if (size >= most) break
+        if (size > most) break
       }
       if (size > most && !cut) return null
       return { url, type: response.headers['content-type'] ?? '', bytes: Buffer.concat(parts) }

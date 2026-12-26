@@ -28,6 +28,11 @@ describe('a page\'s meta tags', () => {
     expect(Object.fromEntries(values)).toEqual({ 'og:title': 'Pane "nero" è qui', description: '3 > 2 > 1 €🍞' })
   })
 
+  it('are found after letters that grow in lowercase', () => {
+    const { values, title } = pageMeta(`<!-- ${'İ'.repeat(40)} --><meta property="og:title" content="İstanbul"><title>Kapalı Çarşı</title>`)
+    expect([values.get('og:title'), title]).toEqual(['İstanbul', 'Kapalı Çarşı'])
+  })
+
   it('that never end take no time', () => {
     const started = performance.now()
     for (const piece of ['<meta "', '<meta ', '<meta a=', '<title', '&#1']) pageMeta(piece.repeat(Math.floor(2_000_000 / piece.length)))
