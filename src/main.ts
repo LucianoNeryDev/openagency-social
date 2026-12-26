@@ -14,6 +14,8 @@ import { RunnerClient } from './platforms/browser/runner-client.js'
 import { BrowserAdapter } from './platforms/browser/adapter.js'
 import { browserRules } from './platforms/browser/rules.js'
 import { InstagramLoginAdapter } from './platforms/instagram/adapter.js'
+import { LinkedInAdapter, withBrowser as linkedInWithBrowser } from './platforms/linkedin/adapter.js'
+import { ThreadsAdapter, withBrowser as threadsWithBrowser } from './platforms/threads/adapter.js'
 import { MetaAdapter } from './platforms/meta/adapter.js'
 import { WhatsAppAdapter } from './platforms/whatsapp/adapter.js'
 import { baileysTransport } from './platforms/whatsapp/baileys.js'
@@ -42,6 +44,8 @@ const { db, pool } = createDatabase(config.databaseUrl, config.database)
 // Every request to Google reserves its units here first, on a pooled connection of its own: no caller holds one across a request to Google (src/credentials.ts).
 const youtubeShare = new YoutubeReadShare(db)
 const runner = config.runner ? new RunnerClient(config.runner) : undefined
+const threads = new ThreadsAdapter(config.threads.redirectUri ? { redirectUri: config.threads.redirectUri } : {})
+const linkedin = new LinkedInAdapter({ version: config.linkedin.version, ...(config.linkedin.redirectUri ? { redirectUri: config.linkedin.redirectUri } : {}) })
 const context: EngineContext = {
   db,
   ...(runner ? { runner } : {}),
@@ -59,7 +63,13 @@ const context: EngineContext = {
       sendLinked: input => whatsappLinks.send(input), reactLinked: input => whatsappLinks.react(input), deleteLinked: input => whatsappLinks.revoke(input),
       downloadLinked: input => whatsappLinks.download(input) })],
     ['youtube', new YoutubeAdapter({ ...(config.google.redirectUri ? { redirectUri: config.google.redirectUri } : {}), reserve: youtubeShare.reserver() })],
-    ...(runner ? Object.values(browserRules).map(rules => [rules.platform, new BrowserAdapter(runner, rules)] as const) : []),
+    ['threads', threads],
+    ['linkedin', linkedin],
+    ...(runner ? Object.values(browserRules).map(rules => {
+      const browser = new BrowserAdapter(runner, rules)
+      return [rules.platform, rules.platform === 'threads' ? threadsWithBrowser(threads, browser)
+        : rules.platform === 'linkedin' ? linkedInWithBrowser(linkedin, browser) : browser] as const
+    }) : []),
   ]),
   ...(config.xMetrics ? { xMetrics: config.xMetrics } : {}),
   ...(config.liquidApiKey ? { decisionModel: new LiquidDecisionModel({ apiKey: config.liquidApiKey }) } : {}),

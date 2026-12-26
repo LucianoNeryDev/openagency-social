@@ -42,7 +42,7 @@ const maxThreadSteps = 10
 /** A Meta permission named in an error message ("(#200) Requires pages_manage_engagement permission"), if any. */
 export function namedPermission(message: string, expected: string) {
   if (message.includes(expected)) return expected
-  return /\b(?:pages|instagram|ads|business|read)_[a-z_]+\b/.exec(message)?.[0]
+  return /\b(?:pages|instagram|threads|ads|business|read)_[a-z_]+\b/.exec(message)?.[0]
 }
 
 /** Whether an Instagram comment is the account's own: `user` names it, or the username is the account's. */
@@ -185,7 +185,7 @@ export async function editPagePost(graph: GraphClient, call: GraphCall, input: E
 }
 
 /** A request that can be made twice with the same end: one that may have been carried out is a failure to try again. */
-async function switched(permission: string, request: () => Promise<unknown>): Promise<HideCommentOutcome> {
+export async function switched(permission: string, request: () => Promise<unknown>): Promise<HideCommentOutcome> {
   try {
     successSchema.parse(await request())
   } catch (error) {

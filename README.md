@@ -33,6 +33,8 @@ platform's terms ([risks](docs/architecture.md#official-apis-and-the-browser-run
 | Facebook Pages | Text, image and link posts | Account and posts | Read and reply | Messenger |
 | Instagram (through a Page or Instagram's own login) | Images, carousels, reels | Account and posts | Read and reply | Yes |
 | YouTube | Videos | Channel and videos | Read and reply | — |
+| Threads (Threads' own login) | Text, images, videos, carousels | Account and posts | Read and reply | — |
+| LinkedIn profiles (LinkedIn's own login) | Text, images, videos | — | — | — |
 | WhatsApp business numbers (Cloud API) | — | — | — | Yes |
 | WhatsApp accounts linked by QR code (experimental, unofficial) | — | — | — | Yes |
 | TikTok, LinkedIn (profiles and Pages), Threads, Pinterest, Reddit | Through the browser runner (experimental, unofficial) | — | — | — |

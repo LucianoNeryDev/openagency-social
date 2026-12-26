@@ -749,6 +749,8 @@ export interface PlatformAdapter {
    * `replyRules`. Absent where the platform's API has no such thing.
    */
   hideComment?(app: ResolvedProviderApp | null, input: HideCommentInput): Promise<HideCommentOutcome>
+  /** Whether `hideComment` and `deleteReply` work on this kind, on a platform whose kinds differ; absent: on every kind. */
+  moderates?(kind: ChannelKind): boolean
   /** Whether this kind's comments can be liked by the account (`likeComment`). */
   likesComments?(kind: ChannelKind): boolean
   /** Likes a comment as the account, or takes the like back; the permission is the one replies need. */

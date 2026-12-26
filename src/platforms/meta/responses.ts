@@ -45,7 +45,7 @@ function date(value: string) {
 }
 
 /** Why Meta refused: a permission (10, 200-299), or a post that no longer exists (100/33). */
-function refusal(error: unknown, permission: string): string | null {
+export function refusal(error: unknown, permission: string): string | null {
   if (!(error instanceof GraphError) || error.failure.kind !== 'http') return null
   const code = error.failure.code ?? 0
   if (code === 10 || (code >= 200 && code <= 299)) return `Reading comments needs the ${permission} permission; connect the channel again to grant it.`

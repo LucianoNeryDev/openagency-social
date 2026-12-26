@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **LinkedIn profiles through LinkedIn's own API** (`linkedin_member`), beside
+  the browser: posts with text, up to 20 images or one video, edited and
+  deleted afterwards. Free with any LinkedIn app, no approval needed
+  ([setup](docs/deploy.md)). LinkedIn gives comments, numbers and messages to
+  approved partners only, so those stay with the browser's `linkedin_profile`.
+  The login ends after 60 days and has to be made again. Off until
+  `LINKEDIN_REDIRECT_URI` and a `linkedin` provider app are set. Migration
+  `0053_linkedin_member`.
+- **Threads through its own API** (`threads_profile`), beside the browser:
+  posts with text, images, videos and carousels, a first comment, replies read
+  and answered at every depth, hidden and deleted, posts deleted, and account
+  and post numbers. Free, and without App Review for the profiles added to the
+  app as testers ([setup](docs/deploy.md)). Off until `THREADS_REDIRECT_URI`
+  and a `threads` provider app are set; the browser's `threads_account`
+  channels work as before. Migration `0052_threads_profile`.
 - A new comment on a post of a Facebook Page or its Instagram account is
   read as soon as Meta says so, instead of at the post's next scheduled read
   (up to six hours later on older posts). `POST /v1/meta/notifications` takes
