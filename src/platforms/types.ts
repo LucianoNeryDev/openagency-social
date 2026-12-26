@@ -108,6 +108,9 @@ export interface MediaFile {
   name: string
   mimeType: string
   sizeBytes: number
+  /** An image's or video's size in pixels, when the file says. */
+  width?: number | null
+  height?: number | null
   /** The bytes in order. Chunks after the last are not read until asked for. */
   chunks: () => AsyncIterable<Buffer>
   /** Signed, short-lived URL the platform can fetch the file from, when public media is configured. */

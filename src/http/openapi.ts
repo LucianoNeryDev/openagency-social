@@ -14,6 +14,7 @@ import { likeCommentSchema, messageReactionSchema } from '../reactions.js'
 import { deleteReplySchema, hideCommentSchema } from '../moderation.js'
 import { webhookCreateSchema, webhookUpdateSchema } from '../webhooks.js'
 import { whatsappConnectSchema } from '../whatsapp.js'
+import { blueskyConnectSchema } from '../bluesky.js'
 import { bodies, organizationId, queries, requestKey, submitSchema } from './schemas.js'
 
 // The engine's routes as OpenAPI 3.1, built from the zod schemas the routes
@@ -47,6 +48,7 @@ export const operations: Operation[] = [
   { method: 'post', path: '/v1/connect/start', tag: 'Channels', summary: 'Start an OAuth connection through a provider app', body: bodies.connectStart },
   { method: 'post', path: '/v1/connect/finish', tag: 'Channels', summary: 'Finish an OAuth connection and store its channels', body: bodies.connectFinish },
   { method: 'delete', path: '/v1/tenants/:org', tag: 'Tenants', summary: 'Erase everything the engine holds for a tenant', body: bodies.eraseTenant },
+  { method: 'post', path: '/v1/tenants/:org/bluesky/accounts', tag: 'Channels', summary: 'Connect a Bluesky account with an app password', body: blueskyConnectSchema, status: 201 },
   { method: 'get', path: '/v1/tenants/:org/channels', tag: 'Channels', summary: 'List the tenant\'s channels' },
   { method: 'post', path: '/v1/tenants/:org/channels/:channel/disable', tag: 'Channels', summary: 'Disable a channel and delete its credential and third-party data' },
   { method: 'get', path: '/v1/tenants/:org/publishing', tag: 'Publishing', summary: 'Read pause, daily limit and time zone' },
