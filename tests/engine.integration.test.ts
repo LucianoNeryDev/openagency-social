@@ -1883,7 +1883,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       // This reader does not say whether the brand wrote a response: it stays unknown.
       expect(initial.responses[0]).toEqual({ id: expect.any(String), jobId: job!.id, channelId: channel!.id, platform: 'meta', externalId: expect.any(String),
         parentExternalId: null, author: { name: 'Mario Rossi', handle: null }, text: expect.any(String), likeCount: 0, replyCount: 0,
-        publishedAt: firstSeen.toISOString(), firstSeenAt: firstSeen.toISOString(), updatedAt: firstSeen.toISOString(), url: null, fromChannel: null, replyId: null, hidden: false })
+        publishedAt: firstSeen.toISOString(), firstSeenAt: firstSeen.toISOString(), updatedAt: firstSeen.toISOString(), url: null, fromChannel: null, replyId: null, hidden: false, liked: false })
       expect(initial.status).toEqual([{ jobId: job!.id, state: 'ok', reason: null, checkedAt: firstSeen.toISOString(),
         nextCheckAt: new Date(firstSeen.getTime() + 2 * minute).toISOString() }])
       expect(initial.cursor).toEqual(expect.any(String))
