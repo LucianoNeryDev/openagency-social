@@ -67,6 +67,7 @@ const environmentSchema = z.object({
   // imported channels only (`pnpm channel import`).
   GOOGLE_REDIRECT_URI: z.preprocess(value => value === '' ? undefined : value, z.url().refine(value => new URL(value).protocol === 'https:', 'redirect URI must be HTTPS').optional()),
   INSTAGRAM_REDIRECT_URI: z.preprocess(value => value === '' ? undefined : value, z.url().refine(value => new URL(value).protocol === 'https:', 'redirect URI must be HTTPS').optional()),
+  THREADS_REDIRECT_URI: z.preprocess(value => value === '' ? undefined : value, z.url().refine(value => new URL(value).protocol === 'https:', 'redirect URI must be HTTPS').optional()),
   // Dashboard API route that serves signed media URLs, e.g. https://dash-api.example.com/api/social/media
   PUBLIC_MEDIA_URL: z.url().refine(value => {
     const url = new URL(value)
@@ -123,6 +124,7 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env) {
     meta: { redirectUri: value.META_REDIRECT_URI, graphVersion: value.META_GRAPH_VERSION },
     google: { redirectUri: value.GOOGLE_REDIRECT_URI },
     instagram: { redirectUri: value.INSTAGRAM_REDIRECT_URI },
+    threads: { redirectUri: value.THREADS_REDIRECT_URI },
     publicMediaUrl: value.PUBLIC_MEDIA_URL,
     runner: value.RUNNER_URL && value.RUNNER_TOKEN ? { url: value.RUNNER_URL, token: value.RUNNER_TOKEN } : undefined,
     browserDailyReads: value.BROWSER_DAILY_READS,

@@ -40,7 +40,7 @@ export async function setCommentHidden(context: EngineContext, organizationId: s
   if (!row) throw notFound('Comment')
   const { response, channel } = row
   const adapter = adapterFor(context, channel.platform)
-  if (!adapter.hideComment) throw conflict('not_supported', 'Comments cannot be hidden on this platform')
+  if (!adapter.hideComment || adapter.moderates?.(channel.kind) === false) throw conflict('not_supported', 'Comments cannot be hidden on this platform')
   // Instagram always shows the owner's own comments, whatever is asked.
   if (response.fromChannel) throw conflict('own_comment', 'The account\'s own comment cannot be hidden')
   const availability = replyAvailability(context, channel)
@@ -82,7 +82,7 @@ export async function deleteSentReply(context: EngineContext, organizationId: st
   if (reply.deletedAt) return { reply: replyView(reply) }
   if (reply.state !== 'sent') throw conflict('not_sent', 'Only a sent reply can be deleted', { state: reply.state })
   const adapter = adapterFor(context, channel.platform)
-  if (!adapter.deleteReply) throw conflict('not_supported', 'Replies cannot be deleted on this platform')
+  if (!adapter.deleteReply || adapter.moderates?.(channel.kind) === false) throw conflict('not_supported', 'Replies cannot be deleted on this platform')
   // A person said it went out, and the platform never told which it is.
   if (!reply.platformReplyId) throw conflict('reply_unknown', 'The platform did not say which reply this is; delete it there')
   const availability = replyAvailability(context, channel)

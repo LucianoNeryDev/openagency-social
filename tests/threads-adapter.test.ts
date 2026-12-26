@@ -1,0 +1,250 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { ChannelKind } from '../src/db/schema.js'
+import { BrowserAdapter } from '../src/platforms/browser/adapter.js'
+import { browserRules } from '../src/platforms/browser/rules.js'
+import type { RunnerClient } from '../src/platforms/browser/runner-client.js'
+import { ThreadsAdapter, threadsLength, withBrowser } from '../src/platforms/threads/adapter.js'
+import { PostGone, RateLimited, ReauthRequired, type FindReplyInput, type MediaInfo, type PublishInput, type ReplyInput, type ResolvedProviderApp } from '../src/platforms/types.js'
+import { mediaFile } from './fixtures/media.js'
+
+const app: ResolvedProviderApp = { id: 'threads-test', platform: 'threads', externalAppId: '3000000000000001', secret: 'th-secret', settings: {} }
+const redirectUri = 'https://dash-api.example.com/api/social/connect/threads/callback'
+const user = '26000000000000001'
+const channel = { id: 'c1', kind: 'threads_profile' as ChannelKind, externalId: user }
+const token = 'THAA-token'
+
+type Answer = (() => Response) | Error
+const json = (body: unknown, status = 200) => () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+const refused = (code: number, message = 'boom', status = 400, extra: object = {}) => json({ error: { message, code, ...extra } }, status)
+const ready = json({ status: 'FINISHED' })
+
+/** Answers the requests in order, and keeps each as `METHOD path` with its parameters. */
+function threads(answers: Answer[], options: { redirectUri?: string } = { redirectUri }) {
+  const calls: Array<{ request: string, url: URL, form: Record<string, string> }> = []
+  const fetcher = (async (input: URL | string | Request, init?: RequestInit) => {
+    const url = new URL(String(input))
+    calls.push({ request: `${init?.method ?? 'GET'} ${url.pathname}`, url, form: init?.body instanceof URLSearchParams ? Object.fromEntries(init.body) : {} })
+    const answer = answers.shift()
+    if (!answer) throw new Error(`Unexpected request ${init?.method} ${url}`)
+    if (answer instanceof Error) throw answer
+    return answer()
+  }) as typeof fetch
+  return { calls, adapter: new ThreadsAdapter({ fetch: fetcher, containerPoll: { intervalMs: 1, attempts: 3 }, ...options }) }
+}
+
+const image = (id: string) => ({ ...mediaFile(id, `${id}.jpg`, 'image/jpeg'), publicUrl: `https://dash-api.example.com/media/${id}` })
+const video = (id: string) => ({ ...mediaFile(id, `${id}.mp4`, 'video/mp4'), publicUrl: `https://dash-api.example.com/media/${id}` })
+const post = (over: Partial<PublishInput> = {}): PublishInput => ({ attemptId: 'a1', channel, token, content: 'Buongiorno', media: [], settings: {}, ...over })
+const reply = (over: Partial<ReplyInput> = {}): ReplyInput => ({ channel, token, postExternalId: '100', targetExternalId: '200', text: 'Grazie!', ...over })
+const info = (mimeType: string, over: Partial<MediaInfo> = {}): MediaInfo => ({ id: mimeType, mimeType, sizeBytes: 1_000, width: null, height: null, ...over })
+
+describe('Threads login', () => {
+  it('asks for every permission, and connects the profile with a 60-day token', async () => {
+    const url = new URL(threads([]).adapter.authorizeUrl(app, 'state-value'))
+    expect(url.origin + url.pathname).toBe('https://threads.com/oauth/authorize')
+    expect(Object.fromEntries(url.searchParams)).toEqual({ client_id: app.externalAppId, redirect_uri: redirectUri, response_type: 'code', state: 'state-value',
+      scope: 'threads_basic,threads_content_publish,threads_read_replies,threads_manage_replies,threads_manage_insights,threads_delete' })
+    expect(() => threads([], {}).adapter.authorizeUrl(app, 's')).toThrow('not configured')
+
+    const { adapter, calls } = threads([json({ access_token: 'short', user_id: 1 }), json({ access_token: 'long', expires_in: 5_183_944 }), json({ id: user, username: 'bottega' }),
+      json({ data: { is_valid: true, expires_at: 1_803_000_000, data_access_expires_at: 1_805_000_000, scopes: ['threads_basic', 'threads_manage_replies'] } })])
+    const [account] = await adapter.finishConnect(app, 'code-1')
+    expect(account).toMatchObject({ kind: 'threads_profile', externalId: user, name: '@bottega', token: 'long', grantedScopes: ['threads_basic', 'threads_manage_replies'],
+      access: { expiresAt: null, dataAccessExpiresAt: new Date(1_805_000_000_000) } })
+    expect(account!.tokenExpiresAt!.getTime()).toBeGreaterThan(Date.now() + 59 * 86_400_000)
+    expect(calls.map(call => call.url.origin + call.url.pathname)).toEqual(['https://graph.threads.com/oauth/access_token', 'https://graph.threads.com/access_token', 'https://graph.threads.com/v1.0/me',
+      'https://graph.threads.com/v1.0/debug_token'])
+    expect(calls[0]!.form).toMatchObject({ grant_type: 'authorization_code', code: 'code-1', redirect_uri: redirectUri })
+  })
+
+  it('refuses a spent code, and wants a new login once the token is gone', async () => {
+    await expect(threads([json({ error_type: 'OAuthException', code: 400, error_message: 'used' }, 400)]).adapter.finishConnect(app, 'x')).rejects.toMatchObject({ code: 'invalid_state' })
+    const credential = { accessToken: 'old', expiresAt: new Date() }
+    expect(await threads([json({ access_token: 'new', expires_in: 5_184_000 })]).adapter.refreshCredential(app, credential)).toMatchObject({ accessToken: 'new' })
+    await expect(threads([refused(190)]).adapter.refreshCredential(app, credential)).rejects.toBeInstanceOf(ReauthRequired)
+    // The daily check: the token works, and how long its permissions last if Threads says.
+    expect(await threads([json({ id: user }), json({ data: { data_access_expires_at: 1_805_000_000 } })]).adapter.checkCredential(app, { channel, token })).toEqual({ expiresAt: null, dataAccessExpiresAt: new Date(1_805_000_000_000) })
+    expect(await threads([json({ id: user }), refused(100)]).adapter.checkCredential(app, { channel, token })).toBeUndefined()
+    await expect(threads([refused(190)]).adapter.checkCredential(app, { channel, token })).rejects.toBeInstanceOf(ReauthRequired)
+    await expect(threads([refused(1, 'x', 500)]).adapter.refreshCredential(app, credential)).rejects.not.toBeInstanceOf(ReauthRequired)
+  })
+})
+
+describe('Threads posts', () => {
+  it('publishes a text once its container is ready', async () => {
+    const beforeVisible = vi.fn(async () => undefined)
+    const { adapter, calls } = threads([json({ id: '10' }), json({ status: 'IN_PROGRESS' }), ready, json({ id: '100' }), json({ permalink: 'https://www.threads.com/@bottega/post/abc' })])
+    expect(await adapter.publish(app, post({ beforeVisible }))).toEqual({ kind: 'published', externalId: '100', url: 'https://www.threads.com/@bottega/post/abc' })
+    expect(calls.map(call => call.request)).toEqual([`POST /v1.0/${user}/threads`, 'GET /v1.0/10', 'GET /v1.0/10', `POST /v1.0/${user}/threads_publish`, 'GET /v1.0/100'])
+    expect(calls[0]!.form).toEqual({ media_type: 'TEXT', text: 'Buongiorno' })
+    expect(calls[3]!.form).toEqual({ creation_id: '10' })
+    expect(beforeVisible).toHaveBeenCalledOnce()
+  })
+
+  it('publishes one image or video, and several as a carousel', async () => {
+    const one = threads([json({ id: '10' }), ready, json({ id: '100' }), json({})])
+    expect(await one.adapter.publish(app, post({ media: [video('v')] }))).toEqual({ kind: 'published', externalId: '100' })
+    expect(one.calls[0]!.form).toEqual({ media_type: 'VIDEO', video_url: 'https://dash-api.example.com/media/v', text: 'Buongiorno' })
+
+    const { adapter, calls } = threads([json({ id: '1' }), json({ id: '2' }), ready, ready, json({ id: '10' }), ready, json({ id: '100' }), json({})])
+    expect((await adapter.publish(app, post({ media: [image('i'), video('v')] }))).kind).toBe('published')
+    expect(calls[0]!.form).toEqual({ media_type: 'IMAGE', image_url: 'https://dash-api.example.com/media/i', is_carousel_item: 'true' })
+    expect(calls[4]!.form).toEqual({ media_type: 'CAROUSEL', children: '1,2', text: 'Buongiorno' })
+  })
+
+  it('fails for sure before the publishing request, and is uncertain only about that one', async () => {
+    const outcome = async (answers: Answer[]) => {
+      const { adapter, calls } = threads(answers)
+      const result = await adapter.publish(app, post({ media: [video('v')] }))
+      return { ...result, published: calls.some(call => call.request.endsWith('threads_publish')) }
+    }
+    expect(await outcome([new Error('reset')])).toMatchObject({ kind: 'failed', retryable: true, published: false })
+    expect(await outcome([json({ id: '10' }), json({ status: 'ERROR', error_message: 'FAILED_DOWNLOADING_VIDEO' })])).toMatchObject({ kind: 'failed', retryable: true, code: 'media_download_failed', published: false })
+    expect(await outcome([json({ id: '10' }), json({ status: 'ERROR', error_message: 'INVALID_DURATION' })])).toMatchObject({ kind: 'failed', retryable: false, code: 'container_error', published: false })
+    expect(await outcome([json({ id: '10' }), ...Array.from({ length: 3 }, () => json({ status: 'IN_PROGRESS' }))])).toMatchObject({ kind: 'failed', code: 'container_timeout', published: false })
+    expect(await outcome([json({ id: '10' }), ready, new Error('reset')])).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
+    expect(await outcome([json({ id: '10' }), ready, refused(190)])).toMatchObject({ kind: 'failed', reauth: true })
+    // Without its public address a file cannot be fetched.
+    expect(await threads([]).adapter.publish(app, post({ media: [mediaFile('x', 'x.jpg', 'image/jpeg')] }))).toMatchObject({ code: 'public_media_unavailable' })
+  })
+
+  it('finds an uncertain post by its text', async () => {
+    const since = new Date('2026-12-26T10:00:00Z')
+    const listed = json({ data: [{ id: '101', text: 'Buongiorno', timestamp: '2026-12-26T10:00:05+0000', permalink: 'https://www.threads.com/p' }, { id: '99', text: 'Buongiorno', timestamp: '2026-12-25T10:00:00+0000' }] })
+    const input = { attemptId: 'a1', channel, token, content: 'Buongiorno', settings: {}, since, excludeExternalIds: [] }
+    expect(await threads([listed]).adapter.reconcile(app, input)).toEqual({ kind: 'published', externalId: '101', url: 'https://www.threads.com/p' })
+    expect(await threads([listed]).adapter.reconcile(app, { ...input, excludeExternalIds: ['101'] })).toEqual({ kind: 'not_found' })
+  })
+
+  it('counts an emoji as Threads does, and checks settings and media', () => {
+    expect(threadsLength('Ciao 👋')).toBe(9)
+    const { adapter } = threads([])
+    const check = (content: string, media: MediaInfo[] = [], settings = {}) => () => adapter.validateSettings('threads_profile', settings, media, content)
+    expect(check('a'.repeat(500))).not.toThrow()
+    expect(check(`${'a'.repeat(497)}👋`)).toThrow('too long')
+    expect(check('x', [], { firstComment: 'b'.repeat(501) })).toThrow('too long')
+    expect(check('x', [], { format: 'thread' })).toThrow('publishes post')
+    expect(check('x', [info('image/gif')])).toThrow('JPEG or PNG')
+    expect(check('x', [info('image/png', { width: 2_000, height: 100 })])).toThrow('ten times')
+    expect(check('x', [info('video/mp4', { durationMs: 6 * 60_000, videoCodec: 'avc1' })])).toThrow('5 minutes')
+    expect(check('x', Array.from({ length: 11 }, () => info('image/png')))).toThrow('at most 10')
+  })
+
+  it('reads the account\'s own count of the last day', async () => {
+    const { adapter } = threads([json({ data: [{ quota_usage: 250, config: { quota_total: 250, quota_duration: 86_400 } }] })])
+    expect(await adapter.publishingQuota(app, { channel, token })).toEqual({ used: 250, total: 250, windowSeconds: 86_400, code: 'threads_publishing_limit' })
+    expect(await threads([refused(10)]).adapter.publishingQuota(app, { channel, token })).toBeNull()
+  })
+
+  it('deletes a post', async () => {
+    const input = { channel, token, postExternalId: '100' }
+    const { adapter, calls } = threads([json({ success: true, deleted_id: '100' })])
+    expect(await adapter.deletePost(app, input)).toEqual({ kind: 'done' })
+    expect(calls[0]!.request).toBe('DELETE /v1.0/100')
+    expect(await threads([refused(100, 'gone', 400, { error_subcode: 33 })]).adapter.deletePost(app, input)).toMatchObject({ kind: 'failed', code: 'post_gone' })
+    expect(await threads([refused(10, 'needs threads_delete')]).adapter.deletePost(app, input)).toMatchObject({ code: 'missing_permission', permission: 'threads_delete' })
+  })
+})
+
+describe('Threads replies', () => {
+  const listed = (replies: object[], next = false) => json({ data: replies, paging: { cursors: { after: 'c2' }, ...(next ? { next: 'https://graph.threads.com/next' } : {}) } })
+  const at = (seconds: number) => new Date(Date.parse('2026-12-26T10:00:00Z') + seconds * 1000).toISOString()
+
+  it('reads every depth, and tells whose they are', async () => {
+    const { adapter, calls } = threads([listed([
+      { id: '201', text: 'Grazie!', username: 'bottega', timestamp: at(60), is_reply_owned_by_me: true, replied_to: { id: '200' }, permalink: 'https://www.threads.com/r' },
+      { id: '200', text: 'Bello', username: 'anna', timestamp: at(0), is_reply_owned_by_me: false, replied_to: { id: '100' } },
+    ])])
+    const result = await adapter.responses(app, { channel, token, externalId: '100' })
+    expect(result).toMatchObject({ kind: 'ok', responses: [
+      { externalId: '201', parentExternalId: '200', authorHandle: 'bottega', fromChannel: true, url: 'https://www.threads.com/r' },
+      { externalId: '200', parentExternalId: null, authorHandle: 'anna', fromChannel: false, likeCount: null },
+    ] })
+    expect(calls[0]!.request).toBe('GET /v1.0/100/conversation')
+    expect(await threads([refused(10)]).adapter.responses(app, { channel, token, externalId: '100' })).toMatchObject({ kind: 'unavailable', reason: expect.stringContaining('threads_read_replies') as string })
+    await expect(threads([refused(4)]).adapter.responses(app, { channel, token, externalId: '100' })).rejects.toBeInstanceOf(RateLimited)
+  })
+
+  it('answers under the reply itself, in two steps of which only the second is seen', async () => {
+    const { adapter, calls } = threads([json({ id: '10' }), ready, json({ id: '300' })])
+    expect(await adapter.reply(app, reply())).toEqual({ kind: 'sent', externalId: '300' })
+    expect(calls[0]!.form).toEqual({ media_type: 'TEXT', text: 'Grazie!', reply_to_id: '200' })
+    expect(calls[2]!.request).toBe(`POST /v1.0/${user}/threads_publish`)
+    // A first comment answers the post.
+    const first = threads([json({ id: '10' }), ready, json({ id: '300' })])
+    await first.adapter.firstComment(app, { channel, token, postExternalId: '100', text: 'Link qui' })
+    expect(first.calls[0]!.form).toMatchObject({ reply_to_id: '100' })
+  })
+
+  it('is uncertain only when the second step got no answer', async () => {
+    const outcome = (answers: Answer[], over: Partial<ReplyInput> = {}) => threads(answers).adapter.reply(app, reply(over))
+    expect(await outcome([new Error('reset')])).toMatchObject({ kind: 'failed', retryable: true })
+    expect(await outcome([refused(100, 'gone', 400, { error_subcode: 33 })])).toMatchObject({ kind: 'failed', retryable: false, code: 'comment_gone' })
+    expect(await outcome([refused(10, 'needs threads_manage_replies')])).toMatchObject({ code: 'missing_permission', permission: 'threads_manage_replies' })
+    expect(await outcome([json({ id: '10' }), ready, new Error('reset')])).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
+    // The deadline passed while the container was being made: nothing is published.
+    let left = 2
+    expect(await outcome([json({ id: '10' }), ready], { deadlineInMs: () => --left > 0 ? 60_000 : 0 })).toMatchObject({ kind: 'failed', retryable: false, code: 'too_late' })
+  })
+
+  it('looks for an uncertain reply under the one it answers, back to when it was sent', async () => {
+    const input: FindReplyInput = { channel, token, postExternalId: '100', targetExternalId: '200', text: 'Grazie!', since: new Date(at(0)), excludeExternalIds: [] }
+    const own = { id: '300', text: 'Grazie!', timestamp: at(5), is_reply_owned_by_me: true }
+    const old = { id: '1', text: 'x', timestamp: at(-60), is_reply_owned_by_me: false, replied_to: { id: '100' } }
+    expect(await threads([listed([{ ...own, replied_to: { id: '200' } }, old], true)]).adapter.findReply(app, input)).toEqual({ kind: 'found', externalId: '300' })
+    expect(await threads([listed([{ ...own, replied_to: { id: '201' } }, old], true)]).adapter.findReply(app, input)).toEqual({ kind: 'not_found' })
+    // Never read back that far: not finding it proves nothing.
+    const busy = listed([{ ...old, timestamp: at(90) }], true)
+    expect(await threads(Array.from({ length: 10 }, () => busy)).adapter.findReply(app, input)).toMatchObject({ kind: 'ambiguous' })
+  })
+
+  it('hides a reply and deletes its own', async () => {
+    const { adapter, calls } = threads([json({ success: true }), json({ success: true })])
+    expect(await adapter.hideComment(app, { channel, token, commentExternalId: '200', hidden: true })).toEqual({ kind: 'done' })
+    expect(calls[0]).toMatchObject({ request: 'POST /v1.0/200/manage_reply', form: { hide: 'true' } })
+    expect(await adapter.deleteReply(app, { channel, token, replyExternalId: '300' })).toEqual({ kind: 'done' })
+  })
+})
+
+describe('Threads numbers', () => {
+  it('reads a post\'s, and knows one that is gone', async () => {
+    const value = (name: string, number: number) => ({ name, period: 'lifetime', values: [{ value: number }] })
+    const input = { channel, token, externalId: '100' }
+    expect(await threads([json({ data: [value('views', 90), value('likes', 7), value('replies', 3), value('reposts', 2), value('quotes', 1)] })]).adapter.metrics(app, input))
+      .toEqual({ values: { views: 90, likes: 7, comments: 3, shares: 3 }, unavailable: [] })
+    expect(await threads([refused(10)]).adapter.metrics(app, input)).toEqual({ values: {}, unavailable: ['views', 'likes', 'comments', 'shares'] })
+    await expect(threads([refused(100, 'gone', 400, { error_subcode: 33 }), json({ data: [{ id: '101' }] })]).adapter.metrics(app, input)).rejects.toBeInstanceOf(PostGone)
+  })
+
+  it('reads the account\'s followers and its last full day', async () => {
+    const { adapter, calls } = threads([json({ data: [{ name: 'followers_count', total_value: { value: 1_200 } }] }),
+      json({ data: [{ name: 'views', values: [{ value: 40, end_time: '2026-12-25T08:00:00+0000' }, { value: 55, end_time: '2026-12-26T08:00:00+0000' }, { value: 3, end_time: '2026-12-27T08:00:00+0000' }] }] })])
+    expect(await adapter.accountMetrics(app, { channel, token, now: new Date('2026-12-26T10:00:00Z') })).toEqual({ values: { followers: 1_200, views: 55 }, unavailable: [] })
+    expect(calls[1]!.url.searchParams.get('since')).toBe(String(Date.parse('2026-12-25T00:00:00Z') / 1000))
+  })
+})
+
+describe('Threads both ways', () => {
+  it('sends each kind of channel its own way, and offers only what it can do', async () => {
+    const submit = vi.fn(async () => ({ id: 'r1', state: 'succeeded', receipt: { externalId: 'abc' } }))
+    const { adapter: api, calls } = threads([json({ id: '10' }), ready, json({ id: '100' }), json({})])
+    const both = withBrowser(api, new BrowserAdapter({ submit } as unknown as RunnerClient, browserRules.threads))
+    expect(await both.publish(app, post())).toMatchObject({ kind: 'published', externalId: '100' })
+    expect(submit).not.toHaveBeenCalled()
+    const sent = calls.length
+    const sealed = { ephemeralPublicKey: Buffer.from('a'), nonce: Buffer.from('b'), ciphertext: Buffer.from('c') }
+    expect(await both.publish(null, post({ channel: { ...channel, kind: 'threads_account' }, token: '', browserAccount: { id: 'b1', handle: 'bottega', sealed } })))
+      .toMatchObject({ kind: 'published', externalId: 'abc' })
+    expect(calls).toHaveLength(sent)
+
+    expect(both.limits('threads_profile').formats).toEqual(['post'])
+    expect(both.limits('threads_account').formats).toEqual(['post', 'thread'])
+    expect([both.moderates!('threads_profile'), both.moderates!('threads_account')]).toEqual([true, false])
+    expect([both.replyRules!('threads_profile')?.permission, both.replyRules!('threads_account')?.permission]).toEqual(['threads_manage_replies', 'browser'])
+    expect([both.messageRules!('threads_profile'), both.messageRules!('threads_account')?.inbound]).toEqual([null, 'browser'])
+    expect([both.postChangeRules!('threads_profile')?.formats, both.postChangeRules!('threads_account')]).toEqual([['post'], null])
+    expect(await both.publishingQuota!(null, { channel: { ...channel, kind: 'threads_account' }, token: '' })).toBeNull()
+    expect(await both.firstComment!(null, { channel: { ...channel, kind: 'threads_account' }, token: '', postExternalId: 'abc', text: 'x' })).toMatchObject({ kind: 'failed', code: 'not_supported' })
+    expect(calls).toHaveLength(sent)
+  })
+})

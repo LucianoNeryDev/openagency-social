@@ -63,8 +63,8 @@ database readiness; `/readyz` also reports whether publishing keeps up
 | `TOKEN_KEYS`, `TOKEN_KEY_ACTIVE` | Encryption keyring for channel tokens, webhook secrets and linked-device sessions ([Rotating the token key](#rotating-the-token-key)) |
 | `PROVIDER_APP_SECRETS` | `{"<secret reference>": "<app secret>"}` |
 | `META_REDIRECT_URI` | The control plane's Meta OAuth callback |
-| `GOOGLE_REDIRECT_URI`, `INSTAGRAM_REDIRECT_URI` | Optional OAuth callbacks; without them those channels can only be imported |
-| `PUBLIC_MEDIA_URL` | The control plane's signed media route ([docs/api.md](api.md)); Instagram and the runner fetch media from it |
+| `GOOGLE_REDIRECT_URI`, `INSTAGRAM_REDIRECT_URI`, `THREADS_REDIRECT_URI` | Optional OAuth callbacks; without them those channels can only be imported |
+| `PUBLIC_MEDIA_URL` | The control plane's signed media route ([docs/api.md](api.md)); Instagram, Threads and the runner fetch media from it |
 | `RUNNER_URL`, `RUNNER_TOKEN` | Optional browser runner |
 | `ANTHROPIC_API_KEY`, `LIQUID_API_KEY` | Optional AI answers: drafting (Anthropic) and the decision (Liquid AI); redacted from logs |
 | `CONTROL_PLANE_EVENTS_URL` | Optional: the control plane's events route, `https:` or `http:` on loopback ([docs/api.md](api.md)) |
@@ -318,6 +318,15 @@ node dist/cli/provider-app.js scopes --id youtube-agency --default          # un
 - Instagram login: `instagram_business_manage_comments` (comments) and
   `instagram_business_manage_messages` (direct messages), which must be added to
   the app. The account's own "Allow access to messages" setting must be on too.
+- Threads: a Meta app with the *Access the Threads API* use case. Register it
+  with `--platform threads`, the **Threads app ID** and the **Threads app
+  secret** (App settings > Basic, not the Meta app's own pair), and
+  `THREADS_REDIRECT_URI` among its redirect URIs. All six permissions
+  (`threads_basic`, `threads_content_publish`, `threads_read_replies`,
+  `threads_manage_replies`, `threads_manage_insights`, `threads_delete`) are
+  asked for at once, because adding one later takes a new login. Without App
+  Review it works for the profiles added under App roles as *Threads Testers*,
+  who accept in Threads' settings under Website permissions.
 
 ## Importing channels
 

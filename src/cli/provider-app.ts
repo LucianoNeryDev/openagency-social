@@ -49,7 +49,7 @@ async function register(args: string[]) {
   const input = z.object({
     id: appId,
     platform: z.enum(platforms),
-    // Numeric for Meta and Instagram, a client ID for Google.
+    // Numeric for Meta, Instagram and Threads (the Threads app's own ID, not its Meta app's), a client ID for Google.
     'external-app-id': z.string().regex(/^(\d+|[\w-]+\.apps\.googleusercontent\.com)$/),
     owner: z.enum(['agency', 'tenant']),
     'owner-organization': z.string().min(1).max(200).optional(),

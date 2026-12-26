@@ -201,8 +201,8 @@ async function previousStatus(executor: Executor, providerAppId: string, externa
 /** Channel kinds each OAuth platform can hold. */
 const platformKinds: Record<Platform, readonly ChannelKind[]> = {
   meta: ['facebook_page', 'instagram_account'], instagram: ['instagram_account'], youtube: ['youtube_channel'],
-  // Browser platforms have no OAuth grants to import.
-  tiktok: [], x: [], linkedin: [], threads: [], pinterest: [], reddit: [],
+  // Browser accounts have no OAuth grants to import; Threads also has an API.
+  tiktok: [], x: [], linkedin: [], threads: ['threads_profile'], pinterest: [], reddit: [],
   // `whatsapp_linked` has no grant to import: it is linked by QR code.
   whatsapp: ['whatsapp_number'],
 }
@@ -254,11 +254,12 @@ export async function listChannels(context: EngineContext, organizationId: strin
     const adapter = adapterFor(context, row.platform)
     const limits = adapter.limits(row.kind)
     const replying = replyAvailability(context, row)
+    const moderates = adapter.moderates?.(row.kind) ?? true
     return { id: row.id, platform: row.platform, kind: row.kind, name: row.name, externalId: row.externalId, status: row.status, ...limits,
       lengthUnit: limits.lengthUnit ?? 'characters',
-      replies: replying, hidesComments: Boolean(adapter.hideComment) && replying.available,
+      replies: replying, hidesComments: Boolean(adapter.hideComment && moderates) && replying.available,
       likesComments: Boolean(adapter.likeComment && adapter.likesComments?.(row.kind)) && replying.available,
-      deletesReplies: Boolean(adapter.deleteReply) && replying.available, deletesPosts: [...changeablePosts(context, row, 'deletePost')?.formats ?? []],
+      deletesReplies: Boolean(adapter.deleteReply && moderates) && replying.available, deletesPosts: [...changeablePosts(context, row, 'deletePost')?.formats ?? []],
       editsPosts: [...changeablePosts(context, row, 'editPost')?.formats ?? []], messages: messageAvailability(context, row), access: accessView(row, now) }
   })
 }

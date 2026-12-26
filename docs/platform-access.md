@@ -53,6 +53,24 @@ Until Advanced Access is granted, a client's Page can be connected only if
 the client is added as a tester or developer of the app, which does not
 scale and is not meant for production.
 
+## Threads
+
+Threads' own API, for a `threads_profile` channel. The accounts of the app's
+*Threads Testers* need no review; other people's need App Review for each
+permission.
+
+| Permission | Used for |
+| --- | --- |
+| `threads_basic` | The profile and its posts |
+| `threads_content_publish` | Publishing |
+| `threads_read_replies`, `threads_manage_replies` | Reading replies, answering and hiding them |
+| `threads_manage_insights` | Account and post numbers |
+| `threads_delete` | Deleting a post or a reply sent from here |
+
+The engine renews the 60-day token itself. Threads says the permissions last
+90 days and are extended with the token only for a public profile: a private
+one has to connect again.
+
 ## Google (YouTube)
 
 | Scope | Used for |
@@ -74,7 +92,8 @@ runs out; ask Google for more quota before many channels are connected.
 
 ## Browser channels
 
-TikTok, X, LinkedIn, Threads, Pinterest and Reddit are posted through their
-websites by the browser runner, with no app review. They are best effort: a
+TikTok, X, LinkedIn, Pinterest and Reddit, and Threads where its API is not
+set up, are posted through their websites by the browser runner, with no app
+review. They are best effort: a
 site that changes its pages or asks for a new check can stop them without
 notice.

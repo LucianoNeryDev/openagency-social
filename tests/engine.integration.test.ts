@@ -36,7 +36,10 @@ import type { AddressInfo } from 'node:net'
 import { toNodeListener } from 'h3'
 import { openSecret, runnerKeyPair } from '../src/crypto/sealed.js'
 import { checkBrowserLogin, linkBrowserChannel, listBrowserAccounts, putBrowserAccount } from '../src/vault.js'
+import { BrowserAdapter } from '../src/platforms/browser/adapter.js'
+import { browserRules } from '../src/platforms/browser/rules.js'
 import type { RunnerClient } from '../src/platforms/browser/runner-client.js'
+import { ThreadsAdapter, withBrowser } from '../src/platforms/threads/adapter.js'
 import { postgresFixture } from './fixtures/postgres.js'
 import { mp4 } from './fixtures/mp4.js'
 import { createWebhook, deleteWebhook, deliverDueWebhooks, deliveryRetryDelaysMs, listDeliveries, listWebhooks, maxDeliveryAttempts, redeliver,
@@ -1562,6 +1565,40 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
         ['reddit', 'reddit_account', 'studioesempio', '@studioesempio'],
       ])
       await expect(linkBrowserChannel(db, org, reddit.id, { page: '1' })).rejects.toMatchObject({ code: 'unsupported_channel' })
+    })
+
+    it('holds a Threads profile connected through its API beside one in the browser, and posts with it', async () => {
+      await db.insert(providerApps).values({ id: 'threads-agency', platform: 'threads', externalAppId: '444', ownerKind: 'agency', secretRef: 'threads-agency' }).onConflictDoNothing()
+      context.providerSecrets.set('threads-agency', 'threads-secret')
+      const requests: string[] = []
+      const answers: Record<string, object> = {
+        'POST /oauth/access_token': { access_token: 'short' }, 'GET /access_token': { access_token: 'long', expires_in: 5_184_000 }, 'GET /v1.0/me': { id: '26', username: 'bottega' },
+        // The test's clock is past the 60 days the token was given: it is renewed first.
+        'GET /refresh_access_token': { access_token: 'renewed', expires_in: 5_184_000 },
+        'GET /v1.0/26/threads_publishing_limit': { data: [{ quota_usage: 1, config: { quota_total: 250, quota_duration: 86_400 } }] },
+        'POST /v1.0/26/threads': { id: '10' }, 'GET /v1.0/10': { status: 'FINISHED' }, 'POST /v1.0/26/threads_publish': { id: '100' }, 'GET /v1.0/100': { permalink: 'https://www.threads.com/p' },
+      }
+      const api = new ThreadsAdapter({ redirectUri: 'https://dash-api.example.com/threads', fetch: (async (input: URL, init?: RequestInit) => {
+        const request = `${init?.method} ${input.pathname}`
+        requests.push(request)
+        return Response.json(answers[request])
+      }) as typeof fetch })
+      context.adapters.set('threads', withBrowser(api, new BrowserAdapter({} as RunnerClient, browserRules.threads)))
+      const login = await putBrowserAccount(db, runnerKeyPair().publicKey, { organizationId: org, platform: 'threads', handle: 'forno' }, { username: 'u', password: 'p' })
+      const inBrowser = await linkBrowserChannel(db, org, login.id)
+      await db.update(channels).set({ status: 'active' }).where(eq(channels.id, inBrowser.channelId))
+      await finishConnect(context, org, (await startConnect(context, org, 'threads-agency')).state, 'code')
+
+      const listed = Object.fromEntries((await listChannels(context, org)).map(channel => [channel.kind, channel]))
+      expect(listed.threads_profile).toMatchObject({ name: '@bottega', status: 'active', formats: ['post'], replies: { available: true, maxLength: 500 },
+        hidesComments: true, deletesReplies: true, deletesPosts: ['post'], messages: { available: false, reason: 'not_supported' } })
+      expect(listed.threads_account).toMatchObject({ name: '@forno', status: 'active', formats: ['post', 'thread'], replies: { available: true }, hidesComments: false, deletesReplies: false,
+        deletesPosts: [], messages: { available: true } })
+
+      await submitJobs(context, submission([listed.threads_profile!.id]))
+      advance(60 * 60_000)
+      expect(await runDue()).toMatchObject({ kind: 'published', externalId: '100', url: 'https://www.threads.com/p' })
+      expect(requests.filter(request => request.endsWith('threads_publish'))).toHaveLength(1)
     })
 
     it('link, log in through the runner, publish an MP4 with heartbeats the sweeper respects', async () => {

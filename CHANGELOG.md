@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Threads through its own API** (`threads_profile`), beside the browser:
+  posts with text, images, videos and carousels, a first comment, replies read
+  and answered at every depth, hidden and deleted, posts deleted, and account
+  and post numbers. Free, and without App Review for the profiles added to the
+  app as testers ([setup](docs/deploy.md)). Off until `THREADS_REDIRECT_URI`
+  and a `threads` provider app are set; the browser's `threads_account`
+  channels work as before. Migration `0052_threads_profile`.
 - A new comment on a post of a Facebook Page or its Instagram account is
   read as soon as Meta says so, instead of at the post's next scheduled read
   (up to six hours later on older posts). `POST /v1/meta/notifications` takes
