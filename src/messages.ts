@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, or, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import { accessState } from './access.js'
 import { z } from 'zod'
 import { browserAccountBlocked, browserSendsPerDay, browserSendsPerHour, recordBrowserProblem, takeBrowserLook } from './browser-pacing.js'
@@ -55,7 +56,8 @@ const messagesPerPass = 10
 const reconcilesPerPass = 5
 /** As replies (src/replies.ts): browser sends go out apart, one at a time. */
 const browserLookWindowMs = 2 * 24 * hourMs
-type SendScope = 'api' | 'browser'
+/** `texts` and `files` are the two halves of `api`, whose sends the worker runs side by side. */
+type SendScope = 'api' | 'browser' | 'texts' | 'files'
 
 export { messageDigest }
 
@@ -414,7 +416,7 @@ export async function claimNextMessage(context: EngineContext, scope?: SendScope
     const result = await context.db.transaction(async transaction => {
       const now = clock(context)
       const [message] = await transaction.select().from(outgoingMessages)
-        .where(and(eq(outgoingMessages.state, 'queued'), lte(outgoingMessages.notBefore, now), inScope(context, scope)))
+        .where(and(eq(outgoingMessages.state, 'queued'), lte(outgoingMessages.notBefore, now), inScope(context, scope), notExists(aheadInConversation(context, now))))
         .orderBy(asc(outgoingMessages.notBefore)).limit(1).for('update', { skipLocked: true })
       if (!message) return null
       // The settings lock before the controls lock, in the order a submission takes them.
@@ -474,11 +476,24 @@ export async function executeMessage(context: EngineContext, claimed: ClaimedMes
   return outcome
 }
 
-/** Messages of browser channels only, of the others only, or all. */
+const ahead = alias(outgoingMessages, 'ahead')
+/**
+ * A file of the same conversation on its way, or due before this text, and the
+ * other way round: the two go out side by side, and what was approved first
+ * arrives first. Two texts, or two files, already go one after the other.
+ */
+function aheadInConversation(context: EngineContext, now: Date) {
+  return context.db.select({ id: ahead.id }).from(ahead).where(and(eq(ahead.conversationId, outgoingMessages.conversationId), sql`(${ahead.mediaId} is null) <> (${outgoingMessages.mediaId} is null)`,
+    or(eq(ahead.state, 'sending'), and(eq(ahead.state, 'queued'), lte(ahead.notBefore, now),
+      sql`(${ahead.notBefore}, ${ahead.createdAt}, ${ahead.id}) < (${outgoingMessages.notBefore}, ${outgoingMessages.createdAt}, ${outgoingMessages.id})`))))
+}
+
+/** Messages of browser channels only, of the others only (their texts, or their photos and videos), or all. */
 function inScope(context: EngineContext, scope: SendScope | undefined) {
   if (!scope) return undefined
   const browser = context.db.select({ id: channels.id }).from(channels).where(and(eq(channels.id, outgoingMessages.channelId), isNotNull(channels.browserAccountId)))
-  return scope === 'browser' ? exists(browser) : notExists(browser)
+  if (scope === 'browser') return exists(browser)
+  return and(notExists(browser), scope === 'texts' ? isNull(outgoingMessages.mediaId) : scope === 'files' ? isNotNull(outgoingMessages.mediaId) : undefined)
 }
 
 const isVideoType = (mimeType: string) => mimeType.startsWith('video/')

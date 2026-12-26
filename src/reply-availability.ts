@@ -13,8 +13,8 @@ export type ReplyAvailability =
   | { available: true, maxLength: number }
   | { available: false, reason: 'not_supported' | 'channel_inactive' | 'missing_permission', permission?: string }
 
-/** Whether people can send direct messages on a channel; Instagram's `maxLength` counts UTF-8 bytes. `photo` and `video`: what one may be, where it can be sent; `reactions`: what a message can be answered with in one tap; `deletes`: a sent message can be deleted for everyone. */
-export type MessageAvailability = Extract<ReplyAvailability, { available: false }> | (Extract<ReplyAvailability, { available: true }> & { photo?: PhotoRules, video?: MessageVideoRules, reactions?: readonly MessageReaction[], deletes?: true })
+/** Whether people can send direct messages on a channel; Instagram's `maxLength` counts UTF-8 bytes. `photo` and `video`: what one may be, where it can be sent; `reactions`: what a message can be answered with in one tap; `deletes`: a sent message can be deleted for everyone; `quotes`: a text can quote one message. */
+export type MessageAvailability = Extract<ReplyAvailability, { available: false }> | (Extract<ReplyAvailability, { available: true }> & { photo?: PhotoRules, video?: MessageVideoRules, reactions?: readonly MessageReaction[], deletes?: true, quotes?: true })
 
 /**
  * Shared by replies and messages: the channel is active, no send was refused

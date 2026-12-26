@@ -1313,7 +1313,9 @@ photos up to 5 MB and videos up to 16 MB, H.264 with AAC sound or none
 Instagram and WhatsApp business numbers do not without `PUBLIC_MEDIA_URL`
 either, since the platform fetches the file from a signed link that lasts an
 hour; a linked WhatsApp account uploads the file itself. An upload that fails
-sent nothing and is tried again (`photo_upload_failed`, for a video too). Either is always approved by a person (`approvedVia`
+sent nothing and is tried again (`photo_upload_failed`, for a video too). Files
+go out beside texts, one at a time, so a slow one holds up no other
+conversation; in its own a text due after it waits for it. Either is always approved by a person (`approvedVia`
 `automation` is refused).
 
 They cannot be told apart in a conversation, so an `uncertain` one is never

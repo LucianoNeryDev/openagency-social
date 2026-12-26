@@ -340,6 +340,7 @@ export class Worker {
   private lastReplies = 0
   private lastConversations = 0
   private lastMessages = 0
+  private lastMessageFiles = 0
   private lastRetention = 0
   private lastWebhooks = 0
   private lastAnswering = 0
@@ -356,6 +357,8 @@ export class Worker {
   // Direct messages: conversations are read by one pass, and sent by another that never reads them.
   private conversations: Promise<void> | undefined
   private messages: Promise<void> | undefined
+  // Their photos and videos apart: Meta reads a whole video before it answers, and no other chat waits for that.
+  private messageFiles: Promise<void> | undefined
   private retention: Promise<void> | undefined
   private readonly retentionHeartbeat = new RetentionHeartbeat()
   // Webhook deliveries: a few requests at once, outside the job slots.
@@ -411,7 +414,7 @@ export class Worker {
   async stop(graceMs = 25_000) {
     this.stopping = true
     clearInterval(this.timer)
-    const background = [this.metrics, this.xMetrics, this.responses, this.replies, this.conversations, this.messages, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile,
+    const background = [this.metrics, this.xMetrics, this.responses, this.replies, this.conversations, this.messages, this.messageFiles, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile,
       this.firstComments, this.browser]
     const settled = (ms: number) => Promise.race([
       Promise.allSettled([...this.running.keys(), ...background]).then(() => true),
@@ -496,10 +499,17 @@ export class Worker {
       }
       if (!this.messages && Date.now() - this.lastMessages >= messagesIntervalMs) {
         this.lastMessages = Date.now()
-        this.messages = runMessages(this.context, this.budget)
+        this.messages = runMessages(this.context, this.budget, 'texts')
           .then(result => { if (result.sent || result.reconciled.checked) log('info', 'messages processed', result) })
           .catch(error => log('error', 'messages pass failed', errorFields(error)))
           .finally(() => { this.messages = undefined })
+      }
+      if (!this.messageFiles && Date.now() - this.lastMessageFiles >= messagesIntervalMs) {
+        this.lastMessageFiles = Date.now()
+        this.messageFiles = runMessages(this.context, this.budget, 'files')
+          .then(result => { if (result.sent || result.reconciled.checked) log('info', 'message files processed', result) })
+          .catch(error => log('error', 'message files pass failed', errorFields(error)))
+          .finally(() => { this.messageFiles = undefined })
       }
       if (!this.browser && Date.now() - this.lastBrowser >= browserReadsIntervalMs) {
         this.lastBrowser = Date.now()

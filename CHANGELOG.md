@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A photo or video of one chat no longer holds up the others**: texts are sent
+  apart from files, which Meta reads whole before it answers. In the same chat a
+  text still waits for the file approved before it.
 - **Answering one message of a chat**: a text can quote an earlier message on
   Messenger, Instagram, WhatsApp and Bluesky, and a message says which one it
   answers. Channels that can say `messages.quotes`
