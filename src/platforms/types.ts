@@ -111,6 +111,8 @@ export interface MediaFile {
   /** An image's or video's size in pixels, when the file says. */
   width?: number | null
   height?: number | null
+  /** What a photo shows, for who cannot see it, where the platform takes it (`ChannelLimits.describesPhotos`). */
+  description?: string
   /** The bytes in order. Chunks after the last are not read until asked for. */
   chunks: () => AsyncIterable<Buffer>
   /** Signed, short-lived URL the platform can fetch the file from, when public media is configured. */
@@ -352,6 +354,8 @@ export interface ChannelLimits {
   titleMaxLength?: number
   /** The post formats the kind publishes (`settings.format`), src/platforms/formats.ts. */
   formats?: string[]
+  /** Whether a photo's description (alternative text) goes with it; absent: it is left out. */
+  describesPhotos?: boolean
 }
 
 /** What a reply on a channel kind needs: the permission the grant must hold, and the longest text. */

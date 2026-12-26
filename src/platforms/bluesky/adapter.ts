@@ -189,7 +189,7 @@ export class BlueskyAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: blueskyMaxLength, maxMedia: maxImages, ...formatsOf('bluesky_account') }
+    return { maxLength: blueskyMaxLength, maxMedia: maxImages, describesPhotos: true, ...formatsOf('bluesky_account') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {
@@ -297,7 +297,7 @@ export class BlueskyAdapter implements PlatformAdapter {
       const bytes = await mediaFileBytes(file)
       const { blob } = z.object({ blob: blobSchema }).parse(await this.client.procedure('com.atproto.repo.uploadBlob', { token: input.token,
         file: { mimeType: file.mimeType, sizeBytes: bytes.length, chunks: async function* () { yield bytes } } }))
-      images.push({ image: blob, alt: '', ...ratio(file) })
+      images.push({ image: blob, alt: file.description ?? '', ...ratio(file) })
       await input.heartbeat?.()
     }
     return { embed: { $type: 'app.bsky.embed.images', images } }

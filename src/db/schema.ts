@@ -184,6 +184,8 @@ export const mediaChunks = pgTable('media_chunks', {
 export interface JobPayload {
   content: string
   mediaIds: string[]
+  /** What its photos show, by media ID (alternative text); absent when none is described. */
+  mediaDescriptions?: Record<string, string>
   settings: Record<string, unknown>
   approvedByUserId: string
   approvedAt: string

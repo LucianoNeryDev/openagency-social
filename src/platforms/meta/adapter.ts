@@ -220,8 +220,8 @@ export class MetaAdapter implements PlatformAdapter {
   }
 
   limits(kind: ChannelKind): ChannelLimits {
-    if (kind === 'facebook_page') return { maxLength: 63_206, maxMedia: 10, titleMaxLength: 255, ...formatsOf(kind) }
-    return { maxLength: 2_200, maxMedia: maxCarouselItems, ...formatsOf('instagram_account') }
+    if (kind === 'facebook_page') return { maxLength: 63_206, maxMedia: 10, titleMaxLength: 255, describesPhotos: true, ...formatsOf(kind) }
+    return { maxLength: 2_200, maxMedia: maxCarouselItems, describesPhotos: true, ...formatsOf('instagram_account') }
   }
 
   /**
@@ -292,6 +292,7 @@ export class MetaAdapter implements PlatformAdapter {
       try {
         const created = createdSchema.parse(await this.graph.request('POST', `/${page}/photos`, { ...call, timeoutMs: this.graph.timeouts.upload, form: {
           published: 'false', source: new Blob([new Uint8Array(await mediaFileBytes(file))], { type: file.mimeType }),
+          ...(file.description ? { alt_text_custom: file.description } : {}),
         } }))
         photoIds.push(created.id)
         await input.recordUpload?.({ mediaId: file.id, externalId: created.id, uploadedAt: new Date().toISOString() })

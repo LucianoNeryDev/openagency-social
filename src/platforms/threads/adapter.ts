@@ -170,7 +170,7 @@ export class ThreadsAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: threadsMaxLength, maxMedia: maxCarouselItems, ...formatsOf('threads_profile') }
+    return { maxLength: threadsMaxLength, maxMedia: maxCarouselItems, describesPhotos: true, ...formatsOf('threads_profile') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {
@@ -226,7 +226,7 @@ export class ThreadsAdapter implements PlatformAdapter {
   /** The container that holds the whole post, ready to be published; or why it cannot be. Nothing is visible yet. */
   private async postContainer(call: GraphCall, user: string, input: PublishInput): Promise<string | PublishOutcome> {
     const text: Record<string, string> = input.content ? { text: input.content } : {}
-    const source = (file: MediaFile): Record<string, string> => isVideo(file) ? { media_type: 'VIDEO', video_url: file.publicUrl! } : { media_type: 'IMAGE', image_url: file.publicUrl! }
+    const source = (file: MediaFile): Record<string, string> => isVideo(file) ? { media_type: 'VIDEO', video_url: file.publicUrl! } : { media_type: 'IMAGE', image_url: file.publicUrl!, ...(file.description ? { alt_text: file.description } : {}) }
     const poll = this.options.containerPoll ?? (input.media.some(isVideo) ? videoPoll : input.media.length ? imagePoll : textPoll)
     let form: Record<string, string>
     if (input.media.length > 1) {

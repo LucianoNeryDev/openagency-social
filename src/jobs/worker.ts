@@ -137,6 +137,7 @@ async function publishClaimed(context: EngineContext, claimed: ClaimedJob): Prom
     const driver = await channelDriver(context, context.db, channel)
     const now = clock(context)
     const files = (await loadMedia(context.db, job.organizationId, job.payload.mediaIds)).map(file => ({ ...file,
+      ...(job.payload.mediaDescriptions?.[file.id] ? { description: job.payload.mediaDescriptions[file.id] } : {}),
       ...(context.publicMedia ? { publicUrl: publicMediaUrl(context.publicMedia, job.organizationId, file.id, now) } : {}) }))
     prepared = { ...driver, files }
   } catch (error) {

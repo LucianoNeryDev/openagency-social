@@ -90,6 +90,7 @@ describe('Meta publish', () => {
     expect(calls.map(call => call.url.pathname)).toEqual(['/v26.0/1000000000000101/photos', '/v26.0/1000000000000101/photos', '/v26.0/1000000000000101/feed'])
     expect((calls[0]!.body as FormData).get('published')).toBe('false')
     expect((calls[0]!.body as FormData).get('source')).toBeInstanceOf(Blob)
+    expect((calls[0]!.body as FormData).has('alt_text_custom')).toBe(false)
     const feed = calls[2]!.body as URLSearchParams
     expect(feed.get('attached_media[0]')).toBe('{"media_fbid":"501"}')
     expect(feed.get('attached_media[1]')).toBe('{"media_fbid":"502"}')
@@ -290,6 +291,21 @@ describe('Instagram', () => {
     expect(container.get('caption')).toBe('Ciao Brescia')
     expect((calls[3]!.body as URLSearchParams).get('creation_id')).toBe('900')
     expect(container.get('appsecret_proof')).toBe(appSecretProof('page-token-abc', app.secret))
+  })
+
+  it('says what each photo shows, where the platform takes it', async () => {
+    const page = fakeGraph([json({ id: '501' }), json({ id: '1_77' })])
+    await page.adapter.publish(app, input({ media: [{ ...mediaFile('m1', '1.jpg', 'image/jpeg', Buffer.from([0xff, 0xd8, 0xff])), description: 'Il banco del pane' }] }))
+    expect((page.calls[0]!.body as FormData).get('alt_text_custom')).toBe('Il banco del pane')
+    const shown = (index: number) => ({ ...image(index), description: `Foto ${index}` })
+    const altText = async (media: PublishInput['media'], settings = {}) => {
+      const { adapter, calls } = instagram([...media.map((_, index) => json({ id: `90${index}` })), ...Array.from({ length: 6 }, () => json({ id: '910', status_code: 'FINISHED' }))])
+      await adapter.publish(app, igInput({ media, settings }))
+      return calls.filter(call => call.url.pathname.endsWith('/media')).map(call => (call.body as URLSearchParams).get('alt_text'))
+    }
+    expect(await altText([shown(1)])).toEqual(['Foto 1'])
+    expect(await altText([shown(1), image(2)])).toEqual(['Foto 1', null, null])
+    expect(await altText([shown(1)], { format: 'story' })).toEqual([null])
   })
 
   it('publishes several images as a carousel', async () => {

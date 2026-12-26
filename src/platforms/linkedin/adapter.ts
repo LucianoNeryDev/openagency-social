@@ -140,7 +140,7 @@ export class LinkedInAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: linkedinMaxLength, maxMedia: maxImages, ...formatsOf('linkedin_member') }
+    return { maxLength: linkedinMaxLength, maxMedia: maxImages, describesPhotos: true, ...formatsOf('linkedin_member') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[]) {
@@ -161,15 +161,15 @@ export class LinkedInAdapter implements PlatformAdapter {
     if (input.channel.kind !== 'linkedin_member') return { kind: 'failed', retryable: false, code: 'platform_unavailable', detail: 'LinkedIn in the browser needs RUNNER_URL' }
     let content: object | undefined
     try {
-      const media: string[] = []
+      const media: Array<{ id: string, altText?: string }> = []
       for (const file of input.media) {
         const made = isVideo(file) ? await this.uploadVideo(input, file) : await this.uploadImage(input, file)
         if (typeof made !== 'string') return made
-        media.push(made)
+        media.push({ id: made, ...(file.description && !isVideo(file) ? { altText: file.description } : {}) })
         await input.heartbeat?.()
       }
-      if (media.length === 1) content = { media: { id: media[0] } }
-      else if (media.length) content = { multiImage: { images: media.map(id => ({ id })) } }
+      if (media.length === 1) content = { media: media[0] }
+      else if (media.length) content = { multiImage: { images: media } }
     } catch (error) {
       return classifyPublish(error, false)
     }

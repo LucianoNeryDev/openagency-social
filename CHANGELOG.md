@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Photo descriptions** (alternative text): `mediaDescriptions` on a submitted
+  revision says what each photo shows, and Facebook, Instagram, Threads,
+  LinkedIn and Bluesky get it with the photo. Channels say whether they take
+  them (`describesPhotos`). Not through the browser yet
+  ([docs](docs/api.md#jobs)).
 - **Bluesky through its own API** (`bluesky_account`): posts with text, up to
   four images or one video, links, hashtags and mentions marked, threads
   (`format: thread`) written whole or not at all, a first comment, comments read and answered at every depth, liked and deleted, posts

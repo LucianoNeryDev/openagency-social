@@ -118,10 +118,10 @@ describe('publishing on Bluesky', () => {
   it('uploads images first, with their size', async () => {
     const blob = (ref: string) => ({ $type: 'blob', ref: { $link: ref }, mimeType: 'image/jpeg', size: 1 })
     const { adapter, calls } = bluesky([json({ blob: blob('one') }), json({ blob: blob('two') }), made])
-    expect(await adapter.publish(app, post({ media: [image('m1'), image('m2')] }))).toMatchObject({ kind: 'published' })
+    expect(await adapter.publish(app, post({ media: [image('m1'), { ...image('m2'), description: 'Il banco' }] }))).toMatchObject({ kind: 'published' })
     expect(calls.map(call => call.name)).toEqual(['uploadBlob', 'uploadBlob', 'createRecord'])
     expect(calls[0]!.headers['Content-Length']).toBe(String(calls[0]!.body.length))
-    expect(calls[2]!.body.record.embed).toEqual({ $type: 'app.bsky.embed.images', images: ['one', 'two'].map(ref => ({ image: blob(ref), alt: '', aspectRatio: { width: 800, height: 600 } })) })
+    expect(calls[2]!.body.record.embed).toEqual({ $type: 'app.bsky.embed.images', images: ['one', 'two'].map(ref => ({ image: blob(ref), alt: ref === 'two' ? 'Il banco' : '', aspectRatio: { width: 800, height: 600 } })) })
   })
 
   const server = json({ didDoc: { service: [{ id: '#atproto_pds', serviceEndpoint: 'https://morel.us-east.host.bsky.network' }] } })

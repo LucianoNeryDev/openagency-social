@@ -32,6 +32,7 @@ export interface SubmitInput {
   publishAt: string
   content: string
   mediaIds: string[]
+  mediaDescriptions?: Record<string, string> | undefined
   /** `content` replaces the post's content on that channel only. */
   channels: Array<{ channelId: string, settings: Record<string, unknown>, content?: string | undefined }>
 }
@@ -51,7 +52,12 @@ export function jobView(job: JobRow) {
     updatedAt: job.updatedAt.toISOString() }
 }
 
-export function payloadHash(value: { content: string, mediaIds: string[], publishAt: string, settings: Record<string, unknown> }) {
+/** The descriptions as a payload and its hash hold them: left out when there are none, as in every job from before them. */
+function described(input: Pick<SubmitInput, 'mediaDescriptions'>) {
+  return Object.keys(input.mediaDescriptions ?? {}).length ? { mediaDescriptions: input.mediaDescriptions! } : {}
+}
+
+export function payloadHash(value: { content: string, mediaIds: string[], mediaDescriptions?: Record<string, string>, publishAt: string, settings: Record<string, unknown> }) {
   return createHash('sha256').update(canonicalJson({ ...value, publishAt: new Date(value.publishAt).toISOString() })).digest('hex')
 }
 
@@ -60,7 +66,7 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
   if (new Set(channelIds).size !== channelIds.length) throw invalid('duplicate_channel', 'Each channel may appear once')
   return context.db.transaction(async transaction => {
     await lockControls(transaction, input.organizationId)
-    const hashes = new Map(input.channels.map(channel => [channel.channelId, payloadHash({ content: channelContent(input, channel), mediaIds: input.mediaIds, publishAt: input.publishAt, settings: channel.settings })]))
+    const hashes = new Map(input.channels.map(channel => [channel.channelId, payloadHash({ content: channelContent(input, channel), mediaIds: input.mediaIds, ...described(input), publishAt: input.publishAt, settings: channel.settings })]))
     const existing = await transaction.select().from(jobs)
       .where(and(eq(jobs.organizationId, input.organizationId), eq(jobs.postId, input.postId), eq(jobs.revision, input.revision)))
     if (existing.length) {
@@ -117,7 +123,7 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
     const video = mediaInfo.some(file => file.mimeType.startsWith('video/'))
     const created = await transaction.insert(jobs).values(input.channels.map(target => {
       const channel = rows.find(row => row.id === target.channelId)!
-      const payload: JobPayload = { content: channelContent(input, target), mediaIds: input.mediaIds, settings: target.settings,
+      const payload: JobPayload = { content: channelContent(input, target), mediaIds: input.mediaIds, ...described(input), settings: target.settings,
         approvedByUserId: input.approvedByUserId, approvedAt: input.approvedAt }
       return { organizationId: input.organizationId, postId: input.postId, revision: input.revision, channelId: target.channelId,
         lane: jobLane(channel, video), payload, payloadHash: hashes.get(target.channelId)!, publishAt, notBefore: publishAt }

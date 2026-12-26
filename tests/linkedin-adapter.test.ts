@@ -88,8 +88,8 @@ describe('LinkedIn publishing', () => {
     expect(many.calls[4]!.body).toMatchObject({ content: { multiImage: { images: [{ id: 'urn:li:image:one' }, { id: 'urn:li:image:two' }] } } })
 
     const single = linkedin([imageUpload('one'), empty(201), created])
-    await single.adapter.publish(app, post({ media: [files[0]!] }))
-    expect(single.calls[2]!.body).toMatchObject({ content: { media: { id: 'urn:li:image:one' } } })
+    await single.adapter.publish(app, post({ media: [{ ...files[0]!, description: 'Il banco' }] }))
+    expect(single.calls[2]!.body).toMatchObject({ content: { media: { id: 'urn:li:image:one', altText: 'Il banco' } } })
   })
 
   it('gives the token to LinkedIn\'s own upload addresses only', async () => {
