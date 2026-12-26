@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { commentCandidates } from '../src/answering/pipeline.js'
 import { collectDueChannelMetrics } from '../src/channel-metrics.js'
+import { collectDueMetrics, readMetrics } from '../src/metrics.js'
 import { finishConnect, setPublishing, startConnect } from '../src/channels.js'
 import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
@@ -31,6 +32,7 @@ class FakeAdapter implements PlatformAdapter {
   reconcileOutcome: ReconcileOutcome = { kind: 'not_found' }
   replied: ReplyInput[] = []
   activityReads = 0
+  metricsRead: string[] = []
   authorizeUrl(_app: unknown, state: string) { return `https://example.test/oauth?state=${state}` }
   async finishConnect() { return this.accounts }
   limits() { return { maxLength: 100, maxMedia: 2 } }
@@ -38,6 +40,10 @@ class FakeAdapter implements PlatformAdapter {
   async publish() { return this.outcome }
   async reconcile() { return this.reconcileOutcome }
   async accountMetrics() { return { values: { followers: 1 }, unavailable: [] } }
+  async metrics(_app: unknown, input: { externalId: string }) {
+    this.metricsRead.push(input.externalId)
+    return { values: { views: 120, likes: 7 }, unavailable: [] }
+  }
   async accountActivity() {
     this.activityReads++
     return { profile: { name: 'Bottega', username: 'bottega', description: null, website: null, category: null, pictureUrl: null }, posts: this.posts }
@@ -138,6 +144,17 @@ describe.skipIf(!required)('posts made outside the engine', () => {
     adapter.comments = [comment('c1', ago(hour))]
     expect(await collectDueResponses(context)).toMatchObject({ checked: 1 })
     expect(await db.select().from(postResponses)).toEqual([expect.objectContaining({ externalId: 'c1', jobId: posts[0]!.jobId })])
+  })
+
+  it('reads the numbers of a post made elsewhere like any published post', async () => {
+    await connect()
+    adapter.posts = [post('p1', ago(day))]
+    await readAccount()
+    const [job] = await outside()
+    await collectDueMetrics(context)
+    expect(adapter.metricsRead).toEqual(['p1'])
+    const metrics = await readMetrics(context, org, [job!.id])
+    expect(metrics).toEqual([expect.objectContaining({ jobId: job!.id, values: { views: 120, likes: 7 } })])
   })
 
   it('tells a webhook the comments that come later, never those already there', async () => {
