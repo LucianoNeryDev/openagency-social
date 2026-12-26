@@ -10,7 +10,8 @@ import {
 import { conflict, invalid, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import { queueControlEvent } from './control-events.js'
-import { createWebhookSender, newWebhookSecret, signWebhook, webhookUrlProblem, type WebhookResult } from './webhook-sender.js'
+import { publicUrlProblem } from './public-address.js'
+import { createWebhookSender, newWebhookSecret, signWebhook, type WebhookResult } from './webhook-sender.js'
 import { learnFromMessage, learnFromReply } from './answering/learning.js'
 
 const minuteMs = 60_000
@@ -41,7 +42,7 @@ const defaultSender = createWebhookSender()
 export const secretContext = (id: string) => `webhook:${id}`
 
 const webhookUrl = z.string().max(2_000).superRefine((value, context) => {
-  const problem = webhookUrlProblem(value)
+  const problem = publicUrlProblem(value)
   if (problem) context.addIssue({ code: 'custom', message: `url ${problem}` })
 })
 const eventTypes = z.array(z.enum(webhookEventTypes)).min(1).max(webhookEventTypes.length).transform(values => [...new Set(values)])

@@ -422,7 +422,12 @@ A LinkedIn profile connected with LinkedIn's own login (`linkedin_member`, on a
 `linkedin` provider app) is posted to through its API: up to 3,000 characters,
 with up to 20 JPEG or PNG images (under 36,152,320 pixels) or one MP4 video
 (H.264, 3 seconds to 30 minutes, 500 MB). `#word` becomes a hashtag; everything
-else is shown as written. Its posts can be edited and deleted. LinkedIn gives
+else is shown as written. A post without images or video shows a card of its
+first link, with the title, description and picture of the page, which the
+engine reads as it publishes
+([security.md](security.md#outbound-the-page-a-post-links-to)); a page that
+gives no title, or a card LinkedIn refuses, leaves the bare link. Its posts can
+be edited and deleted. LinkedIn gives
 comments, numbers and messages to approved partners only: for those, connect
 the profile through the browser (`linkedin_profile`). A post whose answer was
 lost stays `uncertain` until a person settles it, because this kind of app

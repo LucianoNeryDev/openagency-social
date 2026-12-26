@@ -1,8 +1,10 @@
 import { z } from 'zod'
 import type { ChannelKind } from '../../db/schema.js'
 import { invalid } from '../../errors.js'
+import type { LinkPreviewReader } from '../../link-preview.js'
 import { mediaFileBytes } from '../../media.js'
 import { checkFormat, formatsOf } from '../formats.js'
+import { linksIn } from '../links.js'
 import {
   RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type ChannelLimits, type ChannelTarget, type ConnectedAccount,
   type DeletePostInput, type DeletePostOutcome, type EditPostInput, type EditPostOutcome, type MediaFile, type MediaInfo, type PlatformAdapter,
@@ -80,7 +82,9 @@ export class LinkedInAdapter implements PlatformAdapter {
   readonly platform = 'linkedin' as const
   private readonly client: LinkedInClient
 
-  constructor(private readonly options: Omit<LinkedInOptions, 'version'> & { version?: string, redirectUri?: string, videoPoll?: { intervalMs: number, attempts: number } }) {
+  constructor(private readonly options: Omit<LinkedInOptions, 'version'> & { version?: string, redirectUri?: string, videoPoll?: { intervalMs: number, attempts: number },
+    /** Reads the page a post links to; without it a link gets no card. */
+    linkPreview?: LinkPreviewReader }) {
     this.client = new LinkedInClient({ ...options, version: options.version ?? defaultLinkedInVersion })
   }
 
@@ -159,7 +163,7 @@ export class LinkedInAdapter implements PlatformAdapter {
   async publish(_app: ResolvedProviderApp | null, input: PublishInput): Promise<PublishOutcome> {
     // An account of the browser's, on an engine whose runner is gone.
     if (input.channel.kind !== 'linkedin_member') return { kind: 'failed', retryable: false, code: 'platform_unavailable', detail: 'LinkedIn in the browser needs RUNNER_URL' }
-    let content: object | undefined
+    let content: Record<string, unknown> | undefined
     try {
       const media: Array<{ id: string, altText?: string }> = []
       for (const file of input.media) {
@@ -170,11 +174,18 @@ export class LinkedInAdapter implements PlatformAdapter {
       }
       if (media.length === 1) content = { media: media[0] }
       else if (media.length) content = { multiImage: { images: media } }
+      else content = await this.article(input)
     } catch (error) {
       return classifyPublish(error, false)
     }
 
     await input.beforeVisible?.()
+    const outcome = await this.create(input, content)
+    // The card is the engine's addition: a post LinkedIn refuses with one, and so did not make, goes out as it was written.
+    return content && 'article' in content && outcome.kind === 'failed' && outcome.code === 'rejected' ? this.create(input) : outcome
+  }
+
+  private async create(input: PublishInput, content?: object): Promise<PublishOutcome> {
     try {
       const { headers } = await this.client.request('POST', 'api.linkedin.com', '/rest/posts', { token: input.token, json: {
         author: personUrn(input.channel), commentary: littleText(input.content), visibility: 'PUBLIC',
@@ -188,10 +199,36 @@ export class LinkedInAdapter implements PlatformAdapter {
     }
   }
 
+  /**
+   * The card of the post's first link. LinkedIn reads no page for a post made
+   * through its API and shows a bare address; the engine reads it instead. A
+   * page that says nothing of itself leaves the post as it is.
+   */
+  private async article(input: PublishInput) {
+    const [link] = linksIn(input.content)
+    const page = link && await this.options.linkPreview?.(link.uri)
+    if (!page) return undefined
+    const { image } = page
+    let thumbnail: string | undefined
+    if (image && image.width * image.height < maxImagePixels) {
+      try {
+        thumbnail = await this.upload(input, image.bytes)
+      } catch (error) {
+        // One the post itself would meet too is met before it.
+        if (error instanceof LinkedInError && error.failure.kind === 'http' && [401, 403, 429].includes(error.failure.status)) throw error
+      }
+    }
+    return { article: { source: link.uri, title: page.title, ...(page.description ? { description: page.description } : {}), ...(thumbnail ? { thumbnail } : {}) } }
+  }
+
   private async uploadImage(input: PublishInput, file: MediaFile) {
+    return this.upload(input, await mediaFileBytes(file))
+  }
+
+  private async upload(input: PublishInput, bytes: Buffer) {
     const { value } = imageUploadSchema.parse((await this.client.request('POST', 'api.linkedin.com', '/rest/images?action=initializeUpload', { token: input.token,
       json: { initializeUploadRequest: { owner: personUrn(input.channel) } } })).payload)
-    await this.client.upload(value.uploadUrl, await mediaFileBytes(file), input.token)
+    await this.client.upload(value.uploadUrl, bytes, input.token)
     return value.image
   }
 
