@@ -27,6 +27,8 @@ export const watchedChecksPerChannel = 3
 export const responsesWindowMs = 90 * dayMs
 export const watchMs = 5 * minuteMs
 export const watchedIntervalMs = 30_000
+/** How long a post is watched after Meta says it has a new comment: the read made within it is followed by one more. */
+export const commentNewsMs = 25_000
 /** YouTube reads draw on the project's daily quota, which uploads need too. */
 export const youtubeWatchedIntervalMs = 2 * minuteMs
 /** A missing permission is asked about again once a day. */
@@ -215,21 +217,39 @@ export async function collectDueResponses(context: EngineContext, budget?: CallB
  * or a rate limit keep waiting.
  */
 export async function watchResponses(context: EngineContext, organizationId: string, jobIds: string[]) {
+  const watchUntil = new Date(clock(context).getTime() + watchMs)
+  await watch(context, and(eq(jobs.organizationId, organizationId), inArray(jobs.id, jobIds))!, watchUntil)
+  return { watchUntil: watchUntil.toISOString() }
+}
+
+/**
+ * Meta says these posts of the matching channels have a new comment: they
+ * are read now, and once more half a minute later, for a comment Meta's API
+ * does not give yet, but never twice within half a minute. A post not
+ * published from here is not known.
+ */
+export async function notifyComments(context: EngineContext, matching: SQL, externalIds: string[]) {
+  const until = new Date(clock(context).getTime() + commentNewsMs)
+  return watch(context, and(matching, inArray(sql`${jobs.receipt}->>'externalId'`, externalIds))!, until, watchedIntervalMs)
+}
+
+/** Brings the posts' next check to now and keeps them watched until then, or for as long as they already were. Returns their jobs. */
+async function watch(context: EngineContext, scope: SQL, watchUntil: Date, gapMs = 0) {
   const now = clock(context)
-  const watchUntil = new Date(now.getTime() + watchMs)
+  const due = sql`greatest(${now}::timestamptz, coalesce(${responseChecks.checkedAt} + ${`${gapMs} milliseconds`}::interval, ${now}::timestamptz))`
   const platforms = supportedPlatforms(context)
-  const rows = platforms.length ? await context.db.select({ id: jobs.id, channelId: jobs.channelId }).from(jobs)
+  const rows = platforms.length ? await context.db.select({ id: jobs.id, channelId: jobs.channelId, organizationId: jobs.organizationId }).from(jobs)
     .innerJoin(channels, eq(channels.id, jobs.channelId))
-    .where(and(eq(jobs.organizationId, organizationId), inArray(jobs.id, jobIds), eq(jobs.state, 'published'), isNull(jobs.deletedAt), isNotNull(jobs.receipt),
+    .where(and(scope, eq(jobs.state, 'published'), isNull(jobs.deletedAt), isNotNull(jobs.receipt),
       inArray(channels.platform, platforms), isNotNull(channels.providerAppId), eq(channels.status, 'active'),
       gt(jobs.publishAt, new Date(now.getTime() - responsesWindowMs)))) : []
   if (rows.length) {
     await context.db.insert(responseChecks)
-      .values(rows.map(row => ({ jobId: row.id, organizationId, channelId: row.channelId, nextCheckAt: now, watchUntil, updatedAt: now })))
-      .onConflictDoUpdate({ target: responseChecks.jobId, set: { watchUntil, updatedAt: now,
-        nextCheckAt: sql`case when ${responseChecks.state} in ('ok', 'pending') then least(${responseChecks.nextCheckAt}, ${now}) else ${responseChecks.nextCheckAt} end` } })
+      .values(rows.map(row => ({ jobId: row.id, organizationId: row.organizationId, channelId: row.channelId, nextCheckAt: now, watchUntil, updatedAt: now })))
+      .onConflictDoUpdate({ target: responseChecks.jobId, set: { watchUntil: sql`greatest(${responseChecks.watchUntil}, ${watchUntil})`, updatedAt: now,
+        nextCheckAt: sql`case when ${responseChecks.state} in ('ok', 'pending') then least(${responseChecks.nextCheckAt}, ${due}) else ${responseChecks.nextCheckAt} end` } })
   }
-  return { watchUntil: watchUntil.toISOString() }
+  return rows.map(row => row.id)
 }
 
 const cursorSchema = z.object({ t: z.iso.datetime(), id: z.uuid() })

@@ -758,9 +758,9 @@ describe('Meta access expiry and publishing quota', () => {
   const account = { id: 'c2', kind: 'instagram_account' as const, externalId: '17841400000000002' }
 
   it('proves the token, then reads when it and its data access end, spending one budget call for the second request', async () => {
-    const { adapter, calls } = fakeGraph([json({ id: '1000000000000101' }), json({ data: { is_valid: true, expires_at: 0, data_access_expires_at: 1_810_000_000 } })])
+    const { adapter, calls } = fakeGraph([json({ id: account.externalId }), json({ data: { is_valid: true, expires_at: 0, data_access_expires_at: 1_810_000_000 } })])
     let spent = 0
-    expect(await adapter.checkCredential(app, { channel: page, token: 'page-token-abc', spendCall: () => { spent++ } }))
+    expect(await adapter.checkCredential(app, { channel: account, token: 'page-token-abc', spendCall: () => { spent++ } }))
       .toEqual({ expiresAt: null, dataAccessExpiresAt: new Date(1_810_000_000_000) })
     expect(spent).toBe(1)
     expect(calls[1]!.url.pathname).toBe('/v26.0/debug_token')
@@ -768,8 +768,23 @@ describe('Meta access expiry and publishing quota', () => {
     expect(calls[1]!.headers.Authorization).toBe(`Bearer 111|${app.secret}`)
   })
 
+  it('adds comments to what a Page connected earlier is subscribed to, once', async () => {
+    const grant = json({ data: { is_valid: true, expires_at: 0 } })
+    const subscriptions = async (fields: string[] | null) => {
+      const { adapter, calls } = fakeGraph([json({ id: page.externalId }), json({ data: [{ id: '999', subscribed_fields: ['feed'] }, ...(fields ? [{ id: app.externalAppId, subscribed_fields: fields }] : [])] }),
+        ...(fields && !fields.includes('feed') ? [json({ success: true })] : []), grant])
+      let spent = 0
+      expect(await adapter.checkCredential(app, { channel: page, token: 'page-token-abc', spendCall: () => { spent++ } })).toMatchObject({ expiresAt: null })
+      expect(spent).toBe(calls.length - 1)
+      return calls.filter(call => call.method === 'POST').map(call => (call.body as URLSearchParams).get('subscribed_fields'))
+    }
+    expect(await subscriptions(['messages', 'message_echoes'])).toEqual(['messages,message_echoes,feed'])
+    expect(await subscriptions(['messages', 'feed'])).toEqual([])
+    expect(await subscriptions(null)).toEqual([])
+  })
+
   it('still passes the check when debug_token does not answer', async () => {
-    const { adapter } = fakeGraph([json({ id: '1000000000000101' }), graphError(500, 1)])
+    const { adapter } = fakeGraph([json({ id: '1000000000000101' }), json({ data: [] }), graphError(500, 1)])
     expect(await adapter.checkCredential(app, { channel: page, token: 'page-token-abc' })).toBeUndefined()
   })
 

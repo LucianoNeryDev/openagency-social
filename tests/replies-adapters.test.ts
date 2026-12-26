@@ -367,6 +367,23 @@ describe('Meta replies', () => {
       'POST /v26.0/1/subscribed_apps Bearer page-1', 'POST /v26.0/3/subscribed_apps Bearer page-3'])
     expect((subscribes[0]!.body as URLSearchParams).get('subscribed_fields')).toBe('messages,message_echoes,messaging_postbacks')
   })
+
+  it('subscribes a Page whose comments are read to its posts, and to messages alone when Meta refuses both', async () => {
+    const { adapter, calls } = meta([
+      json({ access_token: 'short-user' }),
+      json({ access_token: 'long-user', expires_in: 5_184_000 }),
+      json({ data: [{ id: '1', name: 'Bottega', access_token: 'page-1', tasks: ['CREATE_CONTENT'] }, { id: '3', name: 'Client', access_token: 'page-3', tasks: ['CREATE_CONTENT'] }] }),
+      json({ data: { scopes: ['pages_manage_posts', 'pages_read_engagement', 'pages_messaging'], granular_scopes: [{ scope: 'pages_messaging', target_ids: ['3'] }] } }),
+      json({ success: true }),
+      graphError(403, 200, { message: 'Requires pages_manage_metadata permission' }),
+      json({ success: true }),
+    ])
+    await adapter.finishConnect(metaApp, 'code')
+    expect(calls.filter(call => call.url.pathname.endsWith('/subscribed_apps')).map(call => [call.url.pathname, (call.body as URLSearchParams).get('subscribed_fields')])).toEqual([
+      ['/v26.0/1/subscribed_apps', 'feed'],
+      ['/v26.0/3/subscribed_apps', 'messages,message_echoes,messaging_postbacks,feed'],
+      ['/v26.0/3/subscribed_apps', 'messages,message_echoes,messaging_postbacks']])
+  })
 })
 
 describe('Instagram login replies', () => {

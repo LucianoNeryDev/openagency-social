@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A new comment on a post of a Facebook Page or its Instagram account is
+  read as soon as Meta says so, instead of at the post's next scheduled read
+  (up to six hours later on older posts). `POST /v1/meta/notifications` takes
+  the posts' IDs in `posts`; connecting a Page subscribes it to its posts
+  (`feed`), and the daily token check adds that to Pages connected before.
+  Needs a control plane that sends them, and the `feed` and `comments` fields
+  in the Meta app's Webhooks ([docs/api.md](docs/api.md#reading)).
 - On linked WhatsApp accounts, a message the sender edits or deletes changes
   here too (`editedAt`, `deletedAt`), and an automatic answer to what it said
   before is held back. A message the account sent can be deleted for everyone
