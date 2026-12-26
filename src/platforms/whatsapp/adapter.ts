@@ -27,10 +27,11 @@ const whatsappTextRules: MessageRules = {
   platform: 'whatsapp', permission: whatsappMessagingScope, maxLength: whatsappTextLimit, unit: 'characters', inbound: 'webhook',
 }
 /** Photos up to 5 MB, WhatsApp's limit. */
-const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 }, reactions: true }
+const whatsappPhoto = { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 }
+const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: whatsappPhoto, reactions: true }
 
 /** A linked account holds no permissions: the linked device can message or it is gone. */
-const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device' }
+const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device', photo: whatsappPhoto, photoBytes: true }
 
 /** Business accounts and numbers read per connect. */
 const maxBusinessAccounts = 20

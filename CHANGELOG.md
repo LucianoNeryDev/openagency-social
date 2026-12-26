@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Photos in messages from linked WhatsApp accounts, JPEG or PNG up to 5 MB
+  ([docs/api.md](docs/api.md#photos)).
 - Liking a comment on a Facebook Page's post
   (`PUT …/responses/:response/liked`, channels say `likesComments`), and
   reacting to a message on Messenger, Instagram and WhatsApp, linked accounts

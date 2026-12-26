@@ -560,6 +560,8 @@ export interface MessageRules {
   window?: false
   /** The photos a message may be, one each; none without it. */
   photo?: PhotoRules
+  /** The photo is handed over as its bytes (`SendMessageInput.photo`), not as a public link the platform fetches. */
+  photoBytes?: true
   /** The channel can react to a message (`reactToMessage`). */
   reactions?: true
 }
@@ -618,6 +620,13 @@ export interface PlatformMessage {
   untimed?: boolean
 }
 
+export interface MessagePhoto {
+  bytes: Buffer
+  mimeType: string
+  width: number | null
+  height: number | null
+}
+
 export interface SendMessageInput {
   channel: ChannelTarget
   token: string
@@ -627,6 +636,8 @@ export interface SendMessageInput {
   text: string
   /** A photo in place of text: a signed, short-lived link the platform fetches. */
   photoUrl?: string
+  /** The same photo as its bytes, where the rules say `photoBytes`. */
+  photo?: MessagePhoto
   /** The engine's outgoing message, for platforms that echo a tag in their status reports (WhatsApp's `biz_opaque_callback_data`). */
   outgoingId?: string
   /** The person's newest stored message, which a platform with read receipts marks as read once the answer is accepted. */

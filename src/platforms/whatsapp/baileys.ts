@@ -1,6 +1,6 @@
 import makeWASocket, {
   BufferJSON, DisconnectReason, initAuthCreds, isJidGroup, isJidNewsletter, isLidUser, isPnUser, jidDecode, jidNormalizedUser,
-  makeCacheableSignalKeyStore, normalizeMessageContent, proto, toNumber, WAMessageStatus, type AuthenticationCreds, type SignalDataSet,
+  makeCacheableSignalKeyStore, normalizeMessageContent, prepareWAMessageMedia, proto, toNumber, WAMessageStatus, type AuthenticationCreds, type SignalDataSet,
   type SignalDataTypeMap, type SignalKeyStore, type WAMessage,
 } from 'baileys'
 import type { DeliveryStatus, MessageAttachment } from '../../db/schema.js'
@@ -151,11 +151,24 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
     }
     if (statuses.length) events.statuses(statuses)
   })
+  const remember = (messageId: string, message: proto.IMessage) => {
+    sent.set(messageId, message)
+    if (sent.size > maxRemembered) sent.delete(sent.keys().next().value!)
+  }
   return {
     async send(recipient, text, messageId) {
-      sent.set(messageId, { conversation: text })
-      if (sent.size > maxRemembered) sent.delete(sent.keys().next().value!)
+      remember(messageId, { conversation: text })
       await socket.sendMessage(address(recipient), { text }, { messageId })
+    },
+    async upload(photo) {
+      const message = await prepareWAMessageMedia({ image: photo.bytes, mimetype: photo.mimeType,
+        ...(photo.width && photo.height ? { width: photo.width, height: photo.height } : {}) }, { upload: socket.waUploadToServer, logger: quiet })
+      return {
+        async deliver(recipient, messageId) {
+          remember(messageId, message)
+          await socket.relayMessage(address(recipient), message, { messageId })
+        },
+      }
     },
     async markRead(recipient, messageId) {
       await socket.readMessages([{ remoteJid: address(recipient), id: messageId, fromMe: false }])

@@ -1202,10 +1202,11 @@ became, once a read saw it.
 A message is text or one photo, never both: `mediaId` names a JPEG or PNG
 from `POST /v1/tenants/:org/media`, and `text` is then empty. A channel whose
 `messages` has `photo` (`{mimeTypes, maxBytes}`) takes them: Messenger and
-Instagram up to 8 MB, WhatsApp business numbers up to 5 MB; linked WhatsApp
-accounts and browser accounts do not, and none does without
-`PUBLIC_MEDIA_URL`, since the platform fetches the file from a signed link
-that lasts an hour. A photo is always approved by a person (`approvedVia`
+Instagram up to 8 MB, WhatsApp up to 5 MB; browser accounts do not. Messenger,
+Instagram and WhatsApp business numbers do not without `PUBLIC_MEDIA_URL`
+either, since the platform fetches the file from a signed link that lasts an
+hour; a linked WhatsApp account uploads the file itself. An upload that fails
+sent nothing and is tried again (`photo_upload_failed`). A photo is always approved by a person (`approvedVia`
 `automation` is refused).
 
 Photos cannot be told apart in a conversation, so an `uncertain` one is never

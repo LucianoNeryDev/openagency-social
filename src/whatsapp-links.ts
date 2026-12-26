@@ -10,7 +10,7 @@ import { EngineError, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import {
   linkedMessageId, linkedRecipientPattern, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedMessage, type LinkedSocket,
-  type LinkedStatus, type LinkedTransport,
+  type LinkedStatus, type LinkedTransport, type LinkedUpload,
 } from './platforms/whatsapp/linked.js'
 import type { MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
@@ -28,6 +28,7 @@ const defaultPairingMs = 3 * 60_000
 const pairingMemoryMs = 10 * 60_000
 const maxPendingPairings = 10
 const sendTimeoutMs = 30_000
+const uploadTimeoutMs = 60_000
 /** A person is waiting for the answer to a reaction. */
 const reactTimeoutMs = 10_000
 const maxBackoffMs = 5 * 60_000
@@ -36,10 +37,10 @@ const replacedDelayMs = 5 * 60_000
 /** Messages written this long before the link are the person's history, which the engine leaves alone. */
 const historySlackMs = 60_000
 
-async function inTime(work: Promise<void>, ms: number) {
+async function inTime<T>(work: Promise<T>, ms: number) {
   let timer: NodeJS.Timeout | undefined
   try {
-    await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('No answer from WhatsApp in time')), ms) })])
+    return await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('No answer from WhatsApp in time')), ms) })])
   } finally {
     clearTimeout(timer)
   }
@@ -214,7 +215,7 @@ export class WhatsAppLinks {
     return { cancelled: true }
   }
 
-  /** One text message from a linked account. */
+  /** One text message, or one photo, from a linked account. */
   async send(input: SendMessageInput): Promise<SendMessageOutcome> {
     if (!linkedRecipientPattern.test(input.recipientExternalId)) {
       return { kind: 'failed', retryable: false, code: 'recipient_unknown', detail: 'Not a WhatsApp address' }
@@ -223,8 +224,17 @@ export class WhatsAppLinks {
     const socket = connection?.open ? connection.socket : null
     if (!socket) return { kind: 'failed', retryable: true, code: 'unreachable', detail: 'WhatsApp is not connected' }
     const messageId = linkedMessageId(input.outgoingId ?? randomUUID())
+    let upload: LinkedUpload | null = null
+    if (input.photo) {
+      try {
+        upload = await inTime(socket.upload(input.photo), uploadTimeoutMs)
+      } catch (error) {
+        // Nothing was sent yet: an upload alone reaches nobody.
+        return { kind: 'failed', retryable: true, code: 'photo_upload_failed', detail: error instanceof Error ? error.message : 'Upload failed' }
+      }
+    }
     try {
-      await inTime(socket.send(input.recipientExternalId, input.text, messageId), sendTimeoutMs)
+      await inTime(upload ? upload.deliver(input.recipientExternalId, messageId) : socket.send(input.recipientExternalId, input.text, messageId), sendTimeoutMs)
     } catch (error) {
       // It may have left: never sent again by itself.
       return { kind: 'uncertain', code: 'response_lost', detail: error instanceof Error ? error.message : 'Send failed' }

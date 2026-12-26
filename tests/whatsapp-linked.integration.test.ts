@@ -16,6 +16,7 @@ import { listConversationMessages, listConversations } from '../src/conversation
 import type { Database } from '../src/db/client.js'
 import { channels, controlEvents, directMessages, inboundDrafts, outgoingMessages, whatsappLinkKeys } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
+import { storeMedia } from '../src/media.js'
 import { messageDigest, messageRequestKey, runMessages, submitMessage, type MessageSubmission } from '../src/messages.js'
 import { WhatsAppAdapter } from '../src/platforms/whatsapp/adapter.js'
 import { linkedMessageId, type LinkAuthStore, type LinkedEvents, type LinkedMessage, type LinkedTransport } from '../src/platforms/whatsapp/linked.js'
@@ -27,12 +28,16 @@ import { postgresFixture } from './fixtures/postgres.js'
 const required = process.env.REQUIRE_DATABASE_TESTS === 'true'
 const own = '393200000001'
 const phone = '393401234567'
+/** A PNG as far as its header says: one pixel. */
+const png = Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'), Buffer.from('0000000100000001', 'hex'), Buffer.alloc(80)])
 
 interface FakeSocket {
   store: LinkAuthStore
   events: LinkedEvents
   sent: Array<{ recipient: string, text: string, id: string }>
   reads: string[]
+  photos: Array<{ recipient: string, id: string, mimeType: string, bytes: Buffer, width: number | null, height: number | null }>
+  uploadFails: boolean
   reactions: Array<{ recipient: string, id: string, emoji: string | null }>
   loggedOut: boolean
   closed: boolean
@@ -42,12 +47,19 @@ interface FakeSocket {
 function fakeTransport() {
   const sockets: FakeSocket[] = []
   const transport: LinkedTransport = async (store, events) => {
-    const socket: FakeSocket = { store, events, sent: [], reads: [], reactions: [], loggedOut: false, closed: false, sendFails: false }
+    const socket: FakeSocket = { store, events, sent: [], reads: [], photos: [], uploadFails: false, reactions: [], loggedOut: false, closed: false, sendFails: false }
     sockets.push(socket)
     return {
       async send(recipient, text, id) {
         if (socket.sendFails) throw new Error('connection closed')
         socket.sent.push({ recipient, text, id })
+      },
+      async upload(photo) {
+        if (socket.uploadFails) throw new Error('media host unreachable')
+        return { async deliver(recipient, id) {
+          if (socket.sendFails) throw new Error('connection closed')
+          socket.photos.push({ recipient, id, ...photo })
+        } }
       },
       async markRead(_recipient, id) { socket.reads.push(id) },
       async react(recipient, id, emoji) {
@@ -158,6 +170,37 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect((await db.select().from(outgoingMessages))[0]).toMatchObject({ state: 'sent', deliveryStatus: 'read' })
     const { messages } = await listConversationMessages(context, org, conversation!.id, { limit: 10 })
     expect(messages.map(item => item.direction).sort()).toEqual(['in', 'out'])
+  })
+
+  it('sends a photo as its bytes, tries a failed upload again, and never a lost send', async () => {
+    const { socket } = await link()
+    await deliver(socket, message('Mi mandi il menù?'))
+    const { conversations: [conversation] } = await listConversations(context, org, { limit: 10 })
+    // No public address is needed: WhatsApp gets the file itself.
+    expect((await listChannels(context, org))[0]!.messages).toMatchObject({ photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 } })
+    expect((await listChannels(context, org))[0]!.messages).not.toHaveProperty('photoBytes')
+    const file = await storeMedia(context, org, 'menu.png', 'image/png', png)
+    const photo = () => {
+      const base = submission(conversation!.id)
+      const digest = messageDigest({ conversationId: conversation!.id, text: '', mediaId: file.id })
+      return { ...base, digest, requestKey: messageRequestKey(org, base.messageId, 1, digest), text: '', mediaId: file.id }
+    }
+
+    socket.uploadFails = true
+    const { message: queued } = await submitMessage(context, org, photo())
+    await runMessages(context)
+    expect((await db.select().from(outgoingMessages))[0]).toMatchObject({ state: 'queued', errorCode: 'photo_upload_failed' })
+    socket.uploadFails = false
+    advance(10 * 60_000)
+    expect(await runMessages(context)).toMatchObject({ sent: 1 })
+    expect(socket.photos).toEqual([{ recipient: phone, id: linkedMessageId(queued.id!), mimeType: 'image/png', bytes: png, width: 1, height: 1 }])
+    expect(socket.sent).toEqual([])
+    expect((await listConversationMessages(context, org, conversation!.id, { limit: 10 })).messages[0]).toMatchObject({ direction: 'out', attachments: [{ type: 'image' }] })
+
+    socket.sendFails = true
+    const { message: lost } = await submitMessage(context, org, photo())
+    await runMessages(context)
+    expect((await db.select().from(outgoingMessages).where(eq(outgoingMessages.id, lost.id!)))[0]).toMatchObject({ state: 'uncertain', errorCode: 'response_lost' })
   })
 
   it('never sends twice a message whose fate is unknown', async () => {

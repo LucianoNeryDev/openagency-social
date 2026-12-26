@@ -46,7 +46,7 @@ export function messageAvailability(context: EngineContext, channel: Availabilit
   const connected = channel.providerAppId || channel.browserAccountId || channel.kind === 'whatsapp_linked'
   const rules = connected && adapter?.sendMessage ? adapter.messageRules?.(channel.kind) ?? null : null
   const result = availability(channel, rules, adapter?.replyRules?.(channel.kind)?.permission)
-  // The platform fetches a photo from its public link: without one there is no photo to send.
+  // Where the platform fetches a photo from its public link, there is none to send without one.
   if (!result.available) return result
-  return { ...result, ...(rules?.photo && context.publicMedia ? { photo: rules.photo } : {}), ...(rules?.reactions && adapter?.reactToMessage ? { reactions: messageReactions } : {}) }
+  return { ...result, ...(rules?.photo && (rules.photoBytes || context.publicMedia) ? { photo: rules.photo } : {}), ...(rules?.reactions && adapter?.reactToMessage ? { reactions: messageReactions } : {}) }
 }

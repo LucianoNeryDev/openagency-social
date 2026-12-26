@@ -218,7 +218,7 @@ describe('WhatsApp sends', () => {
     expect(classifyWhatsAppSend(new GraphError({ kind: 'lost' }, 'lost'))).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
   })
 
-  it('sends a photo by its link, never from a linked account', async () => {
+  it('sends a photo by its link, and from a linked account as its bytes', async () => {
     const { calls, adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT4' }] })])
     expect(await adapter.sendMessage(app, sendInput({ text: '', photoUrl: 'https://dash-api.example.com/m/1?signature=x', outgoingId: 'out-1' })))
       .toEqual({ kind: 'sent', externalId: 'wamid.OUT4' })
@@ -226,7 +226,8 @@ describe('WhatsApp sends', () => {
     expect(body).toMatchObject({ type: 'image', image: { link: 'https://dash-api.example.com/m/1?signature=x' }, biz_opaque_callback_data: 'out-1' })
     expect(body.text).toBeUndefined()
     const linked = new WhatsAppAdapter({ version: 'v26.0', redirectUri: 'https://dash-api.example.com/cb', sendLinked: async () => ({ kind: 'sent', externalId: 'x' }) })
-    expect(linked.messageRules('whatsapp_linked')).not.toHaveProperty('photo')
+    expect(linked.messageRules('whatsapp_linked')).toMatchObject({ photo: { maxBytes: 5 * 1024 * 1024 }, photoBytes: true })
+    expect(linked.messageRules('whatsapp_number')).not.toHaveProperty('photoBytes')
   })
 
   it('keeps Meta\'s code, subcode and message in the detail of a refusal, and maps the account and payment errors', async () => {

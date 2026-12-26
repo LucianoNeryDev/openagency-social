@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { DeliveryStatus } from '../../db/schema.js'
+import type { MessagePhoto } from '../types.js'
 import type { WhatsAppInbound } from './webhook.js'
 
 // A WhatsApp account linked as a companion device, the way WhatsApp Web is
@@ -47,9 +48,17 @@ export interface LinkedEvents {
   statuses(statuses: LinkedStatus[]): void
 }
 
+/** An uploaded photo, ready to go out once. */
+export interface LinkedUpload {
+  /** As `send`: resolves once WhatsApp's server took the message. */
+  deliver(recipient: string, messageId: string): Promise<void>
+}
+
 export interface LinkedSocket {
   /** `recipient`: a phone number in digits, or an `…@lid` address. Resolves once WhatsApp's server took the message. */
   send(recipient: string, text: string, messageId: string): Promise<void>
+  /** Uploads a photo to WhatsApp, encrypted; nobody sees it until `deliver` sends it. */
+  upload(photo: MessagePhoto): Promise<LinkedUpload>
   markRead(recipient: string, messageId: string): Promise<void>
   /** Puts an emoji on a message the person sent, in place of an earlier one; null takes it away. */
   react(recipient: string, messageId: string, emoji: string | null): Promise<void>
