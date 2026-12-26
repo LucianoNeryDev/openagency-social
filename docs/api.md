@@ -214,8 +214,10 @@ again when the job runs. The channel list gives each kind's `formats`.
 | | `story` | exactly one JPEG or PNG photo (up to 10 MB), or one MP4 of 3 to 60 seconds | none |
 | `youtube_channel` | `video` (the default), `short` | one MP4 (and a thumbnail); a `short` is vertical or square and at most 3 minutes | the description |
 | `x_account`, `threads_account` | `post` (the default), `thread` | as for a post; with a thread, they go with its first post | a thread: see below |
+| `threads_profile` | `post` (the default) | text, or up to 10 JPEG or PNG images and MP4 videos | the post |
 | `tiktok_account` | `video` (the default) | exactly one MP4 | the caption |
 | | `photo` | 1 to 35 JPEG or PNG images (TikTok's photo mode) | the caption |
+| `linkedin_member` | `post` (the default) | text, up to 20 JPEG or PNG images, or one MP4 | the post |
 | `linkedin_profile`, `linkedin_page` | `post` | as without a format | |
 | `pinterest_account` | `pin` | as without a format | |
 | `reddit_account` | `post` | as without a format | |
@@ -371,6 +373,29 @@ or PNG images and MP4 videos.
 | `threads_account` | 500 per post | up to 10 images and videos | `format` |
 | `pinterest_account` | 500, the Pin's description | exactly one image or video | `board` (required, its exact name), `title` (up to 100), `link`, `format` |
 | `reddit_account` | 40,000, the body | none (text post), up to 20 images, or one video | `subreddit` (required: the name without `r/`, or `u_<username>` for the account's profile), `title` (required, up to 300), `format` |
+
+A Threads profile connected with Threads' own login (`threads_profile`, on a
+`threads` provider app) goes through its API, not the browser: up to 500
+characters (Threads counts an emoji as its UTF-8 bytes, so a text full of them
+is refused as `content_too_long` sooner), and up to 10 JPEG or PNG images (8 MB)
+and MP4 videos (H.264 or HEVC, 5 minutes, 1 GB), several making a carousel.
+Settings: `format` (`post`) and `firstComment` (500 characters). Its replies
+are read at every depth and answered, hidden and deleted like comments, and
+its posts can be deleted, but not edited. Threads' API has no threads in one
+go, no likes and no direct messages: for those, connect the account through
+the browser (`threads_account`). An account that has published 250 posts in a
+day fails the next with `threads_publishing_limit`.
+
+A LinkedIn profile connected with LinkedIn's own login (`linkedin_member`, on a
+`linkedin` provider app) is posted to through its API: up to 3,000 characters,
+with up to 20 JPEG or PNG images (under 36,152,320 pixels) or one MP4 video
+(H.264, 3 seconds to 30 minutes, 500 MB). `#word` becomes a hashtag; everything
+else is shown as written. Its posts can be edited and deleted. LinkedIn gives
+comments, numbers and messages to approved partners only: for those, connect
+the profile through the browser (`linkedin_profile`). A post whose answer was
+lost stays `uncertain` until a person settles it, because this kind of app
+cannot read the profile's posts. The same text again within ten minutes fails
+with `duplicate_post`.
 
 Instagram accounts, linked to a Facebook Page (`meta`) or connected with
 Instagram's own login (`instagram`), take the formats above; without one,

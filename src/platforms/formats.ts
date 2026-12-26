@@ -13,9 +13,11 @@ export const postFormats: Partial<Record<ChannelKind, readonly string[]>> = {
   youtube_channel: ['video', 'short'],
   x_account: ['post', 'thread'],
   threads_account: ['post', 'thread'],
+  threads_profile: ['post'],
   tiktok_account: ['video', 'photo'],
   linkedin_profile: ['post'],
   linkedin_page: ['post'],
+  linkedin_member: ['post'],
   pinterest_account: ['pin'],
   reddit_account: ['post'],
 }
