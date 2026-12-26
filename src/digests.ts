@@ -9,8 +9,9 @@ export function replyDigest(input: { jobId: string, parentExternalId: string, te
   return sha256Json(['social-reply-v1', input.jobId, input.parentExternalId, input.text])
 }
 
-/** A message binds the conversation and the exact text, or the photo or video (one name for both): a stored file never changes. */
-export function messageDigest(input: { conversationId: string, text: string, mediaId?: string | undefined }) {
+/** A message binds the conversation and the exact text, with the message it quotes if any, or the photo or video (one name for both): a stored file never changes. */
+export function messageDigest(input: { conversationId: string, text: string, mediaId?: string | undefined, replyToId?: string | undefined }) {
   if (input.mediaId) return sha256Json(['social-message-photo-v1', input.conversationId, input.mediaId])
+  if (input.replyToId) return sha256Json(['social-message-quote-v1', input.conversationId, input.replyToId, input.text])
   return sha256Json(['social-message-v1', input.conversationId, input.text])
 }

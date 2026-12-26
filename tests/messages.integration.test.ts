@@ -15,7 +15,7 @@ import {
 } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
 import {
-  cancelMessage, claimNextMessage, executeMessage, listOutgoingMessages, messageDigest, messageReconcileDelaysMs, messageRequestKey, reconcileDueMessages,
+  cancelMessage, claimNextMessage, executeMessage, listOutgoingMessages, messageDigest, messageReconcileDelaysMs, messageRequestKey, messageSubmissionSchema, reconcileDueMessages,
   resolveMessage, runMessages, submitMessage, sweepMessages, type MessageSubmission,
 } from '../src/messages.js'
 import { publicMediaKey, storeMedia } from '../src/media.js'
@@ -60,7 +60,8 @@ class FakeMessenger implements PlatformAdapter {
   replyRules() { return { permission: 'pages_manage_engagement', maxLength: 50 } }
   async reply() { return { kind: 'sent' as const, externalId: 'reply-1' } }
   messageRules(kind: string) { return kind === 'facebook_page' ? { platform: 'messenger' as const, permission: 'pages_messaging', maxLength: 50, unit: 'characters' as const,
-    photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 1_000 }, reactions: true as const } : null }
+    photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 1_000 }, reactions: true as const, ...(this.quotes ? { quotes: true as const } : {}) } : null }
+  quotes = true
 
   /** The person writes in their conversation (the first one by default). */
   inbound(text: string, conversation = 't_1') {
@@ -282,7 +283,7 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     const { channel, conversation } = await conversationWithInbound()
     // Without a public address the platform could not fetch it.
     const input = await photoFor(conversation.id)
-    expect((await listChannels(context, org))[0]!.messages).toEqual({ available: true, maxLength: 50, reactions: expect.any(Array) })
+    expect((await listChannels(context, org))[0]!.messages).toEqual({ available: true, maxLength: 50, reactions: expect.any(Array), quotes: true })
     await expect(submitMessage(context, org, input)).rejects.toMatchObject({ code: 'photo_not_supported' })
     context.publicMedia = publicMedia()
     expect((await listChannels(context, org))[0]!.messages).toMatchObject({ available: true, photo: { maxBytes: 1_000 } })
@@ -538,6 +539,50 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     await submitMessage(context, org, messageFor(conversation.id))
     await expect(submitMessage(context, org, messageFor(conversation.id))).rejects.toMatchObject({ code: 'rate_limited', detail: { limit: 60 } })
     expect(meta.sendCalls).toEqual([])
+  })
+
+  it('sends a text as the answer to one message, and only as that', async () => {
+    const { conversation } = await conversationWithInbound()
+    const other = await conversationWithInbound({ organizationId: 'org-other' })
+    const read = async () => (await listConversationMessages(context, org, conversation.id, { limit: 10 })).messages
+    const [asked] = await read()
+    const quoting = (replyToId: string, text?: string) => {
+      const base = messageFor(conversation.id, text ? { text } : {})
+      const digest = messageDigest({ conversationId: conversation.id, text: base.text, replyToId })
+      return { ...base, replyToId, digest, requestKey: messageRequestKey(org, base.messageId, 1, digest) }
+    }
+    const input = quoting(asked!.id)
+    // The digest binds the quoted message.
+    await expect(submitMessage(context, org, { ...input, replyToId: randomUUID() })).rejects.toMatchObject({ code: 'digest_mismatch' })
+    await expect(submitMessage(context, org, messageSubmissionSchema.parse(quoting(randomUUID())))).rejects.toMatchObject({ status: 409, code: 'quote_gone' })
+    const [foreign] = (await listConversationMessages(context, 'org-other', other.conversation.id, { limit: 10 })).messages
+    await expect(submitMessage(context, org, quoting(foreign!.id))).rejects.toMatchObject({ code: 'quote_gone' })
+    expect(messageSubmissionSchema.safeParse({ ...input, text: '', mediaId: randomUUID() }).success).toBe(false)
+    expect(messageSubmissionSchema.safeParse({ ...input, approvedVia: 'automation', draftId: randomUUID() }).success).toBe(false)
+    meta.quotes = false
+    await expect(submitMessage(context, org, input)).rejects.toMatchObject({ code: 'quote_not_supported' })
+    meta.quotes = true
+
+    expect((await submitMessage(context, org, input)).message).toMatchObject({ state: 'queued', replyToId: asked!.id })
+    expect((await submitMessage(context, org, input)).created).toBe(false)
+    advance(minute)
+    await runMessages(context)
+    expect(meta.sendCalls.at(-1)).toMatchObject({ text: input.text, quoted: { externalId: 'm_1', fromChannel: false, text: 'Siete aperti domenica?', attachmentType: null } })
+    // Meta's reads do not say what a message answers: what was sent from here is remembered.
+    await requestConversationSync(context, org)
+    await collectDueConversations(context)
+    expect((await read()).map(value => value.replyTo)).toEqual([{ id: asked!.id, direction: 'in', text: 'Siete aperti domenica?', attachmentType: null }, undefined, undefined])
+
+    // Gone between the approval and the send: the text does not go out without it.
+    const calls = meta.sendCalls.length
+    const late = quoting(asked!.id, 'Certo')
+    await submitMessage(context, org, late)
+    await db.update(directMessages).set({ deletedAt: now, text: '' }).where(eq(directMessages.id, asked!.id))
+    advance(minute)
+    await runMessages(context)
+    expect(await outgoing(late.requestKey)).toMatchObject({ state: 'failed', errorCode: 'quote_gone' })
+    expect(meta.sendCalls).toHaveLength(calls)
+    expect((await read())[0]!.replyTo).toBeNull()
   })
 
   it('reacts to what the person wrote within their window, and keeps the reaction through later reads', async () => {

@@ -589,6 +589,8 @@ export interface MessageRules {
   reactions?: true
   /** The channel can delete a message it sent, for everyone (`deleteMessage`). */
   deletes?: true
+  /** A text can quote one message of the conversation (`SendMessageInput.quoted`). */
+  quotes?: true
 }
 
 export interface PhotoRules {
@@ -649,6 +651,18 @@ export interface PlatformMessage {
   sentAt: Date
   /** The site showed no time: `sentAt` is when it was read. */
   untimed?: boolean
+  /** The platform's ID of the earlier message it answers. */
+  replyToExternalId?: string
+}
+
+/** An earlier message of the conversation, as a text quotes it. */
+export interface QuotedMessage {
+  externalId: string
+  /** Written by the channel's own account. */
+  fromChannel: boolean
+  text: string
+  /** The kind of its file, when it has one. */
+  attachmentType: string | null
 }
 
 /** A photo or video sent in a message, whole. */
@@ -671,6 +685,8 @@ export interface SendMessageInput {
   videoUrl?: string
   /** The same as its bytes, where the rules say `fileBytes`. */
   file?: MessageFile
+  /** The message a text answers, where the rules say `quotes`. */
+  quoted?: QuotedMessage
   /** The engine's outgoing message, for platforms that echo a tag in their status reports (WhatsApp's `biz_opaque_callback_data`). */
   outgoingId?: string
   /** The person's newest stored message, which a platform with read receipts marks as read once the answer is accepted. */

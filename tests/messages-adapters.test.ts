@@ -59,6 +59,8 @@ describe('direct message keys, window and length', () => {
     const conversationId = '0d9c8b7a-6f5e-4d3c-8b2a-1f0e9d8c7b6a'
     const mediaId = '7c1f0c55-0d6e-4b7a-9a51-0b6f1f4f2b11'
     const digest = messageDigest({ conversationId, text: '', mediaId })
+    expect(messageDigest({ conversationId, text: 'Sì', replyToId: mediaId }))
+      .toBe(createHash('sha256').update(`["social-message-quote-v1","${conversationId}","${mediaId}","Sì"]`).digest('hex'))
     expect(digest).toBe(createHash('sha256').update(`["social-message-photo-v1","${conversationId}","${mediaId}"]`).digest('hex'))
     const base = { requestKey: 'a'.repeat(64), messageId: 'msg-1', revision: 1, digest, conversationId, approvedByUserId: 'u', approvedAt: '2030-01-01T10:00:00Z',
       sendAt: '2030-01-01T10:01:00Z' }
@@ -126,10 +128,10 @@ describe('Meta direct messages', () => {
     const { adapter } = meta([])
     const photo = { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 8 * 1024 * 1024 }
     const video = { mimeTypes: ['video/mp4'], maxBytes: 25 * 1024 * 1024 }
-    expect(adapter.messageRules('facebook_page')).toEqual({ platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo, video, reactions: true })
-    expect(adapter.messageRules('instagram_account')).toEqual({ platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo, video, reactions: true })
+    expect(adapter.messageRules('facebook_page')).toEqual({ platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo, video, reactions: true, quotes: true })
+    expect(adapter.messageRules('instagram_account')).toEqual({ platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo, video, reactions: true, quotes: true })
     expect(instagramLogin([]).adapter.messageRules('instagram_account'))
-      .toEqual({ platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes', photo, video, reactions: true })
+      .toEqual({ platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes', photo, video, reactions: true, quotes: true })
   })
 
   it('lists a Page\'s Messenger conversations with the other participant', async () => {
@@ -213,6 +215,20 @@ describe('Meta direct messages', () => {
     const login = instagramLogin([json({ message_id: 'aWdf9' })])
     expect(await login.adapter.sendMessage(instagramApp, photo(igAccount))).toEqual({ kind: 'sent', externalId: 'aWdf9' })
     expect(JSON.parse((login.calls[0]!.body as URLSearchParams).get('message')!)).toMatchObject({ attachment: { type: 'image' } })
+  })
+
+  it('names the message a text answers', async () => {
+    const quoted = { externalId: 'm_3', fromChannel: false, text: 'Siete aperti?', attachmentType: null }
+    const { adapter, calls } = meta([json({ message_id: 'm_9' }), json({ message_id: 'm_10' })])
+    expect(await adapter.sendMessage(metaApp, { ...sendInput(page), quoted })).toEqual({ kind: 'sent', externalId: 'm_9' })
+    const body = calls[0]!.body as URLSearchParams
+    expect(JSON.parse(body.get('reply_to')!)).toEqual({ mid: 'm_3' })
+    expect(JSON.parse(body.get('message')!)).toEqual({ text: 'Ciao Mario!' })
+    await adapter.sendMessage(metaApp, sendInput(page))
+    expect((calls[1]!.body as URLSearchParams).has('reply_to')).toBe(false)
+    const login = instagramLogin([json({ message_id: 'aWdf9' })])
+    await login.adapter.sendMessage(instagramApp, { ...sendInput(igAccount), quoted })
+    expect(JSON.parse((login.calls[0]!.body as URLSearchParams).get('reply_to')!)).toEqual({ mid: 'm_3' })
   })
 
   it('sends a video by its link', async () => {

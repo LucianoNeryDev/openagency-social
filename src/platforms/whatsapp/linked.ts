@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { DeliveryStatus } from '../../db/schema.js'
-import type { MessageFile } from '../types.js'
+import type { MessageFile, QuotedMessage } from '../types.js'
 import type { WhatsAppInbound } from './webhook.js'
 
 // A WhatsApp account linked as a companion device, the way WhatsApp Web is
@@ -71,8 +71,8 @@ export interface LinkedUpload {
 }
 
 export interface LinkedSocket {
-  /** `recipient`: a phone number in digits, or an `…@lid` address. Resolves once WhatsApp's server took the message. */
-  send(recipient: string, text: string, messageId: string): Promise<void>
+  /** `recipient`: a phone number in digits, or an `…@lid` address; `quoted`: the message it answers. Resolves once WhatsApp's server took the message. */
+  send(recipient: string, text: string, messageId: string, quoted?: QuotedMessage): Promise<void>
   /** Uploads a photo or video to WhatsApp, encrypted; nobody sees it until `deliver` sends it. */
   upload(file: MessageFile): Promise<LinkedUpload>
   /** The file, decrypted as it is read; null when WhatsApp no longer has it. */

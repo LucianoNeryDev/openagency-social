@@ -260,11 +260,12 @@ export function classifyMessage(error: unknown, permission: string): SendMessage
 
 /**
  * One text message, or one photo or video by its link: `POST /{page-id}/messages` or
- * `/me/messages`, answering within the person's window (`RESPONSE`). Meta
+ * `/me/messages`, answering within the person's window (`RESPONSE`); `reply_to`
+ * names the message a text quotes. Meta
  * fetches the file itself; a link it could not use is a definite refusal.
  */
 export async function sendDirectMessage(graph: GraphClient, call: GraphCall, input: { path: string, recipientExternalId: string, text: string, photoUrl?: string | undefined, videoUrl?: string | undefined,
-  permission: string }): Promise<SendMessageOutcome> {
+  quotedExternalId?: string | undefined, permission: string }): Promise<SendMessageOutcome> {
   const url = input.photoUrl ?? input.videoUrl
   const message = url ? { attachment: { type: input.videoUrl ? 'video' : 'image', payload: { url } } } : { text: input.text }
   let sent: z.infer<typeof sentSchema>
@@ -273,6 +274,7 @@ export async function sendDirectMessage(graph: GraphClient, call: GraphCall, inp
       // Meta reads the whole video before it answers.
       ...(input.videoUrl ? { timeoutMs: graph.timeouts.upload } : {}), form: {
       recipient: JSON.stringify({ id: input.recipientExternalId }), messaging_type: 'RESPONSE', message: JSON.stringify(message),
+      ...(input.quotedExternalId ? { reply_to: JSON.stringify({ mid: input.quotedExternalId }) } : {}),
     } }))
   } catch (error) {
     const outcome = classifyMessage(error, input.permission)

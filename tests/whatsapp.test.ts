@@ -170,6 +170,15 @@ describe('WhatsApp sends', () => {
     expect(bodyOf(calls[1]!)).toEqual({ messaging_product: 'whatsapp', status: 'read', message_id: 'wamid.IN1' })
   })
 
+  it('names the message a text answers, and reads which one a received message answers', async () => {
+    const { calls, adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT3' }] })])
+    await adapter.sendMessage(app, sendInput({ quoted: { externalId: 'wamid.IN7', fromChannel: false, text: 'Aperti?', attachmentType: null } }))
+    expect(bodyOf(calls[0]!)).toMatchObject({ context: { message_id: 'wamid.IN7' }, type: 'text' })
+    const received = (context: unknown) => parseWhatsAppNotification(notification({ messages: [{ id: 'wamid.IN8', from: '393401234567', timestamp: '1749416400', type: 'text', text: { body: 'Sì' }, context }] }))[0]!.messages[0]!
+    expect(received({ from: '15550783881', id: 'wamid.OUT3' })).toMatchObject({ text: 'Sì', replyToExternalId: 'wamid.OUT3' })
+    for (const context of [undefined, { forwarded: true }, { id: 7 }, 'x', { id: 'not an id' }]) expect(received(context)).not.toHaveProperty('replyToExternalId')
+  })
+
   it('addresses a person known only by business-scoped user ID through `recipient`', async () => {
     const { calls, adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT2' }] })])
     expect(await adapter.sendMessage(app, sendInput({ recipientExternalId: 'US.13491208655302741918' }))).toEqual({ kind: 'sent', externalId: 'wamid.OUT2' })
@@ -262,7 +271,7 @@ describe('WhatsApp sends', () => {
     expect(() => adapter.validateSettings()).toThrow(/direct messages only/)
     expect(adapter.messageRules('whatsapp_number')).toEqual({ platform: 'whatsapp', permission: 'whatsapp_business_messaging', maxLength: 4_096,
       unit: 'characters', inbound: 'webhook', photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 },
-      video: { mimeTypes: ['video/mp4'], maxBytes: 16 * 1024 * 1024, videoCodecs: ['avc1', 'avc3'], audioCodecs: ['mp4a'] }, reactions: true })
+      video: { mimeTypes: ['video/mp4'], maxBytes: 16 * 1024 * 1024, videoCodecs: ['avc1', 'avc3'], audioCodecs: ['mp4a'] }, reactions: true, quotes: true })
     expect(adapter.messageRules('facebook_page')).toBeNull()
     expect(calls).toHaveLength(0)
   })

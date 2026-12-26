@@ -18,7 +18,7 @@ import { errorFields, log } from './log.js'
 import { loadMediaInfo, messageFile, publicMediaUrl } from './media.js'
 import { isSyntheticId } from './platforms/browser/protocol.js'
 import { normalizeReplyText } from './platforms/reply-match.js'
-import { BrowserBlocked, RateLimited, type FindReplyOutcome, type MediaInfo, type MessageFile, type MessageRules, type SendMessageOutcome } from './platforms/types.js'
+import { BrowserBlocked, RateLimited, type FindReplyOutcome, type MediaInfo, type MessageFile, type MessageRules, type QuotedMessage, type SendMessageOutcome } from './platforms/types.js'
 import { messageAvailability, permissionName, type MessageAvailability } from './reply-availability.js'
 import { changeChannelStatus, emitMessageOutcome } from './webhooks.js'
 import { messageDigest } from './digests.js'
@@ -105,6 +105,8 @@ export const messageSubmissionSchema = z.strictObject({
   text: z.string().max(5_000).refine(value => value.trim() === value, 'must be trimmed'),
   /** A photo or a video of the tenant's media in place of text: a platform takes one or the other in a message. */
   mediaId: z.uuid().optional(),
+  /** The stored message of the conversation a text quotes. */
+  replyToId: z.uuid().optional(),
   approvedByUserId: dashboardIdentifier,
   approvedAt: z.iso.datetime({ offset: true }),
   sendAt: z.iso.datetime({ offset: true }),
@@ -112,6 +114,7 @@ export const messageSubmissionSchema = z.strictObject({
 }).refine(approvalRefinement, approvalRefinementMessage)
   .refine(value => (value.text === '') === (value.mediaId !== undefined), { message: 'either text or a file', path: ['text'] })
   .refine(value => value.mediaId === undefined || value.approvedVia !== 'automation', { message: 'a file is approved by a person', path: ['approvedVia'] })
+  .refine(value => value.replyToId === undefined || (value.mediaId === undefined && value.approvedVia !== 'automation'), { message: 'only a text approved by a person quotes a message', path: ['replyToId'] })
 export type MessageSubmission = z.infer<typeof messageSubmissionSchema>
 
 const lockRequestKey = (executor: Executor, organizationId: string, requestKey: string) => advisoryLock(executor, `message-key:${organizationId}:${requestKey}`)
@@ -127,6 +130,8 @@ export interface OutgoingMessageView {
   channelId: string | null
   /** The photo or video it is, in place of text; its file may be gone by retention. */
   mediaId: string | null
+  /** The stored message it quotes, which retention may have deleted since. */
+  replyToId: string | null
   /** `person`, or `automation` with the engine draft it sends. */
   approvedVia: ApprovedVia | null
   draftId: string | null
@@ -163,7 +168,7 @@ export function notSentAllowed(message: Pick<Outgoing, 'state' | 'reconciling' |
 export function outgoingView(message: Outgoing, directMessageId: string | null = null): OutgoingMessageView {
   return {
     id: message.id, requestKey: message.requestKey, messageId: message.messageId, revision: message.revision, digest: message.digest,
-    conversationId: message.conversationId, channelId: message.channelId, mediaId: message.mediaId, approvedVia: message.approvedVia, draftId: message.draftId, state: message.state,
+    conversationId: message.conversationId, channelId: message.channelId, mediaId: message.mediaId, replyToId: message.replyToId, approvedVia: message.approvedVia, draftId: message.draftId, state: message.state,
     errorCode: message.errorCode, errorDetail: message.errorDetail ?? null,
     permission: message.permission ? permissionName(message.permission) : null, platformMessageId: message.platformMessageId, url: null, attemptCount: message.attemptCount,
     reconciling: message.reconciling, sendAt: message.sendAt.toISOString(), attemptedAt: message.attemptedAt?.toISOString() ?? null,
@@ -177,7 +182,7 @@ function tombstoneView(row: typeof outgoingMessageCancellations.$inferSelect, in
   const at = row.createdAt.toISOString()
   return {
     id: null, requestKey: row.requestKey, messageId: input?.messageId ?? null, revision: input?.revision ?? null, digest: input?.digest ?? null,
-    conversationId: input?.conversationId ?? null, channelId: null, mediaId: input?.mediaId ?? null, approvedVia: input ? input.approvedVia ?? 'person' : null, draftId: input?.draftId ?? null,
+    conversationId: input?.conversationId ?? null, channelId: null, mediaId: input?.mediaId ?? null, replyToId: input?.replyToId ?? null, approvedVia: input ? input.approvedVia ?? 'person' : null, draftId: input?.draftId ?? null,
     state: 'cancelled', errorCode: 'cancelled_before_submit', errorDetail: null, permission: null,
     platformMessageId: null, url: null, attemptCount: 0, reconciling: false, sendAt: input ? new Date(input.sendAt).toISOString() : null, attemptedAt: null,
     settledAt: at, settledBy: null, directMessageId: null, resolution: null, notSentAllowed: false, deliveryStatus: null, deliveryErrorCode: null,
@@ -228,7 +233,7 @@ export async function submitMessage(context: EngineContext, organizationId: stri
     const [existing] = await transaction.select().from(outgoingMessages).where(eq(outgoingMessages.requestKey, input.requestKey)).limit(1)
     if (existing) {
       const same = existing.organizationId === organizationId && existing.messageId === input.messageId && existing.revision === input.revision
-        && existing.conversationId === input.conversationId && existing.text === input.text && existing.mediaId === (input.mediaId ?? null) && existing.approvedByUserId === input.approvedByUserId
+        && existing.conversationId === input.conversationId && existing.text === input.text && existing.mediaId === (input.mediaId ?? null) && existing.replyToId === (input.replyToId ?? null) && existing.approvedByUserId === input.approvedByUserId
         && existing.approvedAt.getTime() === Date.parse(input.approvedAt) && existing.sendAt.getTime() === sendAt.getTime()
         && existing.approvedVia === approvedVia && existing.draftId === (input.draftId ?? null)
       if (!same) throw conflict('revision_conflict', 'This request key was already submitted with other values')
@@ -271,6 +276,14 @@ export async function submitMessage(context: EngineContext, organizationId: stri
       const [file] = await loadMediaInfo(transaction, organizationId, [input.mediaId])
       checkMessageFile(availability, file!)
     }
+    let quoted: Pick<typeof directMessages.$inferSelect, 'id' | 'externalId'> | null = null
+    if (input.replyToId) {
+      if (!rules.quotes) throw conflict('quote_not_supported', 'A message cannot quote another on this channel')
+      const [found] = await transaction.select({ id: directMessages.id, externalId: directMessages.externalId }).from(directMessages)
+        .where(and(eq(directMessages.id, input.replyToId), eq(directMessages.conversationId, conversation.id), isNull(directMessages.deletedAt))).limit(1)
+      if (!found) throw conflict('quote_gone', 'The message to quote is not in this conversation any more')
+      quoted = found
+    }
     if (!conversation.participantExternalId) throw conflict('recipient_unknown', 'The platform did not say who is in this conversation')
     if (isSyntheticId(conversation.externalId)) {
       throw conflict('recipient_unconfirmed', 'The site gives nothing that identifies this person, so nothing is sent to them; answer on the site')
@@ -299,7 +312,7 @@ export async function submitMessage(context: EngineContext, organizationId: stri
 
     const [created] = await transaction.insert(outgoingMessages).values({
       organizationId, channelId: channel.id, conversationId: conversation.id, requestKey: input.requestKey, messageId: input.messageId, revision: input.revision,
-      digest, text: input.text, mediaId: input.mediaId ?? null, approvedByUserId: input.approvedByUserId, approvedAt: new Date(input.approvedAt), approvedVia, draftId: input.draftId ?? null, sendAt,
+      digest, text: input.text, mediaId: input.mediaId ?? null, replyToId: quoted?.id ?? null, replyToExternalId: quoted?.externalId ?? null, approvedByUserId: input.approvedByUserId, approvedAt: new Date(input.approvedAt), approvedVia, draftId: input.draftId ?? null, sendAt,
       notBefore: new Date(Math.max(now.getTime(), sendAt.getTime())), createdAt: now, updatedAt: now,
     }).returning()
     await recordEvent(transaction, { organizationId, kind: 'message.queued', channelId: channel.id,
@@ -516,6 +529,13 @@ async function sendClaimed(context: EngineContext, claimed: ClaimedMessage): Pro
     if (!file) return gone
     content = { [isVideoType(file.mimeType) ? 'videoUrl' : 'photoUrl']: publicMediaUrl(context.publicMedia, message.organizationId, file.id, clock(context)) }
   }
+  // Approved as an answer to that message: without it the text may read otherwise, so it does not go out alone.
+  let quoted: QuotedMessage | undefined
+  if (message.replyToId) {
+    const [found] = await context.db.select().from(directMessages).where(and(eq(directMessages.id, message.replyToId), isNull(directMessages.deletedAt))).limit(1)
+    if (!found) return { kind: 'failed', retryable: false, code: 'quote_gone', detail: 'The quoted message was deleted' }
+    quoted = { externalId: found.externalId, fromChannel: found.direction === 'out', text: found.text, attachmentType: found.attachments[0]?.type ?? null }
+  }
   // The claim must still hold just before the request; a fresh lease covers the request itself.
   const now = clock(context)
   const [held] = await context.db.update(outgoingMessages).set({ leaseUntil: new Date(now.getTime() + messageLeaseMs), updatedAt: now })
@@ -531,7 +551,7 @@ async function sendClaimed(context: EngineContext, claimed: ClaimedMessage): Pro
       .where(and(eq(outgoingMessages.id, claimed.id), eq(outgoingMessages.state, 'sending'), eq(outgoingMessages.attemptedAt, claimed.attemptedAt)))
   }
   return adapter.sendMessage(driver.app, { channel: channelTarget(channel), token: driver.token, recipientExternalId: conversation.participantExternalId,
-    text: message.text, ...content, outgoingId: message.id, ...(newest ? { readExternalId: newest.externalId } : {}),
+    text: message.text, ...content, ...(quoted ? { quoted } : {}), outgoingId: message.id, ...(newest ? { readExternalId: newest.externalId } : {}),
     ...(driver.browserAccount ? { browserAccount: driver.browserAccount, conversationExternalId: conversation.externalId,
       attemptId: `${message.id}-${message.attemptCount}`, heartbeat,
       deadlineInMs: () => message.sendAt.getTime() + maxMessageLatenessMs - clock(context).getTime() } : {}) })
@@ -555,7 +575,7 @@ async function recordOwnMessage(context: EngineContext, executor: Executor, mess
   if (inbound !== 'webhook' && inbound !== 'browser') return
   const [file] = message.mediaId ? await executor.select({ mimeType: media.mimeType }).from(media).where(eq(media.id, message.mediaId)).limit(1) : []
   const inserted = await executor.insert(directMessages).values({ organizationId: message.organizationId, channelId: message.channelId,
-    conversationId: message.conversationId, externalId: platformMessageId, direction: 'out', text: message.text, attachments: message.mediaId ? [{ type: file && isVideoType(file.mimeType) ? 'video' : 'image' }] : [], sentAt: at, firstSeenAt: at })
+    conversationId: message.conversationId, externalId: platformMessageId, direction: 'out', text: message.text, attachments: message.mediaId ? [{ type: file && isVideoType(file.mimeType) ? 'video' : 'image' }] : [], replyToExternalId: message.replyToExternalId, sentAt: at, firstSeenAt: at })
     .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning({ id: directMessages.id })
   if (inserted.length) {
     await executor.update(conversations).set({ lastMessageAt: sql`greatest(${conversations.lastMessageAt}, ${at}::timestamptz)`, updatedAt: at })

@@ -32,10 +32,10 @@ const whatsappTextRules: MessageRules = {
 const whatsappPhoto = { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 }
 /** Videos up to 16 MB, H.264 with AAC sound or none: WhatsApp reports any other as failed after taking the message. */
 const whatsappVideo: MessageVideoRules = { mimeTypes: ['video/mp4'], maxBytes: 16 * 1024 * 1024, videoCodecs: h264, audioCodecs: ['mp4a'] }
-const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: whatsappPhoto, video: whatsappVideo, reactions: true }
+const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: whatsappPhoto, video: whatsappVideo, reactions: true, quotes: true }
 
 /** A linked account holds no permissions: the linked device can message or it is gone. */
-const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device', photo: whatsappPhoto, video: whatsappVideo, fileBytes: true }
+const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device', photo: whatsappPhoto, video: whatsappVideo, fileBytes: true, quotes: true }
 
 /** Business accounts and numbers read per connect. */
 const maxBusinessAccounts = 20
@@ -247,8 +247,8 @@ export class WhatsAppAdapter implements PlatformAdapter {
   }
 
   /**
-   * One text message, photo or video inside the person's 24-hour window: `POST
-   * /{phone-number-id}/messages`, tagged with the engine's outgoing ID
+   * One text message (`context` names the one it quotes), photo or video inside the
+   * person's 24-hour window: `POST /{phone-number-id}/messages`, tagged with the engine's outgoing ID
    * (`biz_opaque_callback_data`), which every status report of it echoes.
    * Once Meta accepted it, the person's last message is marked as read; that
    * second request never changes the outcome. Meta fetches a file after it
@@ -266,6 +266,7 @@ export class WhatsAppAdapter implements PlatformAdapter {
       sent = sentSchema.parse(await this.graph.request('POST', path, { ...call, json: {
         messaging_product: 'whatsapp', recipient_type: 'individual', ...recipient,
         ...(input.photoUrl ? { type: 'image', image: { link: input.photoUrl } } : input.videoUrl ? { type: 'video', video: { link: input.videoUrl } } : { type: 'text', text: { body: input.text, preview_url: false } }),
+        ...(input.quoted ? { context: { message_id: input.quoted.externalId } } : {}),
         ...(input.outgoingId ? { biz_opaque_callback_data: input.outgoingId } : {}),
       } }))
     } catch (error) {

@@ -240,7 +240,7 @@ export class WhatsAppLinks {
       }
     }
     try {
-      await inTime(upload ? upload.deliver(input.recipientExternalId, messageId) : socket.send(input.recipientExternalId, input.text, messageId), sendTimeoutMs)
+      await inTime(upload ? upload.deliver(input.recipientExternalId, messageId) : socket.send(input.recipientExternalId, input.text, messageId, input.quoted), sendTimeoutMs)
     } catch (error) {
       // It may have left: never sent again by itself.
       return { kind: 'uncertain', code: 'response_lost', detail: error instanceof Error ? error.message : 'Send failed' }
@@ -504,7 +504,7 @@ export class WhatsAppLinks {
       if (!conversation) return
       const inserted = await transaction.insert(directMessages).values({ organizationId: channel.organizationId, channelId: channel.id,
         conversationId: conversation.id, externalId: message.externalId, direction: 'out', text: message.text, attachments: message.attachments,
-        linkedMedia: message.linkedMedia ?? null, sentAt: message.sentAt, firstSeenAt: now })
+        linkedMedia: message.linkedMedia ?? null, replyToExternalId: message.replyToExternalId ?? null, sentAt: message.sentAt, firstSeenAt: now })
         .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning({ id: directMessages.id })
       if (!inserted.length) return
       await transaction.update(conversations).set({ lastMessageAt: sql`greatest(${conversations.lastMessageAt}, ${message.sentAt}::timestamptz)`, updatedAt: now })

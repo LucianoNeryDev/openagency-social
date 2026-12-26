@@ -50,5 +50,5 @@ export function messageAvailability(context: EngineContext, channel: Availabilit
   if (!result.available) return result
   const sendsFiles = rules?.fileBytes || context.publicMedia
   return { ...result, ...(rules?.photo && sendsFiles ? { photo: rules.photo } : {}), ...(rules?.video && sendsFiles ? { video: rules.video } : {}), ...(rules?.reactions && adapter?.reactToMessage ? { reactions: messageReactions } : {}),
-    ...(rules?.deletes && adapter?.deleteMessage ? { deletes: true as const } : {}) }
+    ...(rules?.deletes && adapter?.deleteMessage ? { deletes: true as const } : {}), ...(rules?.quotes ? { quotes: true as const } : {}) }
 }

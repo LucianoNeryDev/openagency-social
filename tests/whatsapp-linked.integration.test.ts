@@ -18,6 +18,7 @@ import { channels, controlEvents, directMessages, events, inboundDrafts, learned
 import { deleteSentMessage } from '../src/message-changes.js'
 import { createEngineApp } from '../src/http/app.js'
 import { storeMedia } from '../src/media.js'
+import type { QuotedMessage } from '../src/platforms/types.js'
 import { messageDigest, messageRequestKey, runMessages, submitMessage, type MessageSubmission } from '../src/messages.js'
 import { WhatsAppAdapter } from '../src/platforms/whatsapp/adapter.js'
 import { linkedMessageId, type LinkAuthStore, type LinkedChange, type LinkedEvents, type LinkedMedia, type LinkedMessage, type LinkedTransport } from '../src/platforms/whatsapp/linked.js'
@@ -36,7 +37,7 @@ const png = Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'
 interface FakeSocket {
   store: LinkAuthStore
   events: LinkedEvents
-  sent: Array<{ recipient: string, text: string, id: string }>
+  sent: Array<{ recipient: string, text: string, id: string, quoted?: QuotedMessage }>
   reads: string[]
   photos: Array<{ recipient: string, id: string, mimeType: string, bytes: Buffer, width: number | null, height: number | null }>
   uploadFails: boolean
@@ -56,9 +57,9 @@ function fakeTransport() {
     const socket: FakeSocket = { store, events, sent: [], reads: [], photos: [], uploadFails: false, file: null, downloads: [], reactions: [], revoked: [], loggedOut: false, closed: false, sendFails: false }
     sockets.push(socket)
     return {
-      async send(recipient, text, id) {
+      async send(recipient, text, id, quoted) {
         if (socket.sendFails) throw new Error('connection closed')
-        socket.sent.push({ recipient, text, id })
+        socket.sent.push({ recipient, text, id, ...(quoted ? { quoted } : {}) })
       },
       async upload(photo) {
         if (socket.uploadFails) throw new Error('media host unreachable')
@@ -270,6 +271,31 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     await submitMessage(context, org, submission(conversation!.id))
     await runMessages(context)
     expect((await db.select().from(outgoingMessages))[0]).toMatchObject({ state: 'uncertain', errorCode: 'response_lost' })
+  })
+
+  it('answers one message, and shows which one each side answered', async () => {
+    const { socket } = await link()
+    const photo = message('Questo c’è?', { attachments: [{ type: 'image' }] })
+    await deliver(socket, photo)
+    await deliver(socket, message('E la domenica?'))
+    const { conversations: [conversation] } = await listConversations(context, org, { limit: 10 })
+    const read = async () => (await listConversationMessages(context, org, conversation!.id, { limit: 10 })).messages
+    const asked = (await read()).find(value => value.text === 'Questo c’è?')!
+    expect(asked).not.toHaveProperty('replyTo')
+    const base = submission(conversation!.id)
+    const digest = messageDigest({ conversationId: conversation!.id, text: base.text, replyToId: asked.id })
+    await submitMessage(context, org, { ...base, replyToId: asked.id, digest, requestKey: messageRequestKey(org, base.messageId, base.revision, digest) })
+    await runMessages(context)
+    expect(socket.sent).toMatchObject([{ recipient: phone, text: base.text, quoted: { externalId: photo.externalId, fromChannel: false, text: 'Questo c’è?', attachmentType: 'image' } }])
+    const quote = { id: asked.id, direction: 'in', text: 'Questo c’è?', attachmentType: 'image' }
+    expect((await read()).find(value => value.direction === 'out')).toMatchObject({ text: base.text, replyTo: quote })
+
+    // The person answers that one in turn, then a message the engine never had.
+    await deliver(socket, message('Perfetto', { replyToExternalId: socket.sent[0]!.id }))
+    await deliver(socket, message('E questo?', { replyToExternalId: 'BEFORE-LINKING' }))
+    const messages = await read()
+    expect(messages.find(value => value.text === 'Perfetto')).toMatchObject({ replyTo: { direction: 'out', text: base.text, attachmentType: null } })
+    expect(messages.find(value => value.text === 'E questo?')).toMatchObject({ replyTo: null })
   })
 
   it('reacts to what the person wrote, and takes the reaction away', async () => {

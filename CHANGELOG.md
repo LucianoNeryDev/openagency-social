@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Answering one message of a chat**: a text can quote an earlier message on
+  Messenger, Instagram, WhatsApp and Bluesky, and a message says which one it
+  answers. Channels that can say `messages.quotes`
+  ([docs](docs/api.md#answering-one-message)). Not yet tried on a live account.
 - **Videos in chats**: a message can be one MP4 in place of text, on Messenger
   and Instagram (up to 25 MB) and on WhatsApp numbers and linked accounts (up to
   16 MB). Channels that take them say `messages.video`

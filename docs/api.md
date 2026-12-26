@@ -1228,7 +1228,7 @@ channel is disabled.
 | --- | --- |
 | `GET /v1/tenants/:org/conversations?channelId=&after=&limit=25` | Newest first by last message: `{conversations, next}`. `next` is the cursor for the following page, or null. |
 | `GET /v1/tenants/:org/conversations/:id` | `{conversation}`, the same item as in the list. |
-| `GET /v1/tenants/:org/conversations/:id/messages?before=&limit=20` | Newest first: `{messages: [{id, direction, text, attachments, sentAt, outgoingKey?, reaction?, editedAt?, deletedAt?}], next}`. `outgoingKey` is the request key of the engine's send that became this message; `reaction` the account's own, [put from here](#reacting-to-a-message). `editedAt` and `deletedAt`: [changed since](#deleting-a-message); a deleted one has no text and no attachments. |
+| `GET /v1/tenants/:org/conversations/:id/messages?before=&limit=20` | Newest first: `{messages: [{id, direction, text, attachments, sentAt, outgoingKey?, reaction?, editedAt?, deletedAt?, replyTo?}], next}`. `outgoingKey` is the request key of the engine's send that became this message; `reaction` the account's own, [put from here](#reacting-to-a-message). `editedAt` and `deletedAt`: [changed since](#deleting-a-message); a deleted one has no text and no attachments. `replyTo`: the message it [answers](#answering-one-message). |
 | `POST /v1/tenants/:org/conversations/sync` | `{channelId?}` → `{channelIds}`, the channels made due. |
 | `POST /v1/meta/notifications` | `{objects: [{object: 'page' \| 'instagram', id, posts?}]}` (1-100), from the dashboard's verified Meta webhook receiver, not tenant-scoped → `{channelIds, jobIds}`. Only the IDs are read: the matching channels' conversations are read again or, for an object with `posts` (1-100 post or media IDs that have a new comment), the comments of those posts, now and half a minute later. Posts not published by the engine are ignored. |
 
@@ -1259,18 +1259,19 @@ share whose address is the post's page has no `mediaId`. The other answers are l
 ```text
 digest     = sha256(JSON.stringify(['social-message-v1', conversationId, text]))
              sha256(JSON.stringify(['social-message-photo-v1', conversationId, mediaId]))  (a photo or a video)
+             sha256(JSON.stringify(['social-message-quote-v1', conversationId, replyToId, text]))  (a text that quotes a message)
 requestKey = sha256(JSON.stringify(['social-message-send-v1', organizationId, messageId, revision, digest]))
 ```
 
 | Route | Purpose |
 | --- | --- |
-| `POST /v1/tenants/:org/messages` | `{requestKey, messageId, revision, digest, conversationId, text, mediaId?, approvedByUserId, approvedAt, sendAt, approvedVia?, draftId?}` → `201 {message}` (`approvedVia` as for replies); the same key with the same fields returns the stored one (`200`), whatever the time. `sendAt` is at most an hour ahead; a new key more than five minutes past it is `409 too_late`. |
+| `POST /v1/tenants/:org/messages` | `{requestKey, messageId, revision, digest, conversationId, text, mediaId?, replyToId?, approvedByUserId, approvedAt, sendAt, approvedVia?, draftId?}` → `201 {message}` (`approvedVia` as for replies); the same key with the same fields returns the stored one (`200`), whatever the time. `sendAt` is at most an hour ahead; a new key more than five minutes past it is `409 too_late`. |
 | `GET /v1/tenants/:org/messages?conversationId=&state=&requestKeys=&limit=50` | `{messages}`, newest first. `requestKeys` is comma-separated or repeated, at most 100; a key cancelled before it arrived comes back as `cancelled`. |
 | `POST /v1/tenants/:org/messages/:requestKey/cancel` | Withdraws a message not yet claimed → `{message}`; `409 too_late` (with `detail.state`) after. An unknown key is remembered for 30 days as cancelled. |
 | `POST /v1/tenants/:org/messages/:requestKey/resolve` | `{outcome: 'sent' \| 'not_sent'}` for an `uncertain` message → `{message}`; as for replies (`409 not_uncertain`, `409 still_checking`). Sends nothing. |
 
 An outgoing message: `{id, requestKey, messageId, revision, digest,
-conversationId, channelId, mediaId, approvedVia, draftId, state, errorCode, errorDetail, permission, platformMessageId,
+conversationId, channelId, mediaId, replyToId, approvedVia, draftId, state, errorCode, errorDetail, permission, platformMessageId,
 url, attemptCount, reconciling, sendAt, attemptedAt, settledAt, settledBy,
 directMessageId, resolution, notSentAllowed, deliveryStatus, deliveryErrorCode,
 deliveryUpdatedAt, updatedAt}`, the reply's view with the conversation in place
@@ -1281,6 +1282,25 @@ only; null elsewhere); a `failed` delivery keeps the message `sent`, with
 `message_not_allowed`, `rate_limited` or `rejected`). `url` is always null
 (messages have no permalink); `directMessageId` is the stored message it
 became, once a read saw it.
+
+#### Answering one message
+
+On a channel whose `messages` has `quotes: true` (Messenger, Instagram, WhatsApp
+numbers and linked accounts, Bluesky; no browser account) a text can quote one
+message of the conversation, written by either side: `replyToId` is that one's
+`id`. Meta gets it as `reply_to`, WhatsApp as `context`, Bluesky as `replyTo`; a
+linked WhatsApp account carries the quoted words along, as the app does. Only a
+text approved by a person quotes: not a photo or a video, nor an automatic
+answer (`400`). `409 quote_not_supported` where the channel cannot, and
+`quote_gone` for a message that is not in the conversation or was deleted: also
+as the failure of one deleted between the approval and the send, since the text
+alone may read otherwise.
+
+`replyTo` on a stored message is `{id, direction, text, attachmentType}` of the
+one it answers, its text cut at 300 characters, or null when that one is not
+stored or was deleted; absent when it answers none. WhatsApp and Bluesky say it
+of every message; on Messenger and Instagram it is known only of what the engine
+sent. An answer to a WhatsApp status has none.
 
 #### Photos and videos
 

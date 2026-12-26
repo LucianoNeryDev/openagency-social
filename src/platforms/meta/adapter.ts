@@ -40,8 +40,8 @@ const metaReplyRules: Partial<Record<ChannelKind, ReplyRules>> = {
  * engine allows 2,000 characters. Instagram's is 1,000 UTF-8 bytes.
  */
 const metaMessageRules: Partial<Record<ChannelKind, MessageRules>> = {
-  facebook_page: { platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo: metaMessagePhoto, video: metaMessageVideo, reactions: true },
-  instagram_account: { platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo: metaMessagePhoto, video: metaMessageVideo, reactions: true },
+  facebook_page: { platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo: metaMessagePhoto, video: metaMessageVideo, reactions: true, quotes: true },
+  instagram_account: { platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo: metaMessagePhoto, video: metaMessageVideo, reactions: true, quotes: true },
 }
 
 const tokenSchema = z.object({ access_token: z.string().min(1), expires_in: z.number().optional() })
@@ -590,7 +590,7 @@ export class MetaAdapter implements PlatformAdapter {
     const rules = this.messageRules(input.channel.kind)
     if (!app || !rules) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
     return sendDirectMessage(this.graph, { token: input.token, appSecret: app.secret },
-      { path: `/${messagingNode(input.channel)}/messages`, recipientExternalId: input.recipientExternalId, text: input.text, photoUrl: input.photoUrl, videoUrl: input.videoUrl,
+      { path: `/${messagingNode(input.channel)}/messages`, recipientExternalId: input.recipientExternalId, text: input.text, photoUrl: input.photoUrl, videoUrl: input.videoUrl, quotedExternalId: input.quoted?.externalId,
         permission: rules.permission })
   }
 
