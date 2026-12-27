@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
 import {
-  answeringSettings, attempts, browserAccounts, browserPacing, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
+  answeringSettings, attempts, brandDayRollups, browserAccounts, browserPacing, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
   conversationChecks, conversations, directMessages, events, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, oauthStates,
   outgoingMessageCancellations, outgoingMessages, postMetrics, postMetricDays, postMetricSamples, postResponses, providerApps, publishingControls, replies,
   replyCancellations, responseChecks, runnerProfileRemovals, webhookDeliveries, webhooks, whatsappLinkKeys, youtubeAppQuotaDays,
@@ -69,6 +69,7 @@ describe.skipIf(!required)('tenant erasure on PostgreSQL 17', () => {
     await db.insert(postMetricSamples).values({ jobId, organizationId: org, channelId, collectedAt: now })
     await db.insert(channelMetrics).values({ channelId, organizationId: org, nextCollectAt: now })
     await db.insert(channelMetricSamples).values({ channelId, organizationId: org, collectedAt: now })
+    await db.insert(brandDayRollups).values({ organizationId: org, channelId, day: '2030-01-01', views: 1, engagements: 1, followers: 1, collectedAt: now })
     await db.insert(channelActivity).values({ channelId, organizationId: org })
     const [response] = await db.insert(postResponses).values({ organizationId: org, channelId, jobId, externalId: 'c1', text: 'Bello!',
       publishedAt: now, firstSeenAt: now, updatedAt: now }).returning()
