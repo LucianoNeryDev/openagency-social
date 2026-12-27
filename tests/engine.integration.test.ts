@@ -9,7 +9,7 @@ import type { Database } from '../src/db/client.js'
 import { channelActivity, webhookDeliveries, webhooks, type WebhookEventType, attempts, browserAccounts, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents, events, jobs, media, postMetrics, postMetricDays, postMetricSamples,
   postResponses, providerApps, responseChecks } from '../src/db/schema.js'
 import * as schema from '../src/db/schema.js'
-import { cancelJobs, listJobs, payloadHash, reconcileJob, resolveJob, restoreJobs, retryJob, submitJobs, type SubmitInput } from '../src/jobs/service.js'
+import { cancelJobs, listJobAttempts, listJobs, payloadHash, reconcileJob, resolveJob, restoreJobs, retryJob, submitJobs, type SubmitInput } from '../src/jobs/service.js'
 import { autoReconcileJobs, maxAutoReconciles } from '../src/jobs/auto-reconcile.js'
 import { claimNext, executeClaimed, interrupted, lastStartMs, markSent, maxAttempts, requeueUnsent, settleAttempt, sweep, Worker } from '../src/jobs/worker.js'
 import { enableControlEvents } from '../src/control-events.js'
@@ -810,6 +810,32 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       // The same day in Rome, the next one in New York.
       await submitJobs(context, submission([channel!.id], { publishAt: '2030-01-02T05:10:00Z' }))
       expect((await restoreJobs(context, org, input.postId, 1)).jobs).toEqual([expect.objectContaining({ result })])
+    })
+
+    it('keeps each attempt in the delivery timeline, oldest first, only for its tenant', async () => {
+      const [channel] = await connect()
+      const input = submission([channel!.id])
+      const { jobs: [created] } = await submitJobs(context, input)
+      advance(60 * 60_000)
+      adapter.outcomes = [
+        { kind: 'failed', retryable: true, code: 'platform_unavailable', detail: 'down' },
+        { kind: 'failed', retryable: true, code: 'platform_unavailable', detail: 'down' },
+        { kind: 'published', externalId: 'post-1' },
+      ]
+      await runDue()
+      advance(60_000)
+      await runDue()
+      advance(120_000)
+      await runDue()
+      const timeline = await listJobAttempts(context, org, [created!.id])
+      expect(timeline.jobs).toHaveLength(1)
+      expect(timeline.jobs[0]).toMatchObject({ id: created!.id, channelId: channel!.id, state: 'published', attemptCount: 3, failureCode: null, failedAt: null })
+      expect(timeline.jobs[0]!.attempts.map(attempt => attempt.outcome)).toEqual(['failed_retryable', 'failed_retryable', 'succeeded'])
+      expect(timeline.jobs[0]!.attempts[0]).toMatchObject({ errorCode: 'platform_unavailable', detail: 'down' })
+      expect(timeline.jobs[0]!.attempts[1]).toMatchObject({ errorCode: 'platform_unavailable', detail: 'down' })
+      expect(timeline.jobs[0]!.attempts[2]).toMatchObject({ errorCode: null, detail: null })
+      expect(timeline.jobs[0]!.attempts[2]!.finishedAt).not.toBeNull()
+      expect(await listJobAttempts(context, 'other-org', [created!.id])).toEqual({ jobs: [] })
     })
 
     it('retries definite failures with backoff and stops after the limit', async () => {
