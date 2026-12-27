@@ -2494,7 +2494,9 @@ WhatsApp number by ID; Instagram's login: `/me`; YouTube: `channels.list`,
 one unit), so a login revoked on the platform is found before a post is due.
 On Meta and WhatsApp a second call, `debug_token`, reads when the grant ends
 ("Access expiry" under Channels). A refusal makes the channel `needs_reauth`
-(`token_check_refused`). The background reads do the same (`read_refused`) when the platform says the token
+(`token_check_refused`), and so does Meta not showing a Page or an Instagram
+account to its login (code 100, subcode 33) for three days with no check
+passing in between: nothing can be published there any more. The background reads do the same (`read_refused`) when the platform says the token
 is invalid (Meta OAuthException 190 or 102, Google 401). A missing permission
 for one action does not mark the channel.
 
