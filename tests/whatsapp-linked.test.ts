@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { WAMessageStubType, type proto } from 'baileys'
-import { linkedChange, linkedMessage } from '../src/platforms/whatsapp/baileys.js'
+import { linkedChange, linkedMessage, quotedContent } from '../src/platforms/whatsapp/baileys.js'
 import { linkedMessageId, linkedRecipientPattern } from '../src/platforms/whatsapp/linked.js'
 
 const own = new Set(['393200000001'])
@@ -42,6 +42,28 @@ describe('messages of a linked WhatsApp', () => {
       expect(message.media).toBeUndefined()
     }
     expect(linkedMessage({ ...base, message: { audioMessage: { ...file, mimetype: '<script>' } } }, own)!.media!.mimeType).toBe('application/octet-stream')
+    // A player reads videos and voice messages in parts, which takes their length; other files come whole without one.
+    const video = (fileLength: number | null) => linkedMessage({ ...base, message: { videoMessage: { ...file, mimetype: 'video/mp4', fileLength } } }, own)!.media
+    expect(video(5_000)).toMatchObject({ type: 'video', sizeBytes: 5_000 })
+    for (const length of [null, 0, -5]) expect(video(length)).not.toHaveProperty('sizeBytes')
+    expect(linkedMessage({ ...base, message: { documentMessage: { ...file, fileLength: 5_000 } } }, own)!.media).not.toHaveProperty('sizeBytes')
+  })
+
+  it('says which message it answers, but not for an answer to a status', () => {
+    const answer = (contextInfo: proto.IContextInfo) => linkedMessage({ ...base, message: { extendedTextMessage: { text: 'Sì', contextInfo } } }, own)!
+    expect(answer({ stanzaId: 'XYZ', participant: '393200000001@s.whatsapp.net' })).toMatchObject({ text: 'Sì', replyToExternalId: 'XYZ' })
+    expect(answer({ stanzaId: 'XYZ', remoteJid: 'status@broadcast' })).not.toHaveProperty('replyToExternalId')
+    expect(answer({ stanzaId: 'X'.repeat(401) })).not.toHaveProperty('replyToExternalId')
+    expect(answer({ isForwarded: true })).not.toHaveProperty('replyToExternalId')
+    expect(linkedMessage({ ...base, message: { ephemeralMessage: { message: { imageMessage: { caption: 'Così', contextInfo: { stanzaId: 'XYZ' } } } } } }, own))
+      .toMatchObject({ text: 'Così', replyToExternalId: 'XYZ' })
+  })
+
+  it('carries what it quotes: the words, or the kind of the file', () => {
+    expect(quotedContent({ text: 'Aperti?', attachmentType: null })).toEqual({ conversation: 'Aperti?' })
+    expect(quotedContent({ text: 'Questo?', attachmentType: 'image' })).toEqual({ imageMessage: { caption: 'Questo?' } })
+    expect(quotedContent({ text: '', attachmentType: 'audio' })).toEqual({ audioMessage: {} })
+    expect(quotedContent({ text: '', attachmentType: 'location' })).toEqual({ conversation: '' })
   })
 
   it('shows only the kind of what may be opened once', () => {

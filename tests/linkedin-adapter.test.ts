@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ChannelKind } from '../src/db/schema.js'
+import type { LinkPreviewReader } from '../src/link-preview.js'
 import { BrowserAdapter } from '../src/platforms/browser/adapter.js'
 import { browserRules } from '../src/platforms/browser/rules.js'
 import type { RunnerClient } from '../src/platforms/browser/runner-client.js'
@@ -22,7 +23,7 @@ const created = empty(201, { 'x-restli-id': urn })
 
 interface Call { request: string, url: URL, headers: Record<string, string>, body: unknown }
 /** Answers the requests in order, and keeps each. */
-function linkedin(answers: Answer[], options: { redirectUri?: string } = { redirectUri }) {
+function linkedin(answers: Answer[], options: { redirectUri?: string, linkPreview?: LinkPreviewReader } = { redirectUri }) {
   const calls: Call[] = []
   const fetcher = (async (input: URL | string | Request, init?: RequestInit) => {
     const url = new URL(String(input))
@@ -77,6 +78,52 @@ describe('LinkedIn publishing', () => {
     expect(littleText('a|b{c}[d]<e>~f_g\\h')).toBe('a\\|b\\{c\\}\\[d\\]\\<e\\>\\~f\\_g\\\\h')
   })
 
+  describe('a link', () => {
+    const linked = post({ content: 'Il menù (bottega.it/menu) e https://altro.it' })
+    const image = { mimeType: 'image/png' as const, width: 1200, height: 630, bytes: Buffer.from('png') }
+    const page = (over: object = {}) => vi.fn<LinkPreviewReader>(async () => ({ title: 'Il menù', description: 'Da venerdì', image, ...over }))
+    const article = { source: 'https://bottega.it/menu', title: 'Il menù', description: 'Da venerdì' }
+
+    it('shows its page\'s title, description and picture', async () => {
+      const linkPreview = page()
+      const { adapter, calls } = linkedin([imageUpload('card'), empty(201), created], { linkPreview })
+      expect(await adapter.publish(app, linked)).toMatchObject({ kind: 'published' })
+      expect(linkPreview.mock.calls).toEqual([['https://bottega.it/menu']])
+      expect(calls[1]).toMatchObject({ request: 'PUT www.linkedin.com/dms-uploads/card', body: 'png' })
+      expect(calls[2]!.body).toMatchObject({ content: { article: { ...article, thumbnail: 'urn:li:image:card' } } })
+    })
+
+    it('goes out without the picture when that is too big or refused, and without a card when the page says nothing', async () => {
+      const big = linkedin([created], { linkPreview: page({ image: { ...image, width: 8_000, height: 8_000 } }) })
+      await big.adapter.publish(app, linked)
+      expect(big.calls[0]!.body).toMatchObject({ content: { article } })
+      const lost = linkedin([refused(500), created], { linkPreview: page({ description: '' }) })
+      await lost.adapter.publish(app, linked)
+      expect(lost.calls[1]!.body).toMatchObject({ content: { article: { source: article.source, title: article.title } } })
+      const silent = linkedin([created], { linkPreview: async () => null })
+      await silent.adapter.publish(app, linked)
+      expect(silent.calls[0]!.body).not.toHaveProperty('content')
+    })
+
+    it('is published as written when LinkedIn refuses the card, and never twice when it may be there', async () => {
+      const { adapter, calls } = linkedin([refused(422, 'Invalid article'), created], { linkPreview: page({ image: undefined }) })
+      expect(await adapter.publish(app, linked)).toMatchObject({ kind: 'published' })
+      expect(calls[1]!.body).not.toHaveProperty('content')
+      for (const [answer, outcome] of [[new Error('reset'), 'uncertain'], [refused(500), 'uncertain'], [refused(422, 'Duplicate post'), 'failed'], [refused(401), 'failed']] as const) {
+        const once = linkedin([answer], { linkPreview: page({ image: undefined }) })
+        expect((await once.adapter.publish(app, linked)).kind).toBe(outcome)
+        expect(once.calls).toHaveLength(1)
+      }
+    })
+
+    it('is not looked at beside a photo', async () => {
+      const linkPreview = page()
+      const { adapter } = linkedin([imageUpload('one'), empty(201), created], { linkPreview })
+      await adapter.publish(app, post({ content: linked.content, media: [mediaFile('m1', 'm1.jpg', 'image/jpeg')] }))
+      expect(linkPreview).not.toHaveBeenCalled()
+    })
+  })
+
   it('uploads each image before the post that shows them', async () => {
     const files = ['one', 'two'].map(name => mediaFile(name, `${name}.jpg`, 'image/jpeg', Buffer.from(name)))
     const many = linkedin([imageUpload('one'), empty(201), imageUpload('two'), empty(201), created])
@@ -88,8 +135,8 @@ describe('LinkedIn publishing', () => {
     expect(many.calls[4]!.body).toMatchObject({ content: { multiImage: { images: [{ id: 'urn:li:image:one' }, { id: 'urn:li:image:two' }] } } })
 
     const single = linkedin([imageUpload('one'), empty(201), created])
-    await single.adapter.publish(app, post({ media: [files[0]!] }))
-    expect(single.calls[2]!.body).toMatchObject({ content: { media: { id: 'urn:li:image:one' } } })
+    await single.adapter.publish(app, post({ media: [{ ...files[0]!, description: 'Il banco' }] }))
+    expect(single.calls[2]!.body).toMatchObject({ content: { media: { id: 'urn:li:image:one', altText: 'Il banco' } } })
   })
 
   it('gives the token to LinkedIn\'s own upload addresses only', async () => {

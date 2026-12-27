@@ -95,6 +95,30 @@ describe('Meta replies', () => {
     expect((calls[0]!.body as URLSearchParams).get('message')).toBe('Grazie mille!')
   })
 
+  it('answers a comment in private with one message addressed by the comment', async () => {
+    const sent = json({ recipient_id: '9001', message_id: 'm_1' })
+    const input = { token: 'token-abc', commentExternalId: '1_2_3', text: 'Le scriviamo qui', deadlineInMs: () => 60_000 }
+    const { calls, adapter } = meta([sent, sent, graphError(400, 10900), graphError(400, 10, { error_subcode: 2534022 }), networkFailure('ECONNRESET')])
+    expect(await adapter.replyPrivately(metaApp, { ...input, channel: page })).toEqual({ kind: 'sent', externalId: 'm_1' })
+    expect(calls[0]).toMatchObject({ method: 'POST' })
+    expect(calls[0]!.url.pathname).toBe(`/v26.0/${page.externalId}/messages`)
+    const form = new URLSearchParams(String(calls[0]!.body))
+    expect(JSON.parse(form.get('recipient')!)).toEqual({ comment_id: '1_2_3' })
+    expect(JSON.parse(form.get('message')!)).toEqual({ text: 'Le scriviamo qui' })
+    expect(form.has('messaging_type')).toBe(false)
+    expect(await adapter.replyPrivately(metaApp, { ...input, channel: igAccount })).toEqual({ kind: 'sent', externalId: 'm_1' })
+    expect(await adapter.replyPrivately(metaApp, { ...input, channel: igAccount })).toMatchObject({ kind: 'failed', retryable: false, code: 'already_replied_privately' })
+    expect(await adapter.replyPrivately(metaApp, { ...input, channel: igAccount })).toMatchObject({ kind: 'failed', retryable: false, code: 'outside_window' })
+    expect(await adapter.replyPrivately(metaApp, { ...input, channel: page })).toMatchObject({ kind: 'uncertain' })
+    // Past its deadline nothing is asked of Meta.
+    expect(await adapter.replyPrivately(metaApp, { ...input, channel: page, deadlineInMs: () => 0 })).toMatchObject({ kind: 'failed', code: 'too_late' })
+    expect(calls).toHaveLength(5)
+
+    const own = instagramLogin([sent])
+    expect(await own.adapter.replyPrivately(instagramApp, { ...input, channel: igAccount })).toEqual({ kind: 'sent', externalId: 'm_1' })
+    expect(own.calls[0]!.url.href).toMatch(/^https:\/\/graph\.instagram\.com\/v26\.0\/me\/messages/)
+  })
+
   it('is uncertain only when the reply may exist, and names a missing permission only when Meta does', async () => {
     const requires = (permission: string) => ({ message: `(#200) Requires ${permission} permission to manage the object` })
     const cases: Array<[Reply, Record<string, unknown>]> = [
@@ -150,6 +174,30 @@ describe('Meta replies', () => {
     // Instagram has no such call.
     expect(adapter.likesComments('instagram_account')).toBe(false)
     expect(await like(meta([]).adapter, true, igAccount)).toMatchObject({ code: 'not_supported' })
+  })
+
+  it('turns the comments of an Instagram post off and on, and reads which it is', async () => {
+    const post = { channel: igAccount, token: 'token-abc', postExternalId: '17900' }
+    const { calls, adapter } = meta([json({ success: true }), json({ id: '17900', is_comment_enabled: false })])
+    expect(await adapter.setCommentsOpen(metaApp, { ...post, open: false })).toEqual({ kind: 'done' })
+    expect(await adapter.commentsOpen(metaApp, post)).toEqual({ kind: 'ok', open: false })
+    expect(calls.map(call => [call.method, call.url.pathname])).toEqual([['POST', '/v26.0/17900'], ['GET', '/v26.0/17900']])
+    expect(String(calls[0]!.body)).toContain('comment_enabled=false')
+    expect(calls[1]!.url.searchParams.get('fields')).toBe('is_comment_enabled')
+    const login = instagramLogin([json({ success: true }), json({ is_comment_enabled: true })])
+    expect(await login.adapter.setCommentsOpen(instagramApp, { ...post, open: true })).toEqual({ kind: 'done' })
+    expect(await login.adapter.commentsOpen(instagramApp, post)).toEqual({ kind: 'ok', open: true })
+    expect(login.calls[0]!.url.host).toBe('graph.instagram.com')
+    // What is gone is the post; an answer that does not say is no answer.
+    const gone = graphError(400, 100, { error_subcode: 33 })
+    expect(await meta([gone]).adapter.setCommentsOpen(metaApp, { ...post, open: false })).toMatchObject({ code: 'post_gone' })
+    expect(await meta([gone]).adapter.commentsOpen(metaApp, post)).toMatchObject({ code: 'post_gone' })
+    expect(await meta([json({ id: '17900' })]).adapter.commentsOpen(metaApp, post)).toMatchObject({ kind: 'failed', retryable: true })
+    expect(await meta([timeout]).adapter.setCommentsOpen(metaApp, { ...post, open: false })).toMatchObject({ retryable: true, code: 'platform_error' })
+    // Meta documents no switch for a Page's posts.
+    expect(adapter.switchesComments('facebook_page')).toBe(false)
+    expect(await meta([]).adapter.setCommentsOpen(metaApp, { ...post, channel: page, open: false })).toMatchObject({ code: 'not_supported' })
+    expect(await meta([]).adapter.commentsOpen(metaApp, { ...post, channel: page })).toMatchObject({ code: 'not_supported' })
   })
 
   it('deletes a reply by its ID', async () => {

@@ -3,10 +3,12 @@ import type { ChannelKind } from '../../db/schema.js'
 import { EngineError, invalid } from '../../errors.js'
 import { guardRateLimit, rateLimited } from '../meta/classify.js'
 import { GraphClient, GraphError, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
+import { byteLimit } from '../meta/media.js'
 import { reactionRefusal } from '../meta/messages.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from '../meta/token-expiry.js'
+import { h264 } from '../video.js'
 import type {
-  ChannelLimits, ChannelTarget, ConnectedAccount, FindReplyOutcome, DeleteMessageInput, DeleteMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, MessageRules, PlatformAdapter,
+  ChannelLimits, ChannelTarget, ConnectedAccount, FindReplyOutcome, DeleteMessageInput, DeleteMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, MessageRules, MessageVideoRules, PlatformAdapter,
   PublishOutcome, ReconcileOutcome, ResolvedProviderApp, SendMessageInput, SendMessageOutcome,
 } from '../types.js'
 import { bsuidPattern, waIdPattern, whatsappErrorCode } from './webhook.js'
@@ -28,10 +30,12 @@ const whatsappTextRules: MessageRules = {
 }
 /** Photos up to 5 MB, WhatsApp's limit. */
 const whatsappPhoto = { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 }
-const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: whatsappPhoto, reactions: true }
+/** Videos up to 16 MB, H.264 with AAC sound or none: WhatsApp reports any other as failed after taking the message. */
+const whatsappVideo: MessageVideoRules = { mimeTypes: ['video/mp4'], maxBytes: 16 * 1024 * 1024, videoCodecs: h264, audioCodecs: ['mp4a'] }
+const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: whatsappPhoto, video: whatsappVideo, reactions: true, quotes: true }
 
 /** A linked account holds no permissions: the linked device can message or it is gone. */
-const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device', photo: whatsappPhoto, photoBytes: true }
+const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device', photo: whatsappPhoto, video: whatsappVideo, fileBytes: true, quotes: true }
 
 /** Business accounts and numbers read per connect. */
 const maxBusinessAccounts = 20
@@ -243,11 +247,11 @@ export class WhatsAppAdapter implements PlatformAdapter {
   }
 
   /**
-   * One text message or photo inside the person's 24-hour window: `POST
-   * /{phone-number-id}/messages`, tagged with the engine's outgoing ID
+   * One text message (`context` names the one it quotes), photo or video inside the
+   * person's 24-hour window: `POST /{phone-number-id}/messages`, tagged with the engine's outgoing ID
    * (`biz_opaque_callback_data`), which every status report of it echoes.
    * Once Meta accepted it, the person's last message is marked as read; that
-   * second request never changes the outcome. Meta fetches a photo after it
+   * second request never changes the outcome. Meta fetches a file after it
    * accepted the message; one it could not fetch comes back as a failed status.
    */
   async sendMessage(app: ResolvedProviderApp | null, input: SendMessageInput): Promise<SendMessageOutcome> {
@@ -261,7 +265,8 @@ export class WhatsAppAdapter implements PlatformAdapter {
     try {
       sent = sentSchema.parse(await this.graph.request('POST', path, { ...call, json: {
         messaging_product: 'whatsapp', recipient_type: 'individual', ...recipient,
-        ...(input.photoUrl ? { type: 'image', image: { link: input.photoUrl } } : { type: 'text', text: { body: input.text, preview_url: false } }),
+        ...(input.photoUrl ? { type: 'image', image: { link: input.photoUrl } } : input.videoUrl ? { type: 'video', video: { link: input.videoUrl } } : { type: 'text', text: { body: input.text, preview_url: false } }),
+        ...(input.quoted ? { context: { message_id: input.quoted.externalId } } : {}),
         ...(input.outgoingId ? { biz_opaque_callback_data: input.outgoingId } : {}),
       } }))
     } catch (error) {
@@ -345,16 +350,4 @@ export class WhatsAppAdapter implements PlatformAdapter {
 function graphCodes(error: unknown): { metaCode?: number, metaSubcode?: number } {
   if (!(error instanceof GraphError) || error.failure.kind !== 'http') return {}
   return { ...(error.failure.code !== undefined ? { metaCode: error.failure.code } : {}), ...(error.failure.subcode !== undefined ? { metaSubcode: error.failure.subcode } : {}) }
-}
-
-/** Errors the stream once more than `max` bytes went through, whatever the headers said. */
-export function byteLimit(max: number) {
-  let seen = 0
-  return new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      seen += chunk.byteLength
-      if (seen > max) controller.error(new Error('Media larger than allowed'))
-      else controller.enqueue(chunk)
-    },
-  })
 }

@@ -22,7 +22,7 @@ request cannot succeed later: it also answers `detail.restart: true`, and
 | --- | --- |
 | `POST /v1/connect/start` | `{organizationId, providerAppId}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. |
 | `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
-| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, formats?, replies, hidesComments, likesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
+| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, maxCollaborators?, maxUserTags?, takesLocation?, replyAudiences?, topicMaxLength?, formats?, describesPhotos, replies, privateReplies, hidesComments, likesComments, switchesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `maxCollaborators`: how many accounts a post can [invite as co-authors](#collaborators-on-instagram); absent where none. `maxUserTags`: how many [people](#people-tagged-on-instagram) a photo, reel or story can tag; absent where none. `takesLocation`: a post can say the [place](#the-place-of-an-instagram-post) it is at. `replyAudiences`: who a post can leave its [replies](#who-can-reply) to; `topicMaxLength`: the longest [topic](#the-topic-of-a-threads-post) it can carry; each absent where it takes none. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
 | `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?, timeZone?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in the organization's `timeZone`: an IANA name such as `America/New_York`, written exactly as the database lists it, `Europe/Rome` until one is set. A `PUT` without `maxPostsPerChannelPerDay` or `timeZone` keeps the stored one; `GET` and `PUT` answer both. Any other name, a UTC offset included, is refused (`invalid_time_zone`). The zone cannot change while any job of the tenant is `queued`, `running` or `uncertain` (`409 time_zone_has_queued_jobs`, nothing in the request is stored); a `PUT` that omits or repeats the stored zone still works. |
@@ -111,6 +111,9 @@ it again.
 
 `GET /v1/tenants/:org/media/:id` streams the raw bytes. The dashboard API uses
 it to serve signed public URLs, because Instagram fetches images from a URL.
+A `Range` of bytes is answered with `206` and that part alone, one past the end
+with `416`; several ranges get the whole file. iPhones and Safari play a video
+only from a server with ranges, and no browser skips ahead without them.
 
 ### Signed public URLs
 
@@ -131,7 +134,7 @@ route above.
   "organizationId": "…", "postId": "…", "revision": 3,
   "approvedByUserId": "…", "approvedAt": "2026-10-20T08:00:00Z",
   "publishAt": "2026-10-21T09:00:00Z",
-  "content": "…", "mediaIds": ["…"],
+  "content": "…", "mediaIds": ["…"], "mediaDescriptions": { "<media ID>": "…" },
   "channels": [{ "channelId": "…", "settings": {}, "content": "…" }]
 }
 ```
@@ -147,6 +150,14 @@ The post's `content` and a channel's own may be empty only where the
 channel's format publishes no text (a story); anywhere else empty text is
 `400 content_required` (`detail.channelId`). `mediaIds` holds up to 35
 files (TikTok's photo mode); each kind still takes its own `maxMedia`.
+
+`mediaDescriptions` (optional) says what a photo shows, for who cannot see it:
+1 to 1,000 characters by media ID, only for files in `mediaIds`. It is part of
+what was approved, so the check hash covers it. It goes with the photo where
+the platform takes one and the channel's `describesPhotos` is `true`: Facebook
+posts, Instagram feed posts and carousels, Threads and LinkedIn through their
+own APIs, and Bluesky. Elsewhere, and on videos, stories and reels, it is left
+out.
 
 It creates one job per channel (`201`). Submitting the same revision again with
 identical content returns the existing jobs (`200`); different content or
@@ -214,7 +225,7 @@ again when the job runs. The channel list gives each kind's `formats`.
 | | `story` | exactly one JPEG or PNG photo (up to 10 MB), or one MP4 of 3 to 60 seconds | none |
 | `youtube_channel` | `video` (the default), `short` | one MP4 (and a thumbnail); a `short` is vertical or square and at most 3 minutes | the description |
 | `x_account`, `threads_account` | `post` (the default), `thread` | as for a post; with a thread, they go with its first post | a thread: see below |
-| `threads_profile` | `post` (the default) | text, or up to 10 JPEG or PNG images and MP4 videos | the post |
+| `threads_profile` | `post` (the default), `thread` | text, or up to 10 JPEG or PNG images and MP4 videos; with a thread, they go with its first post | the post, or a thread: see [One post at a time](#threads-written-one-post-at-a-time) |
 | `tiktok_account` | `video` (the default) | exactly one MP4 | the caption |
 | | `photo` | 1 to 35 JPEG or PNG images (TikTok's photo mode) | the caption |
 | `linkedin_member` | `post` (the default) | text, up to 20 JPEG or PNG images, or one MP4 | the post |
@@ -264,7 +275,7 @@ again when the job runs. The channel list gives each kind's `formats`.
   A thread has 2 to 25 posts (`400 invalid_thread`, `detail.parts`), and each
   is checked against the kind's `maxLength` in its `lengthUnit` (X's weighted
   length; `400 content_too_long` with `detail` `{part, length, maxLength,
-  lengthUnit}`); the whole text is not. On X and Threads the runner writes every post in the
+  lengthUnit}`); the whole text is not. On X and in Threads' browser accounts the runner writes every post in the
   site's composer ("+" on X, "Add to thread" on Threads), media on the
   first, and sends them with one click. On Bluesky the whole thread is one
   request that its server takes or refuses as one, and a thread takes no
@@ -276,6 +287,128 @@ again when the job runs. The channel list gives each kind's `formats`.
 - Videos stored before their details were read are checked for size only,
   so a reel's or a Short's shape is then left to the platform.
 
+### Threads written one post at a time
+
+Threads' API publishes one post at a time, each later one as a reply to the
+one before (`reply_to_id`,
+[Create replies](https://developers.facebook.com/docs/threads/retrieve-and-manage-replies/create-replies),
+read 2026-12-26). So on a `threads_profile` the job publishes the first post,
+with the media, `replyAudience` and `topic`, and becomes `published` with that
+post's ID; the worker then writes the others in order, looking every 10
+seconds. Each is checked at submission like any thread's; a thread takes no
+`firstComment`, and needs `threads_manage_replies` (`409 missing_permission`
+at submission otherwise).
+
+How far it got is on the job's receipt, and never changes the job's state:
+
+```json
+{ "externalId": "18000…", "settledBy": "worker",
+  "thread": { "state": "posted", "total": 3, "externalIds": ["18001…", "18002…"], "tries": 0, "updatedAt": "2026-12-26T09:00:31Z" } }
+```
+
+`total` counts the whole thread, `externalIds` are the posts written after the
+first. `state` is `pending` (the next post is due, or waits until `notBefore`;
+held while publishing is paused), `sending` (its request is out), `posted` or
+`failed`, whose `code` is one of:
+
+- `uncertain`: the next post got no answer, or its engine stopped mid-request.
+  It may be out; it is never sent again, and nothing is written after it.
+- `too_late`: not finished within 24 hours of `publishAt`.
+- `channel_inactive` (a refused token also makes the channel `needs_reauth`,
+  `detail.reason` `thread_refused`), `post_deleted`, `stopped_to_delete` (stopped
+  for a deletion the platform then refused), `post_gone`, or the
+  platform's refusal. One answered before anything was made (a rate limit, or
+  a post before it that Threads does not find yet) is tried again after 1 and
+  2 minutes, three tries for each post.
+
+Like a first comment, each post is claimed in a committed update before its
+request, so nothing is written twice. The posts already out stay when a thread
+fails. A thread that ended records `job.thread` (`detail` `{state, posts,
+total, code?}`) and sends Portal `jobs.changed`.
+
+[Deleting](#deleting-a-post) it stops it, then deletes its posts from the last
+to the first; while one is being written the answer is
+`409 thread_in_progress`. A post that is `uncertain` is not among them.
+
+### Collaborators on Instagram
+
+`settings.collaborators` on an Instagram `feed`, `carousel` or `reel` (or a
+post without a format): 1 to 3 different usernames, without `@`, that
+Instagram invites as co-authors
+([IG User media](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media),
+read 2026-12-26). Each one gets a request in Instagram; the post is on their
+profile too once they accept, and the engine does not know who did. They go
+with the container that is published, so a name Instagram refuses fails the
+job before anything is visible. A story and every other kind refuse the setting
+as `invalid_settings`; a channel that takes it says `maxCollaborators`.
+
+### People tagged on Instagram
+
+`settings.userTags` on an Instagram `feed` photo, `reel` or `story`: 1 to 20
+different accounts, `[{"username": "orbvora", "x": 0.25, "y": 0.8}]`, the
+username without `@`
+([IG User media](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media),
+read 2026-12-26). A photo needs the point each one is at, `x` from the left
+and `y` from the top, 0 to 1; a reel and a story take the name alone. A
+`carousel` takes none, because the reference does not say its items do. They
+are public accounts; a name Instagram refuses fails the job before anything is
+visible. Elsewhere the setting is refused as `invalid_settings`; a channel that
+takes it says `maxUserTags`.
+
+### The place of an Instagram post
+
+`settings.location` on an Instagram `feed`, `carousel` or `reel` (or a post
+without a format), `{"id": "101", "name": "Trattoria da Rosa"}`, is the place the
+post says it is at (`location_id`,
+[IG User media](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media),
+read 2026-12-26): a Facebook Page with an address, by its ID. `name` is what the
+approver reads; Instagram is sent the ID alone. It goes with the container that is
+published, so a Page Instagram does not take as a place fails the job before
+anything is visible. A story and every other kind refuse the setting as
+`invalid_settings`, and so does an account connected with Instagram's own login,
+for which the reference does not name it. A channel that takes it says
+`takesLocation: true`.
+
+`GET /v1/tenants/:org/channels/:channel/place` → `{place: {id, name, address} | null}`
+names the account's own place: the Page it is linked to, when that Page has an
+address with a point on the map. It is one read of the platform, stored nowhere.
+`409 not_supported` on a channel without `takesLocation`, `409 channel_inactive`
+when it has to be connected again, `503 platform_unavailable` when the platform
+does not answer. Other places are not searched: Meta's Page search needs a
+feature this app does not have.
+
+### Who can reply
+
+`settings.replyAudience` leaves the replies to a post to some people; without it
+anyone can reply. On Bluesky the account itself always can, its first comment
+included; Threads' page does not say so of its own, so a first comment refused
+there shows as any other does and leaves the post as it is.
+
+| Value | Who replies | `threads_profile` | `bluesky_account` |
+| --- | --- | --- | --- |
+| `mentioned` | the accounts the post mentions | yes | yes |
+| `following` | the accounts this one follows | yes | yes |
+| `followers` | the accounts that follow this one | yes | yes |
+| `nobody` | nobody | no | yes |
+
+On Threads it is the container's `reply_control`
+([Reply management](https://developers.facebook.com/docs/threads/reply-management),
+read 2026-12-26). On Bluesky it is a record of its own
+(`app.bsky.feed.threadgate`), written in the same request as the post, or as
+the whole thread: Bluesky takes both or neither, so a post is never open to
+everyone meanwhile. Every other kind refuses the setting as
+`invalid_settings`, the accounts of the browser runner included; a channel that
+takes it lists its values as `replyAudiences`.
+
+### The topic of a Threads post
+
+`settings.topic` on a `threads_profile` post is its topic (`topic_tag`,
+[Posts](https://developers.facebook.com/docs/threads/posts), read 2026-12-26):
+1 to 50 characters, trimmed, without a period or an ampersand. A channel that
+takes one says `topicMaxLength`. Without it Threads makes a topic of the first
+`#hashtag` in the text, as it always did; the reference does not say what it does
+with both.
+
 ### First comment
 
 `settings.firstComment` (optional, 1 to 2,200 characters, trimmed) on an
@@ -286,8 +419,11 @@ right after it is published: `POST /{ig-media-id}/comments` or
 ([IG Media comments](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/comments),
 [Object comments](https://developers.facebook.com/docs/graph-api/reference/object/comments)).
 It needs the comment permission replies need (`instagram_manage_comments`,
-`instagram_business_manage_comments`, `pages_manage_engagement`). Stories
-and every other kind refuse it as `invalid_settings`.
+`instagram_business_manage_comments`, `pages_manage_engagement`). Threads and
+Bluesky profiles connected through their own APIs (`threads_profile`,
+`bluesky_account`) take one on a `post`, up to the channel's
+`firstCommentMaxLength`. Stories, threads and every other kind refuse it as
+`invalid_settings`.
 
 A first comment never fails or retries the post: the job is `published`
 whatever happens to it. Its outcome is on the job's receipt
@@ -334,6 +470,26 @@ reconciled job can never send it again. It is asked for when the job becomes
 `published`, by the worker, by reconcile or by a person (`resolve`). Each
 settled comment records `job.first_comment` (`detail` `{state, code?}`) and
 sends Portal `jobs.changed`.
+
+### Trying a follow-up again
+
+A first comment or a thread that failed for sure can be asked for again by a
+person: `POST /v1/jobs/:id/follow-up/retry` with `{organizationId,
+approvedByUserId, approvedAt}` gives `{job}`. A job says `followUpRetry: true`
+while it can. The approved text is then written as the first time: the comment
+from the start, the thread from the post where it stopped, with three new tries
+and 24 hours from now (`retriedAt` on the receipt) instead of from `publishAt`.
+
+Never for `uncertain`, which may be out (`409 follow_up_uncertain`), nor where
+asking again cannot help (`post_deleted`, `post_gone`, `comment_gone`,
+`not_supported`, `invalid_settings`, `invalid_thread`) or nothing failed:
+`409 nothing_to_retry`. `409 paused` while publishing is paused and
+`409 channel_inactive` until the channel is reconnected. A thread stopped for a
+deletion answers `409 thread_in_progress` for two minutes, in case it still goes
+through. Asking again while it
+is waiting, on its way or done changes nothing and gives the job as it is. It
+records `job.follow_up_retried` (`detail` `{followUp, code,
+approvedByUserId}`).
 
 ### Text length
 
@@ -383,10 +539,12 @@ A Threads profile connected with Threads' own login (`threads_profile`, on a
 characters (Threads counts an emoji as its UTF-8 bytes, so a text full of them
 is refused as `content_too_long` sooner), and up to 10 JPEG or PNG images (8 MB)
 and MP4 videos (H.264 or HEVC, 5 minutes, 1 GB), several making a carousel.
-Settings: `format` (`post`) and `firstComment` (500 characters). Its replies
+Settings: `format` (`post` or `thread`), `firstComment` (500 characters, on a post),
+[`replyAudience`](#who-can-reply) and [`topic`](#the-topic-of-a-threads-post). Its replies
 are read at every depth and answered, hidden and deleted like comments, and
-its posts can be deleted, but not edited. Threads' API has no threads in one
-go, no likes and no direct messages: for those, connect the account through
+its posts can be deleted, but not edited. A thread is written
+[one post at a time](#threads-written-one-post-at-a-time). Threads' API has no
+likes and no direct messages: for those, connect the account through
 the browser (`threads_account`). An account that has published 250 posts in a
 day fails the next with `threads_publishing_limit`.
 
@@ -399,7 +557,11 @@ and never stored. Refusals: `400 login_refused` (wrong name or app password),
 `detail.until`, `503 platform_unavailable`. Posts take up to 300 characters,
 with up to 4 JPEG or PNG images (2 MB each) or one MP4 video (H.264 or HEVC,
 300 MB); links, `#hashtags` and `@handles` in the text are made tappable.
-Settings: `format` (`post` or `thread`) and `firstComment` (300 characters, on a post). Its comments
+A post without images or video shows the preview card of its first link, and so
+does each post of a thread; Bluesky's own service (`cardyb.bsky.app`) reads the
+page, and without its answer the post goes out with no card.
+Settings: `format` (`post` or `thread`), `firstComment` (300 characters, on a post) and
+[`replyAudience`](#who-can-reply). Its comments
 are read at every depth (as many as Bluesky lists for a thread, the newest 300
 kept), answered, liked and deleted, but not hidden, and its posts can be
 deleted, not edited. Bluesky counts no views: `views` is always in
@@ -411,7 +573,12 @@ A LinkedIn profile connected with LinkedIn's own login (`linkedin_member`, on a
 `linkedin` provider app) is posted to through its API: up to 3,000 characters,
 with up to 20 JPEG or PNG images (under 36,152,320 pixels) or one MP4 video
 (H.264, 3 seconds to 30 minutes, 500 MB). `#word` becomes a hashtag; everything
-else is shown as written. Its posts can be edited and deleted. LinkedIn gives
+else is shown as written. A post without images or video shows a card of its
+first link, with the title, description and picture of the page, which the
+engine reads as it publishes
+([security.md](security.md#outbound-the-page-a-post-links-to)); a page that
+gives no title, or a card LinkedIn refuses, leaves the bare link. Its posts can
+be edited and deleted. LinkedIn gives
 comments, numbers and messages to approved partners only: for those, connect
 the profile through the browser (`linkedin_profile`). A post whose answer was
 lost stays `uncertain` until a person settles it, because this kind of app
@@ -423,9 +590,9 @@ Instagram's own login (`instagram`), take the formats above; without one,
 either an image post or a reel. An
 image post is 1 to 10 JPEG images of at most 8 MB each, with an aspect ratio
 between 4:5 and 1.91:1 (several become a carousel), and no settings but
-`format` and `firstComment`. A reel is
+`format`, `firstComment`, `collaborators` and `location`, and `userTags` on a single photo. A reel is
 one MP4 video, optionally followed by one JPEG cover, with the settings
-`{"shareToFeed": true, "thumbOffsetMs": 15000}` (both optional; the offset
+`{"shareToFeed": true, "thumbOffsetMs": 15000}` besides (both optional; the offset
 picks the cover frame when no cover image is attached). The caption is limited
 to 2,200 characters. The video must be H.264 or HEVC with AAC sound (or
 none), 3 seconds to 15 minutes long and at most 300 MB, as Instagram's
@@ -456,12 +623,14 @@ ordinary video.
 | --- | --- |
 | `POST /v1/jobs/cancel` | `{organizationId, postId, revision}` → per job `cancelled`, or `too_late` with its current state. |
 | `POST /v1/jobs/restore` | `{organizationId, postId, revision}` brings back the jobs a pause cancelled (`cancelled` with `lastError` `paused`), for Portal's "Ripristina" once the pause is lifted → per job `{jobId, channelId, state, result}`. `result` is `restored` (queued again, `lastError` null, to start now or at `publishAt` if still ahead), `paused` (publishing is still paused for its channel), `too_late` (more than 59 minutes past `publishAt`: submit a new revision), `channel_inactive`, `channel_access_expired`, `daily_limit` (the channel's day filled up meanwhile) or `not_cancelled_by_pause` (any other state, or cancelled by a person). Unknown post: `404`. |
-| `GET /v1/jobs?organizationId=&postId=` | Jobs with state, attempt count, receipt, last error, the base `failureCode` and `failedAt` (the instant the job last failed; both null unless it failed), `deletedAt` once a person had it [deleted](#deleting-a-post) and `editedAt` once one [edited](#editing-a-post) it. |
+| `GET /v1/jobs?organizationId=&postId=` | Jobs with state, attempt count, receipt, last error, the base `failureCode` and `failedAt` (the instant the job last failed; both null unless it failed), `deletedAt` once a person had it [deleted](#deleting-a-post) and `editedAt` once one [edited](#editing-a-post) it; `followUpRetry` while its first comment or thread can be [tried again](#trying-a-follow-up-again). |
 | `POST /v1/jobs/:id/reconcile` | `{organizationId}`. Reads the platform for an `uncertain` job: `published`, `failed`, `ambiguous` or `too_early`. A post matches when its caption equals the job's once both are normalised (Unicode NFKC, emoji variation selectors and zero-width characters removed, whitespace collapsed), or, when none does, when the first 60 characters of a caption of 20 or more agree and the post appeared within 30 minutes of the attempt (Meta may trim a caption or change its hashtags and emojis). Posts other jobs hold are skipped. On Facebook, posts the Page hid or made with `unpublished` are found in the feed (`include_hidden`) when the published posts have no match. A Facebook `video` or `reel` is looked for among the Page's videos or reels (`/{page-id}/videos`, `/{page-id}/video_reels`) by its description. A `story`, which has no text, is the one story made within 30 minutes of the attempt that no other job holds (`/{page-id}/stories`, Instagram's `/{ig-user-id}/stories`); two are `ambiguous`, and a story with no readable time is not taken. Stories are listed for 24 hours only, so a story not found a day or more after its attempt is `ambiguous` (a person decides with `resolve`), never `failed`. |
 | `POST /v1/jobs/:id/resolve` | A person settles an `uncertain` job: `{organizationId, outcome: "published", externalId, url?, resolvedByUserId}` (the post's platform ID, so metrics and replies keep working; refused with `receipt_taken` when another post of the channel has it) or `{organizationId, outcome: "not_published", resolvedByUserId}` (`failed`, `resolved_not_published`; submit a new revision to post it). Any other state: `409 not_uncertain`. |
 | `POST /v1/jobs/:id/retry` | `{organizationId, approvedByUserId, approvedAt, publishAt?}`. Sends one `failed` job again after a person's approval, through the same checks as `POST /v1/jobs` (publishing not paused, channel active and access not expired, daily limit and Instagram's limit with room): the job is queued again from the start with a new attempt count, `lastError`, `failureCode` and `failedAt` cleared. Its time stays `publishAt`, or five minutes from now when a retry time is not given; a given time must be at least five minutes ahead. A job `queued`, `running` or `uncertain` is refused (`409 retry_pending`, nothing sent); a `published` one `409 already_published`; any other state `409 not_failed`; one whose post was since submitted to that channel as a later revision `409 newer_revision` (`detail.revision`), whatever became of that one. |
+| `POST /v1/jobs/:id/follow-up/retry` | `{organizationId, approvedByUserId, approvedAt}`. Tries a published post's failed first comment again, or goes on with its thread: see [Trying a follow-up again](#trying-a-follow-up-again). |
 | `POST /v1/jobs/:id/delete` | `{organizationId, byUserId}` → `{job}`. Deletes a published post on the platform; see [Deleting a post](#deleting-a-post). |
 | `POST /v1/jobs/:id/edit` | `{organizationId, byUserId, content, title?}` → `{job}`. Replaces the text of a published post on the platform; see [Editing a post](#editing-a-post). |
+| `GET`/`PUT /v1/jobs/:id/comments` | `?organizationId=` / `{organizationId, byUserId, open}` → `{comments: {open}}`. Whether people can comment on a published post, and the switch; see [Comments on or off](#comments-on-or-off). |
 
 Job states: `queued`, `running`, `published`, `failed`, `uncertain`,
 `cancelled`. An `uncertain` job is never retried; reconcile or a person
@@ -530,7 +699,7 @@ the other platforms, answer `409 not_supported`.
 
 The job stays `published`, with `deletedAt` and the numbers read so far. Its
 [responses](#responses) go, as they went on the platform; nothing reads or
-answers its comments again, and a first comment still waiting fails as
+answers its comments again, and a first comment or a thread still waiting fails as
 `post_deleted`. The deleted post still counts in the day's limit.
 
 Asking twice deletes once, so `503 platform_unavailable` can be asked again. A
@@ -579,6 +748,23 @@ Editing twice with the same text is the same as once, so
 a deletion, `409 post_gone` also for a post deleted from here; on YouTube an
 edit counts with [hidden comments](#hiding-a-comment). A paused tenant can
 still edit. The event log records `job.edited` with IDs only.
+
+### Comments on or off
+
+`PUT /v1/jobs/:id/comments` lets people comment on an Instagram post this engine
+published, or stops them, at once, as "Disattiva i commenti" does in the app
+(`POST /{ig-media-id}` with `comment_enabled`; the same permission as a reply,
+[reference](https://developers.facebook.com/docs/instagram-platform/reference/instagram-media),
+read 2026-12-26). The comments that are there stay. A channel that takes it says
+`switchesComments`. `GET` reads the answer from Instagram (`is_comment_enabled`)
+each time: it can be changed in the app too, so nothing is stored.
+
+A story, whose answers are messages, and every other kind of channel answer
+`409 not_supported`: Meta documents no such switch for a Page's posts. The other
+refusals are those of [an edit](#editing-a-post). Asking twice is the same as
+once, so `503 platform_unavailable` can be asked again, and a paused tenant can
+still do it. The event log records `job.comments_opened` and
+`job.comments_closed` with IDs only. Not yet tried on a live account.
 
 ## Post metrics
 
@@ -846,7 +1032,7 @@ or username, counts, times and the comment's link are stored.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/tenants/:org/responses?jobIds=a,b&after=<cursor>&limit=50` | `jobIds` optional (at most 50), `limit` 1-200. Without `after`, the newest responses, newest first; with it, those first seen after the cursor, oldest first. `{responses: [{id, jobId, channelId, platform, externalId, parentExternalId, author: {name, handle}, text, likeCount, replyCount, publishedAt, firstSeenAt, updatedAt, url, fromChannel, replyId, hidden, liked}], status: [{jobId, state, reason, checkedAt, nextCheckAt}], cursor}`. `fromChannel`: written by the channel's own account. `fromChannel` is `null` until a read says. `replyId`: the dashboard reply it came from, once a sent reply is read back. `hidden`: see [Hiding a comment](#hiding-a-comment); `liked`: see [Liking a comment](#liking-a-comment). `status` covers the requested jobs; without `jobIds`, the newest 500 posts by publish time with stored responses or checked in the last 90 days, newest first. |
+| `GET /v1/tenants/:org/responses?jobIds=a,b&channelId=&after=<cursor>&before=<cursor>&limit=50` | `jobIds` (at most 50) and `channelId` optional, `limit` 1-200. Without a cursor, the newest responses, newest first; `after` one, those first seen since, oldest first; `before` one, those first seen earlier, newest first. Pass `cursor` as `after` to go on from the newest, `next` as `before` to go back from the oldest: `null` when there is nothing older. `{responses: [{id, jobId, channelId, platform, externalId, parentExternalId, author: {name, handle}, text, likeCount, replyCount, publishedAt, firstSeenAt, updatedAt, url, fromChannel, replyId, hidden, liked}], status: [{jobId, state, reason, checkedAt, nextCheckAt}], cursor, next}`. `fromChannel`: written by the channel's own account. `fromChannel` is `null` until a read says. `replyId`: the dashboard reply it came from, once a sent reply is read back. `hidden`: see [Hiding a comment](#hiding-a-comment); `liked`: see [Liking a comment](#liking-a-comment). `status` covers the requested jobs; without `jobIds`, the newest 500 posts (of the channel, with `channelId`) by publish time with stored responses or checked in the last 90 days, newest first. |
 | `PUT /v1/tenants/:org/responses/:response/hidden` | `{hidden, byUserId}` → `{response: {id, hidden}}`. See [Hiding a comment](#hiding-a-comment). |
 | `PUT /v1/tenants/:org/responses/:response/liked` | `{liked, byUserId}` → `{response: {id, liked}}`. See [Liking a comment](#liking-a-comment). |
 | `POST /v1/tenants/:org/responses/watch` | `{jobIds}` (1-20) → `{watchUntil}`. Watches those published posts for five minutes. |
@@ -909,11 +1095,11 @@ answer: drafts and automatic answers go on. The event log records
 
 With `OUTSIDE_POSTS=true` (off by default) the engine also reads the comments
 of posts made on the platform's own app or website, or before the account was
-connected: Instagram, YouTube, Facebook Pages and browser channels. It lists
-an account's newest posts with the account's numbers, every six hours (every
-half hour while a webhook watches the account; browser channels at their own
-pace), and takes those of the last 30 days, from a quarter of an hour after
-they came out.
+connected: Instagram, YouTube, Facebook Pages, Threads, Bluesky and browser
+channels. It lists an account's newest posts with the account's numbers, every
+six hours (every half hour while a webhook watches the account; browser
+channels at their own pace), and takes those of the last 30 days, from a
+quarter of an hour after they came out.
 
 `GET /v1/tenants/:org/outside-posts` answers `{posts}`, the newest 200 of the
 last 90 days: `jobId`, `postId` (`platform:<platform ID>`), `channelId`,
@@ -930,9 +1116,11 @@ it, as for a post the engine published. Its numbers are read too.
   for those that come later.
 - A post that could be the engine's own is not taken: one on the account since
   a publish that is under way or uncertain, or in the day after one whose
-  platform ID a website never gave. Nor is a private or unlisted video, a post
-  without a date, or a video of a Facebook Page, which Meta lists under
-  another ID than the one the engine keeps. What an X, Threads or TikTok
+  platform ID a website never gave. Nor is a private or unlisted video, or a
+  post without a date. Meta lists a Facebook Page's video under its post's ID,
+  while the engine keeps the video's: one is taken only when its link names
+  the video, and not in the day after a video or reel of the engine's with the
+  same caption, or when either has none. What an X, Threads or TikTok
   account reposted is somebody else's and is left out, and so are the later
   posts of a thread the engine published, the first comment under its post and
   the replies it sent.
@@ -970,14 +1158,14 @@ requestKey = sha256(JSON.stringify(['social-reply-send-v1', organizationId, repl
 
 | Route | Purpose |
 | --- | --- |
-| `POST /v1/tenants/:org/replies` | `{requestKey, replyId, revision, digest, jobId, parentExternalId, text, approvedByUserId, approvedAt, sendAt, approvedVia?, draftId?}` → `201 {reply}`. `approvedVia` is `person` (the default) or `automation` with the `draftId` of an engine draft; see "Automatic sends". The same key with the same fields returns the stored reply (`200`), whatever the time; a new key more than five minutes past `sendAt` is `409 too_late`. |
+| `POST /v1/tenants/:org/replies` | `{requestKey, replyId, revision, digest, jobId, parentExternalId, text, private?, approvedByUserId, approvedAt, sendAt, approvedVia?, draftId?}` → `201 {reply}`. `approvedVia` is `person` (the default) or `automation` with the `draftId` of an engine draft; see "Automatic sends". The same key with the same fields returns the stored reply (`200`), whatever the time; a new key more than five minutes past `sendAt` is `409 too_late`. |
 | `GET /v1/tenants/:org/replies?requestKeys=a,b` | 1-50 keys → `{replies}`, the tenant's replies with those keys. |
 | `POST /v1/tenants/:org/replies/:requestKey/cancel` | Withdraws a reply not yet claimed → `{reply}`; `409 too_late` (with `detail.state`) after. A key the engine has not received is remembered for 30 days as cancelled, so its submission is refused. |
 | `POST /v1/tenants/:org/replies/:requestKey/resolve` | `{outcome: 'sent' \| 'not_sent'}` for an `uncertain` reply → `{reply}`; `409 not_uncertain` otherwise. `not_sent` only once the 15-minute look found nothing or the looks stopped, else `409 still_checking`. Sends nothing. |
 | `POST /v1/tenants/:org/replies/:requestKey/delete` | `{byUserId}` → `{reply}`. Deletes a sent reply on the platform; see [Deleting a reply](#deleting-a-reply). |
 
 A reply: `{id, requestKey, replyId, revision, digest, jobId, channelId,
-parentExternalId, targetExternalId, approvedVia, draftId, state, errorCode, permission,
+parentExternalId, targetExternalId, private, conversationId, approvedVia, draftId, state, errorCode, permission,
 platformReplyId, url, attemptCount, reconciling, sendAt, attemptedAt,
 settledAt, settledBy, deletedAt, responseId, resolution, notSentAllowed,
 updatedAt}`. A cancelled key the engine never received has `id: null` and only the
@@ -1052,6 +1240,40 @@ reply is sent, its post's responses are read within 30 seconds, so the
 reply comes back as a response with `fromChannel` and `replyId`.
 `fromChannel` is `null` when not known yet: responses stored before replies
 existed, until they are read again.
+
+### Answering a comment in private
+
+With `private: true` a reply is a direct message to whoever wrote the comment,
+as "Invia messaggio" in the apps. A channel that takes them has
+`privateReplies` `{maxLength, unit, withinDays}` (`null` elsewhere, and while
+direct messages cannot be sent on it): Facebook Pages and Instagram accounts,
+both logins, through `POST /{page-id or me}/messages` addressed by the comment,
+with the permission messages need. The person's 24-hour window opens only once
+they answer; until then nothing else can be sent to them.
+
+```text
+digest = sha256(JSON.stringify(['social-reply-private-v1', jobId, parentExternalId, text]))
+```
+
+The request key and everything else are a reply's, with these differences:
+
+- Meta takes one for each comment, within 7 days of it: a second is `409
+  already_replied_privately` and an old comment `409 comment_too_old`
+  (`detail.withinDays`). One that Meta says was already sent from elsewhere
+  fails with `already_replied_privately` too. A reply under the comment can go
+  out as well.
+- A comment of the channel's own is `409 own_comment`.
+- A person approves it: never `approvedVia: automation`.
+- It goes to the author of the comment itself, not of its thread's first one.
+- `platformReplyId` is the message's ID, and `conversationId` the stored
+  [conversation](#direct-messages) it is in, once a sync has read it.
+- An uncertain one is looked for among the direct messages the channel's sync
+  reads, not under the comment; a look counts only when the conversations were
+  read since the attempt.
+- It is not deleted from here (`409 not_supported`) and teaches no [learned
+  answer](#learned-answers).
+
+Not yet tried on a live account.
 
 ### Deleting a reply
 
@@ -1194,7 +1416,10 @@ missing permission) is tried again a day later.
 
 Messages are stored once and never changed, but for the account's own reaction. A received attachment keeps its
 type (`image`, `video`, `audio`, `file` or `other`) and file name, never its
-URL. A message the channel's own account sent, through the engine or
+URL. An Instagram message that answers a story, or names the account in one,
+has one more of type `story`; one that shares a post has a `share`, with the
+post's title when Meta gives it. On Messenger and Instagram `mediaId` is `message` when its file can be
+[asked for](#received-attachments) (not on messages stored before 2026-12-26). A message the channel's own account sent, through the engine or
 anywhere else, has `direction: 'out'`. Conversations and messages are
 third-party personal data: a message goes 180 days after it was sent, a
 conversation 180 days after its last message, and everything goes when the
@@ -1204,7 +1429,7 @@ channel is disabled.
 | --- | --- |
 | `GET /v1/tenants/:org/conversations?channelId=&after=&limit=25` | Newest first by last message: `{conversations, next}`. `next` is the cursor for the following page, or null. |
 | `GET /v1/tenants/:org/conversations/:id` | `{conversation}`, the same item as in the list. |
-| `GET /v1/tenants/:org/conversations/:id/messages?before=&limit=20` | Newest first: `{messages: [{id, direction, text, attachments, sentAt, outgoingKey?, reaction?, editedAt?, deletedAt?}], next}`. `outgoingKey` is the request key of the engine's send that became this message; `reaction` the account's own, [put from here](#reacting-to-a-message). `editedAt` and `deletedAt`: [changed since](#deleting-a-message); a deleted one has no text and no attachments. |
+| `GET /v1/tenants/:org/conversations/:id/messages?before=&limit=20` | Newest first: `{messages: [{id, direction, text, attachments, sentAt, outgoingKey?, reaction?, editedAt?, deletedAt?, replyTo?}], next}`. `outgoingKey` is the request key of the engine's send that became this message; `reaction` the account's own, [put from here](#reacting-to-a-message). `editedAt` and `deletedAt`: [changed since](#deleting-a-message); a deleted one has no text and no attachments. `replyTo`: the message it [answers](#answering-one-message). |
 | `POST /v1/tenants/:org/conversations/sync` | `{channelId?}` → `{channelIds}`, the channels made due. |
 | `POST /v1/meta/notifications` | `{objects: [{object: 'page' \| 'instagram', id, posts?}]}` (1-100), from the dashboard's verified Meta webhook receiver, not tenant-scoped → `{channelIds, jobIds}`. Only the IDs are read: the matching channels' conversations are read again or, for an object with `posts` (1-100 post or media IDs that have a new comment), the comments of those posts, now and half a minute later. Posts not published by the engine are ignored. |
 
@@ -1217,23 +1442,37 @@ profile name, a username when the person has one, and `phone` (`+<digits>`)
 when Meta gives the number. `windowOpenUntil` is `lastInboundAt` plus 24
 hours, or null when the person never wrote.
 
+### Received attachments
+
+`GET /v1/tenants/:org/conversations/:id/messages/:message/attachments/:index`
+hands over the file of an attachment that has a `mediaId`, read from the
+platform at that moment and never stored by the engine. On Messenger and
+Instagram the message is read again (`GET /{message-id}?fields=attachments`)
+for a fresh address, which is opened without the account's token and only on
+Meta's media hosts. Meta answers for a conversation's 20 newest messages:
+an older one's file is `410 media_gone`. A `story` and a `share` are
+read the same way, with those fields, while Meta still gives their file; a
+share whose address is the post's page has no `mediaId`. The other answers are listed with the
+[WhatsApp routes](#whatsapp).
+
 ### Sending
 
 ```text
 digest     = sha256(JSON.stringify(['social-message-v1', conversationId, text]))
-             sha256(JSON.stringify(['social-message-photo-v1', conversationId, mediaId]))  (a photo)
+             sha256(JSON.stringify(['social-message-photo-v1', conversationId, mediaId]))  (a photo or a video)
+             sha256(JSON.stringify(['social-message-quote-v1', conversationId, replyToId, text]))  (a text that quotes a message)
 requestKey = sha256(JSON.stringify(['social-message-send-v1', organizationId, messageId, revision, digest]))
 ```
 
 | Route | Purpose |
 | --- | --- |
-| `POST /v1/tenants/:org/messages` | `{requestKey, messageId, revision, digest, conversationId, text, mediaId?, approvedByUserId, approvedAt, sendAt, approvedVia?, draftId?}` → `201 {message}` (`approvedVia` as for replies); the same key with the same fields returns the stored one (`200`), whatever the time. `sendAt` is at most an hour ahead; a new key more than five minutes past it is `409 too_late`. |
+| `POST /v1/tenants/:org/messages` | `{requestKey, messageId, revision, digest, conversationId, text, mediaId?, replyToId?, approvedByUserId, approvedAt, sendAt, approvedVia?, draftId?}` → `201 {message}` (`approvedVia` as for replies); the same key with the same fields returns the stored one (`200`), whatever the time. `sendAt` is at most an hour ahead; a new key more than five minutes past it is `409 too_late`. |
 | `GET /v1/tenants/:org/messages?conversationId=&state=&requestKeys=&limit=50` | `{messages}`, newest first. `requestKeys` is comma-separated or repeated, at most 100; a key cancelled before it arrived comes back as `cancelled`. |
 | `POST /v1/tenants/:org/messages/:requestKey/cancel` | Withdraws a message not yet claimed → `{message}`; `409 too_late` (with `detail.state`) after. An unknown key is remembered for 30 days as cancelled. |
 | `POST /v1/tenants/:org/messages/:requestKey/resolve` | `{outcome: 'sent' \| 'not_sent'}` for an `uncertain` message → `{message}`; as for replies (`409 not_uncertain`, `409 still_checking`). Sends nothing. |
 
 An outgoing message: `{id, requestKey, messageId, revision, digest,
-conversationId, channelId, mediaId, approvedVia, draftId, state, errorCode, errorDetail, permission, platformMessageId,
+conversationId, channelId, mediaId, replyToId, approvedVia, draftId, state, errorCode, errorDetail, permission, platformMessageId,
 url, attemptCount, reconciling, sendAt, attemptedAt, settledAt, settledBy,
 directMessageId, resolution, notSentAllowed, deliveryStatus, deliveryErrorCode,
 deliveryUpdatedAt, updatedAt}`, the reply's view with the conversation in place
@@ -1245,28 +1484,51 @@ only; null elsewhere); a `failed` delivery keeps the message `sent`, with
 (messages have no permalink); `directMessageId` is the stored message it
 became, once a read saw it.
 
-#### Photos
+#### Answering one message
 
-A message is text or one photo, never both: `mediaId` names a JPEG or PNG
-from `POST /v1/tenants/:org/media`, and `text` is then empty. A channel whose
-`messages` has `photo` (`{mimeTypes, maxBytes}`) takes them: Messenger and
-Instagram up to 8 MB, WhatsApp up to 5 MB; browser accounts do not. Messenger,
+On a channel whose `messages` has `quotes: true` (Messenger, Instagram, WhatsApp
+numbers and linked accounts, Bluesky; no browser account) a text can quote one
+message of the conversation, written by either side: `replyToId` is that one's
+`id`. Meta gets it as `reply_to`, WhatsApp as `context`, Bluesky as `replyTo`; a
+linked WhatsApp account carries the quoted words along, as the app does. Only a
+text approved by a person quotes: not a photo or a video, nor an automatic
+answer (`400`). `409 quote_not_supported` where the channel cannot, and
+`quote_gone` for a message that is not in the conversation or was deleted: also
+as the failure of one deleted between the approval and the send, since the text
+alone may read otherwise.
+
+`replyTo` on a stored message is `{id, direction, text, attachmentType}` of the
+one it answers, its text cut at 300 characters, or null when that one is not
+stored or was deleted; absent when it answers none. WhatsApp and Bluesky say it
+of every message; on Messenger and Instagram it is known only of what the engine
+sent. An answer to a WhatsApp status has none.
+
+#### Photos and videos
+
+A message is text, one photo or one video, never two of them: `mediaId` names a
+JPEG, PNG or MP4 from `POST /v1/tenants/:org/media`, and `text` is then empty. A channel whose
+`messages` has `photo` or `video` (`{mimeTypes, maxBytes}`) takes them:
+Messenger and Instagram photos up to 8 MB and videos up to 25 MB, WhatsApp
+photos up to 5 MB and videos up to 16 MB, H.264 with AAC sound or none
+(`videoCodecs`, `audioCodecs`); browser accounts and Bluesky do not. Messenger,
 Instagram and WhatsApp business numbers do not without `PUBLIC_MEDIA_URL`
 either, since the platform fetches the file from a signed link that lasts an
 hour; a linked WhatsApp account uploads the file itself. An upload that fails
-sent nothing and is tried again (`photo_upload_failed`). A photo is always approved by a person (`approvedVia`
+sent nothing and is tried again (`photo_upload_failed`, for a video too). Files
+go out beside texts, one at a time, so a slow one holds up no other
+conversation; in its own a text due after it waits for it. Either is always approved by a person (`approvedVia`
 `automation` is refused).
 
-Photos cannot be told apart in a conversation, so an `uncertain` one is never
+They cannot be told apart in a conversation, so an `uncertain` one is never
 settled as sent by itself on Messenger and Instagram: once the account has a
-photo there since the attempt the looks stop (`ambiguous`) and a person
+photo or video there since the attempt the looks stop (`ambiguous`) and a person
 decides. The file stays as long as a post's would: until the message is
 settled and `MEDIA_RETENTION_DAYS` past `sendAt`.
 
 Refusals of a submission: `400 text_too_long` (`detail.maxLength`,
-`detail.unit`: `characters` or `bytes`), `photo_too_large`
-(`detail.maxBytes`), `unsupported_media` (not a JPEG or PNG), `409
-photo_not_supported`, `400 digest_mismatch`,
+`detail.unit`: `characters` or `bytes`), `photo_too_large` and `video_too_large`
+(`detail.maxBytes`), `unsupported_media` (not a JPEG, PNG or MP4),
+`unsupported_codec`, `409 photo_not_supported`, `video_not_supported`, `400 digest_mismatch`,
 `request_key_mismatch`, `invalid_send_at`; `404 not_found` (the
 conversation); `409 missing_permission` (`detail.permission`), `paused`,
 `channel_inactive`, `not_supported`, `recipient_unknown` (the platform named
@@ -1302,9 +1564,10 @@ it is logged the same way, and null once a message is sent.
 (`{reaction, byUserId}`) puts one of ❤️ 👍 😂 😮 😢 🙏 on a message the person
 sent, in place of the account's earlier one, or takes it away (`reaction:
 null`), at once: `sender_action: react` on Messenger and Instagram, a
-`reaction` message on WhatsApp business numbers, and the linked device's own on
-linked WhatsApp accounts. A channel that can lists them in
-`messages.reactions`. Browser accounts cannot yet.
+`reaction` message on WhatsApp business numbers, the linked device's own on
+linked WhatsApp accounts, and `chat.bsky.convo.addReaction` on Bluesky, where
+one the account put in the app stays when it is not among these six. A channel
+that can lists them in `messages.reactions`. Browser accounts cannot yet.
 
 A message holds one reaction of the account's, so asking twice changes
 nothing: no request key, and `503 platform_unavailable` can be asked again.
@@ -1358,7 +1621,7 @@ to read conversations: the engine knows only what the dashboard forwards.
 | --- | --- |
 | `POST /v1/whatsapp/notifications` | The body of Meta's webhook request, unchanged (`application/json`, at most 1.1 MB), with its `X-Hub-Signature-256` header, from the dashboard's receiver; not tenant-scoped → `{stored, statuses, ignored}`. The engine checks the signature with the secret of the app each named number was connected through, and ignores the changes of numbers it does not hold, of another WABA, or not signed by their app. Inbound messages are stored once (by `wamid`); statuses update outgoing messages. A `5xx` means nothing was stored: the dashboard answers Meta with an error so Meta delivers it again. |
 | `POST /v1/tenants/:org/whatsapp/numbers` | `{providerAppId, businessAccountId, phoneNumberId, token}` → `201 {channels}`: an operator connects one number with a token they hold (a system user's). The number must be in that WABA (`400 number_not_in_account`) and the app's subscription to it must succeed. The token is sealed and never returned. |
-| `GET /v1/tenants/:org/conversations/:id/messages/:message/attachments/:index` | The bytes of an attachment that has a `mediaId` (WhatsApp), read from Meta now, with its `content-type` (and `x-attachment-name`, URL-encoded, when it has a file name); at most 100 MB. `404 not_found`, `410 media_gone` (Meta keeps media about 30 days), `413 too_large`, `409 missing_permission`, and on a linked account `503 platform_unavailable` while it is not connected. |
+| `GET /v1/tenants/:org/conversations/:id/messages/:message/attachments/:index` | The bytes of an attachment that has a `mediaId`, read from WhatsApp now ([received attachments](#received-attachments)), with its `content-type` (and `x-attachment-name`, URL-encoded, when it has a file name); at most 100 MB. `404 not_found`, `410 media_gone` (Meta keeps media about 30 days), `413 too_large`, `409 missing_permission`, and on a linked account `503 platform_unavailable` while it is not connected. |
 
 A WhatsApp conversation is keyed by the person's business-scoped user ID, or
 by their phone number when Meta gives no ID; a send goes to the phone number
@@ -1884,7 +2147,7 @@ happens. At most 10 webhooks per tenant.
 | `channel.profile.changed` | The account's name, username, description, website, category or picture changed. | `channelId, platform, kind, name, profile, previous, changed` |
 | `channel.status.changed` | A channel was connected, needs a new login, was disabled, or came back. | `channelId, platform, kind, name, status, previousStatus, reason` |
 | `channel.access.changed` | A channel's access state changed: learned, `expiring`, `expired`, or back after a new login (see "Access expiry"). | `channelId, platform, kind, name, access: {expiresAt, dataAccessExpiresAt, state, checkedAt}, previousState` |
-| `reply.sent` | A comment reply from the dashboard went out (sent by the worker, confirmed by a look, or marked sent by a person). | `replyId, revision, requestKey, jobId, postId, channelId, parentExternalId, platformReplyId, url, errorCode, settledBy` |
+| `reply.sent` | A comment reply from the dashboard went out (sent by the worker, confirmed by a look, or marked sent by a person). | `replyId, revision, requestKey, jobId, postId, channelId, parentExternalId, platformReplyId, url, errorCode, settledBy`; `private: true` for [one in private](#answering-a-comment-in-private), whose `platformReplyId` is a direct message's |
 | `reply.failed` | A comment reply failed for good, or a person said it did not go out. | as `reply.sent` |
 | `message.received` | A person's direct message is stored for the first time, oldest first. | `channelId, conversationId, messageId, platform, participant: {name, username}, text, attachments, sentAt` |
 | `message.sent` | A direct message from the dashboard went out (sent by the worker, confirmed by a look, or marked sent by a person). | `messageId, revision, requestKey, conversationId, channelId, platform, platformMessageId, errorCode, settledBy` |

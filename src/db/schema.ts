@@ -184,6 +184,8 @@ export const mediaChunks = pgTable('media_chunks', {
 export interface JobPayload {
   content: string
   mediaIds: string[]
+  /** What its photos show, by media ID (alternative text); absent when none is described. */
+  mediaDescriptions?: Record<string, string>
   settings: Record<string, unknown>
   approvedByUserId: string
   approvedAt: string
@@ -213,6 +215,31 @@ export interface FirstCommentReceipt {
   notBefore?: string
   /** A video post: until this instant a "not ready" refusal is tried again. */
   processingUntil?: string
+  /** When a person asked to try a failed one again (src/jobs/follow-ups.ts): its day starts over from here. */
+  retriedAt?: string
+  updatedAt: string
+}
+
+/**
+ * The posts of a thread after its first, on a channel whose platform takes
+ * them one at a time (src/jobs/thread-posts.ts): `pending` between two of
+ * them, `sending` while one's request is out, then `posted` or `failed`. It
+ * never changes the job's own state.
+ */
+export interface ThreadReceipt {
+  state: 'pending' | 'sending' | 'posted' | 'failed'
+  /** The posts of the whole thread, its first included. */
+  total: number
+  /** Platform IDs of the posts written after the first, in order. */
+  externalIds: string[]
+  /** Why it stopped: `uncertain` (the next post may be out; nothing more is written), `too_late`, `channel_inactive`, `post_deleted`, `stopped_to_delete` (its post was to be deleted, and is still there), or the platform's refusal. */
+  code?: string
+  /** Tries of the next post so far. */
+  tries: number
+  /** Not before this instant (a retry). */
+  notBefore?: string
+  /** When a person asked to go on with one that stopped (src/jobs/follow-ups.ts): its day starts over from here. */
+  retriedAt?: string
   updatedAt: string
 }
 
@@ -221,6 +248,7 @@ export interface JobReceipt {
   url?: string
   settledBy: 'worker' | 'reconcile' | 'operator'
   firstComment?: FirstCommentReceipt
+  thread?: ThreadReceipt
 }
 
 /** What a person made the published post say instead (src/post-editing.ts); without a title, the video kept the one it had. */
@@ -483,6 +511,8 @@ export const replies = pgTable('replies', {
   parentExternalId: text('parent_external_id').notNull(),
   targetExternalId: text('target_external_id').notNull(),
   text: text('text').notNull(),
+  // A direct message to whoever wrote the comment, in place of a reply under it: its platform ID is then the message's.
+  private: boolean('private').notNull().default(false),
   approvedByUserId: text('approved_by_user_id').notNull(),
   approvedAt: timestamp('approved_at', { withTimezone: true }).notNull(),
   // As for outgoing messages: `automation` with the engine draft it sends.
@@ -525,6 +555,7 @@ export const replies = pgTable('replies', {
   check('replies_settled_by', sql`settled_by is null or settled_by in ('worker', 'reconcile', 'operator')`),
   check('replies_resolution', sql`resolution is null or resolution in ('sent', 'not_sent')`),
   check('replies_approved_via', sql`approved_via in ('person', 'automation') and (approved_via = 'automation') = (draft_id is not null)`),
+  check('replies_private', sql`not private or approved_via = 'person'`),
   uniqueIndex('replies_draft').on(table.draftId).where(sql`draft_id is not null`),
   unique('replies_request_key').on(table.requestKey),
   unique('replies_revision_unique').on(table.organizationId, table.replyId, table.revision),
@@ -705,7 +736,7 @@ export interface MessageAttachment {
    */
   type: string
   name?: string
-  /** WhatsApp only, read on request: Meta's media ID (it expires there after about 30 days), or `linked` for a linked account's `linkedMedia`. Never a URL. */
+  /** Read on request: WhatsApp's media ID (it expires there after about 30 days), `linked` for a linked account's `linkedMedia`, `message`, `story` or `share` for a file read through its message (Messenger, Instagram). Never a URL. */
   mediaId?: string
   mimeType?: string
 }
@@ -729,7 +760,10 @@ export const directMessages = pgTable('direct_messages', {
   // Its writer changed it, or it was deleted for everyone (src/message-changes.ts): the text is then the new one, or empty.
   editedAt: timestamp('edited_at', { withTimezone: true }),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  // The platform's ID of the earlier message it answers, where the platform says so; that one may not be stored.
+  replyToExternalId: text('reply_to_external_id'),
 }, table => [
+  check('direct_messages_reply_to_length', sql`char_length(reply_to_external_id) <= 400`),
   check('direct_messages_linked_media_length', sql`char_length(linked_media) <= 4000`),
   check('direct_messages_direction', oneOf('direction', ['in', 'out'])),
   check('direct_messages_text_length', sql`char_length(text) <= 5000`),
@@ -766,6 +800,9 @@ export const outgoingMessages = pgTable('outgoing_messages', {
   text: text('text').notNull(),
   // A photo in place of text. Not a reference: retention deletes the file later, and the message stays.
   mediaId: uuid('media_id'),
+  // The stored message it quotes, and that one's platform ID. Not a reference: retention may delete the quoted one first.
+  replyToId: uuid('reply_to_id'),
+  replyToExternalId: text('reply_to_external_id'),
   approvedByUserId: text('approved_by_user_id').notNull(),
   approvedAt: timestamp('approved_at', { withTimezone: true }).notNull(),
   // `automation`: the dashboard approved an engine draft automatically; the engine checked its own record of it (`draft_id`).
@@ -807,6 +844,7 @@ export const outgoingMessages = pgTable('outgoing_messages', {
   check('outgoing_messages_revision', sql`revision > 0`),
   check('outgoing_messages_hashes', sql`request_key ~ '^[0-9a-f]{64}$' and digest ~ '^[0-9a-f]{64}$'`),
   check('outgoing_messages_text_length', sql`case when media_id is null then char_length(text) between 1 and 5000 else text = '' and draft_id is null end`),
+  check('outgoing_messages_reply_to', sql`(reply_to_id is null) = (reply_to_external_id is null) and (reply_to_id is null or (media_id is null and draft_id is null))`),
   check('outgoing_messages_counts', sql`attempt_count >= 0 and reconcile_count >= 0 and reconcile_misses >= 0`),
   check('outgoing_messages_settled_by', sql`settled_by is null or settled_by in ('worker', 'reconcile', 'operator')`),
   check('outgoing_messages_resolution', sql`resolution is null or resolution in ('sent', 'not_sent')`),

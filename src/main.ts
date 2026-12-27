@@ -8,6 +8,7 @@ import { createDatabase } from './db/client.js'
 import { acquireEngineLock } from './db/engine-lock.js'
 import { createEngineApp } from './http/app.js'
 import { Worker } from './jobs/worker.js'
+import { createLinkPreviewReader } from './link-preview.js'
 import { checkPublicMediaUrl, mediaUploadTimeoutMs, publicMediaKey } from './media.js'
 import { errorFields, log, registerLogSecrets } from './log.js'
 import { RunnerClient } from './platforms/browser/runner-client.js'
@@ -46,7 +47,7 @@ const { db, pool } = createDatabase(config.databaseUrl, config.database)
 const youtubeShare = new YoutubeReadShare(db)
 const runner = config.runner ? new RunnerClient(config.runner) : undefined
 const threads = new ThreadsAdapter(config.threads.redirectUri ? { redirectUri: config.threads.redirectUri } : {})
-const linkedin = new LinkedInAdapter({ version: config.linkedin.version, ...(config.linkedin.redirectUri ? { redirectUri: config.linkedin.redirectUri } : {}) })
+const linkedin = new LinkedInAdapter({ version: config.linkedin.version, linkPreview: createLinkPreviewReader(), ...(config.linkedin.redirectUri ? { redirectUri: config.linkedin.redirectUri } : {}) })
 const context: EngineContext = {
   db,
   ...(runner ? { runner } : {}),

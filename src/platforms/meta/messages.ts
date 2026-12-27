@@ -2,9 +2,10 @@ import { z } from 'zod'
 import type { MessageAttachment, MessagingPlatform } from '../../db/schema.js'
 import { pickOwnReply } from '../reply-match.js'
 import type {
-  ChannelTarget, ConversationsResult, FindMessageInput, FindReplyOutcome, MessageParticipant, MessageReactionInput, MessageReactionOutcome, PhotoRules, PlatformMessage, SendMessageOutcome,
+  ChannelTarget, ConversationsResult, FindMessageInput, FindReplyOutcome, MediaDownloadInput, MediaDownloadResult, MessageParticipant, MessageReactionInput, MessageReactionOutcome, MessageVideoRules, PhotoRules, PlatformMessage, PrivateReplyInput, ReplyOutcome, SendMessageOutcome,
 } from '../types.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
+import { downloadSigned, isMessageMedia } from './media.js'
 import { classifyReply } from './replies.js'
 
 /** The newest page of conversations read in one sync, and the messages read from each. */
@@ -13,6 +14,8 @@ export const conversationMessagesLimit = 20
 
 /** What Instagram documents for a photo in a message; Messenger documents no limit where it can be read, so the same holds there. */
 export const metaMessagePhoto: PhotoRules = { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 8 * 1024 * 1024 }
+/** The same for a video, of which Meta names no codec. */
+export const metaMessageVideo: MessageVideoRules = { mimeTypes: ['video/mp4'], maxBytes: 25 * 1024 * 1024 }
 
 const maxNameLength = 200
 const maxTextLength = 5_000
@@ -32,11 +35,13 @@ const conversationsSchema = z.object({
 const attachmentSchema = z.object({
   mime_type: z.string().max(200).optional(),
   name: z.string().optional(),
-  // Present or not is all that is read: their URLs are never kept.
+  // Their addresses are signed and short-lived: never kept, asked for again when a person opens the file.
   image_data: z.unknown().optional(),
   video_data: z.unknown().optional(),
   file_url: z.unknown().optional(),
 })
+type Attachment = z.infer<typeof attachmentSchema>
+const messageAttachmentsSchema = z.object({ attachments: z.object({ data: z.array(attachmentSchema).max(100) }).optional(), shares: z.unknown().optional(), story: z.unknown().optional() })
 const messagesSchema = z.object({
   messages: z.object({
     data: z.array(z.object({
@@ -46,6 +51,8 @@ const messagesSchema = z.object({
       from: z.object({ id: z.string().max(200).optional(), username: z.string().max(200).optional() }).optional(),
       message: z.string().optional(),
       attachments: z.object({ data: z.array(attachmentSchema).max(100) }).optional(),
+      shares: z.unknown().optional(),
+      story: z.unknown().optional(),
     })).max(100),
     paging,
   }).optional(),
@@ -69,15 +76,88 @@ function ownAccount(value: { id?: string | undefined, username?: string | undefi
   return Boolean(channel.handle && value.username && value.username.toLowerCase() === channel.handle.toLowerCase())
 }
 
-/** A received attachment as stored: its kind and file name, never its URL. */
-export function attachmentOf(value: z.infer<typeof attachmentSchema>): MessageAttachment {
+/** Where Meta says the attachment's file is now, or null. */
+function attachmentAddress(value: Attachment): string | null {
+  const urls = [value.image_data, value.video_data].map(data => data && typeof data === 'object' && 'url' in data ? data.url : null)
+  return [...urls, value.file_url].find(isAddress) ?? null
+}
+
+/** The `mediaId` of an attachment whose file is read through its message. */
+const inMessage = 'message'
+/** The same for the story an Instagram message is about, and for a post shared in one. */
+const inStory = 'story'
+const inShare = 'share'
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
+const isAddress = (value: unknown): value is string => typeof value === 'string' && URL.canParse(value) && value.startsWith('https://')
+
+/** The objects that carry a link or an ID, in the value itself or up to three levels down (`data`, a list, a name). */
+function linked(value: unknown, depth = 3): Array<Record<string, unknown>> {
+  if (!isObject(value)) return []
+  if (!Array.isArray(value) && ('link' in value || 'id' in value)) return [value]
+  return depth > 0 ? Object.values(value).slice(0, maxAttachments).flatMap(item => linked(item, depth - 1)) : []
+}
+
+/**
+ * The story an Instagram message answers or names the account in: its address,
+ * null when Meta gives none (a story is gone after a day), undefined for a
+ * message about no story. Meta's reference names the link and the ID without
+ * showing where in `story` they are, so they are looked for.
+ */
+export function storyAddress(value: unknown): string | null | undefined {
+  const stories = linked(value)
+  return stories.length ? stories.map(story => story.link).find(isAddress) ?? null : undefined
+}
+
+/** Its attachments, or the posts shared in it when it has none, then the story it is about. */
+function attachmentsOf(message: { attachments?: { data: Attachment[] } | undefined, shares?: unknown, story?: unknown }): MessageAttachment[] {
+  const files = (message.attachments?.data ?? []).map(attachmentOf)
+  const shares = files.length ? [] : linked(message.shares).map((share): MessageAttachment => {
+    const name = clip(typeof share.name === 'string' ? share.name : undefined, maxNameLength)
+    // The address may be the post's page, which is no file.
+    return { type: 'share', ...(name ? { name } : {}), ...(isAddress(share.link) && isMessageMedia(share.link) ? { mediaId: inShare } : {}) }
+  })
+  const story = storyAddress(message.story)
+  const attachments = [...files, ...shares].slice(0, story === undefined ? maxAttachments : maxAttachments - 1)
+  return story === undefined ? attachments : [...attachments, { type: 'story', ...(story ? { mediaId: inStory } : {}) }]
+}
+
+/** A received attachment as stored: its kind and file name, never its URL; `mediaId` when its file can be asked for. */
+export function attachmentOf(value: Attachment): MessageAttachment {
   const mime = value.mime_type ?? ''
   const type = mime.startsWith('image/') || value.image_data !== undefined ? 'image'
     : mime.startsWith('video/') || value.video_data !== undefined ? 'video'
       : mime.startsWith('audio/') ? 'audio'
         : mime || value.file_url !== undefined ? 'file' : 'other'
   const name = clip(value.name, maxNameLength)
-  return name ? { type, name } : { type }
+  return { type, ...(name ? { name } : {}), ...(attachmentAddress(value) ? { mediaId: inMessage } : {}) }
+}
+
+/**
+ * The file of a message's attachment or of a post shared in it, by its place in
+ * the message, or of the story the message is about. The message is read again
+ * for a fresh address. Meta answers for a conversation's 20 newest messages
+ * only; an older one reads as deleted.
+ */
+export async function downloadAttachment(graph: GraphClient, call: GraphCall, fetcher: typeof fetch, input: MediaDownloadInput): Promise<MediaDownloadResult> {
+  const field = { [inMessage]: 'attachments', [inShare]: sharesField, [inStory]: 'story' }[input.mediaId]
+  if (!field || input.index === undefined || !input.messageExternalId || !pathSafeId.test(input.messageExternalId)) return { kind: 'unavailable', reason: 'gone' }
+  let message: z.infer<typeof messageAttachmentsSchema>
+  try {
+    message = messageAttachmentsSchema.parse(await graph.request('GET', `/${input.messageExternalId}`, { ...call, query: { fields: field } }))
+  } catch (error) {
+    if (error instanceof GraphError && error.failure.kind === 'http') {
+      const code = error.failure.code ?? 0
+      if (code === 3 || code === 10 || code === 190 || (code >= 200 && code <= 299)) return { kind: 'unavailable', reason: 'refused' }
+      if (error.failure.status === 404 || code === 100) return { kind: 'unavailable', reason: 'gone' }
+    }
+    throw error
+  }
+  const attachment = message.attachments?.data[input.index]
+  const shared = input.mediaId === inShare ? linked(message.shares)[input.index]?.link : null
+  const address = input.mediaId === inStory ? storyAddress(message.story) : isAddress(shared) ? shared : attachment && attachmentAddress(attachment)
+  if (!address) return { kind: 'unavailable', reason: 'gone' }
+  return downloadSigned(fetcher, address, { maxBytes: input.maxBytes, mimeType: attachment?.mime_type })
 }
 
 /**
@@ -123,18 +203,37 @@ export async function readConversations(graph: GraphClient, call: GraphCall, inp
   }) }
 }
 
+const sharesField = 'shares{link,name}'
+/** What an Instagram message is about, asked for beside the message itself: everything first, then less. */
+const aboutFields = [`,story,${sharesField}`, ',story', '']
+/** How far down that list Meta gave an answer after refusing what comes before. */
+const aboutLevel = new WeakMap<GraphClient, number>()
+
 /** The newest 20 messages of a conversation, newest first. Instagram answers for those only; older ones read as deleted. */
 export async function readConversationMessages(graph: GraphClient, call: GraphCall, input: { conversationExternalId: string, channel: ChannelTarget }):
 Promise<PlatformMessage[]> {
   if (!pathSafeId.test(input.conversationExternalId)) throw new Error('Unexpected conversation ID')
-  const result = messagesSchema.parse(await graph.request('GET', `/${input.conversationExternalId}`, { ...call, query: {
-    fields: `messages.limit(${conversationMessagesLimit}){id,created_time,from,to,message,attachments}`,
+  const read = async (fields: string) => messagesSchema.parse(await graph.request('GET', `/${input.conversationExternalId}`, { ...call, query: {
+    fields: `messages.limit(${conversationMessagesLimit}){${fields}}`,
   } }))
+  let level = input.channel.kind === 'instagram_account' ? aboutLevel.get(graph) ?? 0 : aboutFields.length - 1
+  let result: z.infer<typeof messagesSchema> | undefined
+  while (!result) {
+    try {
+      result = await read(`id,created_time,from,to,message,attachments${aboutFields[level]}`)
+    } catch (error) {
+      if (level === aboutFields.length - 1 || !(error instanceof GraphError) || error.failure.kind !== 'http' || error.failure.code !== 100) throw error
+      // These fields are extra: messages are read without them rather than not at all.
+      level++
+    }
+  }
+  // What was refused is not asked for again until the engine starts anew.
+  if (input.channel.kind === 'instagram_account') aboutLevel.set(graph, level)
   return (result.messages?.data ?? []).flatMap(message => {
     const sentAt = date(message.created_time)
     if (!sentAt) return []
     return [{ externalId: message.id, fromChannel: ownAccount(message.from, input.channel), text: clip(message.message, maxTextLength) ?? '',
-      attachments: (message.attachments?.data ?? []).slice(0, maxAttachments).map(attachmentOf), sentAt }]
+      attachments: attachmentsOf(message), sentAt }]
   })
 }
 
@@ -160,23 +259,53 @@ export function classifyMessage(error: unknown, permission: string): SendMessage
 }
 
 /**
- * One text message, or one photo by its link: `POST /{page-id}/messages` or
- * `/me/messages`, answering within the person's window (`RESPONSE`). Meta
- * fetches the photo itself; a link it could not use is a definite refusal.
+ * One text message, or one photo or video by its link: `POST /{page-id}/messages` or
+ * `/me/messages`, answering within the person's window (`RESPONSE`); `reply_to`
+ * names the message a text quotes. Meta
+ * fetches the file itself; a link it could not use is a definite refusal.
  */
-export async function sendDirectMessage(graph: GraphClient, call: GraphCall, input: { path: string, recipientExternalId: string, text: string, photoUrl?: string | undefined,
-  permission: string }): Promise<SendMessageOutcome> {
-  const message = input.photoUrl ? { attachment: { type: 'image', payload: { url: input.photoUrl } } } : { text: input.text }
+export async function sendDirectMessage(graph: GraphClient, call: GraphCall, input: { path: string, recipientExternalId: string, text: string, photoUrl?: string | undefined, videoUrl?: string | undefined,
+  quotedExternalId?: string | undefined, permission: string }): Promise<SendMessageOutcome> {
+  const url = input.photoUrl ?? input.videoUrl
+  const message = url ? { attachment: { type: input.videoUrl ? 'video' : 'image', payload: { url } } } : { text: input.text }
   let sent: z.infer<typeof sentSchema>
   try {
-    sent = sentSchema.parse(await graph.request('POST', input.path, { ...call, form: {
+    sent = sentSchema.parse(await graph.request('POST', input.path, { ...call,
+      // Meta reads the whole video before it answers.
+      ...(input.videoUrl ? { timeoutMs: graph.timeouts.upload } : {}), form: {
       recipient: JSON.stringify({ id: input.recipientExternalId }), messaging_type: 'RESPONSE', message: JSON.stringify(message),
+      ...(input.quotedExternalId ? { reply_to: JSON.stringify({ mid: input.quotedExternalId }) } : {}),
     } }))
   } catch (error) {
     const outcome = classifyMessage(error, input.permission)
-    return input.photoUrl && outcome.kind === 'failed' && outcome.code === 'rejected' ? { ...outcome, code: 'photo_refused' } : outcome
+    return url && outcome.kind === 'failed' && outcome.code === 'rejected' ? { ...outcome, code: input.videoUrl ? 'video_refused' : 'photo_refused' } : outcome
   }
   return { kind: 'sent', externalId: sent.message_id }
+}
+
+/** Both platforms take one message per comment, within a week of it. */
+export const privateReplyDays = 7
+
+/**
+ * Answers a comment with a direct message to whoever wrote it: the same call
+ * as a message, addressed by the comment
+ * (https://developers.facebook.com/docs/messenger-platform/discovery/private-replies,
+ * https://developers.facebook.com/docs/messenger-platform/instagram/features/private-replies).
+ * The person's window opens only once they answer.
+ */
+export async function sendPrivateReply(graph: GraphClient, call: GraphCall, input: PrivateReplyInput & { path: string, permission: string }): Promise<ReplyOutcome> {
+  try {
+    const sent = sentSchema.parse(await graph.request('POST', input.path, { ...call, deadlineInMs: input.deadlineInMs, form: {
+      recipient: JSON.stringify({ comment_id: input.commentExternalId }), message: JSON.stringify({ text: input.text }),
+    } }))
+    return { kind: 'sent', externalId: sent.message_id }
+  } catch (error) {
+    // 10900: "Activity already replied to", from here or from the platform's own inbox.
+    if (error instanceof GraphError && error.failure.kind === 'http' && error.failure.code === 10900) {
+      return { kind: 'failed', retryable: false, code: 'already_replied_privately', detail: error.message }
+    }
+    return classifyMessage(error, input.permission)
+  }
 }
 
 const reactedSchema = z.object({ recipient_id: z.string().max(200) })
@@ -206,9 +335,9 @@ export function reactionRefusal(outcome: SendMessageOutcome): MessageReactionOut
   return { kind: 'failed', retryable: true, code: 'platform_error', detail: outcome.kind === 'uncertain' ? outcome.detail : 'Unexpected answer' }
 }
 
-/** The channel's own message with this text (or a photo of its own) in the conversation's newest 20, for an uncertain send. */
+/** The channel's own message with this text (or a photo or video of its own) in the conversation's newest 20, for an uncertain send. */
 export async function findDirectMessage(graph: GraphClient, call: GraphCall, input: FindMessageInput): Promise<FindReplyOutcome> {
   const messages = await readConversationMessages(graph, call, input)
-  const candidates = input.photo ? messages.filter(message => message.attachments.some(attachment => attachment.type === 'image')) : messages
+  const candidates = input.file ? messages.filter(message => message.attachments.some(attachment => ['image', 'video'].includes(attachment.type))) : messages
   return pickOwnReply(candidates.map(message => ({ id: message.externalId, text: message.text, createdAt: message.sentAt.getTime(), own: message.fromChannel })), input)
 }

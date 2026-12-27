@@ -12,7 +12,7 @@ import {
   linkedMessageId, linkedRecipientPattern, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedSocket,
   type LinkedStatus, type LinkedTransport, type LinkedUpload,
 } from './platforms/whatsapp/linked.js'
-import { byteLimit } from './platforms/whatsapp/adapter.js'
+import { byteLimit, exactLength } from './platforms/meta/media.js'
 import { applyChanges } from './message-changes.js'
 import type { DeleteMessageInput, DeleteMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
@@ -221,7 +221,7 @@ export class WhatsAppLinks {
     return { cancelled: true }
   }
 
-  /** One text message, or one photo, from a linked account. */
+  /** One text message, photo or video from a linked account. */
   async send(input: SendMessageInput): Promise<SendMessageOutcome> {
     if (!linkedRecipientPattern.test(input.recipientExternalId)) {
       return { kind: 'failed', retryable: false, code: 'recipient_unknown', detail: 'Not a WhatsApp address' }
@@ -231,16 +231,16 @@ export class WhatsAppLinks {
     if (!socket) return { kind: 'failed', retryable: true, code: 'unreachable', detail: 'WhatsApp is not connected' }
     const messageId = linkedMessageId(input.outgoingId ?? randomUUID())
     let upload: LinkedUpload | null = null
-    if (input.photo) {
+    if (input.file) {
       try {
-        upload = await inTime(socket.upload(input.photo), uploadTimeoutMs)
+        upload = await inTime(socket.upload(input.file), uploadTimeoutMs)
       } catch (error) {
         // Nothing was sent yet: an upload alone reaches nobody.
         return { kind: 'failed', retryable: true, code: 'photo_upload_failed', detail: error instanceof Error ? error.message : 'Upload failed' }
       }
     }
     try {
-      await inTime(upload ? upload.deliver(input.recipientExternalId, messageId) : socket.send(input.recipientExternalId, input.text, messageId), sendTimeoutMs)
+      await inTime(upload ? upload.deliver(input.recipientExternalId, messageId) : socket.send(input.recipientExternalId, input.text, messageId, input.quoted), sendTimeoutMs)
     } catch (error) {
       // It may have left: never sent again by itself.
       return { kind: 'uncertain', code: 'response_lost', detail: error instanceof Error ? error.message : 'Send failed' }
@@ -282,6 +282,8 @@ export class WhatsAppLinks {
     if (!connection || !socket) throw new EngineError(503, 'platform_unavailable', 'WhatsApp is not connected; try again', undefined, 60)
     const media = await this.openMedia(connection.store, input.linkedMedia, input.messageExternalId)
     if (!media) return { kind: 'unavailable', reason: 'gone' }
+    const sizeBytes = media.sizeBytes ?? null
+    if (sizeBytes !== null && sizeBytes > input.maxBytes) return { kind: 'unavailable', reason: 'too_large' }
     let body
     try {
       body = await socket.download(media, AbortSignal.timeout(downloadTimeoutMs))
@@ -289,7 +291,8 @@ export class WhatsAppLinks {
       log('warn', 'whatsapp file not read', { channelId: input.channel.id, ...errorFields(error) })
       throw new EngineError(503, 'platform_unavailable', 'WhatsApp did not hand over the file; try again', undefined, 60)
     }
-    return body ? { kind: 'ok', mimeType: media.mimeType, sizeBytes: null, body: body.pipeThrough(byteLimit(input.maxBytes)) } : { kind: 'unavailable', reason: 'gone' }
+    if (!body) return { kind: 'unavailable', reason: 'gone' }
+    return { kind: 'ok', mimeType: media.mimeType, sizeBytes, body: body.pipeThrough(sizeBytes === null ? byteLimit(input.maxBytes) : exactLength(sizeBytes)) }
   }
 
   /**
@@ -504,7 +507,7 @@ export class WhatsAppLinks {
       if (!conversation) return
       const inserted = await transaction.insert(directMessages).values({ organizationId: channel.organizationId, channelId: channel.id,
         conversationId: conversation.id, externalId: message.externalId, direction: 'out', text: message.text, attachments: message.attachments,
-        linkedMedia: message.linkedMedia ?? null, sentAt: message.sentAt, firstSeenAt: now })
+        linkedMedia: message.linkedMedia ?? null, replyToExternalId: message.replyToExternalId ?? null, sentAt: message.sentAt, firstSeenAt: now })
         .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning({ id: directMessages.id })
       if (!inserted.length) return
       await transaction.update(conversations).set({ lastMessageAt: sql`greatest(${conversations.lastMessageAt}, ${message.sentAt}::timestamptz)`, updatedAt: now })

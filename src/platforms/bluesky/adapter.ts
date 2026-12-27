@@ -4,20 +4,22 @@ import { EngineError, invalid } from '../../errors.js'
 import { activityPostsPerRead, clipText } from '../activity.js'
 import { checkFormat, firstCommentSchema, formatOf, formatsOf, splitThread, threadParts } from '../formats.js'
 import { mediaFileBytes } from '../../media.js'
+import { reactionRefusal } from '../meta/messages.js'
 import { pickPost } from '../post-match.js'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import {
-  PostGone, ReauthRequired, type AccessExpiry, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult,
+  messageReactions, PostGone, ReauthRequired, replyAudiences, type AccessExpiry, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult,
   type ChannelCredential, type ChannelLimits, type ChannelTarget, type ConnectedAccount, type ConversationMessagesInput, type ConversationsInput,
   type ConversationsResult, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindMessageInput,
   type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentOutcome, type LikeCommentInput, type LikeCommentOutcome, type MediaFile,
-  type MediaInfo, type MessageRules, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformMessage, type PlatformPostType,
-  type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome,
+  type MediaInfo, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformMessage, type PlatformPostType,
+  type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyAudience, type ReplyInput, type ReplyOutcome,
   type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome,
 } from '../types.js'
+import { linkCard } from './card.js'
 import { BlueskyClient, BlueskyError, classify, guardRead, scopeRefused, sessionEnded, type BlueskyOptions, type Refusal } from './client.js'
-import { facetsOf, mentionedHandles } from './facets.js'
+import { facetsOf, mentionedHandles, type Facet } from './facets.js'
 import { contentId, keyAfter, recordKeys } from './records.js'
 
 // Bluesky's API is open to every account: no app to register, no review and
@@ -38,6 +40,10 @@ const maxImageBytes = 2_000_000
 const videoRules: VideoRules = { platform: 'Bluesky', maxBytes: 300_000_000, maxMs: 10 * 60_000, videoCodecs: new Set([...h264, ...hevc]) }
 const postCollection = 'app.bsky.feed.post'
 const likeCollection = 'app.bsky.feed.like'
+/** Who can reply to a post is a record of its own, under the post's own key. */
+const gateCollection = 'app.bsky.feed.threadgate'
+/** Its rules; an empty list lets nobody reply but the account itself. */
+const gateRules: Record<ReplyAudience, readonly string[]> = { mentioned: ['mentionRule'], following: ['followingRule'], followers: ['followerRule'], nobody: [] }
 
 /** Access tokens last about two hours; the session behind them ends after some weeks without a renewal. */
 const refreshBeforeMs = 15 * 60_000
@@ -47,7 +53,7 @@ const findPages = 5
 const messagesPerRead = 20
 const conversationsPerRead = 25
 
-const settingsSchema = z.strictObject({ format: z.enum(['post', 'thread']).optional(), firstComment: firstCommentSchema })
+const settingsSchema = z.strictObject({ format: z.enum(['post', 'thread']).optional(), firstComment: firstCommentSchema, replyAudience: z.enum(replyAudiences).optional() })
 const did = z.string().max(2_048).regex(/^did:[a-z]+:[\w.:%-]+$/)
 const optionalText = z.string().optional().nullable()
 const count = z.number().int().nonnegative().optional()
@@ -72,7 +78,12 @@ const profileSchema = z.object({ handle: z.string(), displayName: optionalText, 
 const blobSchema = z.looseObject({ $type: z.literal('blob') })
 const jobSchema = z.object({ jobId: z.string().min(1).max(500).optional(), state: z.string().optional(), blob: blobSchema.optional(), error: optionalText, message: optionalText, failureCode: optionalText })
 const chatMessageSchema = z.object({ $type: z.string().optional(), id: z.string().min(1).max(400), text: z.string().optional(), sentAt: z.string().max(40),
-  sender: z.object({ did: z.string() }).optional(), embed: z.unknown().optional() })
+  sender: z.object({ did: z.string() }).optional(), embed: z.unknown().optional(),
+  // The whole earlier message, or what is left of one that was deleted.
+  replyTo: z.object({ id: z.string().min(1).max(400) }).optional().catch(undefined) })
+const reactedSchema = z.object({ message: z.object({ reactions: z.array(z.object({ value: z.string().max(64), sender: z.object({ did: z.string() }) })).max(1_000).default([]) }) })
+/** An emoji without the mark that asks for its coloured form, which some apps leave out. */
+const plainEmoji = (value: string) => value.replaceAll('\uFE0F', '')
 const conversationSchema = z.object({
   id: z.string().min(1).max(400), kind: z.object({ $type: z.string().optional() }).optional(), lastMessage: z.object({ sentAt: z.string().max(40).optional() }).optional(),
   members: z.array(z.object({ did, handle: optionalText, displayName: optionalText })).max(100),
@@ -189,14 +200,14 @@ export class BlueskyAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: blueskyMaxLength, maxMedia: maxImages, ...formatsOf('bluesky_account') }
+    return { maxLength: blueskyMaxLength, maxMedia: maxImages, firstCommentMaxLength: blueskyMaxLength, describesPhotos: true, replyAudiences, ...formatsOf('bluesky_account') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {
     if (kind !== 'bluesky_account') throw invalid('unsupported_channel', 'Not a Bluesky account')
     checkFormat(kind, settings)
     const parsed = settingsSchema.safeParse(settings)
-    if (!parsed.success) throw invalid('invalid_settings', 'Bluesky takes no channel settings but format and firstComment')
+    if (!parsed.success) throw invalid('invalid_settings', `Bluesky takes no channel settings but format, firstComment and replyAudience (${replyAudiences.join(', ')})`)
     const thread = parsed.data.format === 'thread'
     if (thread && parsed.data.firstComment) throw invalid('invalid_settings', 'A thread takes no first comment')
     const parts = thread && content !== undefined ? splitThread(content) : null
@@ -222,14 +233,16 @@ export class BlueskyAdapter implements PlatformAdapter {
 
   async publish(_app: ResolvedProviderApp | null, input: PublishInput): Promise<PublishOutcome> {
     const thread = formatOf(input.settings) === 'thread'
+    const { replyAudience } = input.settings as z.infer<typeof settingsSchema>
     const records: Array<Record<string, unknown>> = []
     try {
       const uploaded = await this.embed(input)
       if ('refused' in uploaded) return uploaded.refused
       const madeAt = Date.now()
       for (const [index, text] of (thread ? splitThread(input.content) : [input.content]).entries()) {
+        const record = await this.post(input.token, text, { madeAt: madeAt + index })
         // Photos and the video go with the first; each is made a moment after the one before, so they stay in order.
-        records.push({ ...await this.post(input.token, text, { madeAt: madeAt + index }), ...(index ? {} : uploaded) })
+        records.push({ ...record, ...(index || !uploaded.embed ? await this.card(input.token, record.facets ?? []) : uploaded) })
         await input.heartbeat?.()
       }
     } catch (error) {
@@ -237,7 +250,7 @@ export class BlueskyAdapter implements PlatformAdapter {
     }
     await input.beforeVisible?.()
     try {
-      const uri = thread ? await this.createThread(input.token, input.channel, records) : (await this.create(input.token, input.channel, postCollection, records[0]!)).uri
+      const uri = thread || replyAudience ? await this.createTogether(input.token, input.channel, records, replyAudience) : (await this.create(input.token, input.channel, postCollection, records[0]!)).uri
       return { kind: 'published', externalId: uri, url: postUrl(uri)! }
     } catch (error) {
       return classify(error, true)
@@ -247,18 +260,23 @@ export class BlueskyAdapter implements PlatformAdapter {
   /**
    * A thread's posts, written in one request that Bluesky takes whole or not
    * at all, so a thread is never left half published. Each names the first
-   * and the one before it by address and content, worked out here.
+   * and the one before it by address and content, worked out here. Who can
+   * reply goes in the same request, so a post is never open to all meanwhile.
    */
-  private async createThread(token: string, channel: ChannelTarget, records: Array<Record<string, unknown>>) {
+  private async createTogether(token: string, channel: ChannelTarget, records: Array<Record<string, unknown>>, audience?: ReplyAudience) {
     const keys = recordKeys(records.length)
     let root: z.infer<typeof strongRef> | undefined
     let parent: z.infer<typeof strongRef> | undefined
-    const writes = records.map((record, index) => {
+    const writes: Array<Record<string, unknown>> = records.map((record, index) => {
       const value = root && parent ? { ...record, reply: { root, parent } } : record
       parent = { uri: `at://${channel.externalId}/${postCollection}/${keys[index]}`, cid: contentId(value) }
       root ??= parent
       return { $type: 'com.atproto.repo.applyWrites#create', collection: postCollection, rkey: keys[index], value }
     })
+    if (audience) {
+      writes.push({ $type: 'com.atproto.repo.applyWrites#create', collection: gateCollection, rkey: keys[0],
+        value: { $type: gateCollection, post: root!.uri, allow: gateRules[audience].map(rule => ({ $type: `${gateCollection}#${rule}` })), createdAt: records[0]!.createdAt } })
+    }
     await this.client.procedure('com.atproto.repo.applyWrites', { token, json: { repo: channel.externalId, writes } })
     return root!.uri
   }
@@ -297,10 +315,29 @@ export class BlueskyAdapter implements PlatformAdapter {
       const bytes = await mediaFileBytes(file)
       const { blob } = z.object({ blob: blobSchema }).parse(await this.client.procedure('com.atproto.repo.uploadBlob', { token: input.token,
         file: { mimeType: file.mimeType, sizeBytes: bytes.length, chunks: async function* () { yield bytes } } }))
-      images.push({ image: blob, alt: '', ...ratio(file) })
+      images.push({ image: blob, alt: file.description ?? '', ...ratio(file) })
       await input.heartbeat?.()
     }
     return { embed: { $type: 'app.bsky.embed.images', images } }
+  }
+
+  /** The preview card of a post's first link; none rather than a post that fails for it. */
+  private async card(token: string, facets: Facet[]): Promise<{ embed?: Record<string, unknown> }> {
+    const link = facets.flatMap(facet => facet.features).find(feature => feature.$type === 'app.bsky.richtext.facet#link')
+    const card = link && await linkCard(this.options.fetch ?? fetch, link.uri)
+    if (!card) return {}
+    const { image, ...external } = card
+    let thumb: unknown
+    if (image) {
+      try {
+        thumb = z.object({ blob: blobSchema }).parse(await this.client.procedure('com.atproto.repo.uploadBlob', { token,
+          file: { mimeType: image.mimeType, sizeBytes: image.bytes.length, chunks: async function* () { yield image.bytes } } })).blob
+      } catch (error) {
+        // A session to renew or a limit reached would stop the post too: better before it than at it.
+        if (error instanceof BlueskyError && error.failure.kind === 'http' && (error.failure.error === 'ExpiredToken' || error.failure.status === 429 || sessionEnded(error))) throw error
+      }
+    }
+    return { embed: { $type: 'app.bsky.embed.external', external: { ...external, ...(thumb ? { thumb } : {}) } } }
   }
 
   /**
@@ -575,7 +612,7 @@ export class BlueskyAdapter implements PlatformAdapter {
 
   /** Bluesky has no answering window. A message may be deleted only from the account's own view, so none is deleted here. */
   messageRules(kind: ChannelKind): MessageRules | null {
-    return kind === 'bluesky_account' ? { platform: 'bluesky', permission: messageScope, maxLength: messageMaxLength, unit: 'characters', window: false } : null
+    return kind === 'bluesky_account' ? { platform: 'bluesky', permission: messageScope, maxLength: messageMaxLength, unit: 'characters', window: false, reactions: true, quotes: true } : null
   }
 
   /** Conversations with one person, message requests included. */
@@ -606,9 +643,9 @@ export class BlueskyAdapter implements PlatformAdapter {
       // A deleted message has no text, a system message no sender.
       const message = chatMessageSchema.safeParse(value)
       if (!message.success || message.data.text === undefined || !message.data.sender) return []
-      const { id, text, sentAt: said, sender, embed } = message.data
+      const { id, text, sentAt: said, sender, embed, replyTo } = message.data
       const sentAt = date(said)
-      return sentAt ? [{ externalId: id, fromChannel: sender.did === input.channel.externalId, text: clip(text, 5_000) ?? '', attachments: embed ? [{ type: 'share' }] : [], sentAt }] : []
+      return sentAt ? [{ externalId: id, fromChannel: sender.did === input.channel.externalId, text: clip(text, 5_000) ?? '', attachments: embed ? [{ type: 'share' }] : [], sentAt, ...(replyTo ? { replyToExternalId: replyTo.id } : {}) }] : []
     })
   }
 
@@ -624,10 +661,35 @@ export class BlueskyAdapter implements PlatformAdapter {
     const facets = facetsOf(input.text)
     try {
       const { id } = z.object({ id: z.string().min(1).max(400) }).parse(await this.client.procedure('chat.bsky.convo.sendMessage', { ...call,
-        json: { convoId, message: { text: input.text, ...(facets.length ? { facets } : {}) } } }))
+        json: { convoId, message: { text: input.text, ...(facets.length ? { facets } : {}), ...(input.quoted ? { replyTo: { messageId: input.quoted.externalId } } : {}) } } }))
       return { kind: 'sent', externalId: id }
     } catch (error) {
       return refusedMessage(error, true)
+    }
+  }
+
+  /**
+   * Bluesky keeps several reactions of one person on a message, the engine one:
+   * the others it offers are taken away first. Each answer shows the message's
+   * reactions, and each request may be repeated.
+   */
+  async reactToMessage(_app: ResolvedProviderApp | null, input: MessageReactionInput): Promise<MessageReactionOutcome> {
+    const call = { token: input.token, service: 'chat' as const }
+    try {
+      const { convo } = z.object({ convo: z.object({ id: z.string().min(1) }) }).parse(await this.client.query('chat.bsky.convo.getConvoForMembers', { ...call, query: { members: [input.recipientExternalId] } }))
+      const ask = async (action: 'addReaction' | 'removeReaction', value: string) => reactedSchema.parse(await this.client.procedure(`chat.bsky.convo.${action}`, { ...call,
+        json: { convoId: convo.id, messageId: input.messageExternalId, value } })).message.reactions
+      const wanted = input.reaction && plainEmoji(input.reaction)
+      const offered = messageReactions.map(plainEmoji)
+      // Any other one: when it was not there nothing changes, and the answer says which are.
+      const there = await ask('removeReaction', messageReactions.find(value => value !== input.reaction)!)
+      // Taken away as it is written there: a heart has two spellings. One put in Bluesky's app that is not offered here stays.
+      const mine = there.filter(reaction => reaction.sender.did === input.channel.externalId && offered.includes(plainEmoji(reaction.value))).map(reaction => reaction.value)
+      for (const value of mine) if (plainEmoji(value) !== wanted) await ask('removeReaction', value)
+      if (input.reaction && !mine.some(value => plainEmoji(value) === wanted)) await ask('addReaction', input.reaction)
+      return { kind: 'done' }
+    } catch (error) {
+      return reactionRefusal(refusedMessage(error, false))
     }
   }
 

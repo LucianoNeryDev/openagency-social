@@ -7,15 +7,16 @@ import { channelTarget, lockControls, readPublishing } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
 import { TransientCredentialError } from './credentials.js'
 import type { Executor } from './db/client.js'
-import { channels, jobs, postResponses, replies, replyCancellations, responseChecks, type ReplyState } from './db/schema.js'
+import { channels, conversationChecks, directMessages, jobs, outgoingMessages, postResponses, replies, replyCancellations, responseChecks, type ReplyState } from './db/schema.js'
 import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { advisoryLock, dashboardIdentifier, hex64, isUniqueViolation, sendRetryDelayMs, sha256Json } from './exactly-once.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
-import { normalizeReplyText } from './platforms/reply-match.js'
+import { messageFits } from './messages.js'
+import { normalizeReplyText, pickOwnReply } from './platforms/reply-match.js'
 import { BrowserBlocked, RateLimited, type FindReplyOutcome, type ReplyOutcome } from './platforms/types.js'
 import { textLength } from './text-length.js'
-import { permissionName, replyAvailability } from './reply-availability.js'
+import { permissionName, privateReplyAvailability, replyAvailability } from './reply-availability.js'
 import { changeChannelStatus, emitReplyOutcome } from './webhooks.js'
 import { replyDigest } from './digests.js'
 import { approvalFields, approvalRefinement, approvalRefinementMessage, checkAutomation, recheckAutomation } from './answering/drafts.js'
@@ -65,6 +66,8 @@ const repliesPerPass = 10
 const reconcilesPerPass = 5
 /** An uncertain browser reply is looked for this long at most while the account cannot be read. */
 const browserLookWindowMs = 2 * 24 * hourMs
+/** The same for a private reply while the channel's conversations cannot be read. */
+const privateLookWindowMs = 24 * hourMs
 
 /** Which channels a pass serves: the browser runner's, or those with an official API. */
 export type SendScope = 'api' | 'browser'
@@ -98,11 +101,14 @@ export const replySubmissionSchema = z.strictObject({
   parentExternalId: externalId,
   // Already trimmed by the dashboard: the digest covers the exact text.
   text: z.string().min(1).max(20_000).refine(value => value.trim() === value, 'must be trimmed'),
+  /** A direct message to whoever wrote the comment, in place of a reply under it. */
+  private: z.literal(true).optional(),
   approvedByUserId: identifier,
   approvedAt: z.iso.datetime({ offset: true }),
   sendAt: z.iso.datetime({ offset: true }),
   ...approvalFields,
 }).refine(approvalRefinement, approvalRefinementMessage)
+  .refine(value => !value.private || value.approvedVia !== 'automation', { message: 'a private reply is approved by a person', path: ['approvedVia'] })
 export type ReplySubmission = z.infer<typeof replySubmissionSchema>
 
 /** Submission and cancellation of one request key serialize on it, so a cancel that finds nothing leaves a tombstone a late submission sees. */
@@ -119,6 +125,10 @@ export interface ReplyView {
   channelId: string | null
   parentExternalId: string | null
   targetExternalId: string | null
+  /** A direct message to whoever wrote the comment; `platformReplyId` is then that message's. */
+  private: boolean
+  /** The stored conversation a sent private reply is in, once a sync read it. */
+  conversationId: string | null
   /** `person`, or `automation` with the engine draft it sends. */
   approvedVia: ApprovedVia | null
   draftId: string | null
@@ -151,10 +161,10 @@ export function notSentAllowed(reply: Pick<Reply, 'state' | 'reconciling' | 'rec
   return reply.state === 'uncertain' && (!reply.reconciling || reply.reconcileMisses >= missesBeforeNotSent)
 }
 
-export function replyView(reply: Reply, responseId: string | null = null): ReplyView {
+export function replyView(reply: Reply, responseId: string | null = null, conversationId: string | null = null): ReplyView {
   return {
     id: reply.id, requestKey: reply.requestKey, replyId: reply.replyId, revision: reply.revision, digest: reply.digest, jobId: reply.jobId,
-    channelId: reply.channelId, parentExternalId: reply.parentExternalId, targetExternalId: reply.targetExternalId, approvedVia: reply.approvedVia,
+    channelId: reply.channelId, parentExternalId: reply.parentExternalId, targetExternalId: reply.targetExternalId, private: reply.private, conversationId, approvedVia: reply.approvedVia,
     draftId: reply.draftId, state: reply.state,
     errorCode: reply.errorCode, permission: reply.permission ? permissionName(reply.permission) : null, platformReplyId: reply.platformReplyId,
     url: reply.url, attemptCount: reply.attemptCount, reconciling: reply.reconciling, sendAt: reply.sendAt.toISOString(),
@@ -168,7 +178,7 @@ function tombstoneView(row: typeof replyCancellations.$inferSelect, input?: Repl
   const at = row.createdAt.toISOString()
   return {
     id: null, requestKey: row.requestKey, replyId: input?.replyId ?? null, revision: input?.revision ?? null, digest: input?.digest ?? null,
-    jobId: input?.jobId ?? null, channelId: null, parentExternalId: input?.parentExternalId ?? null, targetExternalId: null,
+    jobId: input?.jobId ?? null, channelId: null, parentExternalId: input?.parentExternalId ?? null, targetExternalId: null, private: input?.private ?? false, conversationId: null,
     approvedVia: input ? input.approvedVia ?? 'person' : null, draftId: input?.draftId ?? null, state: 'cancelled',
     errorCode: 'cancelled_before_submit', permission: null, platformReplyId: null, url: null, attemptCount: 0, reconciling: false,
     sendAt: input ? new Date(input.sendAt).toISOString() : null, attemptedAt: null, settledAt: at, settledBy: null, deletedAt: null, responseId: null, resolution: null,
@@ -176,12 +186,17 @@ function tombstoneView(row: typeof replyCancellations.$inferSelect, input?: Repl
   }
 }
 
-/** The collected response a sent reply became, by the platform's reply ID. */
-async function responseIdOf(executor: Executor, reply: Reply) {
-  if (!reply.platformReplyId) return null
+/** The reply with what it became on the platform: a collected response, or a private one's stored conversation. */
+async function linkedView(executor: Executor, reply: Reply): Promise<ReplyView> {
+  if (!reply.platformReplyId) return replyView(reply)
+  if (reply.private) {
+    const [message] = await executor.select({ id: directMessages.conversationId }).from(directMessages)
+      .where(and(eq(directMessages.channelId, reply.channelId), eq(directMessages.externalId, reply.platformReplyId))).limit(1)
+    return replyView(reply, null, message?.id ?? null)
+  }
   const [row] = await executor.select({ id: postResponses.id }).from(postResponses)
     .where(and(eq(postResponses.channelId, reply.channelId), eq(postResponses.externalId, reply.platformReplyId))).limit(1)
-  return row?.id ?? null
+  return replyView(reply, row?.id ?? null)
 }
 
 /**
@@ -259,11 +274,11 @@ export async function submitReply(context: EngineContext, organizationId: string
     const [existing] = await transaction.select().from(replies).where(eq(replies.requestKey, input.requestKey)).limit(1)
     if (existing) {
       const same = existing.organizationId === organizationId && existing.replyId === input.replyId && existing.revision === input.revision
-        && existing.jobId === input.jobId && existing.parentExternalId === input.parentExternalId && existing.text === input.text
+        && existing.jobId === input.jobId && existing.parentExternalId === input.parentExternalId && existing.text === input.text && existing.private === (input.private ?? false)
         && existing.approvedByUserId === input.approvedByUserId && existing.approvedAt.getTime() === Date.parse(input.approvedAt)
         && existing.sendAt.getTime() === sendAt.getTime() && existing.approvedVia === approvedVia && existing.draftId === (input.draftId ?? null)
       if (!same) throw conflict('revision_conflict', 'This request key was already submitted with other values')
-      return { reply: replyView(existing, await responseIdOf(transaction, existing)), created: false }
+      return { reply: await linkedView(transaction, existing), created: false }
     }
     // Cancelled while this submission was on its way: nothing is stored or sent.
     const [tombstone] = await transaction.select().from(replyCancellations)
@@ -285,7 +300,8 @@ export async function submitReply(context: EngineContext, organizationId: string
     const [job] = await transaction.select().from(jobs).where(and(eq(jobs.organizationId, organizationId), eq(jobs.id, input.jobId))).limit(1)
     const [channel] = job ? await transaction.select().from(channels).where(eq(channels.id, job.channelId)).limit(1) : []
     if (!job || !channel) throw notFound('Job')
-    const availability = replyAvailability(context, channel)
+    const inPrivate = input.private ? privateReplyAvailability(context, channel) : null
+    const availability = inPrivate ?? replyAvailability(context, channel)
     if (!availability.available) {
       if (availability.reason === 'missing_permission') {
         throw conflict('missing_permission', `Replying needs the ${availability.permission} permission; connect the channel again`, { permission: availability.permission })
@@ -294,7 +310,11 @@ export async function submitReply(context: EngineContext, organizationId: string
       throw conflict('not_supported', 'Replies are not available on this channel')
     }
     const rules = adapterFor(context, channel.platform).replyRules!(channel.kind)!
-    if (textLength(input.text, rules.lengthUnit ?? 'characters') > rules.maxLength) {
+    if (inPrivate?.available) {
+      if (!messageFits(inPrivate, input.text)) {
+        throw new EngineError(400, 'text_too_long', `Private replies on this channel are at most ${inPrivate.maxLength} ${inPrivate.unit}`, { maxLength: inPrivate.maxLength, unit: inPrivate.unit })
+      }
+    } else if (textLength(input.text, rules.lengthUnit ?? 'characters') > rules.maxLength) {
       throw new EngineError(400, 'text_too_long', `Replies on this channel are at most ${rules.maxLength} characters`, { maxLength: rules.maxLength })
     }
     await lockControls(transaction, organizationId)
@@ -306,11 +326,12 @@ export async function submitReply(context: EngineContext, organizationId: string
     if (job.state !== 'published' || !job.receipt || job.deletedAt) throw conflict('comment_gone', 'The post is not published on this channel')
     let thread = await threadTop(transaction, channel.id, job.id, input.parentExternalId, rules.deepThreads ?? false)
     // A browser answers under the comment itself, as a person would.
-    if (thread && rules.exactTarget) thread = { target: input.parentExternalId, resolved: true }
+    if (thread && (rules.exactTarget || inPrivate)) thread = { target: input.parentExternalId, resolved: true }
     if (!thread) throw conflict('comment_gone', 'The comment is not among the post\'s responses')
 
     // Counted under a lock per channel, and per provider app on YouTube, so concurrent submissions cannot both pass.
     await advisoryLock(transaction, `reply-channel:${channel.id}`)
+    if (inPrivate?.available) await checkPrivateReply(transaction, channel.id, input.parentExternalId, sendAt, inPrivate.withinDays)
     const [recent] = await transaction.select({
       hour: sql<number>`count(*) filter (where ${replies.sendAt} > ${new Date(sendAt.getTime() - hourMs)})::int`, day: sql<number>`count(*)::int`,
     }).from(replies).where(and(eq(replies.channelId, channel.id), gt(replies.sendAt, new Date(sendAt.getTime() - 24 * hourMs)), counted))
@@ -327,14 +348,33 @@ export async function submitReply(context: EngineContext, organizationId: string
 
     const [created] = await transaction.insert(replies).values({
       organizationId, channelId: channel.id, jobId: job.id, requestKey: input.requestKey, replyId: input.replyId, revision: input.revision, digest,
-      parentExternalId: input.parentExternalId, targetExternalId: thread.target, targetResolved: thread.resolved, text: input.text, approvedByUserId: input.approvedByUserId,
+      parentExternalId: input.parentExternalId, targetExternalId: thread.target, targetResolved: thread.resolved, text: input.text, private: input.private ?? false, approvedByUserId: input.approvedByUserId,
       approvedAt: new Date(input.approvedAt), approvedVia, draftId: input.draftId ?? null, sendAt, notBefore: new Date(Math.max(now.getTime(), sendAt.getTime())), createdAt: now, updatedAt: now,
     }).returning()
     await recordEvent(transaction, { organizationId, kind: 'reply.queued', jobId: job.id, channelId: channel.id,
-      detail: { replyId: input.replyId, revision: input.revision, approvedByUserId: input.approvedByUserId, approvedVia,
+      detail: { replyId: input.replyId, revision: input.revision, approvedByUserId: input.approvedByUserId, approvedVia, ...(input.private ? { private: true } : {}),
         ...(input.draftId ? { draftId: input.draftId } : {}) } })
     return { reply: replyView(created!), created: true }
   })
+}
+
+/**
+ * What a private reply needs besides a reply: a comment of someone else's,
+ * recent enough, that no private reply went to or may still go to. The
+ * caller holds the channel's lock.
+ */
+async function checkPrivateReply(executor: Executor, channelId: string, commentExternalId: string, sendAt: Date, withinDays: number) {
+  const [comment] = await executor.select({ publishedAt: postResponses.publishedAt, fromChannel: postResponses.fromChannel }).from(postResponses)
+    .where(and(eq(postResponses.channelId, channelId), eq(postResponses.externalId, commentExternalId))).limit(1)
+  if (!comment) throw conflict('comment_gone', 'The comment is not among the post\'s responses')
+  if (comment.fromChannel) throw conflict('own_comment', 'The comment is the channel\'s own')
+  if (sendAt.getTime() - comment.publishedAt.getTime() > withinDays * 24 * hourMs) {
+    throw conflict('comment_too_old', `A comment can be answered in private within ${withinDays} days`, { withinDays })
+  }
+  const [other] = await executor.select({ id: replies.id }).from(replies).where(and(eq(replies.channelId, channelId), eq(replies.private, true),
+    eq(replies.parentExternalId, commentExternalId), or(inArray(replies.state, ['queued', 'sending', 'uncertain', 'sent']),
+      and(eq(replies.state, 'failed'), eq(replies.errorCode, 'already_replied_privately'))))).limit(1)
+  if (other) throw conflict('already_replied_privately', 'The platform takes one private reply for each comment')
 }
 
 /**
@@ -392,21 +432,22 @@ export async function resolveReply(context: EngineContext, organizationId: strin
     await recordEvent(transaction, { organizationId, kind: 'reply.resolved', jobId: found.jobId, channelId: found.channelId,
       detail: { outcome, stillLooking: settled!.reconciling } })
     await emitReplyOutcome(transaction, found.id, now)
-    return { reply: replyView(settled!, await responseIdOf(transaction, settled!)) }
+    return { reply: await linkedView(transaction, settled!) }
   })
 }
 
 /** The tenant's replies with these request keys; keys cancelled before they arrived come back as cancelled. */
 export async function listReplies(context: EngineContext, organizationId: string, requestKeys: string[]) {
   if (!requestKeys.length) return []
-  const rows = await context.db.select({ reply: replies, responseId: postResponses.id }).from(replies)
+  const rows = await context.db.select({ reply: replies, responseId: postResponses.id, conversationId: directMessages.conversationId }).from(replies)
     .leftJoin(postResponses, and(eq(postResponses.channelId, replies.channelId), eq(postResponses.externalId, replies.platformReplyId)))
+    .leftJoin(directMessages, and(eq(replies.private, true), eq(directMessages.channelId, replies.channelId), eq(directMessages.externalId, replies.platformReplyId)))
     .where(and(eq(replies.organizationId, organizationId), inArray(replies.requestKey, requestKeys)))
   const known = new Set(rows.map(row => row.reply.requestKey))
   const missing = requestKeys.filter(key => !known.has(key))
   const tombstones = missing.length ? await context.db.select().from(replyCancellations)
     .where(and(eq(replyCancellations.organizationId, organizationId), inArray(replyCancellations.requestKey, missing))) : []
-  return [...rows.map(row => replyView(row.reply, row.responseId)), ...tombstones.map(row => tombstoneView(row))]
+  return [...rows.map(row => replyView(row.reply, row.responseId, row.conversationId)), ...tombstones.map(row => tombstoneView(row))]
 }
 
 export interface ClaimedReply {
@@ -505,7 +546,7 @@ async function sendClaimed(context: EngineContext, claimed: ClaimedReply): Promi
   const [job] = reply ? await context.db.select({ receipt: jobs.receipt }).from(jobs).where(eq(jobs.id, reply.jobId)).limit(1) : []
   if (!reply || !channel || !job?.receipt) return { kind: 'failed', retryable: false, code: 'comment_gone', detail: 'Reply, channel or post missing' }
   const adapter = adapterFor(context, channel.platform)
-  if (!adapter.reply) return { kind: 'failed', retryable: false, code: 'not_supported', detail: channel.platform }
+  if (reply.private ? !adapter.replyPrivately : !adapter.reply) return { kind: 'failed', retryable: false, code: 'not_supported', detail: channel.platform }
   // Nothing has been sent yet: a token renewal that failed in transit can be tried again.
   let driver
   try {
@@ -539,7 +580,8 @@ async function sendClaimed(context: EngineContext, claimed: ClaimedReply): Promi
     await context.db.update(replies).set({ leaseUntil: new Date(clock(context).getTime() + replyLeaseMs), updatedAt: clock(context) })
       .where(and(eq(replies.id, claimed.id), eq(replies.state, 'sending'), eq(replies.attemptedAt, claimed.attemptedAt)))
   }
-  return adapter.reply(driver.app, { channel: channelTarget(channel), token: driver.token, postExternalId: job.receipt.externalId,
+  if (reply.private) return adapter.replyPrivately!(driver.app, { channel: channelTarget(channel), token: driver.token, commentExternalId: target, text: reply.text, deadlineInMs })
+  return adapter.reply!(driver.app, { channel: channelTarget(channel), token: driver.token, postExternalId: job.receipt.externalId,
     targetExternalId: target, text: reply.text, deadlineInMs,
     ...(driver.browserAccount ? { browserAccount: driver.browserAccount, attemptId: `${reply.id}-${reply.attemptCount}`, heartbeat } : {}) })
 }
@@ -606,7 +648,9 @@ export async function settleReply(context: EngineContext, claimed: ClaimedReply,
       await changeChannelStatus(transaction, reply.channelId, 'needs_reauth', 'reply_refused', now)
       await recordEvent(transaction, { organizationId: reply.organizationId, kind: 'channel.needs_reauth', channelId: reply.channelId, detail: { reason: 'reply_refused' } })
     }
-    if (outcome.kind === 'sent') {
+    if (reply.private) {
+      if (outcome.kind !== 'failed') await readConversationsSoon(transaction, reply.channelId, now)
+    } else if (outcome.kind === 'sent') {
       // Read the post's responses within 30 s, so the reply shows up and links back.
       await transaction.update(responseChecks).set({ nextCheckAt: sql`least(${responseChecks.nextCheckAt}, ${new Date(now.getTime() + 30_000)}::timestamptz)`, updatedAt: now })
         .where(and(eq(responseChecks.jobId, reply.jobId), inArray(responseChecks.state, ['ok', 'pending'])))
@@ -618,6 +662,11 @@ export async function settleReply(context: EngineContext, claimed: ClaimedReply,
     else if (values.state === 'uncertain') await queueControlEvent(transaction, 'replies.changed', reply.organizationId, now)
   })
 }
+
+/** Reads the channel's conversations within 30 s, a minute after the last sync at most, so a private reply shows up there and links back. */
+const readConversationsSoon = (executor: Executor, channelId: string, now: Date) => executor.update(conversationChecks).set({ updatedAt: now,
+  nextCheckAt: sql`least(${conversationChecks.nextCheckAt}, greatest(${new Date(now.getTime() + 30_000)}::timestamptz, coalesce(${conversationChecks.checkedAt} + interval '1 minute', ${now}::timestamptz)))` })
+  .where(eq(conversationChecks.channelId, channelId))
 
 /** Replies whose worker vanished after the claim: the request may have been made, so they become uncertain. */
 export async function sweepReplies(context: EngineContext) {
@@ -646,16 +695,50 @@ const lookingFor = and(eq(replies.reconciling, true), inArray(replies.state, ['u
  * reply to fall in the same window, and either still unsettled (in flight,
  * uncertain, or said not sent while still looked for) or settled as sent
  * without a platform ID. With one, the match proves nothing about `reply`.
+ * A private reply is looked for among all the channel's direct messages, so
+ * there it is any private reply or direct message with that text.
  */
 async function rivalFor(executor: Executor, reply: Reply) {
   const attempted = (reply.attemptedAt ?? reply.updatedAt).getTime()
   const others = await executor.select({ id: replies.id, text: replies.text }).from(replies).where(and(
-    eq(replies.channelId, reply.channelId), eq(replies.targetExternalId, reply.targetExternalId), ne(replies.id, reply.id),
+    eq(replies.channelId, reply.channelId), eq(replies.private, reply.private), reply.private ? undefined : eq(replies.targetExternalId, reply.targetExternalId), ne(replies.id, reply.id),
     gte(replies.attemptedAt, new Date(attempted - 2 * replyReconcileSkewMs)),
     or(inArray(replies.state, ['sending', 'uncertain']), and(eq(replies.state, 'failed'), eq(replies.reconciling, true)),
       and(eq(replies.state, 'sent'), isNull(replies.platformReplyId)))))
+  if (reply.private) {
+    others.push(...await executor.select({ id: outgoingMessages.id, text: outgoingMessages.text }).from(outgoingMessages).where(and(
+      eq(outgoingMessages.channelId, reply.channelId), gte(outgoingMessages.attemptedAt, new Date(attempted - 2 * replyReconcileSkewMs)),
+      or(inArray(outgoingMessages.state, ['sending', 'uncertain']), and(eq(outgoingMessages.state, 'failed'), eq(outgoingMessages.reconciling, true)),
+        and(eq(outgoingMessages.state, 'sent'), isNull(outgoingMessages.platformMessageId))))))
+  }
   const text = normalizeReplyText(reply.text)
   return others.find(other => normalizeReplyText(other.text) === text) ?? null
+}
+
+/**
+ * Looks for an uncertain private reply among the channel's stored direct
+ * messages, which its own sync reads: no request is made. Null when they
+ * were not read since the attempt, which says nothing about the reply.
+ */
+async function findPrivateReply(executor: Executor, reply: Reply, now: Date): Promise<FindReplyOutcome | null> {
+  const attempted = (reply.attemptedAt ?? reply.updatedAt).getTime()
+  const [check] = await executor.select({ checkedAt: conversationChecks.checkedAt, lastError: conversationChecks.lastError }).from(conversationChecks)
+    .where(eq(conversationChecks.channelId, reply.channelId)).limit(1)
+  const since = new Date(attempted - replyReconcileSkewMs)
+  const stored = await executor.select({ id: directMessages.externalId, text: directMessages.text, sentAt: directMessages.sentAt }).from(directMessages)
+    .where(and(eq(directMessages.channelId, reply.channelId), eq(directMessages.direction, 'out'), gte(directMessages.sentAt, since)))
+  const taken = [
+    ...await executor.select({ id: replies.platformReplyId }).from(replies)
+      .where(and(eq(replies.channelId, reply.channelId), eq(replies.private, true), ne(replies.id, reply.id), isNotNull(replies.platformReplyId))),
+    ...await executor.select({ id: outgoingMessages.platformMessageId }).from(outgoingMessages)
+      .where(and(eq(outgoingMessages.channelId, reply.channelId), isNotNull(outgoingMessages.platformMessageId))),
+  ].flatMap(row => row.id ? [row.id] : [])
+  const result = pickOwnReply(stored.map(message => ({ id: message.id, text: message.text, createdAt: message.sentAt.getTime(), own: true })),
+    { text: reply.text, since, excludeExternalIds: taken })
+  if (result.kind !== 'not_found') return result
+  if (check?.checkedAt && !check.lastError && check.checkedAt.getTime() > attempted) return result
+  await readConversationsSoon(executor, reply.channelId, now)
+  return null
 }
 
 /**
@@ -677,7 +760,7 @@ export async function reconcileDueReplies(context: EngineContext, budget?: CallB
   let found = 0
   for (const { reply, channel, receipt } of due) {
     // Another app's channels may still be read; this one's wait for a later pass.
-    if (budget && !budget.take(channel)) continue
+    if (budget && !reply.private && !budget.take(channel)) continue
     const check = reply.reconcileCount + 1
     const attempted = (reply.attemptedAt ?? reply.updatedAt).getTime()
     const nextDelay = replyReconcileDelaysMs[check]
@@ -689,6 +772,19 @@ export async function reconcileDueReplies(context: EngineContext, budget?: CallB
     const stopLooking = (transaction: Executor, values: Partial<typeof replies.$inferInsert> = {}) => transaction.update(replies)
       .set({ reconciling: false, updatedAt: clock(context), ...values }).where(and(eq(replies.id, reply.id), lookingFor))
     try {
+      if (reply.private) {
+        const result = await findPrivateReply(context.db, reply, clock(context))
+        if (result) {
+          if (await recordLook(context, reply, result, nextDelay === undefined)) found++
+        } else if (clock(context).getTime() - attempted < privateLookWindowMs) {
+          // Not a check: look again once the conversations have been read.
+          await context.db.update(replies).set({ reconcileCount: reply.reconcileCount, notBefore: new Date(clock(context).getTime() + 2 * minuteMs), updatedAt: clock(context) })
+            .where(and(eq(replies.id, reply.id), lookingFor))
+        } else {
+          await stopLooking(context.db)
+        }
+        continue
+      }
       const adapter = adapterFor(context, channel.platform)
       if (!adapter.findReply || !receipt) throw new Error('Replies cannot be looked up on this channel')
       const driver = await channelDriver(context, context.db, channel)

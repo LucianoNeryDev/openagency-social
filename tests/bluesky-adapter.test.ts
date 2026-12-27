@@ -3,7 +3,7 @@ import type { ChannelKind } from '../src/db/schema.js'
 import { BlueskyAdapter } from '../src/platforms/bluesky/adapter.js'
 import { facetsOf } from '../src/platforms/bluesky/facets.js'
 import { contentId, keyAfter, recordKeys } from '../src/platforms/bluesky/records.js'
-import { PostGone, RateLimited, ReauthRequired, type MediaFile, type MediaInfo, type PublishInput, type ReplyInput, type ResolvedProviderApp } from '../src/platforms/types.js'
+import { PostGone, RateLimited, ReauthRequired, type MediaFile, type MediaInfo, type MessageReaction, type PublishInput, type ReplyInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { mediaFile } from './fixtures/media.js'
 
 const app: ResolvedProviderApp = { id: 'bluesky', platform: 'bluesky', externalAppId: 'bsky.social', secret: '', settings: {} }
@@ -118,10 +118,10 @@ describe('publishing on Bluesky', () => {
   it('uploads images first, with their size', async () => {
     const blob = (ref: string) => ({ $type: 'blob', ref: { $link: ref }, mimeType: 'image/jpeg', size: 1 })
     const { adapter, calls } = bluesky([json({ blob: blob('one') }), json({ blob: blob('two') }), made])
-    expect(await adapter.publish(app, post({ media: [image('m1'), image('m2')] }))).toMatchObject({ kind: 'published' })
+    expect(await adapter.publish(app, post({ media: [image('m1'), { ...image('m2'), description: 'Il banco' }] }))).toMatchObject({ kind: 'published' })
     expect(calls.map(call => call.name)).toEqual(['uploadBlob', 'uploadBlob', 'createRecord'])
     expect(calls[0]!.headers['Content-Length']).toBe(String(calls[0]!.body.length))
-    expect(calls[2]!.body.record.embed).toEqual({ $type: 'app.bsky.embed.images', images: ['one', 'two'].map(ref => ({ image: blob(ref), alt: '', aspectRatio: { width: 800, height: 600 } })) })
+    expect(calls[2]!.body.record.embed).toEqual({ $type: 'app.bsky.embed.images', images: ['one', 'two'].map(ref => ({ image: blob(ref), alt: ref === 'two' ? 'Il banco' : '', aspectRatio: { width: 800, height: 600 } })) })
   })
 
   const server = json({ didDoc: { service: [{ id: '#atproto_pds', serviceEndpoint: 'https://morel.us-east.host.bsky.network' }] } })
@@ -168,6 +168,48 @@ describe('publishing on Bluesky', () => {
       .toEqual({ kind: 'published', externalId: uri('p'), url: url('p') })
   })
 
+  const page = (over: object = {}) => json({ error: '', title: ' Il  menù ', description: 'Da venerdì', image: 'https://cardyb.bsky.app/v1/image?url=x', ...over })
+  const picture = (bytes = 3, type = 'image/png') => () => new Response(Buffer.alloc(bytes, 1), { headers: { 'content-type': type } })
+  const thumb = { $type: 'blob', ref: { $link: 'bafkreibme22gw2h7y2h7tg2fhqotaqjucnbc24deqo72b6mkl2egezxhvy' }, mimeType: 'image/png', size: 3 }
+  const linked = post({ content: 'Il menù: bottega.it/menu e https://altro.it' })
+  const external = { uri: 'https://bottega.it/menu', title: 'Il menù', description: 'Da venerdì' }
+
+  it('shows the card of a post\'s first link, read by Bluesky\'s own service without the account\'s token', async () => {
+    const { adapter, calls } = bluesky([page(), picture(), json({ blob: thumb }), made])
+    expect(await adapter.publish(app, linked)).toMatchObject({ kind: 'published' })
+    expect(calls.map(call => call.url.pathname.split(/[./]/).at(-1))).toEqual(['extract', 'image', 'uploadBlob', 'createRecord'])
+    expect(calls[0]!.url.searchParams.get('url')).toBe('https://bottega.it/menu')
+    expect(calls.slice(0, 2).map(call => [call.url.host, call.headers])).toEqual([['cardyb.bsky.app', undefined], ['cardyb.bsky.app', undefined]])
+    expect(calls[2]).toMatchObject({ headers: { 'Content-Type': 'image/png', 'Content-Length': '3' } })
+    expect(calls[3]!.body.record.embed).toEqual({ $type: 'app.bsky.embed.external', external: { ...external, thumb } })
+  })
+
+  it.each([
+    ['is too big', [page(), picture(1_000_001), made]], ['is no image', [page(), picture(3, 'text/html'), made]], ['is lost', [page(), new Error('reset'), made]],
+    ['is refused', [page(), picture(), refused('InvalidRequest'), made]], ['is at another address', [page({ image: 'http://169.254.169.254/' }), made]],
+  ])('leaves the picture out when it %s', async (_, answers) => {
+    const { adapter, calls } = bluesky(answers)
+    expect(await adapter.publish(app, linked)).toMatchObject({ kind: 'published' })
+    expect(calls.at(-1)!.body.record.embed).toEqual({ $type: 'app.bsky.embed.external', external })
+  })
+
+  it.each([[page({ title: '' })], [json({ Error: 'invalid URL' }, 400)], [new Error('reset')], [() => new Response('<html>')], [page({ error: 'Unable to generate link preview' })]])('posts without a card when there is none (%#)', async (answer) => {
+    const { adapter, calls } = bluesky([answer, made])
+    expect(await adapter.publish(app, linked)).toMatchObject({ kind: 'published' })
+    expect(calls.at(-1)!.body.record).not.toHaveProperty('embed')
+  })
+
+  it('stops, unsent, when the session needs renewing at the picture', async () => {
+    expect(await bluesky([page(), picture(), refused('ExpiredToken')]).adapter.publish(app, linked)).toMatchObject({ kind: 'failed', retryable: true, code: 'token_expired' })
+  })
+
+  it('shows no card beside photos, and one on each post of a thread without them', async () => {
+    const { adapter, calls } = bluesky([json({ blob: thumb }), page({ image: '' }), json({ results: [] })])
+    await adapter.publish(app, post({ settings: { format: 'thread' }, content: 'Uno a.it\n---\nDue b.it\n---\nTre', media: [image('m1')] }))
+    expect(calls.at(-1)!.body.writes.map((write: { value: { embed?: { $type: string } } }) => write.value.embed?.$type)).toEqual(['app.bsky.embed.images', 'app.bsky.embed.external', undefined])
+    expect(calls[1]!.url.searchParams.get('url')).toBe('https://b.it')
+  })
+
   const thread = { settings: { format: 'thread' }, content: 'Uno\n---\nDue\n---\nTre' }
 
   it('writes a thread in one request, each post naming the first and the one before it', async () => {
@@ -187,6 +229,31 @@ describe('publishing on Bluesky', () => {
     expect(third.value.reply).toEqual({ root: ref(first), parent: ref(second) })
     expect(first.value.createdAt < second.value.createdAt && second.value.createdAt < third.value.createdAt).toBe(true)
     expect(outcome).toEqual({ kind: 'published', externalId: uri(first.rkey), url: url(first.rkey) })
+  })
+
+  it('says who can reply in the same request as the post', async () => {
+    const send = async (settings: Record<string, unknown>, content = 'Ciao') => {
+      const { adapter, calls } = bluesky([json({ results: [] })])
+      const outcome = await adapter.publish(app, post({ settings, content }))
+      expect(calls.map(call => call.name)).toEqual(['applyWrites'])
+      return { outcome, writes: calls[0]!.body.writes }
+    }
+    const { outcome, writes } = await send({ replyAudience: 'mentioned' })
+    const [{ rkey, value }, gate] = writes
+    expect(value).toMatchObject({ $type: 'app.bsky.feed.post', text: 'Ciao' })
+    expect(gate).toEqual({ $type: 'com.atproto.repo.applyWrites#create', collection: 'app.bsky.feed.threadgate', rkey,
+      value: { $type: 'app.bsky.feed.threadgate', post: uri(rkey), allow: [{ $type: 'app.bsky.feed.threadgate#mentionRule' }], createdAt: value.createdAt } })
+    expect(outcome).toEqual({ kind: 'published', externalId: uri(rkey), url: url(rkey) })
+    const allow = async (replyAudience: string) => (await send({ replyAudience })).writes[1].value.allow
+    expect(await allow('followers')).toEqual([{ $type: 'app.bsky.feed.threadgate#followerRule' }])
+    expect(await allow('following')).toEqual([{ $type: 'app.bsky.feed.threadgate#followingRule' }])
+    expect(await allow('nobody')).toEqual([])
+    // A thread's is its first post's.
+    const whole = (await send({ ...thread.settings, replyAudience: 'nobody' }, thread.content)).writes
+    expect(whole).toHaveLength(4)
+    expect(whole[3]).toMatchObject({ rkey: whole[0].rkey, value: { post: uri(whole[0].rkey) } })
+    expect(bluesky([]).adapter.limits().replyAudiences).toEqual(['mentioned', 'following', 'followers', 'nobody'])
+    expect(() => bluesky([]).adapter.validateSettings('bluesky_account', { replyAudience: 'friends' }, [], 'Ciao')).toThrow('replyAudience')
   })
 
   it('is in doubt about a whole thread, never a part, and finds it by its first post', async () => {
@@ -212,6 +279,9 @@ describe('publishing on Bluesky', () => {
     expect(check([info('video/mp4')], '🎉'.repeat(300))).not.toThrow()
     expect(check([], 'a'.repeat(301))).toThrow('too long')
     expect(check([], 'Ciao', { firstComment: 'a'.repeat(301) })).toThrow('too long')
+    expect(check([], 'Ciao', { firstComment: 'a'.repeat(300) })).not.toThrow()
+    // The channel says so to whoever writes one.
+    expect(adapter.limits().firstCommentMaxLength).toBe(300)
     expect(check([info('video/mp4'), info('image/png')])).toThrow('one video')
     expect(check(Array.from({ length: 5 }, () => info('image/png')))).toThrow('at most 4')
     expect(check([info('image/png', { sizeBytes: 2_000_001 })])).toThrow('2 MB')
@@ -369,9 +439,9 @@ describe('Bluesky messages', () => {
   it('reads a conversation without its deleted and system messages', async () => {
     const message = (id: string, did: string, over: object = {}) => ({ $type: 'chat.bsky.convo.defs#messageView', id, text: 'Ciao', sender: { did }, sentAt: '2026-12-26T10:00:00Z', ...over })
     const { adapter } = bluesky([json({ messages: [message('m3', me), { $type: 'chat.bsky.convo.defs#deletedMessageView', id: 'm2', sender: { did: anna }, sentAt: '2026-12-26T09:59:00Z' },
-      { $type: 'chat.bsky.convo.defs#systemMessageView', id: 's', sentAt: '2026-12-26T09:58:00Z' }, message('m1', anna, { text: '', embed: { $type: 'app.bsky.embed.record#view' } })] })])
+      { $type: 'chat.bsky.convo.defs#systemMessageView', id: 's', sentAt: '2026-12-26T09:58:00Z' }, message('m1', anna, { text: '', embed: { $type: 'app.bsky.embed.record#view' }, replyTo: message('m0', me) })] })])
     expect(await adapter.conversationMessages(app, { channel, token, conversationExternalId: 'c1' })).toMatchObject([
-      { externalId: 'm3', fromChannel: true, attachments: [] }, { externalId: 'm1', fromChannel: false, attachments: [{ type: 'share' }] }])
+      { externalId: 'm3', fromChannel: true, attachments: [] }, { externalId: 'm1', fromChannel: false, attachments: [{ type: 'share' }], replyToExternalId: 'm0' }])
   })
 
   it('sends one message to the person\'s conversation, and says who cannot be reached', async () => {
@@ -381,9 +451,38 @@ describe('Bluesky messages', () => {
     expect(await adapter.sendMessage(app, send)).toEqual({ kind: 'sent', externalId: 'm9' })
     expect(calls[0]!.url.searchParams.getAll('members')).toEqual([anna])
     expect(calls[1]!.body).toMatchObject({ convoId: 'c1', message: { text: 'Vedi bottega.it', facets: [{ index: { byteStart: 5, byteEnd: 15 } }] } })
+    const answer = bluesky([there, json({ id: 'm9', text: 'x' })])
+    await answer.adapter.sendMessage(app, { ...send, quoted: { externalId: 'm1', fromChannel: false, text: 'Aperti?', attachmentType: null } })
+    expect(answer.calls[1]!.body).toMatchObject({ convoId: 'c1', message: { text: 'Vedi bottega.it', replyTo: { messageId: 'm1' } } })
     expect(await bluesky([refused('MessagesDisabled')]).adapter.sendMessage(app, send)).toMatchObject({ kind: 'failed', retryable: false, code: 'recipient_unavailable' })
     expect(await bluesky([new Error('reset')]).adapter.sendMessage(app, send)).toMatchObject({ kind: 'failed', retryable: true })
     expect(await bluesky([there, new Error('reset')]).adapter.sendMessage(app, send)).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
     expect(await bluesky([refused('InvalidToken', 401, 'Bad token scope')]).adapter.sendMessage(app, send)).toMatchObject({ code: 'missing_permission', permission: 'com.atproto.appPassPrivileged' })
+  })
+
+  it('puts one reaction on a message, in place of the account\'s earlier one', async () => {
+    const there = json({ convo: { id: 'c1' } })
+    const left = (...reactions: Array<[string, string]>) => json({ message: { id: 'm1', reactions: reactions.map(([value, did]) => ({ value, sender: { did }, createdAt: '2026-12-26T10:00:00Z' })) } })
+    const react = async (reaction: MessageReaction | null, ...answers: Parameters<typeof bluesky>[0]) => {
+      const { adapter, calls } = bluesky([there, ...answers])
+      const outcome = await adapter.reactToMessage(app, { channel, token, recipientExternalId: anna, messageExternalId: 'm1', reaction })
+      return { outcome, asked: calls.slice(1).map(({ url, body }) => [url.pathname.split('.').at(-1), (body as { value: string }).value]), first: calls[1]?.body }
+    }
+    const added = await react('👍', left(), left(['👍', me]))
+    expect(added).toMatchObject({ outcome: { kind: 'done' }, first: { convoId: 'c1', messageId: 'm1', value: '❤️' } })
+    expect(added.asked).toEqual([['removeReaction', '❤️'], ['addReaction', '👍']])
+    // The person's own, and one of the account's that is not offered here, are left alone; a heart spelled the other way goes.
+    expect((await react('👍', left(['❤', me], ['🔥', me], ['😂', anna]), left(), left())).asked).toEqual([['removeReaction', '❤️'], ['removeReaction', '❤'], ['addReaction', '👍']])
+    expect((await react('❤️', left(['❤', me]))).asked).toEqual([['removeReaction', '👍']])
+    expect((await react(null, left(['🙏', me], ['🔥', me]), left())).asked).toEqual([['removeReaction', '❤️'], ['removeReaction', '🙏']])
+  })
+
+  it('says why a reaction was refused, and that a lost one can be asked again', async () => {
+    const react = (...answers: Parameters<typeof bluesky>[0]) => bluesky(answers).adapter.reactToMessage(app, { channel, token, recipientExternalId: anna, messageExternalId: 'm1', reaction: '👍' })
+    const there = json({ convo: { id: 'c1' } })
+    expect(await react(there, refused('ReactionMessageDeleted'))).toMatchObject({ kind: 'failed', retryable: false })
+    expect(await react(there, refused('BlockedActor'))).toMatchObject({ kind: 'failed', code: 'recipient_unavailable' })
+    expect(await react(there, refused('InvalidToken', 401, 'Bad token scope'))).toMatchObject({ code: 'missing_permission', permission: 'com.atproto.appPassPrivileged' })
+    expect(await react(there, json({ message: { id: 'm1' } }), new Error('reset'))).toMatchObject({ kind: 'failed', retryable: true })
   })
 })
