@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { computeBrandDayRollups } from '../src/rollups.js'
+import { computeBrandDayRollups, mergeBrandDayRollup, rollupDaysWindow } from '../src/rollups.js'
 
 const channel = '00000000-0000-4000-8000-000000000001'
 const otherChannel = '00000000-0000-4000-8000-000000000002'
@@ -62,5 +62,76 @@ describe('brand day rollups', () => {
       { ...base, channelId: channel, day: '2026-12-02', views: null, engagements: null, followers: 110 },
     ])
     expect(computeBrandDayRollups({ dayRows: [], samples: [], followerSamples: [] })).toEqual([])
+  })
+})
+
+describe('X snapshots, sample gaps and date windows (E191 second review)', () => {
+  it('turns consecutive X day snapshots into per-post growth, leaves the unknown baseline null and ignores duplicate samples', () => {
+    const xChannel = '00000000-0000-4000-8000-000000000003'
+    const ytChannel = '00000000-0000-4000-8000-000000000004'
+    const rollups = computeBrandDayRollups({
+      dayRows: [
+        { ...base, jobId: 'job-x', channelId: xChannel, day: '2026-12-01', platform: 'x',
+          values: { impressions: 100, likes: 10, replies: 2, reposts: 1, quotes: 1, bookmarks: 1 } },
+        { ...base, jobId: 'job-x', channelId: xChannel, day: '2026-12-02', platform: 'x',
+          values: { impressions: 130, likes: 14, replies: 3, reposts: 2, quotes: 1, bookmarks: 2 } },
+        { ...base, jobId: 'job-y', channelId: ytChannel, day: '2026-12-01', platform: 'youtube', values: { views: 50, likes: 4 } },
+      ],
+      samples: [
+        // The same X snapshots as samples: never added on top of the day snapshots.
+        { ...base, jobId: 'job-x', channelId: xChannel, collectedAt: new Date('2026-12-01T20:00:00Z'), platform: 'x',
+          values: { views: 100, likes: 10, comments: 2, shares: 1, saves: 1 } },
+        { ...base, jobId: 'job-x', channelId: xChannel, collectedAt: new Date('2026-12-02T20:00:00Z'), platform: 'x',
+          values: { views: 130, likes: 14, comments: 3, shares: 2, saves: 2 } },
+      ],
+      followerSamples: [],
+    })
+    expect(rollups).toEqual([
+      // X day 1 has no previous calendar-day baseline: unknown, not its cumulative total.
+      { ...base, channelId: xChannel, day: '2026-12-01', views: null, engagements: null, followers: null },
+      // Day 2 growth: 130-100 views; engagements 22 - 15 (likes+replies+reposts+quotes+bookmarks).
+      { ...base, channelId: xChannel, day: '2026-12-02', views: 30, engagements: 7, followers: null },
+      { ...base, channelId: ytChannel, day: '2026-12-01', views: 50, engagements: 4, followers: null },
+    ])
+  })
+
+  it('does not carry sample growth across a missing calendar day', () => {
+    const rollups = computeBrandDayRollups({
+      dayRows: [
+        { ...base, jobId: 'job-a', channelId: channel, day: '2026-01-02', platform: 'youtube', values: { views: 20 } },
+      ],
+      samples: [
+        { ...base, jobId: 'job-a', channelId: channel, collectedAt: new Date('2026-01-01T10:00:00Z'), platform: 'youtube', values: { views: 100 } },
+        { ...base, jobId: 'job-a', channelId: channel, collectedAt: new Date('2026-01-03T10:00:00Z'), platform: 'youtube', values: { views: 130 } },
+      ],
+      followerSamples: [],
+    })
+    expect(rollups).toEqual([
+      { ...base, channelId: channel, day: '2026-01-02', views: 20, engagements: null, followers: null },
+      // Jan 3 has no Jan 2 sample baseline: growth stays unknown, so totals are 20 not 50.
+      { ...base, channelId: channel, day: '2026-01-03', views: null, engagements: null, followers: null },
+    ])
+  })
+
+  it('preserves stored totals when a rerun after sample expiry cannot recompute them', () => {
+    const existing = { ...base, channelId: channel, day: '2026-12-02', views: 30, engagements: 2, followers: 50 }
+    const candidate = { ...existing, views: null, engagements: null, followers: 50 }
+    expect(mergeBrandDayRollup(existing, candidate, { views: false, engagements: false })).toEqual(existing)
+    // A partial sum from the remaining source never overwrites a complete stored total.
+    const partial = { ...existing, views: 50, engagements: 1, followers: 50 }
+    expect(mergeBrandDayRollup({ ...existing, views: 90, engagements: 7 }, partial, { views: false, engagements: false }))
+      .toMatchObject({ views: 90, engagements: 7, followers: 50 })
+    // Days past the sample retention window keep their stored totals even if remaining inputs look complete.
+    expect(mergeBrandDayRollup({ ...existing, views: 90 }, { ...existing, views: 50 }, { views: true, engagements: true }, { finalized: true }))
+      .toMatchObject({ views: 90 })
+    // A complete recomputation within the window updates normally; followers stay if absent now.
+    expect(mergeBrandDayRollup(existing, { ...existing, views: 40, engagements: 4, followers: null }, { views: true, engagements: true }))
+      .toMatchObject({ views: 40, engagements: 4, followers: 50 })
+  })
+
+  it('subtracts calendar days from the Pacific date across spring and autumn DST, never returning an extra day', () => {
+    expect(rollupDaysWindow(new Date('2026-03-10T07:30:00Z'), 7)).toEqual({ today: '2026-03-10', since: '2026-03-04' })
+    expect(rollupDaysWindow(new Date('2026-11-02T07:30:00Z'), 7)).toEqual({ today: '2026-11-01', since: '2026-10-26' })
+    expect(rollupDaysWindow(new Date('2026-03-10T07:30:00Z'), 1)).toEqual({ today: '2026-03-10', since: '2026-03-10' })
   })
 })

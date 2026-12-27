@@ -1,7 +1,8 @@
-import { and, asc, eq, gte, sql } from 'drizzle-orm'
+import { and, asc, eq, gte, lte, sql } from 'drizzle-orm'
 import { pacificDay } from './budget.js'
 import { clock, type EngineContext } from './context.js'
-import { brandDayRollups, channelMetricSamples, postMetricDays, postMetricSamples, type DayMetricValues, type MetricValues } from './db/schema.js'
+import { brandDayRollups, channelMetricSamples, channels, postMetricDays, postMetricSamples, type DayMetricValues, type MetricValues } from './db/schema.js'
+import { postMetricSamplesRetentionMs } from './retention.js'
 
 /** How often the worker recomputes the rollups. */
 export const rollupsIntervalMs = 60 * 60_000
@@ -10,13 +11,15 @@ export const rollupsWindowDays = 400
 
 const dayMs = 86_400_000
 
-/** One input day row of the platform's own day numbers. */
+/** One input day row of the platform's own day numbers (or an X daily snapshot). */
 export interface RollupDayRow {
   jobId: string
   organizationId: string
   channelId: string
   day: string
   values: DayMetricValues
+  /** The channel's platform, when known: X day rows are cumulative snapshots, not daily numbers. */
+  platform?: string
 }
 
 /** One post metrics reading: cumulative numbers of one job at one instant. */
@@ -26,6 +29,7 @@ export interface RollupSample {
   channelId: string
   collectedAt: Date
   values: MetricValues
+  platform?: string
 }
 
 /** One account reading: follower count at one instant. */
@@ -44,6 +48,43 @@ export interface BrandDayRollup {
   views: number | null
   engagements: number | null
   followers: number | null
+}
+
+/** Whether a field's totals have all the inputs they need (false when a needed baseline is missing). */
+export interface RollupFieldCompleteness {
+  views: boolean
+  engagements: boolean
+}
+
+/** The computed rows plus, per channel and day, whether each total is complete. */
+export interface RollupComputation {
+  rows: BrandDayRollup[]
+  complete: Map<string, RollupFieldCompleteness>
+}
+
+const keyOf = (channelId: string, day: string) => `${channelId}|${day}`
+
+/** A calendar day YYYY-MM-DD moved by `offset` days without using wall-clock arithmetic across DST. */
+export function shiftDay(day: string, offset: number) {
+  const date = new Date(`${day}T12:00:00Z`)
+  date.setUTCDate(date.getUTCDate() + offset)
+  return date.toISOString().slice(0, 10)
+}
+
+/** The Pacific today and the first day of a `days`-day window ending today, bounded to 1-400 days and to calendar dates (no DST drift). */
+export function rollupDaysWindow(now: Date, days: number) {
+  const today = pacificDay(now)
+  const bounded = Math.max(1, Math.min(days, rollupsWindowDays))
+  return { today, since: shiftDay(today, -(bounded - 1)) }
+}
+
+/** Whole calendar days from `from` to `to` (positive when `to` is later). */
+function calendarDayDiff(from: string, to: string) {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / dayMs)
+}
+
+function isSnapshotPlatform(platform?: string) {
+  return platform?.toLowerCase() === 'x'
 }
 
 /** A day's views: YouTube/X day rows call them views or impressions. */
@@ -66,66 +107,168 @@ function sampleEngagements(values: MetricValues) {
   return counts.length ? counts.reduce((sum, value) => sum + value, 0) : undefined
 }
 
+interface SnapshotObservation {
+  day: string
+  organizationId: string
+  channelId: string
+  views?: number
+  engagements?: number
+}
+
 /**
- * Builds the per-channel daily rollups from stored metric rows. Day rows win:
- * a job and day with platform day numbers is never also counted from its
- * cumulative samples. For jobs the platform gives no day numbers for (for
- * example Instagram), the growth of the daily latest sample over the previous
- * day's latest sample is used, so the first day a job is seen adds nothing it
- * cannot split by day. Followers are the latest count read that day.
+ * Builds the per-channel daily rollups from stored metric rows.
+ *
+ * Genuine platform day rows (YouTube Analytics) are daily numbers and are
+ * summed for their channel and day; a job and day with such a row is never
+ * also counted from its cumulative samples. Instagram-like jobs use the
+ * growth between consecutive daily latest samples over the previous
+ * calendar day's latest sample; a missing adjacent day leaves that day's
+ * totals unknown rather than carrying growth across a gap. The first day a
+ * job is seen adds nothing it cannot split by day.
+ *
+ * X's day rows are snapshots of cumulative post numbers, not daily activity:
+ * each X post's consecutive calendar-day snapshots (day row, or sample when
+ * no day row exists that day) are turned into per-post growth for views and
+ * engagements. A snapshot without the previous calendar day's snapshot has
+ * an unknown baseline and stays null; its field is marked incomplete so a
+ * rerun never overwrites a value stored while the baseline was still kept.
+ *
+ * Followers are the latest count read that day. Missing inputs leave a field
+ * marked incomplete instead of failing or writing a misleading partial sum.
  */
-export function computeBrandDayRollups(input: { dayRows: RollupDayRow[], samples: RollupSample[], followerSamples: RollupFollowerSample[] }): BrandDayRollup[] {
+export function computeBrandDayRollupsDetailed(input: { dayRows: RollupDayRow[], samples: RollupSample[],
+  followerSamples: RollupFollowerSample[] }): RollupComputation {
   const rows = new Map<string, BrandDayRollup>()
+  const incomplete = new Map<string, { views: boolean, engagements: boolean }>()
   const row = (organizationId: string, channelId: string, day: string) => {
-    const key = `${channelId}|${day}`
+    const key = keyOf(channelId, day)
     let value = rows.get(key)
     if (!value) {
       value = { organizationId, channelId, day, views: null, engagements: null, followers: null }
       rows.set(key, value)
     }
+    if (!incomplete.has(key)) incomplete.set(key, { views: false, engagements: false })
     return value
+  }
+  const markIncomplete = (channelId: string, day: string, field: 'views' | 'engagements') => {
+    const key = keyOf(channelId, day)
+    const flags = incomplete.get(key) ?? { views: false, engagements: false }
+    flags[field] = true
+    incomplete.set(key, flags)
   }
   const add = (target: BrandDayRollup, field: 'views' | 'engagements', value: number | undefined) => {
     if (value === undefined) return
     target[field] = (target[field] ?? 0) + value
   }
 
+  const jobPlatform = new Map<string, string | undefined>()
+  for (const value of input.dayRows) if (!jobPlatform.has(value.jobId) && value.platform) jobPlatform.set(value.jobId, value.platform)
+  for (const sample of input.samples) if (!jobPlatform.has(sample.jobId) && sample.platform) jobPlatform.set(sample.jobId, sample.platform)
+
+  // Genuine daily day rows (every platform but X) are additive.
   const dayKeys = new Set<string>()
   for (const value of input.dayRows) {
+    if (isSnapshotPlatform(value.platform ?? jobPlatform.get(value.jobId))) continue
     dayKeys.add(`${value.jobId}|${value.day}`)
     const target = row(value.organizationId, value.channelId, value.day)
     add(target, 'views', dayViews(value.values))
     add(target, 'engagements', dayEngagements(value.values))
   }
 
-  // Latest sample of each job for each Pacific day, oldest day first.
-  const byJob = new Map<string, Array<{ day: string, sample: RollupSample }>>()
+  // Latest sample of each job for each Pacific day (samples hold cumulative numbers).
+  const sampleDays = new Map<string, Map<string, RollupSample>>()
   for (const sample of input.samples) {
     const day = pacificDay(sample.collectedAt)
-    const entry = { day, sample }
-    const list = byJob.get(sample.jobId) ?? []
-    // Samples arrive ordered by collectedAt, so the last one seen for a day is the latest.
-    list.push(entry)
-    byJob.set(sample.jobId, list)
+    let byDay = sampleDays.get(sample.jobId)
+    if (!byDay) { byDay = new Map(); sampleDays.set(sample.jobId, byDay) }
+    const seen = byDay.get(day)
+    if (!seen || sample.collectedAt.getTime() >= seen.collectedAt.getTime()) byDay.set(day, sample)
   }
-  for (const list of byJob.values()) {
-    const latest = new Map<string, RollupSample>()
-    for (const { day, sample } of list) latest.set(day, sample)
-    const days = [...latest.keys()].sort()
-    let previous: RollupSample | undefined
+
+  // X: one observation per post and day from its day row, else its latest sample that day.
+  const snapshotJobs = new Map<string, Map<string, SnapshotObservation>>()
+  const observe = (jobId: string, observation: SnapshotObservation, overwrite: boolean) => {
+    let byDay = snapshotJobs.get(jobId)
+    if (!byDay) { byDay = new Map(); snapshotJobs.set(jobId, byDay) }
+    const existing = byDay.get(observation.day)
+    if (!existing) { byDay.set(observation.day, { ...observation }); return }
+    if (overwrite) {
+      if (observation.views !== undefined) existing.views = observation.views
+      if (observation.engagements !== undefined) existing.engagements = observation.engagements
+    } else {
+      if (existing.views === undefined && observation.views !== undefined) existing.views = observation.views
+      if (existing.engagements === undefined && observation.engagements !== undefined) existing.engagements = observation.engagements
+    }
+  }
+  for (const value of input.dayRows) {
+    if (!isSnapshotPlatform(value.platform ?? jobPlatform.get(value.jobId))) continue
+    const observation: SnapshotObservation = { day: value.day, organizationId: value.organizationId, channelId: value.channelId,
+      ...(dayViews(value.values) !== undefined ? { views: dayViews(value.values) } : {}),
+      ...(dayEngagements(value.values) !== undefined ? { engagements: dayEngagements(value.values) } : {}) }
+    observe(value.jobId, observation, true)
+  }
+  for (const [jobId, byDay] of sampleDays) {
+    if (!isSnapshotPlatform(jobPlatform.get(jobId))) continue
+    for (const [day, sample] of byDay) {
+      const engagements = sampleEngagements(sample.values)
+      observe(jobId, { day, organizationId: sample.organizationId, channelId: sample.channelId,
+        ...(sample.values.views !== undefined ? { views: sample.values.views } : {}),
+        ...(engagements !== undefined ? { engagements } : {}) }, false)
+    }
+  }
+
+  // Consecutive calendar-day observations give X post growth; an unknown baseline stays unknown.
+  for (const byDay of snapshotJobs.values()) {
+    const days = [...byDay.keys()].sort()
+    let previous: SnapshotObservation | undefined
     for (const day of days) {
-      const sample = latest.get(day)!
-      if (!dayKeys.has(`${sample.jobId}|${day}`) && previous) {
-        const target = row(sample.organizationId, sample.channelId, day)
-        const views = sample.values.views !== undefined && previous.values.views !== undefined ? Math.max(0, sample.values.views - previous.values.views) : undefined
-        const engagements = sample.values.likes !== undefined || sample.values.comments !== undefined || sample.values.shares !== undefined || sample.values.saves !== undefined
-          ? (sampleEngagements(sample.values) !== undefined && sampleEngagements(previous.values) !== undefined
-            ? Math.max(0, sampleEngagements(sample.values)! - sampleEngagements(previous.values)!) : undefined)
-          : undefined
-        add(target, 'views', views)
-        add(target, 'engagements', engagements)
+      const observation = byDay.get(day)!
+      const target = row(observation.organizationId, observation.channelId, day)
+      const adjacent = previous && calendarDayDiff(previous.day, day) === 1
+      if (observation.views !== undefined) {
+        if (adjacent && previous!.views !== undefined) add(target, 'views', Math.max(0, observation.views - previous!.views))
+        else markIncomplete(observation.channelId, day, 'views')
       }
-      previous = sample
+      if (observation.engagements !== undefined) {
+        if (adjacent && previous!.engagements !== undefined) add(target, 'engagements', Math.max(0, observation.engagements - previous!.engagements))
+        else markIncomplete(observation.channelId, day, 'engagements')
+      }
+      previous = observation
+    }
+  }
+
+  // Other platforms: growth between adjacent calendar-day daily latest samples.
+  for (const [jobId, byDay] of sampleDays) {
+    if (isSnapshotPlatform(jobPlatform.get(jobId))) continue
+    const days = [...byDay.keys()].sort()
+    let previous: { day: string, sample: RollupSample } | undefined
+    for (const day of days) {
+      const sample = byDay.get(day)!
+      if (!dayKeys.has(`${jobId}|${day}`)) {
+        const currentViews = sample.values.views
+        const currentEngagements = sampleEngagements(sample.values)
+        if (previous && calendarDayDiff(previous.day, day) === 1) {
+          if (currentViews !== undefined) {
+            if (previous.sample.values.views !== undefined) {
+              const target = row(sample.organizationId, sample.channelId, day)
+              add(target, 'views', Math.max(0, currentViews - previous.sample.values.views))
+            } else markIncomplete(sample.channelId, day, 'views')
+          }
+          if (currentEngagements !== undefined) {
+            const before = sampleEngagements(previous.sample.values)
+            if (before !== undefined) {
+              const target = row(sample.organizationId, sample.channelId, day)
+              add(target, 'engagements', Math.max(0, currentEngagements - before))
+            } else markIncomplete(sample.channelId, day, 'engagements')
+          }
+        } else {
+          // First observed day, or a gap: growth cannot be split by day here.
+          if (previous) row(sample.organizationId, sample.channelId, day)
+          if (currentViews !== undefined) markIncomplete(sample.channelId, day, 'views')
+          if (currentEngagements !== undefined) markIncomplete(sample.channelId, day, 'engagements')
+        }
+      }
+      previous = { day, sample }
     }
   }
 
@@ -142,52 +285,106 @@ export function computeBrandDayRollups(input: { dayRows: RollupDayRow[], samples
     }
   }
 
-  return [...rows.values()].sort((left, right) => left.channelId.localeCompare(right.channelId) || left.day.localeCompare(right.day))
+  const complete = new Map<string, RollupFieldCompleteness>()
+  for (const [key, flags] of incomplete) complete.set(key, { views: !flags.views, engagements: !flags.engagements })
+  const sorted = [...rows.values()].sort((left, right) => left.channelId.localeCompare(right.channelId) || left.day.localeCompare(right.day))
+  return { rows: sorted, complete }
+}
+
+/** The rollups alone, for callers that do not merge with stored history. */
+export function computeBrandDayRollups(input: { dayRows: RollupDayRow[], samples: RollupSample[], followerSamples: RollupFollowerSample[] }): BrandDayRollup[] {
+  return computeBrandDayRollupsDetailed(input).rows
+}
+
+/**
+ * Merges a recomputed rollup with the stored one (E191 second review): only
+ * a complete total replaces a stored one; a null or partial recomputation
+ * keeps the finalized stored value; followers keep their last known count;
+ * days older than the sample retention window keep their stored totals even
+ * if the remaining inputs look complete. Returns the row to store.
+ */
+export function mergeBrandDayRollup(existing: BrandDayRollup | undefined, candidate: BrandDayRollup,
+  completeness: RollupFieldCompleteness | undefined, options: { finalized?: boolean } = {}): BrandDayRollup {
+  const complete = completeness ?? { views: true, engagements: true }
+  const keep = (field: 'views' | 'engagements', isComplete: boolean) => {
+    const previous = existing?.[field] ?? null
+    const next = candidate[field]
+    if (previous !== null && (options.finalized || next === null || !isComplete)) return previous
+    return next
+  }
+  return {
+    ...candidate,
+    views: keep('views', complete.views),
+    engagements: keep('engagements', complete.engagements),
+    followers: candidate.followers ?? existing?.followers ?? null,
+  }
 }
 
 /**
  * Recomputes and stores the daily rollups of every channel from the stored
  * metric rows of the last `days` days (up to 400), filling history on the
- * first run. Upserts each channel and day, so a re-run gives the same rows.
+ * first run. The day before the window is read only as a baseline for the
+ * first day's growth and never written. A re-run merges with the stored rows
+ * so expired samples or missing baselines cannot erase finalized history.
  */
 export async function rollUpBrandDays(context: EngineContext, options: { days?: number } = {}) {
   const now = clock(context)
-  const days = Math.max(1, Math.min(options.days ?? rollupsWindowDays, rollupsWindowDays))
-  const sinceDay = pacificDay(new Date(now.getTime() - (days - 1) * dayMs))
-  const sinceAt = new Date(now.getTime() - (days + 1) * dayMs)
-  const [dayRows, samples, channelSamples] = await Promise.all([
+  const { today, since: sinceDay } = rollupDaysWindow(now, options.days ?? rollupsWindowDays)
+  const lookbackDay = shiftDay(sinceDay, -1)
+  const lookbackAt = new Date(`${lookbackDay}T00:00:00Z`)
+  const [dayRows, samples, channelSamples, channelRows] = await Promise.all([
     context.db.select({ jobId: postMetricDays.jobId, organizationId: postMetricDays.organizationId, channelId: postMetricDays.channelId,
-      day: postMetricDays.day, values: postMetricDays.values }).from(postMetricDays).where(gte(postMetricDays.day, sinceDay)),
+      day: postMetricDays.day, values: postMetricDays.values }).from(postMetricDays)
+      .where(and(gte(postMetricDays.day, lookbackDay), lte(postMetricDays.day, today))),
     context.db.select({ jobId: postMetricSamples.jobId, organizationId: postMetricSamples.organizationId, channelId: postMetricSamples.channelId,
       collectedAt: postMetricSamples.collectedAt, values: postMetricSamples.values }).from(postMetricSamples)
-      .where(gte(postMetricSamples.collectedAt, sinceAt)).orderBy(asc(postMetricSamples.collectedAt), asc(postMetricSamples.id)),
+      .where(and(gte(postMetricSamples.collectedAt, lookbackAt), lte(postMetricSamples.collectedAt, now)))
+      .orderBy(asc(postMetricSamples.collectedAt), asc(postMetricSamples.id)),
     context.db.select({ organizationId: channelMetricSamples.organizationId, channelId: channelMetricSamples.channelId,
       collectedAt: channelMetricSamples.collectedAt, values: channelMetricSamples.values }).from(channelMetricSamples)
-      .where(gte(channelMetricSamples.collectedAt, sinceAt)).orderBy(asc(channelMetricSamples.collectedAt), asc(channelMetricSamples.id)),
+      .where(and(gte(channelMetricSamples.collectedAt, lookbackAt), lte(channelMetricSamples.collectedAt, now)))
+      .orderBy(asc(channelMetricSamples.collectedAt), asc(channelMetricSamples.id)),
+    context.db.select({ id: channels.id, platform: channels.platform }).from(channels),
   ])
+  const platformOf = new Map(channelRows.map(channel => [channel.id, channel.platform]))
   const followerSamples = channelSamples.flatMap(sample => typeof sample.values.followers === 'number'
     ? [{ organizationId: sample.organizationId, channelId: sample.channelId, collectedAt: sample.collectedAt, followers: sample.values.followers }] : [])
-  const rollups = computeBrandDayRollups({ dayRows, samples, followerSamples })
-  if (!rollups.length) return { rows: 0 }
+  const computed = computeBrandDayRollupsDetailed({
+    dayRows: dayRows.map(value => ({ ...value, platform: platformOf.get(value.channelId) })),
+    samples: samples.map(value => ({ ...value, platform: platformOf.get(value.channelId) })),
+    followerSamples,
+  })
+  // Lookback rows are read as baselines only, never written as rollups.
+  const candidates = computed.rows.filter(value => value.day >= sinceDay && value.day <= today)
+  if (!candidates.length) return { rows: 0 }
+  const existingRows = await context.db.select().from(brandDayRollups)
+    .where(and(gte(brandDayRollups.day, sinceDay), lte(brandDayRollups.day, today)))
+  const existing = new Map(existingRows.map(value => [keyOf(value.channelId, value.day), value]))
+  // Once post samples have expired, the day's totals are finalized history.
+  const samplesCutoffDay = pacificDay(new Date(now.getTime() - postMetricSamplesRetentionMs))
+  const merged = candidates.map((candidate) => {
+    const key = keyOf(candidate.channelId, candidate.day)
+    return mergeBrandDayRollup(existing.get(key), candidate, computed.complete.get(key), { finalized: candidate.day < samplesCutoffDay })
+  })
   const collectedAt = now
   const chunkSize = 1000
-  for (let start = 0; start < rollups.length; start += chunkSize) {
-    await context.db.insert(brandDayRollups).values(rollups.slice(start, start + chunkSize).map(value => ({ ...value, collectedAt })))
+  for (let start = 0; start < merged.length; start += chunkSize) {
+    await context.db.insert(brandDayRollups).values(merged.slice(start, start + chunkSize).map(value => ({ ...value, collectedAt })))
       .onConflictDoUpdate({ target: [brandDayRollups.channelId, brandDayRollups.day],
         set: { organizationId: sql`excluded.organization_id`, views: sql`excluded.views`, engagements: sql`excluded.engagements`,
           followers: sql`excluded.followers`, collectedAt: sql`excluded.collected_at` } })
   }
-  return { rows: rollups.length }
+  return { rows: merged.length }
 }
 
 /**
  * Stored rollups of the tenant's channels for the last `days` days (1-400,
- * today included), oldest first.
+ * today included, bounded to today), oldest first.
  */
 export async function readRollups(context: EngineContext, organizationId: string, days: number, channelIds?: string[]) {
-  const since = pacificDay(new Date(clock(context).getTime() - (days - 1) * dayMs))
+  const { today, since } = rollupDaysWindow(clock(context), days)
   const rows = await context.db.select().from(brandDayRollups)
-    .where(and(eq(brandDayRollups.organizationId, organizationId), gte(brandDayRollups.day, since)))
+    .where(and(eq(brandDayRollups.organizationId, organizationId), gte(brandDayRollups.day, since), lte(brandDayRollups.day, today)))
     .orderBy(asc(brandDayRollups.day))
   const allowed = channelIds?.length ? new Set(channelIds) : null
   return rows.filter(row => !allowed || allowed.has(row.channelId))
