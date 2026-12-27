@@ -66,6 +66,7 @@ export const platformDomains: Record<Platform, readonly string[]> = {
   pinterest: ['pinterest.com'],
   reddit: ['reddit.com'],
   bluesky: ['bsky.app'],
+  google_business: ['google.com', 'g.page', 'maps.app.goo.gl'],
 }
 
 /** Schemes a platform or phone may make clickable without `//`; any scheme followed by `//` counts too. */

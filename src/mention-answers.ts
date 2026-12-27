@@ -12,6 +12,7 @@ import { errorFields, log } from './log.js'
 import { recordRefusal } from './moderation.js'
 import type { ReplyOutcome } from './platforms/types.js'
 import { mentionAnswerAvailability } from './reply-availability.js'
+import { fitsLength } from './text-length.js'
 
 // Answers to posts of others that name the account (docs/api.md, "Answering a
 // mention"): what a person wrote, sent at once under the mention. As an
@@ -104,6 +105,7 @@ export async function answerMention(context: EngineContext, organizationId: stri
     if (existing) return { existing }
     if (answers.some(answer => answer.state !== 'failed')) throw conflict('already_answered', 'This mention already has an answer')
     const { mention, channel } = found
+    if (mention.answeredAt) throw conflict('already_answered', 'This mention was answered on the platform')
     const availability = mentionAnswerAvailability(context, channel, mention.kind)
     if (!availability.available) {
       if (availability.reason === 'missing_permission') {
@@ -112,8 +114,9 @@ export async function answerMention(context: EngineContext, organizationId: stri
       if (availability.reason === 'channel_inactive') throw conflict('channel_inactive', 'The channel needs to be reconnected')
       throw conflict('not_supported', 'This mention cannot be answered from here')
     }
-    if (Array.from(input.text).length > availability.maxLength) {
-      throw new EngineError(400, 'text_too_long', `Answers on this channel are at most ${availability.maxLength} characters`, { maxLength: availability.maxLength })
+    const unit = context.adapters.get(channel.platform)?.mentionAnswerRules?.(channel.kind, mention.kind)?.lengthUnit ?? 'characters'
+    if (!fitsLength(input.text, availability.maxLength, unit)) {
+      throw new EngineError(400, 'text_too_long', `Answers on this channel are at most ${availability.maxLength} ${unit === 'bytes' ? 'bytes' : 'characters'}`, { maxLength: availability.maxLength, unit })
     }
     await lockControls(transaction, organizationId)
     const controls = await readPublishing(transaction, organizationId)

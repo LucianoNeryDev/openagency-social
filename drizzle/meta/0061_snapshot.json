@@ -1,5 +1,5 @@
 {
-  "id": "a81023d7-c2f1-42a1-a6b6-1ba4876a3048",
+  "id": "9466991c-c550-4545-8cc0-28d85d2cb322",
   "prevId": "074b7b9f-1954-4554-af65-928e9ccf7c9f",
   "version": "7",
   "dialect": "postgresql",
@@ -1114,11 +1114,11 @@
       "checkConstraints": {
         "channels_platform": {
           "name": "channels_platform",
-          "value": "platform in ('meta', 'tiktok', 'youtube', 'instagram', 'x', 'linkedin', 'threads', 'pinterest', 'reddit', 'whatsapp', 'bluesky')"
+          "value": "platform in ('meta', 'tiktok', 'youtube', 'instagram', 'x', 'linkedin', 'threads', 'pinterest', 'reddit', 'whatsapp', 'bluesky', 'google_business')"
         },
         "channels_kind": {
           "name": "channels_kind",
-          "value": "kind in ('facebook_page', 'instagram_account', 'tiktok_account', 'youtube_channel', 'x_account', 'linkedin_profile', 'linkedin_page', 'threads_account', 'pinterest_account', 'reddit_account', 'whatsapp_number', 'whatsapp_linked', 'threads_profile', 'linkedin_member', 'bluesky_account', 'tiktok_display')"
+          "value": "kind in ('facebook_page', 'instagram_account', 'tiktok_account', 'youtube_channel', 'x_account', 'linkedin_profile', 'linkedin_page', 'threads_account', 'pinterest_account', 'reddit_account', 'whatsapp_number', 'whatsapp_linked', 'threads_profile', 'linkedin_member', 'bluesky_account', 'tiktok_display', 'google_location')"
         },
         "channels_status": {
           "name": "channels_status",
@@ -3259,6 +3259,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "rating": {
+          "name": "rating",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "answered_at": {
+          "name": "answered_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "published_at": {
           "name": "published_at",
           "type": "timestamp with time zone",
@@ -3353,11 +3365,15 @@
       "checkConstraints": {
         "mentions_kind": {
           "name": "mentions_kind",
-          "value": "kind in ('tag', 'mention', 'quote')"
+          "value": "kind in ('tag', 'mention', 'quote', 'review')"
         },
         "mentions_text_length": {
           "name": "mentions_text_length",
           "value": "char_length(text) <= 5000"
+        },
+        "mentions_rating": {
+          "name": "mentions_rating",
+          "value": "rating between 1 and 5"
         }
       },
       "isRLSEnabled": false
@@ -3383,6 +3399,18 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "account_ids": {
+          "name": "account_ids",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "offered_accounts": {
+          "name": "offered_accounts",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
         },
         "expires_at": {
           "name": "expires_at",
@@ -4461,12 +4489,6 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
-        },
-        "can_reply": {
-          "name": "can_reply",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": false
         }
       },
       "indexes": {
@@ -4653,7 +4675,7 @@
       "checkConstraints": {
         "provider_apps_platform": {
           "name": "provider_apps_platform",
-          "value": "platform in ('meta', 'tiktok', 'youtube', 'instagram', 'x', 'linkedin', 'threads', 'pinterest', 'reddit', 'whatsapp', 'bluesky')"
+          "value": "platform in ('meta', 'tiktok', 'youtube', 'instagram', 'x', 'linkedin', 'threads', 'pinterest', 'reddit', 'whatsapp', 'bluesky', 'google_business')"
         },
         "provider_apps_owner_kind": {
           "name": "provider_apps_owner_kind",

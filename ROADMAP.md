@@ -210,12 +210,13 @@ Updated 2026-12-24.
   and media so a conversation can be reopened after 24 hours.
 - Media kept outside PostgreSQL, in object storage, so backups and restores
   stay small.
-- An official API for Google Business Profile.
+- Google Business Profile proven on a real account, once Google lets a project
+  into its API; then events, offers and the place's numbers.
 - Bluesky: a post proven on a real account, and editing a post.
 - Release 0.2.0, with tagged releases from then on.
-- Google Business Profile reviews: new reviews read, answered through the
-  same decision, drafts, risk gate and approval as comments, and their
-  ratings in the statistics. Needs Portal.
+- Reviews on Google in the drafts outbox, with deadlines, each answer approved
+  by a person as Google asks; a draft on request is there since 2026-12-27. Its
+  rules allow no averages of the ratings. Needs Portal.
 - Clients who connect their own Facebook Pages and Instagram accounts,
   once Meta's App Review grants Advanced Access, instead of the operator's
   partner access only.

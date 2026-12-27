@@ -28,6 +28,8 @@ export interface ConnectedAccount {
   kind: ChannelKind
   externalId: string
   name: string
+  /** What tells it from another of the same name, where a person has to choose (an address). */
+  detail?: string
   token: string
   /** For platforms whose access tokens are short-lived (Google). */
   refreshToken?: string
@@ -267,7 +269,7 @@ export interface AccountMetricsResult {
   unavailable: ChannelMetricName[]
 }
 
-/** A post of somebody else that tags, mentions or quotes the account: untrusted text. */
+/** A post of somebody else that tags, mentions or quotes the account, or a review of it: untrusted text. */
 export interface PlatformMention {
   externalId: string
   kind: MentionKind
@@ -277,6 +279,10 @@ export interface PlatformMention {
   text: string
   url: string | null
   publishedAt: Date
+  /** A review's stars, 1 to 5; null when it has none. */
+  rating?: number | null
+  /** When the account answered it, by whatever way; null while it has not, absent where the platform does not say. */
+  answeredAt?: Date | null
 }
 export type MentionsResult = { kind: 'ok', mentions: PlatformMention[] } | { kind: 'unavailable', reason: string }
 
@@ -900,6 +906,12 @@ export interface PlatformAdapter {
   readonly platform: Platform
   authorizeUrl(app: ResolvedProviderApp, state: string): string
   finishConnect(app: ResolvedProviderApp, code: string): Promise<ConnectedAccount[]>
+  /**
+   * One sign-in gives every account the person manages, which may be other
+   * clients' too, and the platform does not ask which: with more than one,
+   * the engine does (src/channels.ts, `chosenAccounts`).
+   */
+  readonly choosesAccounts?: boolean
   limits(kind: ChannelKind): ChannelLimits
   /** Throws an EngineError when the settings or media do not suit the channel kind. */
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string): void

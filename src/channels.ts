@@ -20,6 +20,8 @@ import { forgetChannelConversations, forgetChannelResponses } from './retention.
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
 
 const stateLifetimeMs = 10 * 60_000
+/** How long a person has to pick, once a sign-in gave several accounts. */
+const choiceLifetimeMs = 30 * 60_000
 
 export interface ChannelView {
   id: string
@@ -82,13 +84,16 @@ export function channelTarget(channel: Pick<typeof channels.$inferSelect, 'id' |
   return { id: channel.id, kind: channel.kind, externalId: channel.externalId, ...(handle ? { handle } : {}) }
 }
 
-export async function startConnect(context: EngineContext, organizationId: string, providerAppId: string) {
+/** `accountIds`: which of the accounts the sign-in gives to connect, on a platform that gives several at once (`choosesAccounts`). */
+export async function startConnect(context: EngineContext, organizationId: string, providerAppId: string, accountIds?: string[]) {
   const app = await resolveProviderApp(context, context.db, providerAppId)
   if (app.ownerKind === 'tenant' && app.ownerOrganizationId !== organizationId) throw notFound('Provider app')
+  const adapter = adapterFor(context, app.platform)
+  if (accountIds && !adapter.choosesAccounts) throw invalid('not_supported', 'On this platform the accounts are chosen at the sign-in')
   const state = randomBytes(32).toString('base64url')
-  await context.db.insert(oauthStates).values({ stateHash: hashState(state), organizationId, providerAppId,
+  await context.db.insert(oauthStates).values({ stateHash: hashState(state), organizationId, providerAppId, ...(accountIds ? { accountIds } : {}),
     expiresAt: new Date(clock(context).getTime() + stateLifetimeMs) })
-  return { authorizeUrl: adapterFor(context, app.platform).authorizeUrl(app, state), state }
+  return { authorizeUrl: adapter.authorizeUrl(app, state), state }
 }
 
 export async function finishConnect(context: EngineContext, organizationId: string, state: string, code: string) {
@@ -96,7 +101,7 @@ export async function finishConnect(context: EngineContext, organizationId: stri
   const [claimed] = await context.db.update(oauthStates).set({ usedAt: clock(context) })
     .where(and(eq(oauthStates.stateHash, hashState(state)), eq(oauthStates.organizationId, organizationId),
       isNull(oauthStates.usedAt), gt(oauthStates.expiresAt, clock(context))))
-    .returning({ providerAppId: oauthStates.providerAppId })
+    .returning({ providerAppId: oauthStates.providerAppId, accountIds: oauthStates.accountIds })
   if (!claimed) throw invalid('invalid_state', 'The authorization request expired or was already used')
   // From here the state is spent, and soon the provider's one-time code: this callback cannot be tried again, so a failure
   // that provably saved nothing answers with a restart (`restartConnect`), never with a bare error that invites a retry; one
@@ -107,7 +112,9 @@ export async function finishConnect(context: EngineContext, organizationId: stri
   try {
     // The provider app is read again here: its configuration may have gone since the authorization started.
     const app = await resolveProviderApp(context, context.db, claimed.providerAppId)
-    const accounts = await adapterFor(context, app.platform).finishConnect(app, code)
+    const adapter = adapterFor(context, app.platform)
+    const given = await adapter.finishConnect(app, code)
+    const accounts = adapter.choosesAccounts ? await chosenAccounts(context, state, given, claimed.accountIds) : given
     // A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing:
     // `200` with an empty list and `saved: false`, on every platform. Its state is spent all the same, so connecting means a new start.
     if (!accounts.length) return { channels: [], saved: false }
@@ -125,6 +132,31 @@ export async function finishConnect(context: EngineContext, organizationId: stri
   } catch (error) {
     throw stage === 'saved' ? savedConnect(error) : stage === 'commit' ? unknownConnect(error) : restartConnect(error, clock(context))
   }
+}
+
+/**
+ * The accounts to connect, of all those a sign-in gives. One alone is it;
+ * with more, only what the person picked before signing in: an agency's own
+ * login manages every client's place, and none of the others belongs to this
+ * tenant. With nothing picked, or nothing that is there, no channel and no
+ * token is saved: the names stay with the spent state for a while
+ * (`connectChoice`), and `409 choose_account` asks for a new start that says
+ * which (`accountIds`).
+ */
+async function chosenAccounts(context: EngineContext, state: string, given: ConnectedAccount[], picked: string[] | null) {
+  const chosen = picked ? given.filter(account => picked.includes(account.externalId)) : given.length > 1 ? [] : given
+  if (chosen.length || !given.length) return chosen
+  await context.db.update(oauthStates).set({ offeredAccounts: given.map(({ externalId, name, detail }) => ({ externalId, name, detail: detail ?? null })),
+    expiresAt: new Date(clock(context).getTime() + choiceLifetimeMs) }).where(eq(oauthStates.stateHash, hashState(state)))
+  throw conflict('choose_account', picked ? 'This login does not manage what was chosen: choose again' : 'This login manages more than one account: choose which to connect')
+}
+
+/** What a sign-in that answered `choose_account` offers, for the tenant that started it. */
+export async function connectChoice(context: EngineContext, organizationId: string, state: string) {
+  const [row] = await context.db.select({ providerAppId: oauthStates.providerAppId, accounts: oauthStates.offeredAccounts }).from(oauthStates)
+    .where(and(eq(oauthStates.stateHash, hashState(state)), eq(oauthStates.organizationId, organizationId), gt(oauthStates.expiresAt, clock(context)))).limit(1)
+  if (!row?.accounts) throw notFound('Choice')
+  return { providerAppId: row.providerAppId, accounts: row.accounts }
 }
 
 /**
@@ -234,6 +266,7 @@ const platformKinds: Record<Platform, readonly ChannelKind[]> = {
   whatsapp: ['whatsapp_number'],
   // Connected with an app password (src/bluesky.ts), never imported.
   bluesky: [],
+  google_business: ['google_location'],
 }
 
 export interface ImportedChannel {

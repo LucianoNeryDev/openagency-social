@@ -2,8 +2,8 @@ import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, or, sq
 import { clock, recordEvent, type EngineContext } from '../context.js'
 import type { Executor } from '../db/client.js'
 import {
-  answeringSettings, channels, conversations, directMessages, inboundDrafts, jobs, outgoingMessages, postResponses,
-  type AnsweringContextEntry, type AnsweringSettings, type DraftKind, type Platform, type ReceivedAtSource,
+  answeringSettings, channels, conversations, directMessages, inboundDrafts, jobs, type mentions, outgoingMessages, postResponses,
+  type AnsweringContextEntry, type AnsweringSettings, type DraftKind, type MentionKind, type Platform, type ReceivedAtSource,
 } from '../db/schema.js'
 import { queueControlEvent } from '../control-events.js'
 import { errorFields, log } from '../log.js'
@@ -155,16 +155,28 @@ export function channelMaxLength(context: EngineContext, channel: Pick<typeof ch
   return rules ? { value: rules.maxLength, unit: 'characters' } : null
 }
 
+/** The longest answer to a mention of this kind (src/mention-answers.ts). */
+function mentionMaxLength(context: EngineContext, channel: Pick<typeof channels.$inferSelect, 'platform' | 'kind'>, kind: MentionKind): DraftInput['maxLength'] {
+  const rules = context.adapters.get(channel.platform)?.mentionAnswerRules?.(channel.kind, kind)
+  return rules ? { value: rules.maxLength, unit: rules.lengthUnit === 'bytes' ? 'bytes' : 'characters' } : null
+}
+
 /** What the post says now. */
 const postText = (job: Pick<typeof jobs.$inferSelect, 'payload' | 'edit'>) => job.edit?.content ?? job.payload.content
 
 /** The drafting input for an item; the same context serves a revision. */
 export async function draftInputFor(context: EngineContext, item: { kind: 'message', channel: typeof channels.$inferSelect, conversationId: string, upTo?: Date }
-  | { kind: 'comment', channel: typeof channels.$inferSelect, response: typeof postResponses.$inferSelect, job: typeof jobs.$inferSelect },
+  | { kind: 'comment', channel: typeof channels.$inferSelect, response: typeof postResponses.$inferSelect, job: typeof jobs.$inferSelect }
+  | { kind: 'mention', channel: typeof channels.$inferSelect, mention: typeof mentions.$inferSelect },
 settings: Pick<AnsweringSettings, 'voice' | 'replyContext'> | null, entries: AnsweringContextEntry[], requireDraft: boolean): Promise<DraftInput> {
   const base = { kind: item.kind, channel: { name: item.channel.name, platform: item.channel.platform }, voice: settings?.voice ?? '',
-    replyContext: settings?.replyContext ?? '', context: entries, maxLength: channelMaxLength(context, item.channel, item.kind), requireDraft }
+    replyContext: settings?.replyContext ?? '', context: entries, requireDraft,
+    maxLength: item.kind === 'mention' ? mentionMaxLength(context, item.channel, item.mention.kind) : channelMaxLength(context, item.channel, item.kind) }
   if (item.kind === 'message') return { ...base, history: await conversationHistory(context.db, item.conversationId, item.upTo) }
+  if (item.kind === 'mention') {
+    const { kind, authorHandle, authorName, text, publishedAt, rating } = item.mention
+    return { ...base, mention: { kind, author: authorHandle ?? authorName, text, publishedAt, rating } }
+  }
   return { ...base, post: postText(item.job), thread: await commentThread(context.db, item.response),
     comment: { author: item.response.authorHandle ?? item.response.authorName, text: item.response.text, publishedAt: item.response.publishedAt } }
 }

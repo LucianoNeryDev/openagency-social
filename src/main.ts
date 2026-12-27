@@ -16,6 +16,7 @@ import { BrowserAdapter } from './platforms/browser/adapter.js'
 import { browserRules } from './platforms/browser/rules.js'
 import { BlueskyAdapter } from './platforms/bluesky/adapter.js'
 import { InstagramLoginAdapter } from './platforms/instagram/adapter.js'
+import { GoogleBusinessAdapter } from './platforms/google-business/adapter.js'
 import { LinkedInAdapter, withBrowser as linkedInWithBrowser } from './platforms/linkedin/adapter.js'
 import { ThreadsAdapter, withBrowser as threadsWithBrowser } from './platforms/threads/adapter.js'
 import { MetaAdapter } from './platforms/meta/adapter.js'
@@ -67,6 +68,7 @@ const context: EngineContext = {
       sendLinked: input => whatsappLinks.send(input), reactLinked: input => whatsappLinks.react(input), deleteLinked: input => whatsappLinks.revoke(input),
       downloadLinked: input => whatsappLinks.download(input) })],
     ['youtube', new YoutubeAdapter({ ...(config.google.redirectUri ? { redirectUri: config.google.redirectUri } : {}), reserve: youtubeShare.reserver() })],
+    ['google_business', new GoogleBusinessAdapter(config.googleBusiness.redirectUri ? { redirectUri: config.googleBusiness.redirectUri } : {})],
     ['bluesky', new BlueskyAdapter()],
     ['threads', threads],
     ['linkedin', linkedin],
