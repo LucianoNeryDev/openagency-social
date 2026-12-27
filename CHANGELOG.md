@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Linking WhatsApp from the phone alone**: `POST …/whatsapp/links` takes a
+  `phoneNumber` and gives a code to type in WhatsApp in place of a QR code to
+  scan, which needs a second screen ([docs](docs/api.md#linked-by-qr-code-or-phone-number)).
+  Not yet tried on a live account.
 - **Reading back through the comments**: `GET …/responses` takes `before`, with
   `next` in its answer as the cursor, and `channelId` for one channel's alone.
   Until now only the newest 200 of the whole organization could be read
