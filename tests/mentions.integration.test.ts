@@ -1,13 +1,16 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { disableChannel, finishConnect, startConnect } from '../src/channels.js'
+import { disableChannel, finishConnect, setPublishing, startConnect } from '../src/channels.js'
 import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
-import { channelMetrics, mentionChecks, mentions, providerApps } from '../src/db/schema.js'
+import { channelMetrics, channels, events, mentionChecks, mentions, providerApps } from '../src/db/schema.js'
+import { notifyMeta } from '../src/conversations.js'
 import { eraseTenant } from '../src/erasure.js'
+import { GraphError, type GraphFailure } from '../src/platforms/meta/graph.js'
+import { answerMention, mentionAnswerDigest, mentionAnswerRequestKey } from '../src/mention-answers.js'
 import { collectDueMentions, listMentions, mentionReadIntervalMs, mentionsRetentionMs, unavailableMentionRetryMs } from '../src/mentions.js'
-import { RateLimited, type ConnectedAccount, type MentionsResult, type PlatformAdapter, type PlatformMention } from '../src/platforms/types.js'
+import { RateLimited, type ConnectedAccount, type MentionAnswerInput, type MentionPlace, type MentionsResult, type PlatformAdapter, type PlatformMention, type ReplyOutcome } from '../src/platforms/types.js'
 import { applyRetention } from '../src/retention.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
@@ -28,6 +31,20 @@ class FakeAdapter implements PlatformAdapter {
   async mentions(_app: unknown, input: { channel: { externalId: string } }) {
     this.reads.push(input.channel.externalId)
     return this.answer()
+  }
+  places: MentionPlace[] = []
+  told: (place: MentionPlace) => Promise<PlatformMention | null> = async () => null
+  async mention(_app: unknown, input: { place: MentionPlace }) {
+    this.places.push(input.place)
+    return this.told(input.place)
+  }
+  written: MentionAnswerInput[] = []
+  outcome: () => Promise<ReplyOutcome> = async () => ({ kind: 'sent', externalId: 'mine', url: 'https://example.test/mine' })
+  /** As Instagram: a tag takes no answer. */
+  mentionAnswerRules(_kind: string, mention: string) { return mention === 'tag' ? null : { permission: 'manage_comments', maxLength: 20 } }
+  async answerMention(_app: unknown, input: MentionAnswerInput) {
+    this.written.push(input)
+    return this.outcome()
   }
 }
 
@@ -111,6 +128,136 @@ describe.skipIf(!required)('mentions by others', () => {
     expect(await collectDueMentions(context)).toEqual({ read: 0, failed: 1 })
     expect(await db.select().from(channelMetrics).where(eq(channelMetrics.channelId, channel.id))).toMatchObject([{ pausedUntil: new Date(now.getTime() + hour) }])
     expect(await collectDueMentions(context)).toEqual({ read: 0, failed: 0 })
+  })
+
+  describe('answered from here', () => {
+    const submission = (mentionId: string, text = 'Grazie mille!', answerId: string = randomUUID(), organizationId = org) => {
+      const digest = mentionAnswerDigest(mentionId, text)
+      return { requestKey: mentionAnswerRequestKey(organizationId, answerId, digest), answerId, digest, text, approvedByUserId: 'user-1', approvedAt: now.toISOString() }
+    }
+    async function named(kind: PlatformMention['kind'] = 'mention') {
+      const channel = await connect()
+      found(mention('a', hour, { kind }))
+      await collectDueMentions(context)
+      return { channel, id: (await listMentions(context, org, { limit: 1 })).mentions[0]!.id }
+    }
+    const listed = async () => (await listMentions(context, org, { limit: 1 })).mentions[0]!
+
+    it('sends it once, whoever asks again, and shows it with the mention', async () => {
+      const { channel, id } = await named()
+      expect(await listed()).toMatchObject({ answers: { available: true, maxLength: 20 }, answer: null })
+      const input = submission(id)
+      const [first, second] = await Promise.all([answerMention(context, org, id, input), answerMention(context, org, id, input)])
+      expect([first.created, second.created].sort()).toEqual([false, true])
+      expect(adapter.written).toMatchObject([{ channel: { externalId: channel.externalId }, mentionExternalId: 'a', text: 'Grazie mille!' }])
+      expect((await answerMention(context, org, id, input))).toMatchObject({ created: false, answer: { state: 'sent', externalId: 'mine', url: 'https://example.test/mine' } })
+      await expect(answerMention(context, org, id, submission(id, 'Ancora grazie'))).rejects.toMatchObject({ code: 'already_answered' })
+      expect(await listed()).toMatchObject({ answer: { answerId: input.answerId, state: 'sent', errorCode: null, approvedByUserId: 'user-1' } })
+      expect(adapter.written).toHaveLength(1)
+      // The log says who and where, never what was written.
+      expect(JSON.stringify(await db.select().from(events))).not.toContain('Grazie')
+    })
+
+    it('can be written again after a refusal, not after a doubt', async () => {
+      const { channel, id } = await named()
+      adapter.outcome = async () => ({ kind: 'failed', retryable: false, code: 'comment_gone', detail: 'Gone' })
+      expect((await answerMention(context, org, id, submission(id))).answer).toMatchObject({ state: 'failed', errorCode: 'comment_gone' })
+      adapter.outcome = async () => { throw new Error('reset') }
+      expect((await answerMention(context, org, id, submission(id))).answer).toMatchObject({ state: 'uncertain', errorCode: 'internal' })
+      await expect(answerMention(context, org, id, submission(id))).rejects.toMatchObject({ code: 'already_answered' })
+      expect(await listed()).toMatchObject({ answer: { state: 'uncertain' } })
+      expect(adapter.written).toHaveLength(2)
+
+      const other = (await db.insert(mentions).values({ organizationId: org, channelId: channel.id, externalId: 'b', kind: 'quote', text: '', publishedAt: now, firstSeenAt: now }).returning())[0]!
+      adapter.outcome = async () => ({ kind: 'failed', retryable: false, code: 'channel_inactive', detail: 'Signed out', reauth: true })
+      await answerMention(context, org, other.id, submission(other.id))
+      expect(await db.select({ status: channels.status }).from(channels)).toEqual([{ status: 'needs_reauth' }])
+      await expect(answerMention(context, org, other.id, submission(other.id))).rejects.toMatchObject({ code: 'channel_inactive' })
+    })
+
+    it('is in doubt when the engine stopped before it knew', async () => {
+      const { channel, id } = await named()
+      const input = submission(id)
+      const detail = { mentionId: id, requestKey: input.requestKey, answerId: input.answerId, approvedByUserId: 'user-1' }
+      const accepted = (createdAt: Date) => db.insert(events).values({ organizationId: org, channelId: channel.id, kind: 'mention_answer.accepted', detail, createdAt })
+      await accepted(new Date())
+      expect(await listed()).toMatchObject({ answer: { state: 'sending' } })
+      await fixture.migrator.query('truncate events')
+      await accepted(new Date(Date.now() - 11 * 60_000))
+      expect((await answerMention(context, org, id, input))).toMatchObject({ created: false, answer: { state: 'uncertain', errorCode: 'interrupted' } })
+      expect(adapter.written).toEqual([])
+    })
+
+    it('uses the hashes the control plane computes', () => {
+      // The same two are in Portal's tests (tests/social-engine.test.ts).
+      const digest = mentionAnswerDigest('1f0c3b0e-6d0e-4a55-9d63-2f1a6f6f3a11', 'Grazie, è un piacere!')
+      expect(digest).toBe('b620dd32ab547e119636ed8e3152f6f42a49057211e68d5915bc8f305a33f0ff')
+      expect(mentionAnswerRequestKey('org-a', '1f0c3b0e-6d0e-4a55-9d63-2f1a6f6f3a12', digest)).toBe('535e327b5f2bbf4db3371309781df4788f13ad480934f7eef218f0817e707bf7')
+    })
+
+    it('refuses what was not approved, does not fit, or is not theirs', async () => {
+      const { id } = await named()
+      const refused = async (input: ReturnType<typeof submission>, code: string, organization = org) => expect(answerMention(context, organization, id, input)).rejects.toMatchObject({ code })
+      await refused({ ...submission(id), text: 'Altro' }, 'digest_mismatch')
+      await refused({ ...submission(id), answerId: 'other' }, 'request_key_mismatch')
+      await refused(submission(id, 'x'.repeat(21)), 'text_too_long')
+      await refused(submission(id, 'Ciao', randomUUID(), 'org-b'), 'not_found', 'org-b')
+      await setPublishing(context, org, true, [])
+      await refused(submission(id), 'paused')
+      expect(adapter.written).toEqual([])
+    })
+
+    it('is not offered under a tag where the platform takes none', async () => {
+      const { id } = await named('tag')
+      expect(await listed()).toMatchObject({ answers: { available: false, reason: 'not_supported' } })
+      await expect(answerMention(context, org, id, submission(id))).rejects.toMatchObject({ code: 'not_supported' })
+    })
+  })
+
+  describe('told by Meta', () => {
+    const tell = (id: string, ...mentionedIn: MentionPlace[]) => notifyMeta(context, [{ object: 'instagram', id, mentionedIn }])
+    const stored = async () => (await listMentions(context, org, { limit: 10 })).mentions.map(value => [value.externalId, value.kind, value.url])
+
+    it('reads each once, and keeps a tag of the same post from hiding that it can be answered', async () => {
+      const channel = await connect('178')
+      const link = 'https://www.instagram.com/p/a/'
+      adapter.told = async place => mention(place.commentId ? `${place.mediaId}_${place.commentId}` : place.mediaId, hour, { kind: 'mention', url: null })
+      expect(await tell('178', { mediaId: '1' }, { mediaId: '1', commentId: '2' })).toEqual({ channelIds: [], jobIds: [] })
+      await tell('178', { mediaId: '1' })
+      await tell('999', { mediaId: '5' })
+      expect(adapter.places).toHaveLength(2)
+      found(mention('1', hour, { url: link }))
+      await collectDueMentions(context)
+      expect((await stored()).sort()).toEqual([['1', 'mention', link], ['1_2', 'mention', null]])
+      await disableChannel(context, org, channel.id)
+      await tell('178', { mediaId: '7' })
+      expect(adapter.places).toHaveLength(2)
+    })
+
+    it('asks to be told again only of what may be read later', async () => {
+      const channel = await connect('178')
+      const failing = (failure: GraphFailure) => { adapter.told = async () => { throw new GraphError(failure, 'no') } }
+      failing({ kind: 'http', status: 400, code: 100, subcode: 33, transient: false, message: 'gone' })
+      await tell('178', { mediaId: '1' })
+      failing({ kind: 'http', status: 500, transient: false, message: 'oops' })
+      await expect(tell('178', { mediaId: '1' })).rejects.toMatchObject({ status: 503 })
+      adapter.told = async () => null
+      await tell('178', { mediaId: '1' })
+      expect(await stored()).toEqual([])
+
+      // A burst is read a part at a time; nothing is read while the account is held.
+      adapter.places = []
+      adapter.told = async place => mention(place.mediaId, hour, { kind: 'mention' })
+      const burst = Array.from({ length: 25 }, (_, index) => ({ mediaId: String(100 + index) }))
+      await expect(tell('178', ...burst)).rejects.toMatchObject({ status: 503 })
+      await tell('178', ...burst)
+      expect(adapter.places).toHaveLength(25)
+      adapter.told = async () => { throw new RateLimited('slow down', 'channel') }
+      await expect(tell('178', { mediaId: '1' })).rejects.toMatchObject({ status: 503 })
+      await expect(tell('178', { mediaId: '1' })).rejects.toMatchObject({ status: 503 })
+      expect(adapter.places).toHaveLength(26)
+      expect(await db.select({ status: channels.status }).from(channels).where(eq(channels.id, channel.id))).toEqual([{ status: 'active' }])
+    })
   })
 
   it('forgets them after 180 days, with a disabled channel, and with the tenant', async () => {

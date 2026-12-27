@@ -38,6 +38,7 @@ import { channelPlace } from '../places.js'
 import { deleteReplySchema, deleteSentReply, hideCommentSchema, setCommentHidden } from '../moderation.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
+import { answerMention, mentionAnswerSchema } from '../mention-answers.js'
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
 import { cancelMessage, listOutgoingMessages, messageSubmissionSchema, resolveMessage, submitMessage } from '../messages.js'
 import { blueskyConnectSchema, connectBlueskyAccount } from '../bluesky.js'
@@ -212,6 +213,13 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.get('/v1/tenants/:org/outside-posts', authed(async event => listOutsidePosts(context, organizationId.parse(getRouterParam(event, 'org')))))
   // Posts of others that tag, mention or quote the tenant's accounts.
   router.get('/v1/tenants/:org/mentions', authed(async event => listMentions(context, organizationId.parse(getRouterParam(event, 'org')), queries.mentions.parse(getQuery(event)))))
+  // A person's answer to one of them, sent at once; a known request key returns what became of it.
+  router.post('/v1/tenants/:org/mentions/:mention/answer', authed(async event => {
+    const result = await answerMention(context, organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'mention')),
+      mentionAnswerSchema.parse(await readJson(event)))
+    setResponseStatus(event, result.created ? 201 : 200)
+    return { answer: result.answer }
+  }))
   router.post('/v1/tenants/:org/responses/watch', authed(async event => {
     const org = organizationId.parse(getRouterParam(event, 'org'))
     const body = bodies.watchResponses.parse(await readJson(event))

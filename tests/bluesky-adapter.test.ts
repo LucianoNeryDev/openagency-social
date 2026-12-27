@@ -498,4 +498,12 @@ describe('Bluesky mentions', () => {
     expect(calls[0]!.url.pathname).toBe('/xrpc/app.bsky.notification.listNotifications')
     expect(calls[0]!.url.searchParams.getAll('reasons')).toEqual(['mention', 'quote'])
   })
+
+  it('answers under the post that names it, in the thread that post belongs to', async () => {
+    const root = { uri: uri('first', anna), cid: 'cid-first' }
+    const { adapter, calls } = bluesky([json({ posts: [view('a', anna, {}, { reply: { root, parent: root } })] }), made])
+    expect(adapter.mentionAnswerRules('bluesky_account')).toMatchObject({ maxLength: 300 })
+    expect(await adapter.answerMention(app, { channel, token, mentionExternalId: uri('a', anna), text: 'Grazie!' })).toEqual({ kind: 'sent', externalId: uri('new'), url: url('new') })
+    expect(calls[1]!.body.record).toMatchObject({ text: 'Grazie!', reply: { root, parent: { uri: uri('a', anna), cid: 'cid-a' } } })
+  })
 })

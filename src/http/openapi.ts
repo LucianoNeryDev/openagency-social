@@ -11,6 +11,7 @@ import { editPostSchema } from '../post-editing.js'
 import { messageSubmissionSchema } from '../messages.js'
 import { replySubmissionSchema } from '../replies.js'
 import { engagementCommentSchema } from '../engagement.js'
+import { mentionAnswerSchema } from '../mention-answers.js'
 import { deleteMessageSchema } from '../message-changes.js'
 import { likeCommentSchema, messageReactionSchema } from '../reactions.js'
 import { deleteReplySchema, hideCommentSchema } from '../moderation.js'
@@ -82,6 +83,7 @@ export const operations: Operation[] = [
   { method: 'get', path: '/v1/tenants/:org/channel-metrics', tag: 'Analytics', summary: 'Account numbers and their history', query: queries.channelMetrics },
   { method: 'get', path: '/v1/tenants/:org/outside-posts', tag: 'Comments', summary: 'Posts made outside the engine whose comments it reads' },
   { method: 'get', path: '/v1/tenants/:org/mentions', tag: 'Comments', summary: 'Posts of others that tag, mention or quote the accounts, newest first', query: queries.mentions },
+  { method: 'post', path: '/v1/tenants/:org/mentions/:mention/answer', tag: 'Comments', summary: 'Answer a mention as the account', body: mentionAnswerSchema, status: 201, repeat: 200 },
   { method: 'get', path: '/v1/tenants/:org/responses', tag: 'Comments', summary: 'Comments on published posts, and how reading them goes', query: queries.responses },
   { method: 'post', path: '/v1/tenants/:org/responses/watch', tag: 'Comments', summary: 'Read these posts\' comments every 30 seconds for five minutes', body: bodies.watchResponses },
   { method: 'put', path: '/v1/tenants/:org/responses/:response/hidden', tag: 'Comments', summary: 'Hide a comment on the platform, or show it again', body: hideCommentSchema },
@@ -97,7 +99,7 @@ export const operations: Operation[] = [
   { method: 'get', path: '/v1/tenants/:org/conversations/:conversation', tag: 'Direct messages', summary: 'Read one conversation' },
   { method: 'get', path: '/v1/tenants/:org/conversations/:conversation/messages', tag: 'Direct messages', summary: 'A conversation\'s messages, newest first',
     query: queries.conversationMessages },
-  { method: 'post', path: '/v1/meta/notifications', tag: 'Notifications', summary: 'Pages and Instagram accounts Meta says have new messages or reactions, or posts of theirs with a new comment (IDs only)', body: bodies.metaNotifications },
+  { method: 'post', path: '/v1/meta/notifications', tag: 'Notifications', summary: 'Pages and Instagram accounts Meta says have new messages or reactions, posts of theirs with a new comment, or posts of others that name them (IDs only)', body: bodies.metaNotifications },
   { method: 'post', path: '/v1/meta/signature', tag: 'Notifications', summary: 'Whether an Instagram login app registered here signed a notification, by its X-Hub-Signature-256',
     rawBody: { contentType: 'application/json', description: 'The raw body Meta signed, at most 1.1 MB' } },
   { method: 'post', path: '/v1/whatsapp/notifications', tag: 'Notifications', summary: 'A WhatsApp notification as Meta sent it, with its X-Hub-Signature-256',

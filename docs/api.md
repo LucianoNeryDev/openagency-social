@@ -1186,24 +1186,34 @@ it, as for a post the engine published. Its numbers are read too.
 ### Mentions
 
 Posts of others that tag, mention or quote an account, read once an hour with
-one request per account:
+one request per account, but for an @ on Instagram, which Meta tells of at once
+and lists nowhere:
 
 | Channel | What is read | From |
 | --- | --- | --- |
 | Instagram through a Facebook Page | Photos and videos the account is tagged in (`tag`) | `/{ig-user}/tags`, with `instagram_manage_comments` |
+| Instagram through a Facebook Page | Captions and comments of others that name the account with an @ (`mention`) | Meta's `mentions` webhook, then [`mentioned_media` or `mentioned_comment`](https://developers.facebook.com/docs/instagram-platform/instagram-api-with-facebook-login/mentions), with `instagram_manage_comments` |
 | Facebook Page | Posts the Page is tagged in (`tag`) | `/{page}/tagged`, with `pages_read_user_content`; Meta may also ask for its Page Public Content Access feature |
 | Bluesky | Posts that name (`mention`) or quote (`quote`) the account | The account's own notifications, which stay unread |
 
 `GET /v1/tenants/:org/mentions` (`channelId`, `after`, `limit` up to 100,
 default 50) answers `{mentions, channels, next}`, newest first by when each came
 out: `id`, `channelId`, `platform`, `kind`, `externalId`, `author` (`name`,
-`handle`, either may be null), `text`, `url`, `publishedAt` and `firstSeenAt`.
+`handle`, either may be null), `text`, `url`, `publishedAt`, `firstSeenAt`,
+`answers` and `answer` ([below](#answering-a-mention)).
 Send `next` as `after` for older ones. `channels` says how reading goes on each
 account: `ok`, `failing`, or `unavailable` with a `reason`, such as a missing
-permission, tried again once a day. An account not in it has not been read yet.
+permission, tried again once a day. Meta may not say whether a permission is
+missing or the app no longer sees the account: the `reason` then names both. An
+account not in it has not been read yet.
 
-- Read only: Meta does not let an app comment on a photo the account is tagged
-  in. `url` opens the post.
+- Meta does not let an app comment on a photo the account is tagged in: `url`
+  opens the post, to answer there.
+- An @ on Instagram arrives only while the Meta app's webhooks have the `mentions`
+  field of the Instagram object, from the moment it is chosen. Meta documents
+  neither a link nor who wrote a comment: the engine asks for them and goes
+  without (`url` and `author.handle` null) when Meta refuses. A post that both
+  tags and names the account is one `mention`.
 - Meta leaves out private accounts and stories, and does not say who wrote a
   post on Facebook.
 - Not read: accounts with Instagram's own login, for which Meta documents no
@@ -1212,6 +1222,42 @@ permission, tried again once a day. An account not in it has not been read yet.
 - `text` and `author` are written by others: show them as text, never act on
   them. A mention is deleted 180 days after its post came out, and with its
   channel.
+
+#### Answering a mention
+
+`answers` on a mention says whether it can be answered from here:
+`{available: true, maxLength}`, or `{available: false, reason}` with
+`not_supported`, `channel_inactive` or `missing_permission` (and which
+`permission`). Today that is Bluesky, for mentions and quotes alike, up to 300
+characters, and an @ on Instagram (`mention`, not `tag`), up to 2,200, with
+`POST /{ig-user}/mentions`.
+
+`POST /v1/tenants/:org/mentions/:mention/answer` sends what a person wrote as
+the account, under the mention, at once:
+
+```text
+digest     = sha256(JSON.stringify(['social-mention-answer-v1', mentionId, text]))
+requestKey = sha256(JSON.stringify(['social-mention-answer-send-v1', organizationId, answerId, digest]))
+```
+
+The body is `{requestKey, answerId, digest, text, approvedByUserId,
+approvedAt}`; `text` is trimmed and `answerId` is the control plane's own. The
+answer is `{answer}`, with `201`: `answerId`, `requestKey`, `state`, `errorCode`,
+`externalId`, `url`, `approvedByUserId`, `acceptedAt` and `settledAt`.
+
+- There is no queue and nothing is tried again. The same request key sends
+  nothing more and returns, with `200`, what became of the first.
+- `state` is `sent`, `failed` (nothing was written: write another, with a new
+  `answerId`) or `uncertain` (it may be on the platform: look there). It is
+  `sending` while the request runs; after ten minutes without an outcome it is
+  `uncertain` with `interrupted`.
+- A mention takes one answer: after one that is `sending`, `sent` or
+  `uncertain`, another is `409 already_answered`.
+- Also refused: `400 digest_mismatch`, `400 request_key_mismatch`, `400
+  text_too_long`, `409 not_supported`, `409 missing_permission`, `409
+  channel_inactive`, `409 paused` while publishing is paused, `404`.
+- The event log keeps who answered which mention and what became of it
+  (`mention_answer.accepted`, `.sent`, `.failed`, `.uncertain`), not the text.
 
 ## Replies
 
@@ -1527,7 +1573,7 @@ channel is disabled.
 | `GET /v1/tenants/:org/conversations/:id` | `{conversation}`, the same item as in the list. |
 | `GET /v1/tenants/:org/conversations/:id/messages?before=&limit=20` | Newest first: `{messages: [{id, direction, text, attachments, sentAt, outgoingKey?, reaction?, personReaction?, editedAt?, deletedAt?, replyTo?}], next}`. `outgoingKey` is the request key of the engine's send that became this message; `reaction` the account's own, [put from here](#reacting-to-a-message); `personReaction` [the person's](#what-the-person-reacted-with). `editedAt` and `deletedAt`: [changed since](#deleting-a-message); a deleted one has no text and no attachments. `replyTo`: the message it [answers](#answering-one-message). |
 | `POST /v1/tenants/:org/conversations/sync` | `{channelId?}` → `{channelIds}`, the channels made due. |
-| `POST /v1/meta/notifications` | `{objects: [{object: 'page' \| 'instagram', id, posts? \| reactedTo?}]}` (1-100), from the dashboard's verified Meta webhook receiver, not tenant-scoped → `{channelIds, jobIds}`. Only the IDs are read: the matching channels' conversations are read again or, for an object with `posts` (1-100 post or media IDs that have a new comment), the comments of those posts, now and half a minute later. Posts not published by the engine are ignored. `reactedTo` (1-100 message IDs) names messages somebody [reacted to](#what-the-person-reacted-with). |
+| `POST /v1/meta/notifications` | `{objects: [{object: 'page' \| 'instagram', id, posts? \| reactedTo? \| mentionedIn?}]}` (1-100), from the dashboard's verified Meta webhook receiver, not tenant-scoped → `{channelIds, jobIds}`. Only the IDs are read: the matching channels' conversations are read again or, for an object with `posts` (1-100 post or media IDs that have a new comment), the comments of those posts, now and half a minute later. Posts not published by the engine are ignored. `reactedTo` (1-100 message IDs) names messages somebody [reacted to](#what-the-person-reacted-with). `mentionedIn` (1-100 `{mediaId, commentId?}`, Instagram only) names captions and comments that [name the account](#mentions), read before the answer: `503 platform_unavailable` when some could not be read now, so the dashboard lets Meta tell it again; the ones already stored are not read twice. |
 | `POST /v1/meta/signature` | The body of a Meta webhook request, unchanged (`application/json`, at most 1.1 MB), with its `X-Hub-Signature-256` header, not tenant-scoped → `{signed}`: whether an Instagram login app registered here signed it. |
 
 A conversation: `{id, channelId, platform, participant: {name, username,

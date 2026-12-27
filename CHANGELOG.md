@@ -6,7 +6,19 @@
   its Page) or a Facebook Page, or that mention or quote a Bluesky account, are
   read once an hour and listed at `GET /v1/tenants/:org/mentions`
   ([docs](docs/api.md#mentions)), with no new permission to ask for. Read only.
-  Migration `0059_mentions`. Not yet seen on a live account.
+  Migration `0059_mentions`. Read in production since 27 December. An account
+  whose tags Meta does not show the app says so and is asked again once a day,
+  instead of failing over and over.
+- **Who names an Instagram account with an @**, in a caption or a comment, is read
+  as soon as Meta tells of it and can be answered from here, for accounts connected
+  through a Facebook Page ([docs](docs/api.md#mentions)). `POST /v1/meta/notifications`
+  takes `mentionedIn`. Needs the `mentions` field in the Meta app's webhooks and a
+  control plane that passes it on. No migration. Not yet tried on a live account.
+- **A mention can be answered**: `POST /v1/tenants/:org/mentions/:mention/answer`
+  sends what a person wrote under a Bluesky post that mentions or quotes the
+  account, at most once, and each mention says whether it can be answered and
+  what became of its answer ([docs](docs/api.md#answering-a-mention)). No
+  migration. Not yet tried on a live account.
 - **Messages and comments of an account connected with Instagram's own login
   arrive at once**: Instagram sends an app nothing about an account until the
   account subscribes the app, which the engine never did, so they waited for the
