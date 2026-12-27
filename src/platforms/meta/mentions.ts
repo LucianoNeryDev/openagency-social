@@ -1,6 +1,7 @@
 import { z } from 'zod'
-import type { MentionsResult, PlatformMention } from '../types.js'
+import type { MentionAnswerInput, MentionPlace, MentionsResult, PlatformMention, ReplyOutcome } from '../types.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
+import { classifyReply } from './replies.js'
 
 /** Newest posts asked for per read. */
 const perRead = '50'
@@ -41,6 +42,42 @@ export function instagramTags(graph: GraphClient, call: GraphCall, userId: strin
   return orRefused('instagram_manage_comments', async () => taggedMediaSchema.parse(await graph.request('GET', `/${userId}/tags`, { ...call,
     query: { fields: 'id,caption,username,permalink,timestamp', limit: perRead } })).data
     .flatMap(item => mention({ id: item.id, handle: item.username, text: item.caption, url: item.permalink, at: item.timestamp })))
+}
+
+const externalId = z.string().min(1).max(200)
+const captionSchema = z.object({ mentioned_media: z.object({ id: externalId, caption: optionalText, username: optionalText, timestamp: optionalText, permalink: optionalText }) })
+const commentSchema = z.object({ mentioned_comment: z.object({ id: externalId, text: optionalText, username: optionalText, timestamp: optionalText, media: z.object({ permalink: optionalText }).nullish() }) })
+
+/**
+ * The caption or the comment of somebody else's that names the Instagram
+ * account with an @, which Meta tells of only as it happens (the `mentions`
+ * webhook; https://developers.facebook.com/docs/instagram-platform/instagram-api-with-facebook-login/mentions,
+ * read 2026-12-27). Its documented fields leave out the link, and who wrote a
+ * comment: they are asked for first, and left out when Meta refuses them.
+ */
+export async function instagramMention(graph: GraphClient, call: GraphCall, account: { externalId: string, handle?: string | undefined }, place: MentionPlace): Promise<PlatformMention | null> {
+  const [edge, more, documented] = place.commentId ? [`mentioned_comment.comment_id(${place.commentId})`, 'id,text,timestamp,username,media{permalink}', 'id,text,timestamp']
+    : [`mentioned_media.media_id(${place.mediaId})`, 'id,caption,username,timestamp,permalink', 'id,caption,username,timestamp']
+  const read = (fields: string) => graph.request('GET', `/${account.externalId}`, { ...call, query: { fields: `${edge}{${fields}}` } })
+  const refused = (error: unknown) => error instanceof GraphError && error.failure.kind === 'http' && error.failure.code === 100 && error.failure.subcode !== 33
+  const answer = await read(more).catch(error => refused(error) ? read(documented) : Promise.reject(error))
+  const found = place.commentId ? commentSchema.parse(answer).mentioned_comment : captionSchema.parse(answer).mentioned_media
+  if (account.handle && found.username?.toLowerCase() === account.handle.toLowerCase()) return null
+  const [text, url] = 'text' in found ? [found.text, found.media?.permalink] : 'caption' in found ? [found.caption, found.permalink] : [null, null]
+  const [value] = mention({ id: place.commentId ? `${place.mediaId}_${place.commentId}` : place.mediaId, handle: found.username, text, url, at: found.timestamp })
+  return value ? { ...value, kind: 'mention' } : null
+}
+
+/** A comment under the caption or the comment that names the account: `POST /{ig-user}/mentions`. A photo tag takes none. */
+export async function answerInstagramMention(graph: GraphClient, call: GraphCall, input: MentionAnswerInput, permission: string): Promise<ReplyOutcome> {
+  const [mediaId, commentId] = input.mentionExternalId.split('_')
+  try {
+    const { id } = z.object({ id: externalId }).parse(await graph.request('POST', `/${input.channel.externalId}/mentions`, { ...call,
+      form: { media_id: mediaId!, ...(commentId ? { comment_id: commentId } : {}), message: input.text } }))
+    return { kind: 'sent', externalId: id }
+  } catch (error) {
+    return classifyReply(error, permission)
+  }
 }
 
 /** Public posts of others the Page is tagged in. */

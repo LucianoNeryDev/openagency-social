@@ -280,6 +280,9 @@ export interface PlatformMention {
 }
 export type MentionsResult = { kind: 'ok', mentions: PlatformMention[] } | { kind: 'unavailable', reason: string }
 
+/** Where Meta says an Instagram account was named: the caption of a post, or one of its comments. */
+export interface MentionPlace { mediaId: string, commentId?: string | undefined }
+
 export interface AccountActivityInput {
   channel: ChannelTarget
   token: string
@@ -883,6 +886,8 @@ export interface PlatformAdapter {
   accountActivity?(app: ResolvedProviderApp | null, input: AccountActivityInput): Promise<AccountActivityResult>
   /** Posts of others that tag, mention or quote the account, in one request. Absent where the platform does not say. */
   mentions?(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token' | 'slowDown'>): Promise<MentionsResult>
+  /** Reads one mention the platform told of (src/mentions.ts, `notifyMentions`); null when it is not to be shown or no longer there. Throws as `mentions` does. */
+  mention?(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token' | 'slowDown'> & { place: MentionPlace }): Promise<PlatformMention | null>
   /** What answering this kind of mention needs; null where the platform takes no answer to one. Absent, with `answerMention`, where none can be answered. */
   mentionAnswerRules?(kind: ChannelKind, mention: MentionKind): ReplyRules | null
   /** Answers a mention under it, as the account: a single write. */

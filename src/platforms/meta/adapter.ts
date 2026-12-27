@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { ChannelKind } from '../../db/schema.js'
+import type { ChannelKind, MentionKind } from '../../db/schema.js'
 import { invalid } from '../../errors.js'
 import { textLength } from '../../text-length.js'
 import { mediaFileBytes, maxVideoBytes } from '../../media.js'
@@ -8,7 +8,7 @@ import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import type {
   AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, AudioInput, AudioTrack, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome,
   MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome,
-  ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MentionsResult, MessageRules, Place, PlaceInput, PrivateReplyInput, MetricsInput, MetricsResult, PlatformAdapter, PlatformMessage,
+  ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MentionAnswerInput, MentionPlace, MentionsResult, PlatformMention, MessageRules, Place, PlaceInput, PrivateReplyInput, MetricsInput, MetricsResult, PlatformAdapter, PlatformMessage,
   PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyInput, ReplyOutcome, ReplyRules, ReplyTargetInput, ReplyTargetOutcome, ResolvedProviderApp,
   ResponsesInput, ResponsesResult, SendMessageInput, SendMessageOutcome, CommentsOpenOutcome, SetCommentsOpenInput,
 } from '../types.js'
@@ -18,7 +18,7 @@ import { pickPost, pickStory, type PostCandidate } from '../post-match.js'
 import { GraphClient, graphTime, spendAfterFirst, type GraphCall, type GraphOptions } from './graph.js'
 import { facebookActivity, instagramActivity } from './activity.js'
 import { InstagramPublisher, maxCarouselItems, maxCollaborators, maxUserTags, validateInstagram, type ContainerPoll } from './instagram.js'
-import { facebookTags, instagramTags } from './mentions.js'
+import { answerInstagramMention, facebookTags, instagramMention, instagramTags } from './mentions.js'
 import { downloadAttachment, findDirectMessage, metaMessagePhoto, metaMessageVideo, privateReplyDays, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage, sendPrivateReply } from './messages.js'
 import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics, orGone } from './metrics.js'
 import { deletePagePost, deleteReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramCommentsOpen, instagramFindReply, instagramReply, likeComment, setInstagramCommentsOpen } from './replies.js'
@@ -519,6 +519,22 @@ export class MetaAdapter implements PlatformAdapter {
     if (!app) throw new Error('Meta channels need their provider app')
     const call = { token: input.token, appSecret: app.secret, ...watchUsage(input.slowDown) }
     return guardRateLimit(() => (input.channel.kind === 'instagram_account' ? instagramTags : facebookTags)(this.graph, call, input.channel.externalId))
+  }
+
+  async mention(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token' | 'slowDown'> & { place: MentionPlace }): Promise<PlatformMention | null> {
+    if (!app) throw new Error('Meta channels need their provider app')
+    if (input.channel.kind !== 'instagram_account') return null
+    return guardRateLimit(() => instagramMention(this.graph, { token: input.token, appSecret: app.secret, ...watchUsage(input.slowDown) }, input.channel, input.place))
+  }
+
+  /** Meta takes an answer where the account is named with an @, not under a photo it is tagged in. */
+  mentionAnswerRules(kind: ChannelKind, mention: MentionKind) {
+    return kind === 'instagram_account' && mention === 'mention' ? this.replyRules(kind) : null
+  }
+
+  async answerMention(app: ResolvedProviderApp | null, input: MentionAnswerInput): Promise<ReplyOutcome> {
+    if (!app) return { kind: 'failed', retryable: false, code: 'not_supported', detail: 'Meta channels need their provider app' }
+    return answerInstagramMention(this.graph, { token: input.token, appSecret: app.secret }, input, 'instagram_manage_comments')
   }
 
   async responses(app: ResolvedProviderApp | null, input: ResponsesInput): Promise<ResponsesResult> {
