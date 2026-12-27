@@ -12,7 +12,7 @@ import { changeablePosts } from './changeable-posts.js'
 import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import { retryAfterSeconds } from './pause.js'
-import { RateLimited, type ChannelTarget, type ConnectedAccount, type ReplyAudience } from './platforms/types.js'
+import { RateLimited, type ChannelTarget, type ConnectedAccount, type PostLabel, type ReplyAudience } from './platforms/types.js'
 import { messageAvailability, privateReplyAvailability, replyAvailability, type MessageAvailability, type PrivateReplyRules, type ReplyAvailability } from './reply-availability.js'
 import type { LengthUnit } from './text-length.js'
 import { forgetChannelConversations, forgetChannelResponses } from './retention.js'
@@ -41,6 +41,12 @@ export interface ChannelView {
   maxUserTags?: number
   /** A post can say the place it is at (`settings.location`, src/places.ts); absent where not. */
   takesLocation?: true
+  /** A reel can play a track of the platform's library (`settings.music`, src/audio.ts); absent where not. */
+  takesMusic?: true
+  /** A reel can be tried on people who do not follow the account first (`settings.trial`); absent where not. */
+  takesTrial?: true
+  /** The labels a post can carry (`settings.aiGenerated`, `settings.paidPartnership`); absent where none. */
+  labels?: readonly PostLabel[]
   /** Who a post can leave its replies to (`settings.replyAudience`); absent where it cannot say. */
   replyAudiences?: readonly ReplyAudience[]
   /** The longest topic a post can carry (`settings.topic`), in characters; absent where none. */
@@ -220,7 +226,7 @@ async function previousStatus(executor: Executor, providerAppId: string, externa
 const platformKinds: Record<Platform, readonly ChannelKind[]> = {
   meta: ['facebook_page', 'instagram_account'], instagram: ['instagram_account'], youtube: ['youtube_channel'],
   // Browser accounts have no OAuth grants to import; Threads and LinkedIn also have an API.
-  tiktok: [], x: [], linkedin: ['linkedin_member'], threads: ['threads_profile'], pinterest: [], reddit: [],
+  tiktok: ['tiktok_display'], x: [], linkedin: ['linkedin_member'], threads: ['threads_profile'], pinterest: [], reddit: [],
   // `whatsapp_linked` has no grant to import: it is linked by QR code.
   whatsapp: ['whatsapp_number'],
   // Connected with an app password (src/bluesky.ts), never imported.

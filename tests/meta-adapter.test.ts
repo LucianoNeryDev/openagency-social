@@ -447,6 +447,37 @@ describe('Meta metrics', () => {
     })
   })
 
+  it('keeps what a Page post does let it read when Graph refuses the set for one of its fields', async () => {
+    const { adapter, calls } = fakeGraph([
+      graphError(400, 10),
+      json({ id: '1_2', reactions: { data: [], summary: { total_count: 12 } } }), graphError(400, 10), json({ id: '1_2', shares: { count: 2 } }),
+      json({ data: [{ name: 'post_media_view', values: [{ value: 340 }] }, { name: 'post_total_media_view_unique', values: [{ value: 210 }] }] }),
+    ])
+    expect(await adapter.metrics(app, metricsInput('facebook_page', '1_2'))).toEqual({
+      values: { likes: 12, shares: 2, views: 340, reach: 210 }, unavailable: ['comments'],
+    })
+    expect(calls.slice(1, 4).map(call => call.url.searchParams.get('fields'))).toEqual(['reactions.summary(total_count).limit(0)', 'comments.summary(total_count).limit(0)', 'shares'])
+  })
+
+  it('reads the views of a Page post whose reactions it may not see, and fails when it may see nothing', async () => {
+    const viewed = fakeGraph([graphError(400, 10), graphError(400, 10), graphError(400, 10), graphError(400, 10), json({ data: [{ name: 'post_media_view', values: [{ value: 340 }] }] })])
+    expect(await viewed.adapter.metrics(app, metricsInput('facebook_page', '1_2'))).toEqual({ values: { views: 340 }, unavailable: ['likes', 'comments', 'shares', 'reach'] })
+    const nothing = fakeGraph(Array.from({ length: 7 }, () => graphError(400, 10)))
+    await expect(nothing.adapter.metrics(app, metricsInput('facebook_page', '1_2'))).rejects.toMatchObject({ name: 'GraphError', failure: { code: 10 } })
+    // Any other failure is not asked again field by field.
+    const broken = fakeGraph([graphError(400, 100)])
+    await expect(broken.adapter.metrics(app, metricsInput('facebook_page', '1_2'))).rejects.toMatchObject({ failure: { code: 100 } })
+    expect(broken.calls).toHaveLength(1)
+  })
+
+  it('reads a Page video\'s reactions when its comments are refused', async () => {
+    const { adapter } = fakeGraph([
+      graphError(403, 200), json({ id: '9', reactions: { data: [], summary: { total_count: 4 } } }), graphError(403, 200),
+      json({ data: [{ name: 'total_video_views', values: [{ value: 50 }] }] }),
+    ])
+    expect(await adapter.metrics(app, { ...metricsInput('facebook_page', '9'), format: 'video' })).toEqual({ values: { likes: 4, views: 50 }, unavailable: ['comments', 'reach', 'shares'] })
+  })
+
   it('reads an Instagram post and keeps the metrics Meta does support for it', async () => {
     const { adapter, calls } = fakeGraph([
       json({ like_count: 41, comments_count: 5, id: '1801' }),

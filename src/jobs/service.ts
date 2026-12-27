@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { and, desc, eq, gt, inArray, ne, notInArray, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, ne, notInArray, sql } from 'drizzle-orm'
 import { accessEndsAt, accessState } from '../access.js'
 import { lockControls, readPublishing } from '../channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from '../context.js'
@@ -225,6 +225,28 @@ export async function listJobs(context: EngineContext, organizationId: string, p
   const rows = await context.db.select().from(jobs).where(and(eq(jobs.organizationId, organizationId), eq(jobs.postId, postId)))
     .orderBy(desc(jobs.revision), jobs.channelId)
   return { jobs: rows.map(jobView) }
+}
+
+/** One delivery attempt as the timeline shows it: when it started, ended and was sent, how it went and why it failed. */
+export function attemptView(attempt: typeof attempts.$inferSelect) {
+  return { id: attempt.id, jobId: attempt.jobId, startedAt: attempt.startedAt.toISOString(), finishedAt: attempt.finishedAt?.toISOString() ?? null,
+    sentAt: attempt.sentAt?.toISOString() ?? null, outcome: attempt.outcome ?? null, errorCode: attempt.errorCode ?? null, detail: attempt.detail ?? null }
+}
+
+/**
+ * The delivery timeline of up to 20 jobs of one organization, oldest attempt
+ * first, with each job's current state and last failure. Unknown or other
+ * tenants' IDs are left out.
+ */
+export async function listJobAttempts(context: EngineContext, organizationId: string, jobIds: string[]) {
+  const wanted = [...new Set(jobIds)]
+  const rows = await context.db.select().from(jobs).where(and(eq(jobs.organizationId, organizationId), inArray(jobs.id, wanted)))
+  if (!rows.length) return { jobs: [] }
+  const attemptRows = await context.db.select().from(attempts).where(inArray(attempts.jobId, rows.map(row => row.id)))
+    .orderBy(asc(attempts.startedAt), asc(attempts.id))
+  return { jobs: rows.map(job => ({ id: job.id, channelId: job.channelId, state: job.state, attemptCount: job.attemptCount,
+    lastError: job.lastError, failureCode: job.failureCode, failedAt: job.failedAt?.toISOString() ?? null,
+    attempts: attemptRows.filter(attempt => attempt.jobId === job.id).map(attemptView) })) }
 }
 
 /** Operator action: read the platform and settle an uncertain job. */

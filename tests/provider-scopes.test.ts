@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { defaultMetaScopes } from '../src/platforms/meta/adapter.js'
+import { defaultTikTokScopes } from '../src/platforms/tiktok/adapter.js'
 import { defaultYoutubeScopes, youtubeReplyScope } from '../src/platforms/youtube/adapter.js'
 import { expandScope, replyOnlyScopes, scopesToPin } from '../src/provider-scopes.js'
 
@@ -10,6 +11,8 @@ describe('provider app scopes', () => {
     // Comment reads already needed these: they stay.
     expect(scopesToPin('meta', { withoutReplies: true })).toContain('instagram_manage_comments')
     expect(replyOnlyScopes.instagram).toBeUndefined()
+    // TikTok's Display API defaults: statistics, videos and the name.
+    expect(scopesToPin('tiktok', { withoutReplies: true })).toEqual(defaultTikTokScopes)
   })
 
   it('takes Google scopes by their last part, and refuses an empty list or a browser platform', () => {

@@ -103,7 +103,7 @@ export class InstagramLoginAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, describesPhotos: true, ...formatsOf('instagram_account') }
+    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, takesTrial: true, labels: ['aiGenerated'], describesPhotos: true, ...formatsOf('instagram_account') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[]) {

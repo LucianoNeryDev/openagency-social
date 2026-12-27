@@ -22,7 +22,7 @@ request cannot succeed later: it also answers `detail.restart: true`, and
 | --- | --- |
 | `POST /v1/connect/start` | `{organizationId, providerAppId}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. |
 | `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
-| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, maxCollaborators?, maxUserTags?, takesLocation?, replyAudiences?, topicMaxLength?, formats?, describesPhotos, replies, privateReplies, hidesComments, likesComments, switchesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `maxCollaborators`: how many accounts a post can [invite as co-authors](#collaborators-on-instagram); absent where none. `maxUserTags`: how many [people](#people-tagged-on-instagram) a photo, reel or story can tag; absent where none. `takesLocation`: a post can say the [place](#the-place-of-an-instagram-post) it is at. `replyAudiences`: who a post can leave its [replies](#who-can-reply) to; `topicMaxLength`: the longest [topic](#the-topic-of-a-threads-post) it can carry; each absent where it takes none. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
+| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, maxCollaborators?, maxUserTags?, takesLocation?, takesMusic?, takesTrial?, labels?, replyAudiences?, topicMaxLength?, formats?, describesPhotos, replies, privateReplies, hidesComments, likesComments, switchesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `maxCollaborators`: how many accounts a post can [invite as co-authors](#collaborators-on-instagram); absent where none. `maxUserTags`: how many [people](#people-tagged-on-instagram) a photo, reel or story can tag; absent where none. `takesLocation`: a post can say the [place](#the-place-of-an-instagram-post) it is at. `takesMusic`: a reel can play a [track](#music-under-a-reel) of the platform's library; `takesTrial`: a reel can be [tried](#trial-reels) on people who do not follow the account first; `labels`: what a post can [declare](#ai-and-paid-partnership-labels), `aiGenerated` or `paidPartnership`; each absent where not. `replyAudiences`: who a post can leave its [replies](#who-can-reply) to; `topicMaxLength`: the longest [topic](#the-topic-of-a-threads-post) it can carry; each absent where it takes none. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
 | `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?, timeZone?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in the organization's `timeZone`: an IANA name such as `America/New_York`, written exactly as the database lists it, `Europe/Rome` until one is set. A `PUT` without `maxPostsPerChannelPerDay` or `timeZone` keeps the stored one; `GET` and `PUT` answer both. Any other name, a UTC offset included, is refused (`invalid_time_zone`). The zone cannot change while any job of the tenant is `queued`, `running` or `uncertain` (`409 time_zone_has_queued_jobs`, nothing in the request is stored); a `PUT` that omits or repeats the stored zone still works. |
@@ -84,7 +84,8 @@ login (`connect/finish`) brings it back.
 ## Media
 
 `POST /v1/tenants/:org/media?name=<file name>` with a raw JPEG or PNG body of
-at most 10 MB, or an MP4 of at most 1 GB, and `Content-Type` matching the file.
+at most 10 MB, or an MP4 or MOV of at most 1 GB, and `Content-Type` matching the
+file (`video/mp4` and `video/quicktime` both do for either video).
 The body may be chunked; the file is stored as it arrives, 16 MiB at a time.
 Returns `201 {id, name, mimeType, sizeBytes, width, height, durationMs,
 videoCodec, audioCodec}`; the pixel size comes from the file header and is
@@ -94,6 +95,14 @@ video track's display size after its rotation, and the codecs as MP4
 sample entries (`avc1` H.264, `hvc1`/`hev1` HEVC, `av01`, `vp09`; `mp4a`
 AAC, `Opus`), null when there is no such track or the file does not say.
 Images have null there.
+
+A MOV (QuickTime, what an iPhone records) is stored as an MP4, its name ending
+in `.mp4`: H.264 or HEVC video and AAC sound are the same data in both, so only
+the file's index is rewritten, nothing is encoded again and the size stays the
+same. One recorded in another format (ProRes, uncompressed sound), or cut short,
+is refused with `400 unsupported_video` and the reason in the message. From any
+video the notes a phone writes in its index are left out: the place, the phone's
+model, the date.
 
 Each tenant may store up to `MEDIA_QUOTA_BYTES` of media (default 20 GiB;
 0 for no quota). An upload that would go over it is refused with `413
@@ -377,6 +386,47 @@ when it has to be connected again, `503 platform_unavailable` when the platform
 does not answer. Other places are not searched: Meta's Page search needs a
 feature this app does not have.
 
+### Music under a reel
+
+`settings.music` on an Instagram reel, `{"id": "587784541076604", "title":
+"Birthday Wish", "artist": "Shuba", "musicVolume": 80, "videoVolume": 50}`,
+plays a track of Instagram's own library under the video (`audio_configuration`,
+[Audio API](https://developers.facebook.com/docs/instagram-platform/content-publishing/audio-api),
+read 2026-12-27). The volumes, 1 to 100 and 100 when left out, are the track's
+and the video's own sound. `title` and `artist` are what the approver reads;
+Instagram is sent the rest. A track Instagram does not take fails the job before
+anything is visible. Only accounts linked to a Facebook Page have it: they say
+`takesMusic: true`.
+
+`GET /v1/tenants/:org/channels/:channel/audio?q=…&kind=music` → `{tracks: [{id,
+title, artist, durationMs, previewUrl, url}]}`, at most 50, finds one, or the
+popular ones without `q`. `kind` is `music` (the default) or `original_sound`, the
+sounds people made for their own videos, whose `artist` is their @username.
+Instagram offers the tracks it authorised for other apps, fewer than its own app
+shows. `previewUrl` plays one for about a day and a half, and `url` is its page on
+Instagram; either can be null. It is one read of the platform, stored nowhere,
+with the errors of the place above (`409 not_supported`, `409 channel_inactive`,
+`503 platform_unavailable`).
+
+### Trial reels
+
+`settings.trial` on an Instagram reel shows it to people who do not follow the
+account first (`trial_params`,
+[Content publishing](https://developers.facebook.com/docs/instagram-platform/content-publishing),
+read 2026-12-27): `manual`, until somebody shares it with everyone in the app, or
+`performance`, when Instagram shares it by itself if it does well. Which accounts
+may is Instagram's to say; a refusal fails the job before anything is visible.
+Channels that take it say `takesTrial: true`.
+
+### AI and paid partnership labels
+
+`settings.aiGenerated: true` on an Instagram `feed`, `carousel` or `reel` shows the
+post as made with AI (`is_ai_generated`, same page), and
+`settings.paidPartnership: true` as paid for by a brand (`is_paid_partnership`),
+without naming the brand. The page does not name stories, so they take neither.
+The second needs an account linked to a Facebook Page. A channel lists those it
+takes in `labels`.
+
 ### Who can reply
 
 `settings.replyAudience` leaves the replies to a post to some people; without it
@@ -590,10 +640,11 @@ Instagram's own login (`instagram`), take the formats above; without one,
 either an image post or a reel. An
 image post is 1 to 10 JPEG images of at most 8 MB each, with an aspect ratio
 between 4:5 and 1.91:1 (several become a carousel), and no settings but
-`format`, `firstComment`, `collaborators` and `location`, and `userTags` on a single photo. A reel is
+`format`, `firstComment`, `collaborators`, `location`, `aiGenerated` and
+`paidPartnership`, and `userTags` on a single photo. A reel is
 one MP4 video, optionally followed by one JPEG cover, with the settings
 `{"shareToFeed": true, "thumbOffsetMs": 15000}` besides (both optional; the offset
-picks the cover frame when no cover image is attached). The caption is limited
+picks the cover frame when no cover image is attached), and `music` and `trial`. The caption is limited
 to 2,200 characters. The video must be H.264 or HEVC with AAC sound (or
 none), 3 seconds to 15 minutes long and at most 300 MB, as Instagram's
 [reel specifications](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media#reel-specifications)
@@ -624,6 +675,7 @@ ordinary video.
 | `POST /v1/jobs/cancel` | `{organizationId, postId, revision}` → per job `cancelled`, or `too_late` with its current state. |
 | `POST /v1/jobs/restore` | `{organizationId, postId, revision}` brings back the jobs a pause cancelled (`cancelled` with `lastError` `paused`), for Portal's "Ripristina" once the pause is lifted → per job `{jobId, channelId, state, result}`. `result` is `restored` (queued again, `lastError` null, to start now or at `publishAt` if still ahead), `paused` (publishing is still paused for its channel), `too_late` (more than 59 minutes past `publishAt`: submit a new revision), `channel_inactive`, `channel_access_expired`, `daily_limit` (the channel's day filled up meanwhile) or `not_cancelled_by_pause` (any other state, or cancelled by a person). Unknown post: `404`. |
 | `GET /v1/jobs?organizationId=&postId=` | Jobs with state, attempt count, receipt, last error, the base `failureCode` and `failedAt` (the instant the job last failed; both null unless it failed), `deletedAt` once a person had it [deleted](#deleting-a-post) and `editedAt` once one [edited](#editing-a-post) it; `followUpRetry` while its first comment or thread can be [tried again](#trying-a-follow-up-again). |
+| `GET /v1/jobs/attempts?organizationId=&jobIds=` | Delivery timeline of up to 20 jobs of the organization (comma-separated UUIDs), oldest attempt first: per job its `id`, `channelId`, `state`, `attemptCount`, `lastError`, `failureCode`, `failedAt`, and `attempts` (each with `startedAt`, `finishedAt`, `sentAt`, `outcome`, `errorCode`, `detail`). Unknown IDs and other tenants' jobs are left out. |
 | `POST /v1/jobs/:id/reconcile` | `{organizationId}`. Reads the platform for an `uncertain` job: `published`, `failed`, `ambiguous` or `too_early`. A post matches when its caption equals the job's once both are normalised (Unicode NFKC, emoji variation selectors and zero-width characters removed, whitespace collapsed), or, when none does, when the first 60 characters of a caption of 20 or more agree and the post appeared within 30 minutes of the attempt (Meta may trim a caption or change its hashtags and emojis). Posts other jobs hold are skipped. On Facebook, posts the Page hid or made with `unpublished` are found in the feed (`include_hidden`) when the published posts have no match. A Facebook `video` or `reel` is looked for among the Page's videos or reels (`/{page-id}/videos`, `/{page-id}/video_reels`) by its description. A `story`, which has no text, is the one story made within 30 minutes of the attempt that no other job holds (`/{page-id}/stories`, Instagram's `/{ig-user-id}/stories`); two are `ambiguous`, and a story with no readable time is not taken. Stories are listed for 24 hours only, so a story not found a day or more after its attempt is `ambiguous` (a person decides with `resolve`), never `failed`. |
 | `POST /v1/jobs/:id/resolve` | A person settles an `uncertain` job: `{organizationId, outcome: "published", externalId, url?, resolvedByUserId}` (the post's platform ID, so metrics and replies keep working; refused with `receipt_taken` when another post of the channel has it) or `{organizationId, outcome: "not_published", resolvedByUserId}` (`failed`, `resolved_not_published`; submit a new revision to post it). Any other state: `409 not_uncertain`. |
 | `POST /v1/jobs/:id/retry` | `{organizationId, approvedByUserId, approvedAt, publishAt?}`. Sends one `failed` job again after a person's approval, through the same checks as `POST /v1/jobs` (publishing not paused, channel active and access not expired, daily limit and Instagram's limit with room): the job is queued again from the start with a new attempt count, `lastError`, `failureCode` and `failedAt` cleared. Its time stays `publishAt`, or five minutes from now when a retry time is not given; a given time must be at least five minutes ahead. A job `queued`, `running` or `uncertain` is refused (`409 retry_pending`, nothing sent); a `published` one `409 already_published`; any other state `409 not_failed`; one whose post was since submitted to that channel as a later revision `409 newer_revision` (`detail.revision`), whatever became of that one. |
@@ -793,6 +845,10 @@ platform does not give for that post:
 | Instagram (Page-linked) | likes, comments | `instagram_manage_insights` for the others |
 | Instagram (own login) | likes, comments | `instagram_business_manage_insights` for the others |
 | YouTube | views, likes, comments (`youtube.readonly`) | |
+
+When Facebook refuses a Page post's or video's reactions, comments and shares
+together, each is asked for alone, so one the token may not see does not hide
+the others. A post it may see nothing of is a failed read.
 
 A channel connected before its app asked for an insights permission keeps
 reporting those metrics as unavailable until it is connected again.
@@ -1096,8 +1152,8 @@ answer: drafts and automatic answers go on. The event log records
 
 With `OUTSIDE_POSTS=true` (off by default) the engine also reads the comments
 of posts made on the platform's own app or website, or before the account was
-connected: Instagram, YouTube, Facebook Pages, Threads, Bluesky and browser
-channels. It lists an account's newest posts with the account's numbers, every
+connected: Instagram, YouTube, Facebook Pages, Threads, Bluesky, TikTok
+(Display API channels) and browser channels. It lists an account's newest posts with the account's numbers, every
 six hours (every half hour while a webhook watches the account; browser
 channels at their own pace), and takes those of the last 30 days, from a
 quarter of an hour after they came out.
@@ -1655,7 +1711,7 @@ and not tried again, 131005 `missing_permission`, 133010
 `payment_required`, 131000 and 5xx `uncertain`. Failed statuses use the
 same codes in `deliveryErrorCode`.
 
-### Linked by QR code
+### Linked by QR code or phone number
 
 A WhatsApp account can instead be linked as a companion device
 ([ADR 0007](adr/0007-whatsapp-linked-devices.md)): channel kind
@@ -1664,15 +1720,23 @@ This is not an official API, and WhatsApp may ban the account.
 
 | Request | Answer |
 | --- | --- |
-| `POST /v1/tenants/:org/whatsapp/links` | `201 {link}`: starts a pairing, replacing the tenant's pending one |
-| `GET /v1/tenants/:org/whatsapp/links/:link` | `{link}`; ask every two seconds while it is `starting` or `qr` |
+| `POST /v1/tenants/:org/whatsapp/links` `{phoneNumber?}` | `201 {link}`: starts a pairing, replacing the tenant's pending one |
+| `GET /v1/tenants/:org/whatsapp/links/:link` | `{link}`; ask every two seconds while it is `starting`, `qr` or `code` |
 | `DELETE /v1/tenants/:org/whatsapp/links/:link` | `{cancelled: true}` |
 
-`link` is `{id, state, qr, channelId, error, expiresAt}`. `state` is
+`link` is `{id, state, qr, code, channelId, error, expiresAt}`. `state` is
 `starting`, `qr` (draw `qr` as a QR code; it changes every few seconds),
-`connected` (`channelId` is set), `expired` or `failed` (`error`:
-`number_linked_elsewhere` or `connection_failed`). The person scans it in
-WhatsApp under Settings, Linked devices.
+`code` (show `code`, eight characters that do not change), `connected`
+(`channelId` is set), `expired` or `failed` (`error`:
+`number_linked_elsewhere`, `number_refused` or `connection_failed`). The
+person scans the QR code in WhatsApp under Settings, Linked devices.
+
+With `phoneNumber` (8 to 15 digits with the country code, a leading `+`
+allowed) there is nothing to scan, for a person whose only screen is that
+phone: WhatsApp notifies it, and the person types `code` under Settings,
+Linked devices, Link with phone number instead. `number_refused` means
+WhatsApp gave no code for that number. Since each request reaches a phone, a
+tenant can ask for 10 codes an hour (`429 rate_limited`).
 
 The channel then behaves like any message channel. Disconnecting it
 (`DELETE` on the channel) removes the device from the account. If the person

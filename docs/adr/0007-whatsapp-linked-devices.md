@@ -22,7 +22,9 @@ offers to third parties.
   other direct message.
 - **Pairing** is started by the control plane, which shows the QR code until
   it is scanned (`POST /v1/tenants/:org/whatsapp/links`). Pairings live in
-  memory and expire after three minutes.
+  memory and expire after three minutes. WhatsApp's other way, a code typed
+  on the phone with that number, serves people who have only the phone (added
+  2026-12-27).
 - **The engine holds the connection** (one engine runs per database), with
   [Baileys](https://github.com/WhiskeySockets/Baileys). No extra service.
 - **The session is a credential**: device identity and Signal keys are
