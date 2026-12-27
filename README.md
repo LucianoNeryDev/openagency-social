@@ -39,6 +39,21 @@ control plane ── approved revision ──► engine ──► platform APIs 
       └────────── receipts, status, webhooks ──── Threads, Pinterest, Reddit)
 ```
 
+## A look at it
+
+The engine is driven by a control plane. These are the OpenAgency portal (our
+own control plane, not part of this repository) with the fictional "Pasticceria
+Esempio" demo data used by the end-to-end tests:
+
+| Composer | Approvals |
+| --- | --- |
+| ![Composer with a draft post, its channels and formats](docs/screenshots/composer.png) | ![Approvals inbox: comments and posts waiting for a person](docs/screenshots/approvals.png) |
+| **Planner** | **Calendar** |
+| ![Posts waiting for approval and scheduled](docs/screenshots/planner.png) | ![Month calendar with the planned posts](docs/screenshots/calendar.png) |
+
+A 75-second screen recording of the same flow is in
+[docs/screenshots/showcase-flow.mp4](docs/screenshots/showcase-flow.mp4).
+
 ## What it does
 
 Official platform APIs (Meta's Graph API and WhatsApp Cloud API, the YouTube
