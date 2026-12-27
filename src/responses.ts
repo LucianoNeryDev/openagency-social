@@ -268,26 +268,32 @@ export function decodeCursor(cursor: string) {
 }
 
 /**
- * Responses in the order they were first seen. Without `after`, the newest
- * `limit`, newest first; with it, those first seen after the cursor, oldest
- * first, so a client can append. `status` covers the requested jobs, or the
- * newest 500 jobs with stored responses or checked in the last 90 days.
+ * Responses in the order they were first seen. Without a cursor, the newest
+ * `limit`, newest first; after one, those first seen since, oldest first, so
+ * a client can append; before one, those first seen earlier, newest first.
+ * `cursor` goes on from the newest of them, `next` back from the oldest.
+ * `status` covers the requested jobs, or the newest 500 jobs with stored
+ * responses or checked in the last 90 days.
  */
-export async function readResponses(context: EngineContext, organizationId: string, options: { jobIds?: string[], after?: string, limit: number }) {
+export async function readResponses(context: EngineContext, organizationId: string, options: { jobIds?: string[], channelId?: string, after?: string, before?: string, limit: number }) {
   const after = options.after ? decodeCursor(options.after) : null
-  const scope = and(eq(postResponses.organizationId, organizationId), options.jobIds ? inArray(postResponses.jobId, options.jobIds) : undefined)
+  const before = options.before ? decodeCursor(options.before) : null
+  const scope = and(eq(postResponses.organizationId, organizationId), options.jobIds ? inArray(postResponses.jobId, options.jobIds) : undefined,
+    options.channelId ? eq(postResponses.channelId, options.channelId) : undefined)
   // The dashboard reply a response came from, by the platform's reply ID.
   const replyId = sql<string | null>`(select ${replies.replyId} from ${replies} where ${replies.channelId} = ${postResponses.channelId}
     and ${replies.platformReplyId} = ${postResponses.externalId} limit 1)`
   const rows = await context.db.select({ response: postResponses, platform: channels.platform, replyId }).from(postResponses)
     .innerJoin(channels, eq(channels.id, postResponses.channelId))
-    .where(and(scope, after ? sql`(${postResponses.firstSeenAt}, ${postResponses.id}) > (${after.firstSeenAt}, ${after.id})` : undefined))
+    .where(and(scope, after ? sql`(${postResponses.firstSeenAt}, ${postResponses.id}) > (${after.firstSeenAt}, ${after.id})` : undefined,
+      before ? sql`(${postResponses.firstSeenAt}, ${postResponses.id}) < (${before.firstSeenAt}, ${before.id})` : undefined))
     .orderBy(...(after ? [asc(postResponses.firstSeenAt), asc(postResponses.id)] : [desc(postResponses.firstSeenAt), desc(postResponses.id)]))
     .limit(options.limit)
   const newest = after ? rows.at(-1) : rows[0]
   const cursor = newest ? encodeCursor(newest.response.firstSeenAt, newest.response.id) : options.after ?? null
+  const oldest = after ? undefined : rows.at(-1)
 
-  const statusJobIds = options.jobIds ?? await statusJobsOf(context, organizationId)
+  const statusJobIds = options.jobIds ?? await statusJobsOf(context, organizationId, options.channelId)
 
   return {
     responses: rows.map(({ response, platform, replyId }) => ({
@@ -299,6 +305,7 @@ export async function readResponses(context: EngineContext, organizationId: stri
     })),
     status: await responseStatus(context, organizationId, statusJobIds),
     cursor,
+    next: oldest && rows.length === options.limit ? encodeCursor(oldest.response.firstSeenAt, oldest.response.id) : null,
   }
 }
 
@@ -313,16 +320,17 @@ export const maxStatusJobs = 500
  * `jobs_organization_publish`, and find each job's check or responses by job
  * ID; each list is cut at 500 before they are merged.
  */
-async function statusJobsOf(context: EngineContext, organizationId: string) {
+async function statusJobsOf(context: EngineContext, organizationId: string, channelId?: string) {
   const now = clock(context).getTime()
   const newest = [desc(jobs.publishAt), desc(jobs.id)]
+  const tenant = and(eq(jobs.organizationId, organizationId), channelId ? eq(jobs.channelId, channelId) : undefined)
   const [checked, answered] = await Promise.all([
     context.db.select({ id: jobs.id, publishAt: jobs.publishAt }).from(jobs).innerJoin(responseChecks, eq(responseChecks.jobId, jobs.id))
-      .where(and(eq(jobs.organizationId, organizationId), gt(jobs.publishAt, new Date(now - responsesWindowMs))))
+      .where(and(tenant, gt(jobs.publishAt, new Date(now - responsesWindowMs))))
       .orderBy(...newest).limit(maxStatusJobs),
     // Responses are deleted at the retention horizon: older jobs have none.
     context.db.select({ id: jobs.id, publishAt: jobs.publishAt }).from(jobs)
-      .where(and(eq(jobs.organizationId, organizationId), gt(jobs.publishAt, new Date(now - responsesRetentionMs)),
+      .where(and(tenant, gt(jobs.publishAt, new Date(now - responsesRetentionMs)),
         exists(context.db.select({ one: sql`1` }).from(postResponses).where(eq(postResponses.jobId, jobs.id)))))
       .orderBy(...newest).limit(maxStatusJobs),
   ])

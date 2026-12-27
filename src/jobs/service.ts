@@ -16,7 +16,7 @@ import { lastStartMs } from './worker.js'
 import { textLength } from '../text-length.js'
 import { formatOf, oneByOneThreads, textRule } from '../platforms/formats.js'
 import { checkInstagramLimit } from './publishing-limit.js'
-import { followUpsOnPublish } from './follow-ups.js'
+import { followUpsOnPublish, retryableFollowUp } from './follow-ups.js'
 
 /** Facebook formats that publish an MP4 by URL. */
 const facebookVideoFormats = new Set(['video', 'reel', 'story'])
@@ -50,7 +50,7 @@ export function jobView(job: JobRow) {
   return { id: job.id, postId: job.postId, revision: job.revision, channelId: job.channelId, state: job.state,
     publishAt: job.publishAt.toISOString(), attemptCount: job.attemptCount, receipt: job.receipt,
     lastError: job.lastError, failureCode: job.failureCode, failedAt: job.failedAt ? job.failedAt.toISOString() : null,
-    deletedAt: job.deletedAt?.toISOString() ?? null, editedAt: job.edit?.at ?? null,
+    followUpRetry: retryableFollowUp(job) !== null, deletedAt: job.deletedAt?.toISOString() ?? null, editedAt: job.edit?.at ?? null,
     updatedAt: job.updatedAt.toISOString() }
 }
 
