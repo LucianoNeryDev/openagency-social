@@ -24,6 +24,7 @@ import type { PlatformAdapter } from '../src/platforms/types.js'
 import { claimNextReply, replyDigest, replyRequestKey, submitReply, type ReplySubmission } from '../src/replies.js'
 import { applyRetention } from '../src/retention.js'
 import { answeringHealth } from '../src/jobs/health.js'
+import { listMentions } from '../src/mentions.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
 const required = process.env.REQUIRE_DATABASE_TESTS === 'true'
@@ -750,6 +751,10 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
     expect(drafter.inputs).toHaveLength(calls)
     await expect(reviseDraft({ ...context, draftModel: undefined }, org, { kind: 'message', conversationId: chat.id, current: null, instruction: 'x' }))
       .rejects.toMatchObject({ status: 503, code: 'drafting_unavailable' })
+    // The list of mentions says it beforehand.
+    expect(await listMentions(context, org, { limit: 1 })).toMatchObject({ drafts: true })
+    expect(await listMentions(context, `org-${randomUUID()}`, { limit: 1 })).toMatchObject({ drafts: false })
+    expect(await listMentions({ ...context, draftModel: undefined }, org, { limit: 1 })).toMatchObject({ drafts: false })
   })
 
   it('keeps on the item\'s row what a failed drafting call used, and a decision that was charged for a reply it could not use', async () => {

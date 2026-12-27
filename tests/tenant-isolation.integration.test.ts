@@ -138,7 +138,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
       .toEqual({ status: 200, body: { responses: [], status: [], cursor: null, next: null } })
     expect(await call('GET /v1/tenants/:org/outside-posts', tenantB('/outside-posts'))).toEqual({ status: 200, body: { posts: [] } })
     expect(await call('GET /v1/tenants/:org/outside-posts', `/v1/tenants/${a}/outside-posts`)).toMatchObject({ body: { posts: [{ externalId: 'outside-a' }] } })
-    expect(await call('GET /v1/tenants/:org/mentions', tenantB(`/mentions?channelId=${ids.channel}`))).toEqual({ status: 200, body: { mentions: [], channels: [], next: null } })
+    expect(await call('GET /v1/tenants/:org/mentions', tenantB(`/mentions?channelId=${ids.channel}`))).toEqual({ status: 200, body: { mentions: [], channels: [], next: null, drafts: false } })
     expect(await call('GET /v1/tenants/:org/mentions', `/v1/tenants/${a}/mentions`)).toMatchObject({ body: { mentions: [{ externalId: 'mention-a' }], channels: [{ state: 'ok' }] } })
     expect(await call('GET /v1/tenants/:org/replies', tenantB(`/replies?requestKeys=${ids.replyKey}`))).toEqual({ status: 200, body: { replies: [] } })
     expect(await call('GET /v1/tenants/:org/conversations', tenantB('/conversations'))).toMatchObject({ status: 200, body: { conversations: [] } })

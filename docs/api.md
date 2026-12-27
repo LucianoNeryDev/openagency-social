@@ -1254,14 +1254,16 @@ and lists nowhere:
 | Google Business Profile | Reviews of the place (`review`), the 50 written or changed last | `reviews`, with `business.manage` |
 
 `GET /v1/tenants/:org/mentions` (`channelId`, `after`, `limit` up to 100,
-default 50) answers `{mentions, channels, next}`, newest first by when each came
+default 50) answers `{mentions, channels, next, drafts}`, newest first by when each came
 out: `id`, `channelId`, `platform`, `kind`, `externalId`, `author` (`name`,
 `handle`, either may be null), `text`, `url`, `rating`, `answeredAt`,
 `publishedAt`, `firstSeenAt`, `answers` and `answer`
 ([below](#answering-a-mention)). `rating` is a review's stars, 1 to 5, and
 `answeredAt` when the business answered it, from here or on Google; both are
 null elsewhere.
-Send `next` as `after` for older ones. `channels` says how reading goes on each
+Send `next` as `after` for older ones. `drafts` says whether an answer can be
+[drafted on request](#revising-a-draft): false without a drafting model or
+without answering settings for the tenant. `channels` says how reading goes on each
 account: `ok`, `failing`, or `unavailable` with a `reason`, such as a missing
 permission, tried again once a day. Meta may not say whether a permission is
 missing or the app no longer sees the account: the `reason` then names both. An
