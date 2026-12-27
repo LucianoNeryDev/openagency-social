@@ -1,0 +1,1 @@
+ALTER TABLE "post_responses" ADD COLUMN "can_reply" boolean;

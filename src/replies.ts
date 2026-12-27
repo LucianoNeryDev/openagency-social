@@ -222,11 +222,11 @@ async function linkedView(executor: Executor, reply: Reply): Promise<ReplyView> 
 async function threadTop(executor: Executor, channelId: string, jobId: string, parentExternalId: string, deepThreads: boolean) {
   let current = parentExternalId
   for (let depth = 0; depth < maxThreadDepth; depth++) {
-    const [row] = await executor.select({ jobId: postResponses.jobId, parent: postResponses.parentExternalId }).from(postResponses)
+    const [row] = await executor.select({ jobId: postResponses.jobId, parent: postResponses.parentExternalId, canReply: postResponses.canReply }).from(postResponses)
       .where(and(eq(postResponses.channelId, channelId), eq(postResponses.externalId, current))).limit(1)
-    if (!row) return depth === 0 ? null : { target: current, resolved: !deepThreads }
+    if (!row) return depth === 0 ? null : { target: current, resolved: !deepThreads, canReply: null }
     if (row.jobId !== jobId) return null
-    if (!row.parent) return { target: current, resolved: true }
+    if (!row.parent) return { target: current, resolved: true, canReply: row.canReply }
     current = row.parent
   }
   return { target: current, resolved: !deepThreads }
@@ -340,6 +340,7 @@ export async function submitReply(context: EngineContext, organizationId: string
     // A browser answers under the comment itself, as a person would.
     if (thread && (rules.exactTarget || inPrivate)) thread = { target: input.parentExternalId, resolved: true }
     if (!thread) throw conflict('comment_gone', 'The comment is not among the post\'s responses')
+    if (thread.canReply === false) throw conflict('reply_not_allowed', 'The comment cannot be replied to (canReply is false)')
 
     // Counted under a lock per channel, and per provider app on YouTube, so concurrent submissions cannot both pass.
     await advisoryLock(transaction, `reply-channel:${channel.id}`)

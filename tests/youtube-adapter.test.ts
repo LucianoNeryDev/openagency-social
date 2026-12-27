@@ -472,6 +472,22 @@ describe('YouTube analytics', () => {
     expect(calls[1]!.url.searchParams.get('pageToken')).toBe('page-2')
   })
 
+  it('takes canReply from the comment thread snippet, where YouTube sends it, not from the comment snippet', async () => {
+    const { adapter } = fakeGoogle([
+      json({ items: [{ snippet: { topLevelComment: comment('Ug1', '2030-01-01T10:00:00Z'), totalReplyCount: 1, canReply: false } }] }),
+      json({ items: [
+        { snippet: { topLevelComment: comment('Ug2', '2030-01-01T09:00:00Z'), totalReplyCount: 0, canReply: true } },
+        // A comment-level canReply is not part of CommentThread and must not leak into the response.
+        { snippet: { topLevelComment: comment('Ug3', '2030-01-01T08:00:00Z', { canReply: false }), totalReplyCount: 0 } },
+      ] }),
+    ])
+    const input = { channel, token: 'ya29.access', externalId: 'vid00000001' }
+    expect(await adapter.responses(null, input)).toMatchObject({ kind: 'ok', responses: [{ externalId: 'Ug1', canReply: false }] })
+    const second = await adapter.responses(null, input)
+    expect(second).toMatchObject({ kind: 'ok', responses: [{ externalId: 'Ug2', canReply: true }, { externalId: 'Ug3' }] })
+    expect(second.kind === 'ok' && 'canReply' in second.responses[1]!).toBe(false)
+  })
+
   it('reports disabled comments as unavailable and quota errors as rate limits', async () => {
     const { adapter } = fakeGoogle([apiError(403, 'commentsDisabled'), apiError(403, 'quotaExceeded')])
     const input = { channel, token: 'ya29.access', externalId: 'vid00000001' }

@@ -128,7 +128,8 @@ const commentSchema = z.object({ id: z.string().min(1).max(200), snippet: commen
 const commentThreadsSchema = z.object({
   nextPageToken: z.string().max(1_000).optional(),
   items: z.array(z.object({
-    snippet: z.object({ topLevelComment: commentSchema, totalReplyCount: z.number().int().nonnegative().optional() }),
+    // `canReply` sits on the thread's snippet (CommentThread.snippet), not on the comment itself.
+    snippet: z.object({ topLevelComment: commentSchema, totalReplyCount: z.number().int().nonnegative().optional(), canReply: z.boolean().optional() }),
     replies: z.object({ comments: z.array(commentSchema.extend({ snippet: commentSnippetSchema.extend({ parentId: z.string().max(200).optional() }) })).max(100) }).optional(),
   })).max(100).default([]),
 })
@@ -532,14 +533,15 @@ export class YoutubeAdapter implements PlatformAdapter {
       }
       for (const thread of result.items) {
         const top = thread.snippet.topLevelComment
-        const entries = [{ comment: top, parent: null, replyCount: thread.snippet.totalReplyCount ?? null },
-          ...(thread.replies?.comments ?? []).map(reply => ({ comment: reply, parent: top.id, replyCount: null }))]
-        for (const { comment, parent, replyCount } of entries) {
+        const entries = [{ comment: top, parent: null, replyCount: thread.snippet.totalReplyCount ?? null, canReply: thread.snippet.canReply },
+          ...(thread.replies?.comments ?? []).map(reply => ({ comment: reply, parent: top.id, replyCount: null, canReply: undefined as boolean | undefined }))]
+        for (const { comment, parent, replyCount, canReply } of entries) {
           const publishedAt = Date.parse(comment.snippet.publishedAt)
           if (Number.isNaN(publishedAt)) continue
           responses.push({ externalId: comment.id, parentExternalId: parent, authorName: comment.snippet.authorDisplayName ?? null, authorHandle: null,
             text: comment.snippet.textDisplay ?? '', likeCount: comment.snippet.likeCount ?? null, replyCount, publishedAt: new Date(publishedAt),
-            url: commentUrl(input.externalId, comment.id), fromChannel: comment.snippet.authorChannelId?.value === input.channel.externalId })
+            url: commentUrl(input.externalId, comment.id), fromChannel: comment.snippet.authorChannelId?.value === input.channel.externalId,
+            ...(canReply === undefined ? {} : { canReply }) })
         }
       }
       pageToken = result.nextPageToken

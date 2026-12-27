@@ -1382,6 +1382,7 @@ channel; on YouTube and Instagram 10 public replies a day per channel;
 on YouTube also 20 a Pacific day per Google provider app, across
 tenants), `duplicate_text` (a public YouTube or Instagram reply with the
 same exact text is already queued or was sent by this organization),
+`reply_not_allowed` (YouTube reported `canReply: false` for the comment),
 `comment_gone` (the comment is not a stored response of that post,
 or the post is not published), `not_supported` and `revision_conflict` (the
 key was used with other fields, or the revision under another key), and the
@@ -1414,6 +1415,12 @@ States: `queued`, `sending`, `sent`, `failed`, `uncertain`, `cancelled`.
   reservation that took that long), or when its refusal came back after it.
   Nothing is sent after the hour, and a request still in flight is
   abandoned at the hour (it is then uncertain).
+- On YouTube API channels two public replies go out at least five to twenty
+  minutes apart (chosen from the second reply's ID); a due reply waits until
+  then instead of failing. When that next slot would fall past the last start
+  allowed before the hour, the reply fails as `too_late` at its claim instead
+  of going out early. The worker still never sends past the hour, and a retry
+  keeps its usual backoff.
 - A lost or unreadable answer, a timeout, any network failure of the send (a
   reset, a refused connection or a failed DNS lookup included) or a 5xx is
   `uncertain`, and so is a
@@ -2043,7 +2050,10 @@ In order:
    (`decision_failed`). A failed risk call on a `never` case or without a
    policy keeps its reason and records `errorCode`.
 9. With `enabled: false`, an `auto` result keeps its numbers but is `review`
-   (`automation_off`).
+   (`automation_off`). So is an `auto` result on a browser account, and one
+   on a YouTube channel: a YouTube reply goes out only after a person
+   approves it (E221), and an automatic submission is refused with
+   `guard_person`.
 
 Every item the step decides gets a risk level when `LIQUID_API_KEY` is set
 and the call succeeds. Items the step never takes (DMs past the 24-hour
@@ -2209,6 +2219,7 @@ newest message's. Both are null for drafts made before they were kept
 | Code | Refused when |
 | --- | --- |
 | `guard_draft` | The draft is not the tenant's, or answers another conversation or comment. |
+| `guard_person` | The comment is on a YouTube channel: a YouTube reply goes out only after a person approves it, never automatically (E221). |
 | `guard_decision` | The draft's decision is not `auto`, or its stored risk score is missing, or not strictly below the `riskThreshold` stored with it or the tenant's current one, whichever is lower; or it came from a learned answer and `learning` is now off, or that answer was forgotten, approved again or edited after the draft. |
 | `guard_settings` | The tenant's current settings do not have `enabled`, `drafts` and the kind on. |
 | `guard_foreign_link` | The draft links to a host that is not the brand's under the tenant's current settings and context ([Links in a draft](#links-in-a-draft)); `detail.hosts` lists them. |
@@ -2220,9 +2231,9 @@ newest message's. Both are null for drafts made before they were kept
 
 The worker checks again when the send is due, under the same settings lock
 a settings change takes: `guard_draft` (the draft is gone),
-`guard_superseded`, `guard_decision`, `guard_settings` and
-`guard_foreign_link` are evaluated against the settings stored at that
-moment. A `guard_foreign_link` refusal for other hosts than the draft
+`guard_person`, `guard_superseded`, `guard_decision`, `guard_settings` and
+`guard_foreign_link` are evaluated again; the settings guards against the
+settings stored at that moment. A `guard_foreign_link` refusal for other hosts than the draft
 recorded (a domain taken off `allowedLinkDomains` since) stores them in
 `draft.foreignLinkHosts` and puts the draft back in the outbox, with
 `drafts.available`. One that fails now cancels the
