@@ -84,11 +84,21 @@ export interface LinkedSocket {
   react(recipient: string, messageId: string, emoji: string | null): Promise<void>
   /** Deletes for everyone a message the account sent. */
   revoke(recipient: string, messageId: string): Promise<void>
+  /**
+   * The eight characters the account's owner types on the phone in place of
+   * scanning a QR code; WhatsApp also notifies that phone. Only before the
+   * account is linked, once a QR code was given. Rejects with
+   * `NumberRefusedError` when WhatsApp does not take the number.
+   */
+  requestCode(phone: string): Promise<string>
   /** Removes this device from the account. */
   logout(): Promise<void>
   /** Ends the connection and keeps the session. */
   close(): Promise<void>
 }
+
+/** WhatsApp gives no code for the number: it is wrong, or has no account. */
+export class NumberRefusedError extends Error {}
 
 export type LinkedTransport = (store: LinkAuthStore, events: LinkedEvents) => Promise<LinkedSocket>
 

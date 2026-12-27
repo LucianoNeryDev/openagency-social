@@ -1,0 +1,65 @@
+# One-command quickstart: the engine and its PostgreSQL 17 database.
+#
+#   docker compose up -d --wait
+#   docker compose exec engine node -e "fetch('http://127.0.0.1:3410/healthz').then(r => r.text()).then(console.log)"
+#
+# The values below are throwaway local demo values (a fixed service token, a
+# fixed encryption key, passwords in the compose file). Read docs/deploy.md
+# for a real deployment.
+#
+# The engine binds loopback only (HOST 127.0.0.1), so its port is not
+# published to the host: run your control plane next to it
+# (`network_mode: "service:engine"`), or reach it with `docker compose exec`.
+name: openagency-social
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: compose-db-admin-pw
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./deploy/compose/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  migrate:
+    build:
+      context: .
+      args:
+        VCS_REF: ${VCS_REF:-compose-quickstart}
+    command: ["node", "dist/cli/migrate.js"]
+    environment:
+      DATABASE_MIGRATION_URL: postgresql://social_migrator:compose-migrator-pw@db:5432/openagency_social
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  engine:
+    build:
+      context: .
+      args:
+        VCS_REF: ${VCS_REF:-compose-quickstart}
+    environment:
+      HOST: 127.0.0.1
+      PORT: 3410
+      DATABASE_URL: postgresql://social_runtime:compose-runtime-pw@db:5432/openagency_social
+      SERVICE_TOKEN: compose-demo-service-token-change-me-to-32-chars
+      TOKEN_KEYS: '{"local-1":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}'
+      TOKEN_KEY_ACTIVE: local-1
+      PROVIDER_APP_SECRETS: "{}"
+      META_REDIRECT_URI: https://example.com/api/social/connect/meta/callback
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  db-data:

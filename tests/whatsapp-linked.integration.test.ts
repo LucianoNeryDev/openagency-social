@@ -21,7 +21,7 @@ import { storeMedia } from '../src/media.js'
 import type { QuotedMessage } from '../src/platforms/types.js'
 import { messageDigest, messageRequestKey, runMessages, submitMessage, type MessageSubmission } from '../src/messages.js'
 import { WhatsAppAdapter } from '../src/platforms/whatsapp/adapter.js'
-import { linkedMessageId, type LinkAuthStore, type LinkedChange, type LinkedEvents, type LinkedMedia, type LinkedMessage, type LinkedTransport } from '../src/platforms/whatsapp/linked.js'
+import { linkedMessageId, NumberRefusedError, type LinkAuthStore, type LinkedChange, type LinkedEvents, type LinkedMedia, type LinkedMessage, type LinkedTransport } from '../src/platforms/whatsapp/linked.js'
 import { readAttachment } from '../src/whatsapp.js'
 import { WhatsAppLinks } from '../src/whatsapp-links.js'
 import { setMessageReaction } from '../src/reactions.js'
@@ -49,12 +49,15 @@ interface FakeSocket {
   loggedOut: boolean
   closed: boolean
   sendFails: boolean
+  codesFor: string[]
+  /** What WhatsApp answers when a code is asked for. */
+  code: string | Error
 }
 
 function fakeTransport() {
   const sockets: FakeSocket[] = []
   const transport: LinkedTransport = async (store, events) => {
-    const socket: FakeSocket = { store, events, sent: [], reads: [], photos: [], uploadFails: false, file: null, downloads: [], reactions: [], revoked: [], loggedOut: false, closed: false, sendFails: false }
+    const socket: FakeSocket = { store, events, sent: [], reads: [], photos: [], uploadFails: false, file: null, downloads: [], reactions: [], revoked: [], loggedOut: false, closed: false, sendFails: false, codesFor: [], code: 'ABCD2345' }
     sockets.push(socket)
     return {
       async send(recipient, text, id, quoted) {
@@ -81,6 +84,11 @@ function fakeTransport() {
       async revoke(recipient, id) {
         if (socket.sendFails) throw new Error('connection closed')
         socket.revoked.push({ recipient, id })
+      },
+      async requestCode(number) {
+        socket.codesFor.push(number)
+        if (socket.code instanceof Error) throw socket.code
+        return socket.code
       },
       async logout() { socket.loggedOut = true },
       async close() { socket.closed = true },
@@ -167,6 +175,52 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     const keys = await db.select().from(whatsappLinkKeys)
     expect(keys.map(key => key.name)).toContain('creds')
     expect(keys.some(key => key.ciphertext.includes(Buffer.from('secret-identity')))).toBe(false)
+  })
+
+  it('gives a code to type for a phone number, asked for once, and links the same way', async () => {
+    const started = await links.startPairing(org, { phoneNumber: `+${own}` })
+    expect(started).toMatchObject({ state: 'starting', qr: null, code: null })
+    const first = fake.last()
+    expect(first.codesFor).toEqual([])
+    first.events.qr('2@first')
+    first.events.qr('2@second')
+    await links.idle()
+    expect(first.codesFor).toEqual([own])
+    expect(links.pairing(org, started.id)).toMatchObject({ state: 'code', qr: null, code: 'ABCD2345' })
+    await first.store.set([['creds', 'secret-identity']])
+    first.events.closed('restart')
+    await vi.waitFor(() => expect(fake.last()).not.toBe(first))
+    fake.last().events.open({ phone: own, name: 'Bottega' })
+    await vi.waitFor(() => expect(links.pairing(org, started.id).state).toBe('connected'))
+    expect(links.pairing(org, started.id)).toMatchObject({ code: null, channelId: expect.any(String), error: null })
+    expect(await listChannels(context, org)).toMatchObject([{ kind: 'whatsapp_linked', externalId: own }])
+  })
+
+  it('says whether WhatsApp refused the number or did not answer, and when the code ran out', async () => {
+    const outcome = async (code: string | Error, after?: (socket: FakeSocket) => void) => {
+      const { id } = await links.startPairing(org, { phoneNumber: own })
+      const socket = fake.last()
+      socket.code = code
+      socket.events.qr('2@first')
+      await links.idle()
+      after?.(socket)
+      await vi.waitFor(() => expect(['failed', 'expired']).toContain(links.pairing(org, id).state))
+      // One WhatsApp closed is not closed again.
+      expect(socket.closed).toBe(!after)
+      return links.pairing(org, id)
+    }
+    expect(await outcome(new NumberRefusedError('WhatsApp answered 400'))).toMatchObject({ state: 'failed', error: 'number_refused', code: null })
+    expect(await outcome(new Error('Connection Closed'))).toMatchObject({ state: 'failed', error: 'connection_failed' })
+    expect(await outcome('ABCD2345', socket => socket.events.closed('lost'))).toMatchObject({ state: 'expired', error: null, code: null })
+  })
+
+  it('asks for 10 codes an hour for one tenant, and QR codes are not counted', async () => {
+    for (let request = 0; request < 10; request++) await links.startPairing(org, { phoneNumber: own })
+    await expect(links.startPairing(org, { phoneNumber: own })).rejects.toMatchObject({ status: 429, code: 'rate_limited' })
+    expect(await links.startPairing(org)).toMatchObject({ state: 'starting' })
+    expect(await links.startPairing('someone-else', { phoneNumber: own })).toMatchObject({ state: 'starting' })
+    advance(60 * 60_000)
+    expect(await links.startPairing(org, { phoneNumber: own })).toMatchObject({ state: 'starting' })
   })
 
   it('stores what people write, not their history, and sends the approved answer once', async () => {
@@ -561,6 +615,14 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
       expect(await (await fetch(`${url}/${started.id}`, { headers })).json()).toMatchObject({ link: { state: 'qr', qr: '2@http' } })
       expect(await (await fetch(`${url}/${started.id}`, { method: 'DELETE', headers })).json()).toEqual({ cancelled: true })
       expect((await fetch(`${url}/${randomUUID()}`, { headers })).status).toBe(404)
+
+      const start = (body: unknown) => fetch(url, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      expect((await start({})).status).toBe(201)
+      for (const wrong of [{ phoneNumber: '0039 320' }, { phoneNumber: 'mario' }, { phoneNumber: own, extra: 1 }]) expect((await start(wrong)).status).toBe(400)
+      const { link: typed } = await (await start({ phoneNumber: `+${own}` })).json() as { link: { id: string } }
+      fake.last().events.qr('2@http')
+      await links.idle()
+      expect(await (await fetch(`${url}/${typed.id}`, { headers })).json()).toMatchObject({ link: { state: 'code', qr: null, code: 'ABCD2345' } })
     } finally {
       server.close()
     }

@@ -6,10 +6,10 @@ import { disableChannel, finishConnect, importChannel, listChannels, setPublishi
 import { channelAccessToken, readCredential, refreshIdleCredentials } from '../src/credentials.js'
 import { resolveProviderApp, type EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
-import { channelActivity, webhookDeliveries, webhooks, type WebhookEventType, attempts, browserAccounts, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents, events, jobs, media, postMetrics, postMetricDays, postMetricSamples,
+import { channelActivity, webhookDeliveries, webhooks, type WebhookEventType, attempts, browserAccounts, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents, events, jobs, media, mediaChunks, postMetrics, postMetricDays, postMetricSamples,
   postResponses, providerApps, responseChecks } from '../src/db/schema.js'
 import * as schema from '../src/db/schema.js'
-import { cancelJobs, listJobs, payloadHash, reconcileJob, resolveJob, restoreJobs, retryJob, submitJobs, type SubmitInput } from '../src/jobs/service.js'
+import { cancelJobs, listJobAttempts, listJobs, payloadHash, reconcileJob, resolveJob, restoreJobs, retryJob, submitJobs, type SubmitInput } from '../src/jobs/service.js'
 import { autoReconcileJobs, maxAutoReconciles } from '../src/jobs/auto-reconcile.js'
 import { claimNext, executeClaimed, interrupted, lastStartMs, markSent, maxAttempts, requeueUnsent, settleAttempt, sweep, Worker } from '../src/jobs/worker.js'
 import { enableControlEvents } from '../src/control-events.js'
@@ -17,7 +17,7 @@ import { pauseForRateLimit } from '../src/pause.js'
 import { EngineError } from '../src/errors.js'
 import { publishingHealth } from '../src/jobs/health.js'
 import { AttemptClosedError, PostGone } from '../src/platforms/types.js'
-import { maxImageBytes, mediaChunkBytes, mediaFileBytes, mediaSignature, publicMediaKey, readMedia, storeMedia } from '../src/media.js'
+import { maxImageBytes, mediaChunkBytes, mediaFileBytes, mediaSignature, publicMediaKey, readMedia, sniffMedia, storeMedia } from '../src/media.js'
 import { collectDueMetrics, nextDay, readMetricDays, readMetricHistory, readMetrics } from '../src/metrics.js'
 import { listDeletedPosts } from '../src/post-deletion.js'
 import {
@@ -42,7 +42,7 @@ import type { RunnerClient } from '../src/platforms/browser/runner-client.js'
 import { LinkedInAdapter, withBrowser as linkedInWithBrowser } from '../src/platforms/linkedin/adapter.js'
 import { ThreadsAdapter, withBrowser } from '../src/platforms/threads/adapter.js'
 import { postgresFixture } from './fixtures/postgres.js'
-import { mp4 } from './fixtures/mp4.js'
+import { mov, movPlace, mp4 } from './fixtures/mp4.js'
 import { createWebhook, deleteWebhook, deliverDueWebhooks, deliveryRetryDelaysMs, listDeliveries, listWebhooks, maxDeliveryAttempts, redeliver,
   rotateWebhookSecret, testWebhook, updateWebhook } from '../src/webhooks.js'
 import { signWebhook, type WebhookRequest, type WebhookResult } from '../src/webhook-sender.js'
@@ -642,6 +642,24 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect(unknown).toMatchObject({ durationMs: null, videoCodec: null, audioCodec: null })
     })
 
+    it('stores a phone\'s MOV as an MP4, whatever type it was sent as, cut in chunks as any file', async () => {
+      const file = mov({ mdatBytes: 2 * mediaChunkBytes - 500 })
+      for (const type of ['video/quicktime', 'video/mp4']) {
+        const stored = await storeMedia(context, org, 'IMG_0042.MOV', type, pieces(file.subarray(0, 5), file.subarray(5, mediaChunkBytes + 7), file.subarray(mediaChunkBytes + 7)))
+        expect(stored).toMatchObject({ name: 'IMG_0042.mp4', mimeType: 'video/mp4', sizeBytes: file.length, width: 1080, height: 1920, durationMs: 3000, videoCodec: 'hvc1', audioCodec: 'mp4a' })
+        const chunks = await db.select({ data: mediaChunks.data }).from(mediaChunks).where(eq(mediaChunks.mediaId, stored.id)).orderBy(mediaChunks.position)
+        expect(chunks.map(chunk => chunk.data.length)).toEqual([mediaChunkBytes, mediaChunkBytes, file.length - 2 * mediaChunkBytes])
+        const bytes = Buffer.concat(chunks.map(chunk => chunk.data))
+        expect([sniffMedia(bytes), bytes.includes(movPlace)]).toEqual(['video/mp4', false])
+        const [row] = await db.select({ sha256: media.sha256 }).from(media).where(eq(media.id, stored.id))
+        expect(row!.sha256).toBe(createHash('sha256').update(bytes).digest('hex'))
+      }
+      const before = (await db.select({ id: media.id }).from(media)).length
+      await expect(storeMedia(context, org, 'pro.mov', 'video/quicktime', mov({ videoCodec: 'apch' }))).rejects.toMatchObject({ status: 400, code: 'unsupported_video' })
+      await expect(storeMedia(context, org, 'a.mov', 'image/jpeg', mov())).rejects.toMatchObject({ code: 'invalid_media' })
+      expect((await db.select({ id: media.id }).from(media)).length).toBe(before)
+    })
+
     it('keeps nothing of an upload that is refused or breaks part way', async () => {
       const before = (await db.select({ id: media.id }).from(media)).length
       await expect(storeMedia(context, org, 'a.mp4', 'video/mp4', Buffer.from('not a video at all'))).rejects.toMatchObject({ code: 'invalid_media' })
@@ -810,6 +828,32 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       // The same day in Rome, the next one in New York.
       await submitJobs(context, submission([channel!.id], { publishAt: '2030-01-02T05:10:00Z' }))
       expect((await restoreJobs(context, org, input.postId, 1)).jobs).toEqual([expect.objectContaining({ result })])
+    })
+
+    it('keeps each attempt in the delivery timeline, oldest first, only for its tenant', async () => {
+      const [channel] = await connect()
+      const input = submission([channel!.id])
+      const { jobs: [created] } = await submitJobs(context, input)
+      advance(60 * 60_000)
+      adapter.outcomes = [
+        { kind: 'failed', retryable: true, code: 'platform_unavailable', detail: 'down' },
+        { kind: 'failed', retryable: true, code: 'platform_unavailable', detail: 'down' },
+        { kind: 'published', externalId: 'post-1' },
+      ]
+      await runDue()
+      advance(60_000)
+      await runDue()
+      advance(120_000)
+      await runDue()
+      const timeline = await listJobAttempts(context, org, [created!.id])
+      expect(timeline.jobs).toHaveLength(1)
+      expect(timeline.jobs[0]).toMatchObject({ id: created!.id, channelId: channel!.id, state: 'published', attemptCount: 3, failureCode: null, failedAt: null })
+      expect(timeline.jobs[0]!.attempts.map(attempt => attempt.outcome)).toEqual(['failed_retryable', 'failed_retryable', 'succeeded'])
+      expect(timeline.jobs[0]!.attempts[0]).toMatchObject({ errorCode: 'platform_unavailable', detail: 'down' })
+      expect(timeline.jobs[0]!.attempts[1]).toMatchObject({ errorCode: 'platform_unavailable', detail: 'down' })
+      expect(timeline.jobs[0]!.attempts[2]).toMatchObject({ errorCode: null, detail: null })
+      expect(timeline.jobs[0]!.attempts[2]!.finishedAt).not.toBeNull()
+      expect(await listJobAttempts(context, 'other-org', [created!.id])).toEqual({ jobs: [] })
     })
 
     it('retries definite failures with backoff and stops after the limit', async () => {

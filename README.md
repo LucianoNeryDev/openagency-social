@@ -2,6 +2,8 @@
 
 # OpenAgency Social
 
+[![Listed on Open Source Alternative](https://opensourcealternative.dev/badges/listed.svg)](https://opensourcealternative.dev)
+
 OpenAgency Social is the social engine of OpenAgency, a self-hosted suite for
 running a digital agency. It publishes and manages social media for many
 clients at once: it posts, reads statistics and comments, sends approved
@@ -12,6 +14,23 @@ The engine is the execution layer only. A control plane (your dashboard or
 app) owns tenants, drafts, approval and audit, and sends the engine approved
 work over an authenticated HTTP API. The engine executes it and reports
 receipts.
+
+## Try it in one command
+
+Docker Compose starts the engine with a PostgreSQL 17 database, runs the
+migrations and leaves the engine running on loopback port 3410:
+
+```sh
+docker compose up -d --wait
+docker compose exec engine node -e "fetch('http://127.0.0.1:3410/healthz').then(r => r.text()).then(console.log)"
+# {"ok":true}
+```
+
+The compose file's service token, encryption key and passwords are throwaway
+demo values. The engine binds loopback only, so run your control plane in its
+network namespace (`network_mode: "service:engine"`). For a real deployment see
+[docs/deploy.md](docs/deploy.md); for a scripted walkthrough with fictional
+tenants see [docs/demo.md](docs/demo.md).
 
 ```
 control plane ── approved revision ──► engine ──► platform APIs (Meta, YouTube)
@@ -79,7 +98,8 @@ through it.
 
 ## Status
 
-Version 0.1.0, with no tagged releases: the API can still change.
+Version 0.1.0 ([releases](https://github.com/LucianoNeryDev/openagency-social/releases)):
+the API can still change.
 [Known limitations](docs/limitations.md) lists what it does not do,
 [ROADMAP.md](ROADMAP.md) what is next and
 [ADR 0001](docs/adr/0001-own-engine-replaces-postiz.md) for why it exists.

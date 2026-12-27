@@ -70,6 +70,7 @@ const environmentSchema = z.object({
   INSTAGRAM_REDIRECT_URI: z.preprocess(value => value === '' ? undefined : value, z.url().refine(value => new URL(value).protocol === 'https:', 'redirect URI must be HTTPS').optional()),
   THREADS_REDIRECT_URI: z.preprocess(value => value === '' ? undefined : value, z.url().refine(value => new URL(value).protocol === 'https:', 'redirect URI must be HTTPS').optional()),
   LINKEDIN_REDIRECT_URI: z.preprocess(value => value === '' ? undefined : value, z.url().refine(value => new URL(value).protocol === 'https:', 'redirect URI must be HTTPS').optional()),
+  TIKTOK_REDIRECT_URI: z.preprocess(value => value === '' ? undefined : value, z.url().refine(value => new URL(value).protocol === 'https:', 'redirect URI must be HTTPS').optional()),
   // The Linkedin-Version header (YYYYMM). LinkedIn turns a version off a year or more after it came out.
   LINKEDIN_API_VERSION: z.preprocess(value => value === '' ? undefined : value, z.string().regex(/^20\d{2}(0[1-9]|1[0-2])$/).default(defaultLinkedInVersion)),
   // Dashboard API route that serves signed media URLs, e.g. https://dash-api.example.com/api/social/media
@@ -130,6 +131,7 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env) {
     instagram: { redirectUri: value.INSTAGRAM_REDIRECT_URI },
     threads: { redirectUri: value.THREADS_REDIRECT_URI },
     linkedin: { redirectUri: value.LINKEDIN_REDIRECT_URI, version: value.LINKEDIN_API_VERSION },
+    tiktok: { redirectUri: value.TIKTOK_REDIRECT_URI },
     publicMediaUrl: value.PUBLIC_MEDIA_URL,
     runner: value.RUNNER_URL && value.RUNNER_TOKEN ? { url: value.RUNNER_URL, token: value.RUNNER_TOKEN } : undefined,
     browserDailyReads: value.BROWSER_DAILY_READS,

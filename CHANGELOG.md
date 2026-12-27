@@ -7,7 +7,30 @@
   a site that changed its page. Its reads and answers wait six hours at a
   time, and a post is tried again rather than failing at once. Works with the
   runner already installed. The list also gives each account's posts waiting
-  to go out (`scheduled`). Migration `0057_browser_failed`.
+  to go out (`scheduled`). Migration `0058_browser_failed`.
+- **A Facebook post keeps the numbers it may show**: one refused field (the
+  comments, say) hid the reactions, shares, views and reach too, and the post
+  had no statistics at all ([docs](docs/api.md#post-metrics)).
+- **Music under a reel** from Instagram's own library (`settings.music`, found with
+  `GET …/channels/:channel/audio`), **trial reels** (`settings.trial`) and the labels
+  for a post **made with AI** or **paid for by a brand** (`aiGenerated`,
+  `paidPartnership`), as the Instagram app has them
+  ([docs](docs/api.md#music-under-a-reel)). Not yet tried on a live account.
+- **One-command Docker Compose quickstart**: `docker compose up -d --wait`
+  starts the engine with PostgreSQL 17, creates the roles and runs the
+  migrations with throwaway demo values (`docker-compose.yml`,
+  `deploy/compose/init.sql`, the README's "Try it in one command").
+- **README and brand cleanup**: the Open Source Alternative badge is on the
+  default branch, and the status line points at the tagged releases.
+- **Videos as an iPhone records them**: `POST …/media` takes a MOV and stores it
+  as an MP4, without encoding it again ([docs](docs/api.md#media)). One in ProRes
+  or with uncompressed sound is refused with `unsupported_video`.
+- **The place a video was taken** no longer goes out with it: the notes a phone
+  writes in a video are left out at upload, as they are from photos.
+- **Linking WhatsApp from the phone alone**: `POST …/whatsapp/links` takes a
+  `phoneNumber` and gives a code to type in WhatsApp in place of a QR code to
+  scan, which needs a second screen ([docs](docs/api.md#linked-by-qr-code-or-phone-number)).
+  Not yet tried on a live account.
 - **Reading back through the comments**: `GET …/responses` takes `before`, with
   `next` in its answer as the cursor, and `channelId` for one channel's alone.
   Until now only the newest 200 of the whole organization could be read
@@ -104,6 +127,18 @@
   LinkedIn and Bluesky get it with the photo. Channels say whether they take
   them (`describesPhotos`). Not through the browser yet
   ([docs](docs/api.md#jobs)).
+- **TikTok numbers through TikTok's Display API** (`tiktok_display`), read-only
+  beside the browser's `tiktok_account`: followers, following and video count,
+  and each video's views, likes, comments and shares. Connected with TikTok
+  Login Kit (`user.info.basic`, `user.info.stats`, `video.list`); the account's
+  videos are listed 20 a page and numbers are stored on the engine's own
+  snapshot schedule, since TikTok keeps no watch time or day history. Videos
+  the engine did not post are listed (and their numbers read) only with
+  `OUTSIDE_POSTS=true`, off by default. Publishing stays in the browser
+  channel. Off until `TIKTOK_REDIRECT_URI` and a `tiktok` provider app are
+  set; a TikTok developer app needs Sandbox (our own accounts as target
+  users) or App Review ([setup](docs/deploy.md),
+  [limits](docs/platform-access.md)). Migration `0057_tiktok_display`.
 - **Bluesky through its own API** (`bluesky_account`): posts with text, up to
   four images or one video, links, hashtags and mentions marked, threads
   (`format: thread`) written whole or not at all, a first comment, comments read and answered at every depth, liked and deleted, posts
