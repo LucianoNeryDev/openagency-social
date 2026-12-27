@@ -7,7 +7,12 @@
   a site that changed its page. Its reads and answers wait six hours at a
   time, and a post is tried again rather than failing at once. Works with the
   runner already installed. The list also gives each account's posts waiting
-  to go out (`scheduled`). Migration `0059_browser_failed`.
+  to go out (`scheduled`). Migration `0060_browser_failed`.
+- **Who tags the brand**: posts of others that tag an Instagram account (through
+  its Page) or a Facebook Page, or that mention or quote a Bluesky account, are
+  read once an hour and listed at `GET /v1/tenants/:org/mentions`
+  ([docs](docs/api.md#mentions)), with no new permission to ask for. Read only.
+  Migration `0059_mentions`. Not yet seen on a live account.
 - **Messages and comments of an account connected with Instagram's own login
   arrive at once**: Instagram sends an app nothing about an account until the
   account subscribes the app, which the engine never did, so they waited for the

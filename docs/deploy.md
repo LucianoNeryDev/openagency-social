@@ -174,6 +174,7 @@ small batches, the rest in one transaction allowed 5 minutes a statement
 | Channel metric samples | 400 days | — |
 | Comments and the brand's replies | 180 days after the post's `publishAt` | — |
 | Direct messages and conversations | 180 days after the message (the conversation's last one) | — |
+| Posts of others that mention an account | 180 days after they came out | — |
 | AI decisions and drafts, learned answers | 180 days after the item they answer | — |
 | Cancelled request keys | 30 days | — |
 

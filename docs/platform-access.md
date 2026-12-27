@@ -18,14 +18,14 @@ app. Plan a week or more for both.
 | `pages_show_list` | Listing the Pages the person manages at connect | Connect |
 | `pages_manage_posts` | Publishing to a Page (`POST /{page}/feed`, `/{page}/photos`) and deleting or editing such a post | Publishing |
 | `pages_read_engagement`, `read_insights` | Post and Page numbers | Statistics |
-| `pages_read_user_content` | Comments under the Page's posts | Comments |
+| `pages_read_user_content` | Comments under the Page's posts, and posts that tag the Page | Comments, mentions |
 | `pages_manage_engagement` | Replying to comments | Comment replies (only when replies are on) |
 | `pages_messaging` | Messenger conversations and replies | Direct messages |
 | `business_management` | Pages owned through a business portfolio | Connect |
 | `instagram_basic` | The Instagram account linked to a Page | Connect |
 | `instagram_content_publish` | Publishing to Instagram through a Page (`/{ig-user}/media`, `media_publish`) | Publishing |
 | `instagram_manage_insights` | Instagram numbers | Statistics |
-| `instagram_manage_comments` | Instagram comments and replies | Comments, replies |
+| `instagram_manage_comments` | Instagram comments and replies, and posts that tag the account | Comments, replies, mentions |
 | `instagram_manage_messages` | Instagram direct messages | Direct messages |
 | `instagram_business_*` (Instagram's own login) | The same, for accounts connected with Instagram's login instead of a Page | Instagram login channels |
 | `whatsapp_business_management`, `whatsapp_business_messaging` | WhatsApp numbers and messages | WhatsApp |

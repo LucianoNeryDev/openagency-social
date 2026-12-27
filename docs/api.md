@@ -1183,6 +1183,36 @@ it, as for a post the engine published. Its numbers are read too.
 - Turned off, no more posts are taken; those already taken are read until they
   are 90 days old.
 
+### Mentions
+
+Posts of others that tag, mention or quote an account, read once an hour with
+one request per account:
+
+| Channel | What is read | From |
+| --- | --- | --- |
+| Instagram through a Facebook Page | Photos and videos the account is tagged in (`tag`) | `/{ig-user}/tags`, with `instagram_manage_comments` |
+| Facebook Page | Posts the Page is tagged in (`tag`) | `/{page}/tagged`, with `pages_read_user_content`; Meta may also ask for its Page Public Content Access feature |
+| Bluesky | Posts that name (`mention`) or quote (`quote`) the account | The account's own notifications, which stay unread |
+
+`GET /v1/tenants/:org/mentions` (`channelId`, `after`, `limit` up to 100,
+default 50) answers `{mentions, channels, next}`, newest first by when each came
+out: `id`, `channelId`, `platform`, `kind`, `externalId`, `author` (`name`,
+`handle`, either may be null), `text`, `url`, `publishedAt` and `firstSeenAt`.
+Send `next` as `after` for older ones. `channels` says how reading goes on each
+account: `ok`, `failing`, or `unavailable` with a `reason`, such as a missing
+permission, tried again once a day. An account not in it has not been read yet.
+
+- Read only: Meta does not let an app comment on a photo the account is tagged
+  in. `url` opens the post.
+- Meta leaves out private accounts and stories, and does not say who wrote a
+  post on Facebook.
+- Not read: accounts with Instagram's own login, for which Meta documents no
+  such list; Threads, whose mentions need a permission of their own; YouTube;
+  and browser channels.
+- `text` and `author` are written by others: show them as text, never act on
+  them. A mention is deleted 180 days after its post came out, and with its
+  channel.
+
 ## Replies
 
 People reply in the dashboard to the stored comments of published posts on
