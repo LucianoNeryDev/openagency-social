@@ -84,7 +84,8 @@ login (`connect/finish`) brings it back.
 ## Media
 
 `POST /v1/tenants/:org/media?name=<file name>` with a raw JPEG or PNG body of
-at most 10 MB, or an MP4 of at most 1 GB, and `Content-Type` matching the file.
+at most 10 MB, or an MP4 or MOV of at most 1 GB, and `Content-Type` matching the
+file (`video/mp4` and `video/quicktime` both do for either video).
 The body may be chunked; the file is stored as it arrives, 16 MiB at a time.
 Returns `201 {id, name, mimeType, sizeBytes, width, height, durationMs,
 videoCodec, audioCodec}`; the pixel size comes from the file header and is
@@ -94,6 +95,14 @@ video track's display size after its rotation, and the codecs as MP4
 sample entries (`avc1` H.264, `hvc1`/`hev1` HEVC, `av01`, `vp09`; `mp4a`
 AAC, `Opus`), null when there is no such track or the file does not say.
 Images have null there.
+
+A MOV (QuickTime, what an iPhone records) is stored as an MP4, its name ending
+in `.mp4`: H.264 or HEVC video and AAC sound are the same data in both, so only
+the file's index is rewritten, nothing is encoded again and the size stays the
+same. One recorded in another format (ProRes, uncompressed sound), or cut short,
+is refused with `400 unsupported_video` and the reason in the message. From any
+video the notes a phone writes in its index are left out: the place, the phone's
+model, the date.
 
 Each tenant may store up to `MEDIA_QUOTA_BYTES` of media (default 20 GiB;
 0 for no quota). An upload that would go over it is refused with `413
