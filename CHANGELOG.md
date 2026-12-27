@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Videos as an iPhone records them**: `POST …/media` takes a MOV and stores it
+  as an MP4, without encoding it again ([docs](docs/api.md#media)). One in ProRes
+  or with uncompressed sound is refused with `unsupported_video`.
+- **The place a video was taken** no longer goes out with it: the notes a phone
+  writes in a video are left out at upload, as they are from photos.
 - **Linking WhatsApp from the phone alone**: `POST …/whatsapp/links` takes a
   `phoneNumber` and gives a code to type in WhatsApp in place of a QR code to
   scan, which needs a second screen ([docs](docs/api.md#linked-by-qr-code-or-phone-number)).

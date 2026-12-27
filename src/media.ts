@@ -8,6 +8,7 @@ import { media, mediaChunks } from './db/schema.js'
 import { EngineError, invalid, notFound } from './errors.js'
 import type { MediaFile, MediaInfo, MessageFile } from './platforms/types.js'
 import { Mp4Scanner } from './mp4.js'
+import { isQuickTime, mp4Name, preparedVideo } from './video-file.js'
 
 export const maxImageBytes = 10 * 1024 * 1024
 export const maxVideoBytes = 1024 * 1024 * 1024
@@ -60,6 +61,23 @@ function positive(width: number, height: number) {
   return width > 0 && height > 0 ? { width, height } : null
 }
 
+/** What an upload may call a video: a phone's MOV is stored as an MP4, and is sent as either. */
+const videoTypes = new Set(['video/mp4', 'video/quicktime'])
+const unsupported = () => invalid('invalid_media', 'Only JPEG and PNG images and MP4 and MOV videos are supported')
+
+/** A media file of the declared type, or an error, by its first bytes. */
+async function* checked(chunks: AsyncIterable<Buffer>, declaredType: string) {
+  let first = true
+  for await (const chunk of chunks) {
+    if (first) {
+      const mimeType = isQuickTime(chunk) ? 'video/mp4' : sniffMedia(chunk)
+      if (!mimeType || (mimeType === 'video/mp4' ? !videoTypes.has(declaredType) : mimeType !== declaredType)) throw unsupported()
+      first = false
+    }
+    yield chunk
+  }
+}
+
 async function* inChunks(body: Buffer | AsyncIterable<Uint8Array>, size: number) {
   let pending: Buffer[] = []
   let pendingBytes = 0
@@ -78,7 +96,11 @@ async function* inChunks(body: Buffer | AsyncIterable<Uint8Array>, size: number)
   if (pendingBytes) yield Buffer.concat(pending)
 }
 
-/** Stores a file as it arrives. A refused or interrupted upload leaves nothing behind. */
+/**
+ * Stores a file as it arrives; a MOV is stored as an MP4 and a video without
+ * the place it was taken (src/video-file.ts). A refused or interrupted upload
+ * leaves nothing behind.
+ */
 export async function storeMedia(context: EngineContext, organizationId: string, name: string, declaredType: string, body: Buffer | AsyncIterable<Uint8Array>) {
   return context.db.transaction(async transaction => {
     // The transaction waits for the client between chunks: a slow upload may take the whole request timeout.
@@ -96,15 +118,17 @@ export async function storeMedia(context: EngineContext, organizationId: string,
     let total = 0
     let position = 0
     let scanner: Mp4Scanner | undefined
-    for await (const chunk of inChunks(body, mediaChunkBytes)) {
+    // Cut again on the way out: a video's index is held back until it is whole.
+    const prepared = preparedVideo(checked(inChunks(body, mediaChunkBytes), declaredType))
+    for await (const chunk of inChunks(prepared, mediaChunkBytes)) {
       total += chunk.length
       if (!id) {
         const mimeType = sniffMedia(chunk)
-        if (!mimeType || mimeType !== declaredType) throw invalid('invalid_media', 'Only JPEG and PNG images and MP4 videos are supported')
+        if (!mimeType) throw unsupported()
         limit = mimeType === 'video/mp4' ? maxVideoBytes : maxImageBytes
         if (mimeType === 'video/mp4') scanner = new Mp4Scanner()
         const size = mimeType === 'video/mp4' ? null : imageSize(chunk, mimeType)
-        const [row] = await transaction.insert(media).values({ organizationId, name, mimeType, sizeBytes: 0, sha256: '', width: size?.width, height: size?.height }).returning({ id: media.id })
+        const [row] = await transaction.insert(media).values({ organizationId, name: mimeType === 'video/mp4' ? mp4Name(name) : name, mimeType, sizeBytes: 0, sha256: '', width: size?.width, height: size?.height }).returning({ id: media.id })
         id = row!.id
       }
       if (total > limit) throw invalid('invalid_media', 'Images may be up to 10 MB and videos up to 1 GB')
@@ -113,7 +137,7 @@ export async function storeMedia(context: EngineContext, organizationId: string,
       scanner?.push(chunk)
       await transaction.insert(mediaChunks).values({ mediaId: id, position: position++, data: chunk })
     }
-    if (!id) throw invalid('invalid_media', 'Only JPEG and PNG images and MP4 videos are supported')
+    if (!id) throw unsupported()
     // A video's details, so submit can refuse what the platform would refuse after processing it.
     const video = scanner?.details()
     const [row] = await transaction.update(media).set({ sizeBytes: total, sha256: hash.digest('hex'), ...(video ? { width: video.width, height: video.height,

@@ -1084,7 +1084,7 @@
         ],
         "requestBody": {
           "required": true,
-          "description": "The file's bytes, with its own Content-Type (image/jpeg, image/png, video/mp4…)",
+          "description": "The file's bytes, with its own Content-Type (image/jpeg, image/png, video/mp4, video/quicktime)",
           "content": {
             "application/octet-stream": {
               "schema": {
