@@ -1200,7 +1200,9 @@ out: `id`, `channelId`, `platform`, `kind`, `externalId`, `author` (`name`,
 `handle`, either may be null), `text`, `url`, `publishedAt` and `firstSeenAt`.
 Send `next` as `after` for older ones. `channels` says how reading goes on each
 account: `ok`, `failing`, or `unavailable` with a `reason`, such as a missing
-permission, tried again once a day. An account not in it has not been read yet.
+permission, tried again once a day. Meta may not say whether a permission is
+missing or the app no longer sees the account: the `reason` then names both. An
+account not in it has not been read yet.
 
 - Read only: Meta does not let an app comment on a photo the account is tagged
   in. `url` opens the post.
