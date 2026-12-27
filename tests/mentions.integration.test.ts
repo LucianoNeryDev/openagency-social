@@ -110,7 +110,7 @@ describe.skipIf(!required)('mentions by others', () => {
     const channel = await connect()
     adapter.answer = () => ({ kind: 'unavailable', reason: 'Needs a permission' })
     await collectDueMentions(context)
-    expect(await listMentions(context, org, { limit: 10, channelId: channel.id })).toEqual({ mentions: [], next: null,
+    expect(await listMentions(context, org, { limit: 10, channelId: channel.id })).toEqual({ mentions: [], next: null, drafts: false,
       channels: [{ channelId: channel.id, state: 'unavailable', reason: 'Needs a permission', checkedAt: null }] })
     advance(unavailableMentionRetryMs - 1)
     expect((await collectDueMentions(context)).read).toBe(0)
@@ -351,7 +351,7 @@ describe.skipIf(!required)('mentions by others', () => {
     expect(await applyRetention(context)).toMatchObject({ mentions: 1 })
     expect((await listMentions(context, org, { limit: 10 })).mentions.map(value => value.externalId)).toEqual(['a'])
     await disableChannel(context, org, channel.id)
-    expect(await listMentions(context, org, { limit: 10 })).toEqual({ mentions: [], channels: [], next: null })
+    expect(await listMentions(context, org, { limit: 10 })).toEqual({ mentions: [], channels: [], next: null, drafts: false })
     expect(await collectDueMentions(context)).toEqual({ read: 0, failed: 0 })
 
     await connect()

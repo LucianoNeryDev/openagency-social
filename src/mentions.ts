@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm'
 import { accessUsable } from './access.js'
+import { readAnswering } from './answering/settings.js'
 import { withinBudget, type CallBudget } from './budget.js'
 import { channelTarget } from './channels.js'
 import { clock, type EngineContext } from './context.js'
@@ -198,6 +199,8 @@ export async function listMentions(context: EngineContext, organizationId: strin
       answers: mentionAnswerAvailability(context, channel, mention.kind), answer: answers.get(mention.id) ?? null })),
     channels: checks.map(({ check }) => ({ channelId: check.channelId, state: check.state, reason: check.reason, checkedAt: check.checkedAt?.toISOString() ?? null })),
     next: end && rows.length === options.limit ? encodeCursor(end.publishedAt, end.id) : null,
+    // Whether an answer can be drafted on request, as reviseDraft decides it (src/answering/revise.ts).
+    drafts: context.draftModel !== undefined && await readAnswering(context.db, organizationId) !== null,
   }
 }
 

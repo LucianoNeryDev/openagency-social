@@ -15,7 +15,8 @@
   /v1/tenants/:org/drafts/revise` takes `kind: "mention"` with `mentionId`, in the
   brand's voice and within the platform's limit, with rules of its own for reviews
   ([docs](docs/api.md#revising-a-draft)). Only when a person asks, and only they
-  can send it. No migration.
+  can send it. The list of mentions says whether that is possible (`drafts`). No
+  migration.
 - **An account Meta no longer shows its login** (a permission or a role on it is
   gone) is marked as needing a new login after three days in which no check
   passed. Until now it stayed connected while its posts and reads failed. No
