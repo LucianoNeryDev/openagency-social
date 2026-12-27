@@ -121,6 +121,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     expect(await call('GET /v1/tenants/:org/metrics', tenantB(`/metrics?jobIds=${ids.job}`))).toEqual({ status: 200, body: { metrics: [] } })
     expect(await call('GET /v1/tenants/:org/metrics/history', tenantB(`/metrics/history?jobIds=${ids.job}`))).toEqual({ status: 200, body: { history: [] } })
     expect(await call('GET /v1/tenants/:org/metrics/days', tenantB(`/metrics/days?jobIds=${ids.job}`))).toEqual({ status: 200, body: { days: [] } })
+    expect(await call('GET /v1/tenants/:org/metrics/rollups', tenantB(`/metrics/rollups?channelIds=${ids.channel}`))).toEqual({ status: 200, body: { rollups: [] } })
     expect(await call('GET /v1/tenants/:org/channel-metrics', tenantB(`/channel-metrics?channelIds=${ids.channel}`))).toEqual({ status: 200, body: { channels: [] } })
     await db.update(jobs).set({ deletedAt: now }).where(eq(jobs.id, ids.job!))
     const since = `since=${new Date(now.getTime() - 60_000).toISOString()}`
