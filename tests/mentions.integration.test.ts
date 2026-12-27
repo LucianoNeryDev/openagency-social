@@ -1,0 +1,132 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { eq } from 'drizzle-orm'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { disableChannel, finishConnect, startConnect } from '../src/channels.js'
+import type { EngineContext } from '../src/context.js'
+import type { Database } from '../src/db/client.js'
+import { channelMetrics, mentionChecks, mentions, providerApps } from '../src/db/schema.js'
+import { eraseTenant } from '../src/erasure.js'
+import { collectDueMentions, listMentions, mentionReadIntervalMs, mentionsRetentionMs, unavailableMentionRetryMs } from '../src/mentions.js'
+import { RateLimited, type ConnectedAccount, type MentionsResult, type PlatformAdapter, type PlatformMention } from '../src/platforms/types.js'
+import { applyRetention } from '../src/retention.js'
+import { postgresFixture } from './fixtures/postgres.js'
+
+const required = process.env.REQUIRE_DATABASE_TESTS === 'true'
+const hour = 3_600_000
+
+class FakeAdapter implements PlatformAdapter {
+  readonly platform = 'meta' as const
+  accounts: ConnectedAccount[] = []
+  answer: () => MentionsResult = () => ({ kind: 'ok', mentions: [] })
+  reads: string[] = []
+  authorizeUrl(_app: unknown, state: string) { return `https://example.test/oauth?state=${state}` }
+  async finishConnect() { return this.accounts }
+  limits() { return { maxLength: 100, maxMedia: 2 } }
+  validateSettings() { /* any */ }
+  async publish() { return { kind: 'published' as const, externalId: 'p' } }
+  async reconcile() { return { kind: 'not_found' as const } }
+  async mentions(_app: unknown, input: { channel: { externalId: string } }) {
+    this.reads.push(input.channel.externalId)
+    return this.answer()
+  }
+}
+
+describe.skipIf(!required)('mentions by others', () => {
+  let fixture: Awaited<ReturnType<typeof postgresFixture>>
+  let db: Database
+  let adapter: FakeAdapter
+  let context: EngineContext
+  let now: Date
+  let org: string
+
+  beforeAll(async () => {
+    fixture = await postgresFixture()
+    db = fixture.db
+    await db.insert(providerApps).values({ id: 'meta-agency', platform: 'meta', externalAppId: '111', ownerKind: 'agency', secretRef: 'meta-agency' })
+  }, 120_000)
+  afterAll(async () => { await fixture?.cleanup() }, 30_000)
+  beforeEach(async () => {
+    await fixture.migrator.query('truncate channels, channel_metrics, events cascade')
+    adapter = new FakeAdapter()
+    now = new Date('2030-01-10T10:00:00Z')
+    org = `org-${randomUUID()}`
+    context = { db, adapters: new Map([['meta', adapter]]), keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) },
+      providerSecrets: new Map([['meta-agency', 'agency-secret']]), now: () => now }
+  })
+
+  const advance = (ms: number) => { now = new Date(now.getTime() + ms) }
+  const mention = (externalId: string, ago = hour, over: Partial<PlatformMention> = {}): PlatformMention => ({ externalId, kind: 'tag', authorName: null, authorHandle: 'anna',
+    text: `Dice ${externalId}`, url: `https://www.instagram.com/p/${externalId}/`, publishedAt: new Date(now.getTime() - ago), ...over })
+  const found = (...list: PlatformMention[]) => { adapter.answer = () => ({ kind: 'ok', mentions: list }) }
+  async function connect(externalId = `ig-${randomUUID()}`) {
+    adapter.accounts = [{ kind: 'instagram_account', externalId, name: '@bottega', token: 'token', tokenExpiresAt: null }]
+    const { state } = await startConnect(context, org, 'meta-agency')
+    return (await finishConnect(context, org, state, 'code')).channels[0]!
+  }
+
+  it('reads each account once an hour, and lists what it found, newest first, a page at a time', async () => {
+    const channel = await connect()
+    found(mention('a', 3 * hour), mention('b', hour, { authorName: 'Anna' }), mention('c', 2 * hour), mention('old', mentionsRetentionMs + hour))
+    expect(await collectDueMentions(context)).toEqual({ read: 1, failed: 0 })
+    expect(await collectDueMentions(context)).toEqual({ read: 0, failed: 0 })
+    const first = await listMentions(context, org, { limit: 2 })
+    expect(first.mentions).toMatchObject([{ externalId: 'b', channelId: channel.id, platform: 'meta', kind: 'tag', author: { name: 'Anna', handle: 'anna' }, text: 'Dice b',
+      url: 'https://www.instagram.com/p/b/', firstSeenAt: now.toISOString() }, { externalId: 'c' }])
+    expect(first.channels).toEqual([{ channelId: channel.id, state: 'ok', reason: null, checkedAt: now.toISOString() }])
+    const second = await listMentions(context, org, { limit: 2, after: first.next! })
+    expect(second.mentions.map(value => value.externalId)).toEqual(['a'])
+    expect(second.next).toBeNull()
+
+    // An edited caption is taken; when it was first seen stays.
+    const seen = now.toISOString()
+    advance(mentionReadIntervalMs)
+    found(mention('b', 2 * hour, { text: 'Corretto' }))
+    expect(await collectDueMentions(context)).toEqual({ read: 1, failed: 0 })
+    expect((await listMentions(context, org, { limit: 1 })).mentions).toMatchObject([{ externalId: 'b', text: 'Corretto', firstSeenAt: seen }])
+    expect(await db.select().from(mentions)).toHaveLength(3)
+  })
+
+  it('says which permission is missing, and asks again a day later', async () => {
+    const channel = await connect()
+    adapter.answer = () => ({ kind: 'unavailable', reason: 'Needs a permission' })
+    await collectDueMentions(context)
+    expect(await listMentions(context, org, { limit: 10, channelId: channel.id })).toEqual({ mentions: [], next: null,
+      channels: [{ channelId: channel.id, state: 'unavailable', reason: 'Needs a permission', checkedAt: null }] })
+    advance(unavailableMentionRetryMs - 1)
+    expect((await collectDueMentions(context)).read).toBe(0)
+    advance(1)
+    expect((await collectDueMentions(context)).read).toBe(1)
+  })
+
+  it('waits longer after each failure, and holds the whole channel after a rate limit', async () => {
+    const channel = await connect()
+    adapter.answer = () => { throw new Error('boom') }
+    expect(await collectDueMentions(context)).toEqual({ read: 0, failed: 1 })
+    expect((await listMentions(context, org, { limit: 10 })).channels).toMatchObject([{ state: 'failing', reason: null }])
+    advance(hour)
+    await collectDueMentions(context)
+    expect(await db.select().from(mentionChecks)).toMatchObject([{ failureCount: 2, lastError: 'boom', nextCheckAt: new Date(now.getTime() + 2 * hour) }])
+    advance(2 * hour)
+    adapter.answer = () => { throw new RateLimited('slow down', 'channel') }
+    expect(await collectDueMentions(context)).toEqual({ read: 0, failed: 1 })
+    expect(await db.select().from(channelMetrics).where(eq(channelMetrics.channelId, channel.id))).toMatchObject([{ pausedUntil: new Date(now.getTime() + hour) }])
+    expect(await collectDueMentions(context)).toEqual({ read: 0, failed: 0 })
+  })
+
+  it('forgets them after 180 days, with a disabled channel, and with the tenant', async () => {
+    const channel = await connect()
+    found(mention('a'), mention('b', mentionsRetentionMs - hour))
+    await collectDueMentions(context)
+    advance(2 * hour)
+    expect(await applyRetention(context)).toMatchObject({ mentions: 1 })
+    expect((await listMentions(context, org, { limit: 10 })).mentions.map(value => value.externalId)).toEqual(['a'])
+    await disableChannel(context, org, channel.id)
+    expect(await listMentions(context, org, { limit: 10 })).toEqual({ mentions: [], channels: [], next: null })
+    expect(await collectDueMentions(context)).toEqual({ read: 0, failed: 0 })
+
+    await connect()
+    found(mention('c'))
+    await collectDueMentions(context)
+    expect((await eraseTenant(context, org)).deleted).toMatchObject({ mentions: 1, mention_checks: 1 })
+  })
+})

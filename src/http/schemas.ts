@@ -72,6 +72,7 @@ export const queries = {
     .refine(query => !query.after || !query.before, 'after or before, not both'),
   replies: z.object({ requestKeys: requestKeyList(50) }),
   conversations: z.object({ channelId: z.uuid().optional(), after: cursor.optional(), limit: z.coerce.number().int().min(1).max(100).default(25) }),
+  mentions: z.object({ channelId: z.uuid().optional(), after: cursor.optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }),
   conversationMessages: z.object({ before: cursor.optional(), limit: z.coerce.number().int().min(1).max(100).default(20) }),
   messages: z.object({
     conversationId: z.uuid().optional(),

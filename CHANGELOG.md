@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Who tags the brand**: posts of others that tag an Instagram account (through
+  its Page) or a Facebook Page, or that mention or quote a Bluesky account, are
+  read once an hour and listed at `GET /v1/tenants/:org/mentions`
+  ([docs](docs/api.md#mentions)), with no new permission to ask for. Read only.
+  Migration `0059_mentions`. Not yet seen on a live account.
 - **Messages and comments of an account connected with Instagram's own login
   arrive at once**: Instagram sends an app nothing about an account until the
   account subscribes the app, which the engine never did, so they waited for the
@@ -156,7 +161,7 @@
   used once and never stored. Accounts on Bluesky's own servers only. Not yet
   tried with a real account's writes. Migration `0054_bluesky`.
 - **Stored daily rollups per channel** (`brand_day_rollups`, migration
-  `0058_brand_day_rollups`): the worker recomputes each hour every channel's
+  `0060_brand_day_rollups`): the worker recomputes each hour every channel's
   day views, engagements and latest follower count from `post_metric_days`
   and metric samples, filling up to 400 days of history on the first run, so
   the portal can show 7/28-day totals and compare them with the previous

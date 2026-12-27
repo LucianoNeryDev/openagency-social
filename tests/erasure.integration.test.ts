@@ -8,7 +8,7 @@ import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
 import {
   answeringSettings, attempts, brandDayRollups, browserAccounts, browserPacing, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
-  conversationChecks, conversations, directMessages, events, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, oauthStates,
+  conversationChecks, conversations, directMessages, events, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, mentionChecks, mentions, oauthStates,
   outgoingMessageCancellations, outgoingMessages, postMetrics, postMetricDays, postMetricSamples, postResponses, providerApps, publishingControls, replies,
   replyCancellations, responseChecks, runnerProfileRemovals, webhookDeliveries, webhooks, whatsappLinkKeys, youtubeAppQuotaDays,
 } from '../src/db/schema.js'
@@ -78,6 +78,8 @@ describe.skipIf(!required)('tenant erasure on PostgreSQL 17', () => {
       parentExternalId: 'c1', targetExternalId: 'c1', text: 'Grazie', approvedByUserId: 'u1', approvedAt: now, sendAt: now, notBefore: now,
       state: options.replyState ?? 'sent' })
     await db.insert(replyCancellations).values({ requestKey: hex(`reply-cancel-${org}`), organizationId: org })
+    await db.insert(mentions).values({ organizationId: org, channelId, externalId: 'tagged-1', kind: 'tag', text: 'Che buono', publishedAt: now, firstSeenAt: now })
+    await db.insert(mentionChecks).values({ channelId, organizationId: org, state: 'ok', nextCheckAt: now })
     await db.insert(conversationChecks).values({ channelId, organizationId: org, nextCheckAt: now })
     const [conversation] = await db.insert(conversations).values({ organizationId: org, channelId, platform: 'messenger', externalId: 't1',
       updatedTime: now, lastMessageAt: now }).returning()

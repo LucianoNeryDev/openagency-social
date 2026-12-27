@@ -506,6 +506,53 @@ export const responseChecks = pgTable('response_checks', {
   index('response_checks_channel').on(table.channelId),
 ])
 
+export const mentionKinds = ['tag', 'mention', 'quote'] as const
+export type MentionKind = typeof mentionKinds[number]
+
+/** Posts of others that tag, mention or quote the account (src/mentions.ts): third-party text. */
+export const mentions = pgTable('mentions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  organizationId: text('organization_id').notNull(),
+  channelId: uuid('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  externalId: text('external_id').notNull(),
+  kind: text('kind').$type<MentionKind>().notNull(),
+  authorName: text('author_name'),
+  authorHandle: text('author_handle'),
+  text: text('text').notNull(),
+  url: text('url'),
+  publishedAt: timestamp('published_at', { withTimezone: true }).notNull(),
+  firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull(),
+  updatedAt: updatedAt(),
+}, table => [
+  check('mentions_kind', oneOf('kind', mentionKinds)),
+  check('mentions_text_length', sql`char_length(text) <= 5000`),
+  // Also the channel index: the channel cascade and the disabled-channel sweep use its leading column.
+  unique('mentions_channel_external').on(table.channelId, table.externalId),
+  index('mentions_feed').on(table.organizationId, table.publishedAt, table.id),
+  index('mentions_published').on(table.publishedAt),
+])
+
+export const mentionCheckStates = ['ok', 'unavailable', 'failing'] as const
+export type MentionCheckState = typeof mentionCheckStates[number]
+
+/** When a channel's mentions are read next, and how the last read went. */
+export const mentionChecks = pgTable('mention_checks', {
+  channelId: uuid('channel_id').primaryKey().references(() => channels.id, { onDelete: 'cascade' }),
+  organizationId: text('organization_id').notNull(),
+  state: text('state').$type<MentionCheckState>().notNull(),
+  // Human-readable, for the dashboard: which permission is missing.
+  reason: text('reason'),
+  nextCheckAt: timestamp('next_check_at', { withTimezone: true }).notNull(),
+  checkedAt: timestamp('checked_at', { withTimezone: true }),
+  failureCount: integer('failure_count').notNull().default(0),
+  lastError: text('last_error'),
+  updatedAt: updatedAt(),
+}, table => [
+  check('mention_checks_state', oneOf('state', mentionCheckStates)),
+  check('mention_checks_failure_count', sql`failure_count >= 0`),
+  index('mention_checks_organization').on(table.organizationId),
+])
+
 /** Who approved a reply or message: a person, or the dashboard's automatic approval of an engine draft. */
 export const approvedVia = ['person', 'automation'] as const
 export type ApprovedVia = typeof approvedVia[number]

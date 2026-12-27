@@ -5,6 +5,7 @@ import { bulkLimits, raiseLimits, type Executor } from './db/client.js'
 import { deleteExpiredDeliveries } from './webhooks.js'
 import { learnedAnswersRetentionMs } from './answering/learning.js'
 import { removeRunnerProfiles } from './erasure.js'
+import { expireMentions } from './mentions.js'
 import {
   attempts, brandDayRollups, channelMetricSamples, channels, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, outgoingMessageCancellations, outgoingMessages, postMetricDays, postMetricSamples, postResponses, replies,
   replyCancellations, responseChecks, whatsappLinkKeys,
@@ -135,7 +136,7 @@ export async function applyRetention(context: EngineContext) {
   const now = clock(context).getTime()
   // The unbatched deletes, in one transaction allowed bulk deletes' 5 minutes a statement (a backlog, a shortened
   // period). Its lock waits keep the default 5 s: expired rows are not contended, and the next pass runs within the hour.
-  const { postSamples, metricDays, rollups, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, webhookDeliveries, drafts, learned,
+  const { postSamples, metricDays, rollups, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, mentionsExpired, webhookDeliveries, drafts, learned,
     learnedDisabled, sessionKeys } = await context.db.transaction(async transaction => {
     await raiseLimits(transaction, { statementMs: bulkLimits.statementMs })
     const postSamples = await transaction.delete(postMetricSamples)
@@ -171,6 +172,7 @@ export async function applyRetention(context: EngineContext) {
     const disabledReplies = await transaction.delete(replies).where(settled(inArray(replies.channelId, disabledChannels))).returning({ id: replies.id })
     await transaction.delete(replyCancellations).where(lt(replyCancellations.createdAt, new Date(now - replyCancellationsRetentionMs)))
     const conversationsExpired = await expireConversations(transaction, now)
+    const mentionsExpired = await expireMentions(transaction, now)
     const webhookDeliveries = await deleteExpiredDeliveries(transaction, at)
     // Decisions and drafts answer inbound rows: they go after as long, and with a disabled channel (the cascades cover the rest).
     const drafts = await transaction.delete(inboundDrafts).where(or(lt(inboundDrafts.createdAt, new Date(now - draftsRetentionMs)),
@@ -181,7 +183,7 @@ export async function applyRetention(context: EngineContext) {
     // A sealed linked-device session left by a disable whose unlink never ran (the engine stopped after the commit).
     const sessionKeys = await transaction.delete(whatsappLinkKeys).where(inArray(whatsappLinkKeys.channelId, disabledChannels))
       .returning({ channelId: whatsappLinkKeys.channelId })
-    return { postSamples, metricDays, rollups, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, webhookDeliveries, drafts, learned, learnedDisabled,
+    return { postSamples, metricDays, rollups, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, mentionsExpired, webhookDeliveries, drafts, learned, learnedDisabled,
       sessionKeys }
   })
   const settings = { ...defaultRetention, ...context.retention }
@@ -191,7 +193,7 @@ export async function applyRetention(context: EngineContext) {
   // Browser profiles of erased tenants the runner has not confirmed removing yet.
   const profiles = await removeRunnerProfiles(context)
   return { postMetricSamples: postSamples.length, postMetricDays: metricDays.length, brandDayRollups: rollups.length, channelMetricSamples: channelSamples.length, responses: expired.length + disabled.length,
-    replies: expiredReplies.length + disabledReplies.length, ...conversationsExpired, webhookDeliveries, drafts: drafts.length,
+    replies: expiredReplies.length + disabledReplies.length, ...conversationsExpired, mentions: mentionsExpired, webhookDeliveries, drafts: drafts.length,
     learnedAnswers: learned.length + learnedDisabled.length, whatsappLinkKeys: sessionKeys.length, ...mediaExpired, jobs: jobsExpired, events: eventsExpired,
     runnerProfiles: profiles.removed }
 }

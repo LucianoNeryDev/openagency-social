@@ -5,7 +5,7 @@ import { lockControls } from './channels.js'
 import { bulkLimits, raiseLimits, type Executor } from './db/client.js'
 import {
   answeringSettings, attempts, brandDayRollups, browserAccounts, browserPacing, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
-  conversationChecks, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, oauthStates, outgoingMessageCancellations,
+  conversationChecks, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, mentionChecks, mentions, oauthStates, outgoingMessageCancellations,
   outgoingMessages, postMetrics, postMetricDays, postMetricSamples, postResponses, providerApps, publishingControls, replies, replyCancellations, responseChecks,
   runnerProfileRemovals, webhookDeliveries, webhooks, whatsappLinkKeys, youtubeAppQuotaDays,
 } from './db/schema.js'
@@ -22,7 +22,7 @@ import { RunnerError } from './platforms/browser/runner-client.js'
 export const erasedTables = [
   'webhook_deliveries', 'webhooks', 'inbound_drafts', 'learned_answers', 'outgoing_messages', 'outgoing_message_cancellations', 'direct_messages',
   'conversations', 'conversation_checks', 'replies', 'reply_cancellations', 'post_responses', 'response_checks', 'post_metric_days', 'post_metric_samples', 'post_metrics',
-  'brand_day_rollups', 'channel_metric_samples', 'channel_metrics', 'channel_activity', 'attempts', 'jobs', 'media_chunks', 'media', 'channel_credentials', 'whatsapp_link_keys', 'channels',
+  'brand_day_rollups', 'channel_metric_samples', 'channel_metrics', 'channel_activity', 'mentions', 'mention_checks', 'attempts', 'jobs', 'media_chunks', 'media', 'channel_credentials', 'whatsapp_link_keys', 'channels',
   'browser_pacing', 'browser_accounts', 'oauth_states', 'youtube_app_quota_days', 'provider_apps', 'answering_settings', 'publishing_controls', 'control_events', 'events',
 ] as const
 export type ErasedTable = typeof erasedTables[number]
@@ -145,6 +145,8 @@ async function deleteTenantRows(transaction: Executor, organizationId: string) {
     channel_metric_samples: () => transaction.delete(channelMetricSamples).where(ofTenant(channelMetricSamples.organizationId)),
     channel_metrics: () => transaction.delete(channelMetrics).where(ofTenant(channelMetrics.organizationId)),
     channel_activity: () => transaction.delete(channelActivity).where(ofTenant(channelActivity.organizationId)),
+    mentions: () => transaction.delete(mentions).where(ofTenant(mentions.organizationId)),
+    mention_checks: () => transaction.delete(mentionChecks).where(ofTenant(mentionChecks.organizationId)),
     attempts: () => transaction.delete(attempts).where(inArray(attempts.jobId, tenantJobs)),
     jobs: () => transaction.delete(jobs).where(ofTenant(jobs.organizationId)),
     // The bytes: chunks, and the inline `data` of files stored before chunks, go with their rows.
