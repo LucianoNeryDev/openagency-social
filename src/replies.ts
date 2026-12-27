@@ -502,9 +502,13 @@ export async function claimNextReply(context: EngineContext, scope?: SendScope):
           .where(and(eq(replies.channelId, reply.channelId), isNotNull(replies.attemptedAt), ne(replies.id, reply.id)))
         const lastAt = last?.at ? new Date(last.at) : null
         const earliest = lastAt ? new Date(lastAt.getTime() + youtubeReplySpacingMs(reply.replyId)) : null
-        if (earliest && earliest > now && earliest.getTime() < reply.sendAt.getTime() + replyLastStartMs) {
-          await transaction.update(replies).set({ notBefore: earliest, updatedAt: now }).where(eq(replies.id, reply.id))
-          return 'skipped' as const
+        if (earliest && earliest > now) {
+          // Beyond the last allowed start no spaced slot is left before the deadline: fail as too_late instead of sending back-to-back.
+          if (earliest.getTime() >= reply.sendAt.getTime() + replyLastStartMs) refusal = 'too_late'
+          else {
+            await transaction.update(replies).set({ notBefore: earliest, updatedAt: now }).where(eq(replies.id, reply.id))
+            return 'skipped' as const
+          }
         }
       }
       // Submission counted one insert; each try after it may reach Google too, so it needs room in the day's inserts.

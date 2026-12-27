@@ -1371,8 +1371,10 @@ States: `queued`, `sending`, `sent`, `failed`, `uncertain`, `cancelled`.
   abandoned at the hour (it is then uncertain).
 - On YouTube API channels two public replies go out at least five to twenty
   minutes apart (chosen from the second reply's ID); a due reply waits until
-  then instead of failing. The worker still never sends past the hour, and a
-  retry keeps its usual backoff.
+  then instead of failing. When that next slot would fall past the last start
+  allowed before the hour, the reply fails as `too_late` at its claim instead
+  of going out early. The worker still never sends past the hour, and a retry
+  keeps its usual backoff.
 - A lost or unreadable answer, a timeout, any network failure of the send (a
   reset, a refused connection or a failed DNS lookup included) or a 5xx is
   `uncertain`, and so is a

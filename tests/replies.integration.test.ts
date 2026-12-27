@@ -566,6 +566,20 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     expect(await view(second.reply.requestKey)).toMatchObject({ state: 'sent' })
   })
 
+  it('fails a YouTube reply as too_late when the next spaced slot falls past the last allowed start, instead of sending it at once', async () => {
+    const own = await publishedPost(youtube)
+    // A reply already sent at a moment that pushes the next slot past sendAt + replyLastStartMs (spacing is at most 20 minutes).
+    const lastAt = new Date(now.getTime() + 60 * minute)
+    await db.insert(replies).values({ organizationId: org, channelId: own.channel.id, jobId: own.job.id, requestKey: randomBytes(32).toString('hex'),
+      replyId: randomUUID(), revision: 1, digest: randomBytes(32).toString('hex'), parentExternalId: 'c1', targetExternalId: 'c1', text: 'Prima risposta',
+      approvedByUserId: 'user-1', approvedAt: now, sendAt: lastAt, notBefore: lastAt, state: 'sent' as const, attemptCount: 1, attemptedAt: lastAt })
+    const next = await submitReply(context, org, replyFor(own.job.id, 'c1', { text: 'Seconda risposta' }))
+    advance(minute)
+    await runReplies(context)
+    expect(await view(next.reply.requestKey)).toMatchObject({ state: 'failed', errorCode: 'too_late', attemptCount: 0 })
+    expect(youtube.replyCalls).toHaveLength(0)
+  })
+
   it('deletes replies with the post\'s responses after 180 days and with a disabled channel, which waits for unsettled replies', async () => {
     const first = await publishedPost()
     const second = await publishedPost()
