@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Reading back through the comments**: `GET …/responses` takes `before`, with
+  `next` in its answer as the cursor, and `channelId` for one channel's alone.
+  Until now only the newest 200 of the whole organization could be read
+  ([docs](docs/api.md#responses)).
+- **Trying a first comment or a thread again** when it failed for sure (a login
+  that expired, a limit, a day gone by): `POST /v1/jobs/:id/follow-up/retry`,
+  offered by jobs that say `followUpRetry`; one that may be out is never sent
+  again ([docs](docs/api.md#trying-a-follow-up-again)).
 - **Threads of several posts through Threads' own API** (`format: thread` on a
   `threads_profile`), until now only for accounts connected in the browser. The
   job publishes the first post, the worker writes the others under it one at a

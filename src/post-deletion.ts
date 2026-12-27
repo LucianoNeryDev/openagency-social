@@ -7,7 +7,7 @@ import { jobs, postResponses } from './db/schema.js'
 import { conflict, notFound } from './errors.js'
 import { dashboardIdentifier } from './exactly-once.js'
 import { jobView } from './jobs/service.js'
-import { stopThread } from './jobs/thread-posts.js'
+import { stopThread, threadStoppedToDelete } from './jobs/thread-posts.js'
 import { log } from './log.js'
 import { driverFor, takeYoutubeModeration } from './moderation.js'
 import { assertChangeable, jobWithChannel, postRefusal } from './published-posts.js'
@@ -66,7 +66,8 @@ async function settleDeleted(context: EngineContext, jobId: string, by: { byUser
     // Only what this engine published, as `jobs_deleted` has it.
     if (current.state !== 'published' || current.origin !== 'engine') return null
     const waiting = current.receipt?.firstComment?.state === 'pending' ? current.receipt.firstComment : null
-    const thread = current.receipt?.thread?.state === 'pending' ? current.receipt.thread : null
+    const rest = current.receipt?.thread
+    const thread = rest?.state === 'pending' || rest?.code === threadStoppedToDelete ? rest : null
     const stopped = { state: 'failed' as const, code: 'post_deleted', updatedAt: now.toISOString() }
     const receipt = current.receipt && { ...current.receipt, ...(waiting ? { firstComment: { ...waiting, ...stopped } } : {}), ...(thread ? { thread: { ...thread, ...stopped } } : {}) }
     const [deleted] = await transaction.update(jobs).set({ deletedAt: now, receipt, updatedAt: now }).where(and(eq(jobs.id, jobId), isNull(jobs.deletedAt))).returning()

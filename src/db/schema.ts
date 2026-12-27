@@ -215,6 +215,8 @@ export interface FirstCommentReceipt {
   notBefore?: string
   /** A video post: until this instant a "not ready" refusal is tried again. */
   processingUntil?: string
+  /** When a person asked to try a failed one again (src/jobs/follow-ups.ts): its day starts over from here. */
+  retriedAt?: string
   updatedAt: string
 }
 
@@ -230,12 +232,14 @@ export interface ThreadReceipt {
   total: number
   /** Platform IDs of the posts written after the first, in order. */
   externalIds: string[]
-  /** Why it stopped: `uncertain` (the next post may be out; nothing more is written), `too_late`, `channel_inactive`, `post_deleted`, or the platform's refusal. */
+  /** Why it stopped: `uncertain` (the next post may be out; nothing more is written), `too_late`, `channel_inactive`, `post_deleted`, `stopped_to_delete` (its post was to be deleted, and is still there), or the platform's refusal. */
   code?: string
   /** Tries of the next post so far. */
   tries: number
   /** Not before this instant (a retry). */
   notBefore?: string
+  /** When a person asked to go on with one that stopped (src/jobs/follow-ups.ts): its day starts over from here. */
+  retriedAt?: string
   updatedAt: string
 }
 
