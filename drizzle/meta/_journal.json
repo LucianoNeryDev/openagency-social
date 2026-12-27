@@ -414,6 +414,13 @@
       "when": 1798359021364,
       "tag": "0058_person_reaction",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1798365715020,
+      "tag": "0059_mentions",
+      "breakpoints": true
     }
   ]
 }

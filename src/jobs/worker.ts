@@ -13,6 +13,7 @@ import { collectDueChannelMetrics } from '../channel-metrics.js'
 import { collectXDayMetrics } from '../x-metrics.js'
 import { collectDueMetrics, metricsIntervalMs } from '../metrics.js'
 import { collectDueResponses, responsesIntervalMs } from '../responses.js'
+import { collectDueMentions, mentionsIntervalMs } from '../mentions.js'
 import { repliesIntervalMs, runReplies, sweepReplies } from '../replies.js'
 import { browserReadsIntervalMs, collectBrowserReads } from '../browser-reads.js'
 import { browserSendsIntervalMs } from '../browser-pacing.js'
@@ -338,6 +339,7 @@ export class Worker {
   private lastXMetricsDay = ''
   private xMetrics: Promise<void> | undefined
   private lastResponses = 0
+  private lastMentions = 0
   private lastReplies = 0
   private lastConversations = 0
   private lastMessages = 0
@@ -354,6 +356,7 @@ export class Worker {
   // Collectors run beside publishing, never in its way: one pass of each at a time, outside the job slots.
   private metrics: Promise<void> | undefined
   private responses: Promise<void> | undefined
+  private mentions: Promise<void> | undefined
   // Approved comment replies: sent one after another, outside the job slots.
   private replies: Promise<void> | undefined
   // Direct messages: conversations are read by one pass, and sent by another that never reads them.
@@ -418,7 +421,7 @@ export class Worker {
   async stop(graceMs = 25_000) {
     this.stopping = true
     clearInterval(this.timer)
-    const background = [this.metrics, this.xMetrics, this.responses, this.replies, this.conversations, this.messages, this.messageFiles, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile,
+    const background = [this.metrics, this.xMetrics, this.responses, this.mentions, this.replies, this.conversations, this.messages, this.messageFiles, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile,
       this.firstComments, this.threads, this.browser]
     const settled = (ms: number) => Promise.race([
       Promise.allSettled([...this.running.keys(), ...background]).then(() => true),
@@ -486,6 +489,13 @@ export class Worker {
           .then(result => { if (result.failed) log('info', 'responses checked', result) })
           .catch(error => log('error', 'responses pass failed', errorFields(error)))
           .finally(() => { this.responses = undefined })
+      }
+      if (!this.mentions && Date.now() - this.lastMentions >= mentionsIntervalMs) {
+        this.lastMentions = Date.now()
+        this.mentions = collectDueMentions(this.context, this.budget)
+          .then(result => { if (result.failed) log('info', 'mentions read', result) })
+          .catch(error => log('error', 'mentions pass failed', errorFields(error)))
+          .finally(() => { this.mentions = undefined })
       }
       if (!this.replies && Date.now() - this.lastReplies >= repliesIntervalMs) {
         this.lastReplies = Date.now()
