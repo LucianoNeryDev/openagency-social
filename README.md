@@ -70,6 +70,7 @@ platform's terms ([risks](docs/architecture.md#official-apis-and-the-browser-run
 | YouTube | Videos and Shorts | Channel and videos | Read and reply | — | — |
 | Threads (Threads' own login) | Text, images, videos, carousels, threads | Account and posts | Read and reply | — | — |
 | LinkedIn profiles (LinkedIn's own login) | Text, images, videos | — | — | — | — |
+| Google Business Profile (not yet tried on a real account) | Updates with a photo and a button | — | — | Reviews, read and answered | — |
 | Bluesky (its own API, with an app password) | Text, images, videos, threads | Account and posts, no views | Read, reply and like | Read and answered | Yes |
 | WhatsApp business numbers (Cloud API) | — | — | — | — | Yes |
 | WhatsApp accounts linked by QR code (experimental, unofficial) | — | — | — | — | Yes |

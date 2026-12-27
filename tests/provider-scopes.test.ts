@@ -17,6 +17,7 @@ describe('provider app scopes', () => {
 
   it('takes Google scopes by their last part, and refuses an empty list or a browser platform', () => {
     expect(expandScope('youtube', 'youtube.upload')).toBe('https://www.googleapis.com/auth/youtube.upload')
+    expect(expandScope('google_business', 'business.manage')).toBe('https://www.googleapis.com/auth/business.manage')
     expect(expandScope('youtube', youtubeReplyScope)).toBe(youtubeReplyScope)
     expect(expandScope('meta', ' pages_show_list ')).toBe('pages_show_list')
     expect(scopesToPin('youtube', { scopes: ['youtube.upload', 'youtube.upload', 'youtube.readonly'] }))

@@ -9,7 +9,7 @@ import { notifyMeta } from '../src/conversations.js'
 import { eraseTenant } from '../src/erasure.js'
 import { GraphError, type GraphFailure } from '../src/platforms/meta/graph.js'
 import { answerMention, mentionAnswerDigest, mentionAnswerRequestKey } from '../src/mention-answers.js'
-import { collectDueMentions, listMentions, mentionReadIntervalMs, mentionsRetentionMs, unavailableMentionRetryMs } from '../src/mentions.js'
+import { collectDueMentions, listMentions, mentionReadIntervalMs, mentionsRetentionMs, reviewsUnreadMs, unavailableMentionRetryMs } from '../src/mentions.js'
 import { RateLimited, type ConnectedAccount, type MentionAnswerInput, type MentionPlace, type MentionsResult, type PlatformAdapter, type PlatformMention, type ReplyOutcome } from '../src/platforms/types.js'
 import { applyRetention } from '../src/retention.js'
 import { postgresFixture } from './fixtures/postgres.js'
@@ -41,7 +41,7 @@ class FakeAdapter implements PlatformAdapter {
   written: MentionAnswerInput[] = []
   outcome: () => Promise<ReplyOutcome> = async () => ({ kind: 'sent', externalId: 'mine', url: 'https://example.test/mine' })
   /** As Instagram: a tag takes no answer. */
-  mentionAnswerRules(_kind: string, mention: string) { return mention === 'tag' ? null : { permission: 'manage_comments', maxLength: 20 } }
+  mentionAnswerRules(_kind: string, mention: string) { return mention === 'tag' ? null : { permission: 'manage_comments', maxLength: 20, ...(mention === 'review' ? { lengthUnit: 'bytes' as const } : {}) } }
   async answerMention(_app: unknown, input: MentionAnswerInput) {
     this.written.push(input)
     return this.outcome()
@@ -212,6 +212,23 @@ describe.skipIf(!required)('mentions by others', () => {
       expect(await listed()).toMatchObject({ answers: { available: false, reason: 'not_supported' } })
       await expect(answerMention(context, org, id, submission(id))).rejects.toMatchObject({ code: 'not_supported' })
     })
+
+    it('leaves a review that was answered on the platform as it is', async () => {
+      const { id } = await named('review')
+      expect(await listed()).toMatchObject({ kind: 'review', rating: null, answeredAt: null, answers: { available: true } })
+      // Counted as the platform does: 11 letters, 21 bytes.
+      await expect(answerMention(context, org, id, submission(id, `${'è'.repeat(10)}!`))).rejects.toMatchObject({ code: 'text_too_long', detail: { maxLength: 20, unit: 'bytes' } })
+      advance(mentionReadIntervalMs)
+      found(mention('a', 2 * hour, { kind: 'review', rating: 2, answeredAt: now }))
+      await collectDueMentions(context)
+      expect(await listed()).toMatchObject({ id, rating: 2, answeredAt: now.toISOString(), answer: null })
+      await expect(answerMention(context, org, id, submission(id))).rejects.toMatchObject({ code: 'already_answered' })
+      // Taken away there: it can be answered again.
+      advance(mentionReadIntervalMs)
+      found(mention('a', 3 * hour, { kind: 'review', rating: 2, answeredAt: null }))
+      await collectDueMentions(context)
+      expect(await answerMention(context, org, id, submission(id))).toMatchObject({ answer: { state: 'sent' } })
+    })
   })
 
   describe('told by Meta', () => {
@@ -258,6 +275,19 @@ describe.skipIf(!required)('mentions by others', () => {
       expect(adapter.places).toHaveLength(26)
       expect(await db.select({ status: channels.status }).from(channels).where(eq(channels.id, channel.id))).toEqual([{ status: 'active' }])
     })
+  })
+
+  it('forgets a review that has not been read again for 29 days, and nothing else', async () => {
+    await connect()
+    found(mention('a'), mention('r', hour, { kind: 'review', rating: 5 }), mention('s', hour, { kind: 'review', rating: 1 }))
+    await collectDueMentions(context)
+    advance(reviewsUnreadMs)
+    found(mention('s', reviewsUnreadMs, { kind: 'review', rating: 1 }))
+    await collectDueMentions(context)
+    expect(await applyRetention(context)).toMatchObject({ mentions: 0 })
+    advance(hour)
+    expect(await applyRetention(context)).toMatchObject({ mentions: 1 })
+    expect((await listMentions(context, org, { limit: 10 })).mentions.map(value => value.externalId).sort()).toEqual(['a', 's'])
   })
 
   it('forgets them after 180 days, with a disabled channel, and with the tenant', async () => {

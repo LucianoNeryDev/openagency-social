@@ -93,8 +93,8 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
         throw conflict('channel_access_expired', `The platform's access for ${channel.name} has run out: connect it again`,
           { channelId: channel.id, expiredAt: accessEndsAt(channel)!.toISOString() })
       }
-      // Instagram, Threads, the browser runner and Facebook's video formats fetch media from PUBLIC_MEDIA_URL: refused now rather than failing when due.
-      const fetched = channel.kind === 'instagram_account' || channel.platform === 'instagram' || channel.kind === 'threads_profile' || channel.browserAccountId
+      // Instagram, Threads, Google, the browser runner and Facebook's video formats fetch media from PUBLIC_MEDIA_URL: refused now rather than failing when due.
+      const fetched = channel.kind === 'instagram_account' || channel.platform === 'instagram' || channel.kind === 'threads_profile' || channel.kind === 'google_location' || channel.browserAccountId
         || (channel.kind === 'facebook_page' && facebookVideoFormats.has(formatOf(target.settings) ?? '') && mediaInfo.some(file => file.mimeType === 'video/mp4'))
       if (input.mediaIds.length && !context.publicMedia && fetched) {
         throw invalid('public_media_unavailable', `${channel.name} needs PUBLIC_MEDIA_URL to post media`)
@@ -373,7 +373,7 @@ export async function retryJob(context: EngineContext, jobId: string, input: z.i
     }
     // The media a failed job named may have expired since (30 days): locked FOR SHARE while checked, refused when gone.
     const mediaInfo = await loadMediaInfo(transaction, input.organizationId, locked.payload.mediaIds)
-    const fetched = channel.kind === 'instagram_account' || channel.platform === 'instagram' || channel.kind === 'threads_profile' || channel.browserAccountId
+    const fetched = channel.kind === 'instagram_account' || channel.platform === 'instagram' || channel.kind === 'threads_profile' || channel.kind === 'google_location' || channel.browserAccountId
       || (channel.kind === 'facebook_page' && facebookVideoFormats.has(formatOf(locked.payload.settings) ?? '') && mediaInfo.some(file => file.mimeType === 'video/mp4'))
     if (locked.payload.mediaIds.length && !context.publicMedia && fetched) {
       throw invalid('public_media_unavailable', `${channel.name} needs PUBLIC_MEDIA_URL to post media`)

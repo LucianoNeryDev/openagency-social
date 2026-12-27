@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { and, asc, eq, inArray } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { disableChannel, finishConnect, importChannel, listChannels, setPublishing, startConnect } from '../src/channels.js'
+import { connectChoice, disableChannel, finishConnect, importChannel, listChannels, setPublishing, startConnect } from '../src/channels.js'
 import { channelAccessToken, readCredential, refreshIdleCredentials } from '../src/credentials.js'
 import { resolveProviderApp, type EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
@@ -39,6 +39,7 @@ import { checkBrowserLogin, linkBrowserChannel, listBrowserAccounts, putBrowserA
 import { BrowserAdapter } from '../src/platforms/browser/adapter.js'
 import { browserRules } from '../src/platforms/browser/rules.js'
 import type { RunnerClient } from '../src/platforms/browser/runner-client.js'
+import { GoogleBusinessAdapter } from '../src/platforms/google-business/adapter.js'
 import { LinkedInAdapter, withBrowser as linkedInWithBrowser } from '../src/platforms/linkedin/adapter.js'
 import { ThreadsAdapter, withBrowser } from '../src/platforms/threads/adapter.js'
 import { postgresFixture } from './fixtures/postgres.js'
@@ -1724,6 +1725,44 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       // Nothing renews it: once it has ended a new post is refused at once.
       advance(4 * 86_400_000)
       await expect(submitJobs(context, submission([channel.id]))).rejects.toMatchObject({ code: 'channel_access_expired' })
+    })
+
+    it('connects only the chosen places of a Google login that manages several', async () => {
+      await db.insert(providerApps).values({ id: 'gbp-agency', platform: 'google_business', externalAppId: '1-a.apps.googleusercontent.com', ownerKind: 'agency', secretRef: 'gbp-agency' }).onConflictDoNothing()
+      context.providerSecrets.set('gbp-agency', 'gbp-secret')
+      let places = ['22', '23']
+      const requests: string[] = []
+      context.adapters.set('google_business', new GoogleBusinessAdapter({ redirectUri: 'https://dash-api.example.com/google-business', fetch: (async (input: URL, init?: RequestInit) => {
+        requests.push(`${init?.method} ${input.pathname}`)
+        if (input.pathname === '/token') return Response.json({ access_token: 'owner', refresh_token: 'r1', expires_in: 3_599 })
+        if (input.pathname === '/v1/accounts') return Response.json({ accounts: [{ name: 'accounts/11' }] })
+        if (input.pathname.endsWith('/locations')) return Response.json({ locations: places.map(id => ({ name: `locations/${id}`, title: `Forno ${id}`, storefrontAddress: { locality: 'Bari' } })) })
+        return Response.json({ name: 'accounts/11/locations/23/localPosts/33', state: 'LIVE' })
+      }) as typeof fetch }))
+      const connect = async (accountIds?: string[]) => finishConnect(context, org, (await startConnect(context, org, 'gbp-agency', accountIds)).state, 'code')
+      const choose = { status: 409, code: 'choose_account', detail: { restart: true } }
+      const { state } = await startConnect(context, org, 'gbp-agency')
+      await expect(connectChoice(context, org, state)).rejects.toMatchObject({ status: 404 })
+      await expect(finishConnect(context, org, state, 'code')).rejects.toMatchObject(choose)
+      expect(await connectChoice(context, org, state)).toEqual({ providerAppId: 'gbp-agency', accounts: [
+        { externalId: 'accounts/11/locations/22', name: 'Forno 22', detail: 'Bari' }, { externalId: 'accounts/11/locations/23', name: 'Forno 23', detail: 'Bari' }] })
+      await expect(connectChoice(context, 'org-b', state)).rejects.toMatchObject({ status: 404 })
+      // The state is spent all the same, and the names go after half an hour.
+      await expect(finishConnect(context, org, state, 'code')).rejects.toMatchObject({ code: 'invalid_state' })
+      advance(30 * 60_000)
+      await expect(connectChoice(context, org, state)).rejects.toMatchObject({ status: 404 })
+      await expect(connect(['accounts/11/locations/99'])).rejects.toMatchObject(choose)
+      expect(await listChannels(context, org)).toEqual([])
+      expect(await connect(['accounts/11/locations/23'])).toMatchObject({ saved: true, channels: [{ kind: 'google_location', name: 'Forno 23', formats: ['update'], editsPosts: ['update'], deletesPosts: ['update'] }] })
+      places = ['22']
+      expect((await connect()).channels).toMatchObject([{ name: 'Forno 22' }])
+      const channel = (await listChannels(context, org)).find(value => value.name === 'Forno 23')!
+      await submitJobs(context, submission([channel.id]))
+      advance(60 * 60_000)
+      expect(await runDue()).toMatchObject({ kind: 'published', externalId: 'accounts/11/locations/23/localPosts/33' })
+      expect(requests.filter(request => request.endsWith('/localPosts'))).toHaveLength(1)
+      // Where the platform asks which accounts itself, naming them here is refused.
+      await expect(startConnect(context, org, 'meta-agency', ['x'])).rejects.toMatchObject({ code: 'not_supported' })
     })
 
     it('link, log in through the runner, publish an MP4 with heartbeats the sweeper respects', async () => {

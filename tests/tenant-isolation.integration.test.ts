@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { RunnerClient } from '../src/platforms/browser/runner-client.js'
@@ -10,7 +10,7 @@ import type { EngineContext } from '../src/context.js'
 import { storeCredential } from '../src/credentials.js'
 import type { Database } from '../src/db/client.js'
 import {
-  browserAccounts, channels, conversations, directMessages, jobs, learnedAnswers, media, mentionChecks, mentions, outgoingMessages, postResponses, providerApps, replies, webhooks,
+  browserAccounts, channels, conversations, directMessages, jobs, learnedAnswers, media, mentionChecks, mentions, oauthStates, outgoingMessages, postResponses, providerApps, replies, webhooks,
 } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
 import { claimNext } from '../src/jobs/worker.js'
@@ -152,6 +152,11 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
       expect({ route, status: result.status, error: result.body?.error }).toEqual({ route, status: 404, error: 'not_found' })
     }
     await notFound('POST /v1/connect/start', '/v1/connect/start', { body: { organizationId: b, providerAppId: 'tenant-a-app' } })
+    const offered = [{ externalId: 'accounts/1/locations/2', name: 'Fictional Bakery A', detail: null }]
+    await db.insert(oauthStates).values({ stateHash: createHash('sha256').update('fictional-state-of-tenant-a').digest('hex'), organizationId: a, providerAppId: 'tenant-a-app', offeredAccounts: offered,
+      usedAt: now, expiresAt: new Date(now.getTime() + 60_000) })
+    await notFound('POST /v1/connect/choice', '/v1/connect/choice', { body: { organizationId: b, state: 'fictional-state-of-tenant-a' } })
+    expect(await call('POST /v1/connect/choice', '/v1/connect/choice', { body: { organizationId: a, state: 'fictional-state-of-tenant-a' } })).toMatchObject({ status: 200, body: { accounts: offered } })
     await notFound('GET /v1/tenants/:org/channels/:channel/place', tenantB(`/channels/${ids.channel}/place`))
     await notFound('GET /v1/tenants/:org/channels/:channel/audio', tenantB(`/channels/${ids.channel}/audio?q=x`))
     await notFound('GET /v1/tenants/:org/channels/:channel/audience', tenantB(`/channels/${ids.channel}/audience`))

@@ -2,6 +2,7 @@ import { eq, sql } from 'drizzle-orm'
 import type { Executor } from './db/client.js'
 import { providerApps, type Platform } from './db/schema.js'
 import { notFound } from './errors.js'
+import { defaultGoogleBusinessScopes } from './platforms/google-business/adapter.js'
 import { defaultInstagramScopes } from './platforms/instagram/adapter.js'
 import { defaultLinkedInScopes } from './platforms/linkedin/adapter.js'
 import { defaultMetaScopes } from './platforms/meta/adapter.js'
@@ -16,6 +17,7 @@ const googleScopePrefix = 'https://www.googleapis.com/auth/'
 export const defaultScopes: Partial<Record<Platform, readonly string[]>> = {
   meta: defaultMetaScopes, instagram: defaultInstagramScopes, youtube: defaultYoutubeScopes, whatsapp: defaultWhatsAppScopes,
   threads: defaultThreadsScopes, linkedin: defaultLinkedInScopes, tiktok: defaultTikTokScopes,
+  google_business: defaultGoogleBusinessScopes,
 }
 
 /**
@@ -32,7 +34,7 @@ export const replyOnlyScopes: Partial<Record<Platform, readonly string[]>> = {
 /** Google scopes may be given by their last part (`youtube.upload`); others as the platform names them. */
 export function expandScope(platform: Platform, scope: string) {
   const value = scope.trim()
-  return platform === 'youtube' && !value.includes('/') ? `${googleScopePrefix}${value}` : value
+  return (platform === 'youtube' || platform === 'google_business') && !value.includes('/') ? `${googleScopePrefix}${value}` : value
 }
 
 /** The scopes to pin: the defaults without the reply-only ones, or the list given. */

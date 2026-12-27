@@ -51,6 +51,7 @@ export const operations: Operation[] = [
   { method: 'get', path: '/readyz', tag: 'Health', summary: 'Readiness: database, publishing, answering and retention health', public: true },
   { method: 'post', path: '/v1/connect/start', tag: 'Channels', summary: 'Start an OAuth connection through a provider app', body: bodies.connectStart },
   { method: 'post', path: '/v1/connect/finish', tag: 'Channels', summary: 'Finish an OAuth connection and store its channels', body: bodies.connectFinish },
+  { method: 'post', path: '/v1/connect/choice', tag: 'Channels', summary: 'What a sign-in that gave several accounts offers to pick from', body: bodies.connectChoice },
   { method: 'delete', path: '/v1/tenants/:org', tag: 'Tenants', summary: 'Erase everything the engine holds for a tenant', body: bodies.eraseTenant },
   { method: 'post', path: '/v1/tenants/:org/bluesky/accounts', tag: 'Channels', summary: 'Connect a Bluesky account with an app password', body: blueskyConnectSchema, status: 201 },
   { method: 'get', path: '/v1/tenants/:org/channels', tag: 'Channels', summary: 'List the tenant\'s channels' },
