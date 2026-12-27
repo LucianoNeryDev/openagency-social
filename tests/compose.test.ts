@@ -27,11 +27,11 @@ describe('docker-compose quickstart', () => {
 
   it('gives the engine the environment variables the config schema requires', async () => {
     const compose = await readFile(new URL('../docker-compose.yml', import.meta.url), 'utf8')
-    const serviceToken = compose.match(/SERVICE_TOKEN: (.*)/)?.[1].trim() ?? ''
+    const serviceToken = compose.match(/SERVICE_TOKEN: (.*)/)?.[1]?.trim() ?? ''
     expect(serviceToken.length).toBeGreaterThanOrEqual(32)
     const keysJson = compose.match(/TOKEN_KEYS: '(.*)'/)?.[1] ?? ''
     const keys = JSON.parse(keysJson) as Record<string, string>
-    const active = compose.match(/TOKEN_KEY_ACTIVE: (.*)/)?.[1].trim() ?? ''
+    const active = compose.match(/TOKEN_KEY_ACTIVE: (.*)/)?.[1]?.trim() ?? ''
     expect(Object.keys(keys)).toContain(active)
     for (const encoded of Object.values(keys)) expect(Buffer.from(encoded, 'base64')).toHaveLength(32)
     expect(compose).toMatch(/META_REDIRECT_URI: https:\/\//)
