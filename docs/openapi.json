@@ -5573,7 +5573,7 @@
         "tags": [
           "Notifications"
         ],
-        "summary": "Pages and Instagram accounts Meta says have new messages or reactions, or posts of theirs with a new comment (IDs only)",
+        "summary": "Pages and Instagram accounts Meta says have new messages or reactions, posts of theirs with a new comment, or posts of others that name them (IDs only)",
         "requestBody": {
           "required": true,
           "content": {
@@ -5615,6 +5615,28 @@
                           "items": {
                             "type": "string",
                             "pattern": "^[A-Za-z0-9_.=:+/-]{1,400}$"
+                          }
+                        },
+                        "mentionedIn": {
+                          "minItems": 1,
+                          "maxItems": 100,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "mediaId": {
+                                "type": "string",
+                                "pattern": "^\\d{1,30}$"
+                              },
+                              "commentId": {
+                                "type": "string",
+                                "pattern": "^\\d{1,30}$"
+                              }
+                            },
+                            "required": [
+                              "mediaId"
+                            ],
+                            "additionalProperties": false
                           }
                         }
                       },

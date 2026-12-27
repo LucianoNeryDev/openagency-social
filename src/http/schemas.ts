@@ -51,8 +51,11 @@ export const bodies = {
     /** The posts that have a new comment, by any ID Meta gives them; without it, the messages have news. */
     posts: z.array(z.string().regex(/^\d{1,30}(_\d{1,30})?$/)).min(1).max(100).optional(),
     /** Messages somebody put a reaction on, or took one from. */
-    reactedTo: z.array(z.string().regex(/^[A-Za-z0-9_.=:+/-]{1,400}$/)).min(1).max(100).optional() })
-    .refine(value => !value.posts || !value.reactedTo, 'posts and reactedTo go in objects of their own')).min(1).max(100) }),
+    reactedTo: z.array(z.string().regex(/^[A-Za-z0-9_.=:+/-]{1,400}$/)).min(1).max(100).optional(),
+    /** Captions, or comments, that name the Instagram account. */
+    mentionedIn: z.array(z.strictObject({ mediaId: z.string().regex(/^\d{1,30}$/), commentId: z.string().regex(/^\d{1,30}$/).optional() })).min(1).max(100).optional() })
+    .refine(value => [value.posts, value.reactedTo, value.mentionedIn].filter(Boolean).length < 2, 'posts, reactedTo and mentionedIn go in objects of their own')
+    .refine(value => !value.mentionedIn || value.object === 'instagram', 'mentionedIn is for Instagram accounts')).min(1).max(100) }),
   outboxAck: z.strictObject({ ids: z.array(z.uuid()).min(1).max(200) }),
   reconcileJob: z.strictObject({ organizationId }),
 }

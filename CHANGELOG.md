@@ -9,6 +9,11 @@
   Migration `0059_mentions`. Read in production since 27 December. An account
   whose tags Meta does not show the app says so and is asked again once a day,
   instead of failing over and over.
+- **Who names an Instagram account with an @**, in a caption or a comment, is read
+  as soon as Meta tells of it and can be answered from here, for accounts connected
+  through a Facebook Page ([docs](docs/api.md#mentions)). `POST /v1/meta/notifications`
+  takes `mentionedIn`. Needs the `mentions` field in the Meta app's webhooks and a
+  control plane that passes it on. No migration. Not yet tried on a live account.
 - **A mention can be answered**: `POST /v1/tenants/:org/mentions/:mention/answer`
   sends what a person wrote under a Bluesky post that mentions or quotes the
   account, at most once, and each mention says whether it can be answered and

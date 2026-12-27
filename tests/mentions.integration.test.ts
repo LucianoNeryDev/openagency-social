@@ -5,10 +5,12 @@ import { disableChannel, finishConnect, setPublishing, startConnect } from '../s
 import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
 import { channelMetrics, channels, events, mentionChecks, mentions, providerApps } from '../src/db/schema.js'
+import { notifyMeta } from '../src/conversations.js'
 import { eraseTenant } from '../src/erasure.js'
+import { GraphError, type GraphFailure } from '../src/platforms/meta/graph.js'
 import { answerMention, mentionAnswerDigest, mentionAnswerRequestKey } from '../src/mention-answers.js'
 import { collectDueMentions, listMentions, mentionReadIntervalMs, mentionsRetentionMs, unavailableMentionRetryMs } from '../src/mentions.js'
-import { RateLimited, type ConnectedAccount, type MentionAnswerInput, type MentionsResult, type PlatformAdapter, type PlatformMention, type ReplyOutcome } from '../src/platforms/types.js'
+import { RateLimited, type ConnectedAccount, type MentionAnswerInput, type MentionPlace, type MentionsResult, type PlatformAdapter, type PlatformMention, type ReplyOutcome } from '../src/platforms/types.js'
 import { applyRetention } from '../src/retention.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
@@ -29,6 +31,12 @@ class FakeAdapter implements PlatformAdapter {
   async mentions(_app: unknown, input: { channel: { externalId: string } }) {
     this.reads.push(input.channel.externalId)
     return this.answer()
+  }
+  places: MentionPlace[] = []
+  told: (place: MentionPlace) => Promise<PlatformMention | null> = async () => null
+  async mention(_app: unknown, input: { place: MentionPlace }) {
+    this.places.push(input.place)
+    return this.told(input.place)
   }
   written: MentionAnswerInput[] = []
   outcome: () => Promise<ReplyOutcome> = async () => ({ kind: 'sent', externalId: 'mine', url: 'https://example.test/mine' })
@@ -203,6 +211,52 @@ describe.skipIf(!required)('mentions by others', () => {
       const { id } = await named('tag')
       expect(await listed()).toMatchObject({ answers: { available: false, reason: 'not_supported' } })
       await expect(answerMention(context, org, id, submission(id))).rejects.toMatchObject({ code: 'not_supported' })
+    })
+  })
+
+  describe('told by Meta', () => {
+    const tell = (id: string, ...mentionedIn: MentionPlace[]) => notifyMeta(context, [{ object: 'instagram', id, mentionedIn }])
+    const stored = async () => (await listMentions(context, org, { limit: 10 })).mentions.map(value => [value.externalId, value.kind, value.url])
+
+    it('reads each once, and keeps a tag of the same post from hiding that it can be answered', async () => {
+      const channel = await connect('178')
+      const link = 'https://www.instagram.com/p/a/'
+      adapter.told = async place => mention(place.commentId ? `${place.mediaId}_${place.commentId}` : place.mediaId, hour, { kind: 'mention', url: null })
+      expect(await tell('178', { mediaId: '1' }, { mediaId: '1', commentId: '2' })).toEqual({ channelIds: [], jobIds: [] })
+      await tell('178', { mediaId: '1' })
+      await tell('999', { mediaId: '5' })
+      expect(adapter.places).toHaveLength(2)
+      found(mention('1', hour, { url: link }))
+      await collectDueMentions(context)
+      expect((await stored()).sort()).toEqual([['1', 'mention', link], ['1_2', 'mention', null]])
+      await disableChannel(context, org, channel.id)
+      await tell('178', { mediaId: '7' })
+      expect(adapter.places).toHaveLength(2)
+    })
+
+    it('asks to be told again only of what may be read later', async () => {
+      const channel = await connect('178')
+      const failing = (failure: GraphFailure) => { adapter.told = async () => { throw new GraphError(failure, 'no') } }
+      failing({ kind: 'http', status: 400, code: 100, subcode: 33, transient: false, message: 'gone' })
+      await tell('178', { mediaId: '1' })
+      failing({ kind: 'http', status: 500, transient: false, message: 'oops' })
+      await expect(tell('178', { mediaId: '1' })).rejects.toMatchObject({ status: 503 })
+      adapter.told = async () => null
+      await tell('178', { mediaId: '1' })
+      expect(await stored()).toEqual([])
+
+      // A burst is read a part at a time; nothing is read while the account is held.
+      adapter.places = []
+      adapter.told = async place => mention(place.mediaId, hour, { kind: 'mention' })
+      const burst = Array.from({ length: 25 }, (_, index) => ({ mediaId: String(100 + index) }))
+      await expect(tell('178', ...burst)).rejects.toMatchObject({ status: 503 })
+      await tell('178', ...burst)
+      expect(adapter.places).toHaveLength(25)
+      adapter.told = async () => { throw new RateLimited('slow down', 'channel') }
+      await expect(tell('178', { mediaId: '1' })).rejects.toMatchObject({ status: 503 })
+      await expect(tell('178', { mediaId: '1' })).rejects.toMatchObject({ status: 503 })
+      expect(adapter.places).toHaveLength(26)
+      expect(await db.select({ status: channels.status }).from(channels).where(eq(channels.id, channel.id))).toEqual([{ status: 'active' }])
     })
   })
 
