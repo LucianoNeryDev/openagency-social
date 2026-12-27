@@ -59,6 +59,7 @@ describe('YouTube connect', () => {
     expect(url.searchParams.get('access_type')).toBe('offline')
     expect(url.searchParams.get('prompt')).toBe('consent')
     expect(url.searchParams.get('scope')).toContain('youtube.upload')
+    expect(url.searchParams.get('scope')).toContain('https://www.googleapis.com/auth/yt-analytics.readonly')
     expect(url.searchParams.get('redirect_uri')).toBe(redirectUri)
   })
 
@@ -435,7 +436,7 @@ describe('YouTube analytics', () => {
       expect(reserved).toEqual([])
       const none = fakeGoogle([report(['ageGroup', 'viewerPercentage']), report(['gender', 'viewerPercentage']), report(['country', 'views'])])
       expect(await none.adapter.audience(null, { channel, token: 'ya29.access' })).toEqual({ of: 'viewers', days: 90, ages: null, genders: null, countries: null, cities: null })
-      for (const [reason, permission] of [['insufficientPermissions', 'https://www.googleapis.com/auth/youtube.readonly'], ['accessNotConfigured', null]] as const) {
+      for (const [reason, permission] of [['insufficientPermissions', 'https://www.googleapis.com/auth/yt-analytics.readonly'], ['accessNotConfigured', null]] as const) {
         const refused = fakeGoogle(Array.from({ length: 3 }, () => apiError(403, reason)))
         expect(await refused.adapter.audience(null, { channel, token: 'ya29.access' }), reason).toEqual({ refused: permission })
       }

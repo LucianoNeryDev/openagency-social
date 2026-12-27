@@ -19,7 +19,14 @@ import { activityPostsPerRead, clipText } from '../activity.js'
 
 /** `youtube.force-ssl` lets the channel reply to comments. */
 export const youtubeReplyScope = 'https://www.googleapis.com/auth/youtube.force-ssl'
-export const defaultYoutubeScopes = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube.readonly', youtubeReplyScope]
+/**
+ * YouTube Analytics reports (`reports.query`) need both `youtube.readonly` and
+ * `yt-analytics.readonly`; the Data API scopes alone are refused with
+ * `insufficientPermissions` (https://developers.google.com/youtube/analytics/reference/reports/query,
+ * read 2026-12-27). Not one of `neededScopes`: a channel connected without it still uploads and posts.
+ */
+export const youtubeAnalyticsScope = 'https://www.googleapis.com/auth/yt-analytics.readonly'
+export const defaultYoutubeScopes = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube.readonly', youtubeAnalyticsScope, youtubeReplyScope]
 
 const googleScope = (name: string) => `https://www.googleapis.com/auth/${name}`
 /**
@@ -393,8 +400,8 @@ export class YoutubeAdapter implements PlatformAdapter {
   /**
    * The video's complete day rows since `input.dayFrom`, up to yesterday
    * (today's row is partial and is read once the day is over).
-   * `youtube.readonly` grants the non-monetary `reports.query`; a refusal
-   * (400 or 403: insufficientPermissions, accessNotConfigured, its quota)
+   * Needs the `yt-analytics.readonly` grant beside `youtube.readonly`; a
+   * refusal (400 or 403: insufficientPermissions, accessNotConfigured, its quota)
    * returns undefined instead of failing the Data API values, and the next
    * read retries. Google adds a row only for days that had activity, and
    * the rows are read by header name, never by position.
@@ -476,7 +483,7 @@ export class YoutubeAdapter implements PlatformAdapter {
     } catch (error) {
       if (!(error instanceof GoogleError) || error.failure.kind !== 'http' || error.failure.status !== 403) throw error
       // Another 403 is the project's: the YouTube Analytics API is not enabled in it.
-      return { refused: error.failure.reason === 'insufficientPermissions' ? 'https://www.googleapis.com/auth/youtube.readonly' : null }
+      return { refused: error.failure.reason === 'insufficientPermissions' ? youtubeAnalyticsScope : null }
     }
   }
 
