@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **One-command Docker Compose quickstart**: `docker compose up -d --wait`
+  starts the engine with PostgreSQL 17, creates the roles and runs the
+  migrations with throwaway demo values (`docker-compose.yml`,
+  `deploy/compose/init.sql`, the README's "Try it in one command").
+- **README and brand cleanup**: the Open Source Alternative badge is on the
+  default branch, and the status line points at the tagged releases.
+
 - **Reading back through the comments**: `GET …/responses` takes `before`, with
   `next` in its answer as the cursor, and `channelId` for one channel's alone.
   Until now only the newest 200 of the whole organization could be read
