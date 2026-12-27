@@ -2292,7 +2292,10 @@ and at once when the channel is disabled.
 { "kind": "message", "conversationId": "…", "current": "The person's text, or null", "instruction": "Shorter, and mention the opening hours" }
 ```
 
-`kind: "comment"` names `responseId` instead. `instruction` (1 to 2,000
+`kind: "comment"` names `responseId` instead, and `kind: "mention"`
+`mentionId`: a [mention](#mentions) or a review, whose answer is drafted only
+when a person asks and sent only as [their own](#answering-a-mention).
+`instruction` (1 to 2,000
 characters) is the person's and the only instruction the model follows;
 `current` is their own text, or null for a first draft on request (a reopened
 `none` item, or one that had no draft). The context is the same as for the
@@ -2302,8 +2305,10 @@ engine's drafts. Returns `200 {text, model, flags}`. `422 no_draft` (with
 is longer than the channel takes, `502 drafting_failed` when it did not
 answer, `503 drafting_unavailable` without `ANTHROPIC_API_KEY`, `409
 answering_not_configured` for a tenant without answering settings (nothing
-is sent to a model), `404 not_found` for a conversation or comment that is
-not the tenant's. The
+is sent to a model), `404 not_found` for a conversation, comment or mention
+that is not the tenant's. A mention that cannot be answered from here is `409
+not_supported`, and one answered on the platform `409 already_answered`,
+before a model is asked. The
 engine stores only an audit event, `draft.revised`, without text, for a call
 the model answered, with what the call took for the
 [engine metrics](#engine-metrics) (`outcome`, `durationMs`, `errorCode`,

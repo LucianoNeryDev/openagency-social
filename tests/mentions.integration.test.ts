@@ -8,6 +8,9 @@ import { channelMetrics, channels, events, mentionChecks, mentions, providerApps
 import { notifyMeta } from '../src/conversations.js'
 import { eraseTenant } from '../src/erasure.js'
 import { GraphError, type GraphFailure } from '../src/platforms/meta/graph.js'
+import type { DraftInput } from '../src/answering/drafting.js'
+import { reviseDraft, reviseSchema } from '../src/answering/revise.js'
+import { answeringSettingsSchema, putAnswering } from '../src/answering/settings.js'
 import { answerMention, mentionAnswerDigest, mentionAnswerRequestKey } from '../src/mention-answers.js'
 import { collectDueMentions, listMentions, mentionReadIntervalMs, mentionsRetentionMs, reviewsUnreadMs, unavailableMentionRetryMs } from '../src/mentions.js'
 import { RateLimited, type ConnectedAccount, type MentionAnswerInput, type MentionPlace, type MentionsResult, type PlatformAdapter, type PlatformMention, type ReplyOutcome } from '../src/platforms/types.js'
@@ -228,6 +231,56 @@ describe.skipIf(!required)('mentions by others', () => {
       found(mention('a', 3 * hour, { kind: 'review', rating: 2, answeredAt: null }))
       await collectDueMentions(context)
       expect(await answerMention(context, org, id, submission(id))).toMatchObject({ answer: { state: 'sent' } })
+    })
+
+    it('has an answer drafted when a person asks, and sends nothing', async () => {
+      const channel = await connect()
+      found(mention('a', hour, { kind: 'review', rating: 2, text: 'Lento', authorHandle: null, authorName: 'Anna' }), mention('b', 2 * hour))
+      await collectDueMentions(context)
+      const [review, tag] = (await listMentions(context, org, { limit: 2 })).mentions
+      const inputs: DraftInput[] = []
+      let reply: string | null = 'Ci dispiace.'
+      context.draftModel = { draft: async (input) => {
+        inputs.push(input)
+        return { model: 'claude-haiku-5-5', output: { needsReply: true, reply, language: 'it', summary: '', flags: reply ? ['complaint'] : ['unanswerable'] } }
+      } }
+      const ask = (mentionId: string, organizationId = org) => reviseDraft(context, organizationId, { kind: 'mention', mentionId, current: null, instruction: 'Write it' })
+      // Nothing of a tenant without answering settings reaches a model.
+      await expect(ask(review!.id)).rejects.toMatchObject({ code: 'answering_not_configured' })
+      const settings = answeringSettingsSchema.parse({ enabled: false, drafts: true, kinds: { messages: false, comments: false }, decisionPrompt: 'Any.', decisionThreshold: 0.9,
+        voice: 'Friendly.', delaySeconds: 120, cases: [] })
+      await putAnswering(context, org, { version: 1, settings, context: [] })
+
+      expect(await ask(review!.id)).toEqual({ text: 'Ci dispiace.', model: 'claude-haiku-5-5', flags: ['complaint'] })
+      expect(inputs).toMatchObject([{ kind: 'mention', voice: settings.voice, maxLength: { value: 20, unit: 'bytes' }, requireDraft: true,
+        mention: { kind: 'review', author: 'Anna', text: 'Lento', rating: 2 }, revise: { current: null, instruction: 'Write it' } }])
+      const [event] = await db.select().from(events).where(eq(events.kind, 'draft.revised'))
+      expect(event).toMatchObject({ channelId: channel.id, detail: { kind: 'mention', mentionId: review!.id, fromScratch: true, drafted: true, outcome: 'ok' } })
+      expect(JSON.stringify(event!.detail)).not.toMatch(/Lento|dispiace|Anna/)
+      expect(adapter.written).toEqual([])
+      expect(await listed()).toMatchObject({ answer: null })
+
+      // Counted as the platform does: 11 letters, 21 bytes.
+      reply = `${'è'.repeat(10)}!`
+      await expect(ask(review!.id)).rejects.toMatchObject({ status: 422, code: 'draft_too_long', detail: { maxLength: 20, unit: 'bytes' } })
+      reply = null
+      await expect(ask(review!.id)).rejects.toMatchObject({ status: 422, code: 'no_draft', detail: { flags: ['unanswerable'] } })
+
+      // The model is not asked for an answer that could not go out, nor about somebody else's.
+      const asked = inputs.length
+      await expect(ask(tag!.id)).rejects.toMatchObject({ code: 'not_supported' })
+      await putAnswering(context, 'org-other', { version: 1, settings, context: [] })
+      await expect(ask(review!.id, 'org-other')).rejects.toMatchObject({ status: 404 })
+      await db.update(mentions).set({ answeredAt: now }).where(eq(mentions.id, review!.id))
+      await expect(ask(review!.id)).rejects.toMatchObject({ code: 'already_answered' })
+      expect(inputs).toHaveLength(asked)
+    })
+
+    it('names the one thing each kind of draft is for', () => {
+      const id = randomUUID()
+      const valid = (value: object) => reviseSchema.safeParse({ current: null, instruction: 'x', ...value }).success
+      expect([valid({ kind: 'mention', mentionId: id }), valid({ kind: 'comment', responseId: id }), valid({ kind: 'message', conversationId: id })]).toEqual([true, true, true])
+      expect([valid({ kind: 'mention' }), valid({ kind: 'mention', responseId: id }), valid({ kind: 'comment', responseId: id, mentionId: id })]).toEqual([false, false, false])
     })
   })
 

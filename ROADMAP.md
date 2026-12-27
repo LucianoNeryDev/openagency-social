@@ -214,8 +214,9 @@ Updated 2026-12-24.
   into its API; then events, offers and the place's numbers.
 - Bluesky: a post proven on a real account, and editing a post.
 - Release 0.2.0, with tagged releases from then on.
-- Drafts for answers to reviews on Google, each approved by a person as Google
-  asks. Its rules allow no averages of the ratings. Needs Portal.
+- Reviews on Google in the drafts outbox, with deadlines, each answer approved
+  by a person as Google asks; a draft on request is there since 2026-12-27. Its
+  rules allow no averages of the ratings. Needs Portal.
 - Clients who connect their own Facebook Pages and Instagram accounts,
   once Meta's App Review grants Advanced Access, instead of the operator's
   partner access only.
