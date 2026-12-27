@@ -11,7 +11,7 @@ import { channelAudience } from '../audience.js'
 import { channelAudio } from '../audio.js'
 import { z, ZodError } from 'zod'
 import { bodies, organizationId, queries, requestKey, submitSchema } from './schemas.js'
-import { disableChannel, finishConnect, listChannels, readPublishing, setPublishing, startConnect } from '../channels.js'
+import { connectChoice, disableChannel, finishConnect, listChannels, readPublishing, setPublishing, startConnect } from '../channels.js'
 import type { EngineContext } from '../context.js'
 import { databaseTimeoutOf, EngineError, invalid } from '../errors.js'
 import { eraseTenant } from '../erasure.js'
@@ -81,11 +81,15 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
 
   router.post('/v1/connect/start', authed(async event => {
     const body = bodies.connectStart.parse(await readJson(event))
-    return startConnect(context, body.organizationId, body.providerAppId)
+    return startConnect(context, body.organizationId, body.providerAppId, body.accountIds)
   }))
   router.post('/v1/connect/finish', authed(async event => {
     const body = bodies.connectFinish.parse(await readJson(event))
     return finishConnect(context, body.organizationId, body.state, body.code)
+  }))
+  router.post('/v1/connect/choice', authed(async event => {
+    const body = bodies.connectChoice.parse(await readJson(event))
+    return connectChoice(context, body.organizationId, body.state)
   }))
   // Erasure of one tenant on the control plane's request: everything the engine holds for it (src/erasure.ts).
   router.delete('/v1/tenants/:org', authed(async event => {

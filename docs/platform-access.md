@@ -1,6 +1,6 @@
 # Platform access
 
-What each feature needs from Meta and Google before it works for accounts
+What each feature needs from the platforms before it works for accounts
 that are not the app's own developers and testers. Without it, connecting a
 client's Page or channel either fails or seems to work and then refuses to
 publish.
@@ -118,6 +118,29 @@ you own and have verified in Search Console, a demo video of the scopes in
 use, and possibly a security assessment for restricted scopes). The engine
 reads YouTube's daily quota (10,000 units by default) and pauses reads when it
 runs out; ask Google for more quota before many channels are connected.
+
+## Google Business Profile
+
+Google's Business Profile APIs, for a `google_location` channel.
+
+| Scope | Used for |
+| --- | --- |
+| `business.manage` | The places the account manages, their posts, reading reviews and answering them |
+
+Google gives these APIs only to projects it approves: until then their quota is
+0 and every request is refused. Ask with the form *Application for Basic API
+Access*
+([prerequisites](https://developers.google.com/my-business/content/prereqs), read
+2026-12-27), from an account that owns or manages a Business Profile verified
+for at least 60 days. Then enable the *My Business Account Management*, *My
+Business Business Information* and *Google My Business* APIs. Use a Google Cloud
+project of its own, not YouTube's: the consent screen, its verification and the
+quota belong to the project.
+
+Google's [policies](https://developers.google.com/my-business/content/policies)
+bind whoever runs the engine: a client's authorization before answering in their
+name, a person's consent for each automatic answer (the engine sends none),
+nothing kept for more than 30 days, and no averages of the ratings.
 
 ## TikTok (Display API)
 
