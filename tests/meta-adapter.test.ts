@@ -751,11 +751,25 @@ describe('Meta responses', () => {
       expect.objectContaining({ externalId: '17900', parentExternalId: null, authorHandle: 'mario.rossi', replyCount: 1, fromChannel: false }),
       expect.objectContaining({ externalId: '17800', likeCount: null, replyCount: 0, fromChannel: false }),
     ] })
-    expect(calls[0]!.url.searchParams.get('fields')).toBe('id,text,username,timestamp,like_count,user,replies{id,text,username,timestamp,like_count,user}')
+    expect(calls[0]!.url.searchParams.get('fields')).toBe('id,text,username,timestamp,like_count,user,hidden,replies{id,text,username,timestamp,like_count,user,hidden}')
     // Without `user`, the account's own username tells it.
     const named = fakeGraph([json({ data: [{ id: '17902', text: 'Grazie!', username: 'Bottega', timestamp: '2030-01-01T12:00:00+0000' }] })])
     expect(await named.adapter.responses(app, { ...media, channel: { ...media.channel, handle: 'bottega' } }))
       .toMatchObject({ responses: [{ externalId: '17902', fromChannel: true }] })
+  })
+
+  it('leaves out hidden Instagram comments and hidden replies, which cannot be replied to', async () => {
+    const { adapter } = fakeGraph([json({ data: [
+      { id: '17910', text: 'Spam', username: 'spam', timestamp: '2030-01-01T09:00:00+0000', hidden: true,
+        replies: { data: [{ id: '17911', text: 'Anche qui', username: 'bottega', timestamp: '2030-01-01T10:00:00+0000', user: { id: media.channel.externalId } }] } },
+      { id: '17920', text: 'Bello!', username: 'mario.rossi', timestamp: '2030-01-01T09:00:00+0000', hidden: false,
+        replies: { data: [{ id: '17921', text: 'Nascosta', username: 'anna', timestamp: '2030-01-01T10:00:00+0000', hidden: true },
+          { id: '17922', text: 'Grazie', username: 'bottega', timestamp: '2030-01-01T11:00:00+0000', user: { id: media.channel.externalId } }] } },
+    ] })])
+    const result = await adapter.responses(app, media)
+    if (result.kind !== 'ok') throw new Error('expected responses')
+    expect(result.responses.map(response => response.externalId)).toEqual(['17922', '17920'])
+    expect(result.responses.find(response => response.externalId === '17920')).toMatchObject({ replyCount: 1 })
   })
 
   it('cuts a long Instagram read to 300 by whole threads, keeping the parent of every reply', async () => {

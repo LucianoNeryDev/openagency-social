@@ -26,6 +26,8 @@ const instagramCommentSchema = z.object({
   timestamp: z.string().max(40),
   like_count: count.optional(),
   user: instagramUserSchema,
+  // Hidden comments cannot be replied to (ig-comment/replies limitations).
+  hidden: z.boolean().optional(),
 })
 const instagramCommentsSchema = z.object({
   data: z.array(instagramCommentSchema.extend({
@@ -95,8 +97,8 @@ export async function facebookResponses(graph: GraphClient, call: GraphCall, inp
 export async function instagramResponses(graph: GraphClient, call: GraphCall, input: ResponsesInput, permission: string): Promise<ResponsesResult> {
   const responses: PlatformResponse[] = []
   let after: string | undefined
-  // `user` comes back only on the account's own comments.
-  const fields = 'id,text,username,timestamp,like_count,user'
+  // `user` comes back only on the account's own comments; `hidden` names the comments we cannot reply to.
+  const fields = 'id,text,username,timestamp,like_count,user,hidden'
   for (let page = 0; page < instagramPages; page++) {
     let result: z.infer<typeof instagramCommentsSchema>
     try {
@@ -109,7 +111,9 @@ export async function instagramResponses(graph: GraphClient, call: GraphCall, in
       throw error
     }
     for (const comment of result.data) {
-      const replies = comment.replies?.data ?? []
+      // A hidden comment (and its hidden replies) cannot be replied to, so it is not offered for one.
+      if (comment.hidden) continue
+      const replies = (comment.replies?.data ?? []).filter(reply => !reply.hidden)
       // A reply count is only known when every reply came in one page.
       const replyCount = comment.replies?.paging?.next ? null : replies.length
       for (const [value, parent] of [[comment, null], ...replies.map(reply => [reply, comment.id] as const)] as const) {

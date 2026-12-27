@@ -1376,13 +1376,25 @@ Refusals of a submission: `400 text_too_long` (`detail.maxLength`),
 `digest_mismatch`, `request_key_mismatch`; `404 not_found` (the job); `409
 missing_permission` (`detail.permission`), `paused`, `channel_inactive`,
 `rate_limited` (30 an hour per channel), `daily_limit` (200 a day per
-channel; on YouTube also 20 a Pacific day per Google provider app, across
-tenants), `comment_gone` (the comment is not a stored response of that post,
+channel; on YouTube and Instagram 10 public replies a day per channel;
+on YouTube also 20 a Pacific day per Google provider app, across
+tenants), `duplicate_text` (a public YouTube or Instagram reply with the
+same exact text is already queued or was sent by this organization),
+`comment_gone` (the comment is not a stored response of that post,
 or the post is not published), `not_supported` and `revision_conflict` (the
 key was used with other fields, or the revision under another key), and the
 `guard_*` codes of an automatic send.
+On Instagram hidden comments, and the hidden replies, are not offered for a
+reply: a read leaves them out, since Instagram cannot reply to them.
 
 States: `queued`, `sending`, `sent`, `failed`, `uncertain`, `cancelled`.
+
+- Two public YouTube or Instagram replies on one channel go out at least five
+  to twenty minutes apart (chosen from the second reply's ID); a due reply
+  waits until then instead of failing. When that next slot would fall past
+  the last start allowed before the hour, the reply fails as `too_late` at
+  its claim instead of going out early. The worker still never sends past
+  the hour, and a retry keeps its usual backoff.
 
 - The worker claims a due reply and commits `sending` before calling the
   platform, and checks just before the request that the claim still holds:
@@ -2494,7 +2506,9 @@ WhatsApp number by ID; Instagram's login: `/me`; YouTube: `channels.list`,
 one unit), so a login revoked on the platform is found before a post is due.
 On Meta and WhatsApp a second call, `debug_token`, reads when the grant ends
 ("Access expiry" under Channels). A refusal makes the channel `needs_reauth`
-(`token_check_refused`). The background reads do the same (`read_refused`) when the platform says the token
+(`token_check_refused`), and so does Meta not showing a Page or an Instagram
+account to its login (code 100, subcode 33) for three days with no check
+passing in between: nothing can be published there any more. The background reads do the same (`read_refused`) when the platform says the token
 is invalid (Meta OAuthException 190 or 102, Google 401). A missing permission
 for one action does not mark the channel.
 
