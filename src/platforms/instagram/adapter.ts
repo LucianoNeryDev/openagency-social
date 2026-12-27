@@ -6,7 +6,7 @@ import { instagramActivity } from '../meta/activity.js'
 import { InstagramPublisher, maxCarouselItems, maxCollaborators, maxUserTags, validateInstagram, type ContainerPoll } from '../meta/instagram.js'
 import { formatsOf } from '../formats.js'
 import { guardRateLimit, watchUsage } from '../meta/classify.js'
-import { instagramAccountMetrics, instagramMediaMetrics, instagramStoryMetrics, orGone } from '../meta/metrics.js'
+import { instagramAccountMetrics, instagramAudience, instagramMediaMetrics, instagramStoryMetrics, orGone } from '../meta/metrics.js'
 import { downloadAttachment, findDirectMessage, metaMessagePhoto, metaMessageVideo, privateReplyDays, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage, sendPrivateReply } from '../meta/messages.js'
 import { deleteReply, hideComment, instagramCommentsOpen, instagramFindReply, instagramReply, setInstagramCommentsOpen } from '../meta/replies.js'
 import { instagramResponses } from '../meta/responses.js'
@@ -110,7 +110,7 @@ export class InstagramLoginAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, takesTrial: true, labels: ['aiGenerated'], describesPhotos: true, ...formatsOf('instagram_account') }
+    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, takesTrial: true, showsAudience: true, labels: ['aiGenerated'], describesPhotos: true, ...formatsOf('instagram_account') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[]) {
@@ -170,6 +170,10 @@ export class InstagramLoginAdapter implements PlatformAdapter {
   async accountMetrics(_app: ResolvedProviderApp | null, input: AccountMetricsInput): Promise<AccountMetricsResult> {
     return guardRateLimit(() => instagramAccountMetrics(this.graph, { token: input.token, ...spendAfterFirst(input.spendCall), ...watchUsage(input.slowDown) }, input.channel.externalId,
       input.now ?? new Date()))
+  }
+
+  async audience(_app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token'>) {
+    return guardRateLimit(() => instagramAudience(this.graph, { token: input.token }, input.channel.externalId, 'instagram_business_manage_insights'))
   }
 
   async accountActivity(_app: ResolvedProviderApp | null, input: AccountActivityInput): Promise<AccountActivityResult> {

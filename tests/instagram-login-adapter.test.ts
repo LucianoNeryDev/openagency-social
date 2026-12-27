@@ -241,6 +241,12 @@ describe('Instagram login analytics', () => {
     expect(spent).toBe(1)
   })
 
+  it('reads who follows the account from graph.instagram.com, and names its own permission when refused', async () => {
+    const { adapter, calls } = instagram(Array.from({ length: 4 }, () => json({ error: { message: 'no', code: 10 } }, 403)))
+    expect(await adapter.audience(null, { channel, token: 'IGtoken' })).toEqual({ refused: 'instagram_business_manage_insights' })
+    expect(calls[0]!.url.origin + calls[0]!.url.pathname).toBe('https://graph.instagram.com/v26.0/17841400000000000/insights')
+  })
+
   it('names instagram_business_manage_comments when comments are refused', async () => {
     const { adapter } = instagram([json({ error: { message: 'no', code: 10 } }, 403)])
     expect(await adapter.responses(null, { channel, token: 'IGtoken', externalId: '18000000000000001' }))

@@ -151,7 +151,7 @@ describe('YouTube validation', () => {
     // The title counts characters: 100 emoji fit, 101 letters do not.
     expect(() => adapter.validateSettings('youtube_channel', { title: '🎮'.repeat(100) }, [info('video/mp4')])).not.toThrow()
     expect(() => adapter.validateSettings('youtube_channel', { title: 'a'.repeat(101) }, [info('video/mp4')])).toThrow('title')
-    expect(adapter.limits()).toEqual({ maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100, formats: ['video', 'short'] })
+    expect(adapter.limits()).toEqual({ maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100, showsAudience: true, formats: ['video', 'short'] })
   })
 })
 
@@ -391,6 +391,30 @@ describe('YouTube analytics', () => {
     expect(await adapter.accountMetrics(null, { channel, token: 'ya29.access' })).toEqual({ values: { followers: 120, totalViews: 9000, posts: 19 }, unavailable: [] })
     expect(await adapter.accountMetrics(null, { channel, token: 'ya29.access' })).toEqual({ values: { totalViews: 9000, posts: 19 }, unavailable: ['followers'] })
     expect(Object.fromEntries(calls[0]!.url.searchParams)).toEqual({ part: 'statistics', id: channel.externalId })
+  })
+
+  it('reads who watched the channel, each report alone and by column name', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2030-01-05T10:00:00Z'))
+    try {
+      const report = (names: string[], rows?: unknown[][]) => json({ columnHeaders: names.map(name => ({ name })), ...(rows ? { rows } : {}) })
+      const { adapter, calls, reserved } = fakeGoogle([report(['ageGroup', 'viewerPercentage'], [['age65-', 10.5], ['age18-24', 89.5]]),
+        report(['viewerPercentage', 'gender'], [[40, 'female'], [60, 'male']]), report(['country', 'views'], [['CH', 2], ['IT', 90]])])
+      expect(await adapter.audience(null, { channel, token: 'ya29.access' })).toEqual({ of: 'viewers', days: 90,
+        ages: { unit: 'percent', groups: [{ key: '18-24', value: 89.5 }, { key: '65+', value: 10.5 }] },
+        genders: { unit: 'percent', groups: [{ key: 'male', value: 60 }, { key: 'female', value: 40 }] },
+        countries: { unit: 'views', groups: [{ key: 'IT', value: 90 }, { key: 'CH', value: 2 }] }, cities: null })
+      expect(Object.fromEntries(calls[0]!.url.searchParams)).toEqual({ ids: 'channel==MINE', startDate: '2029-10-07', endDate: '2030-01-05', dimensions: 'ageGroup', metrics: 'viewerPercentage' })
+      expect(reserved).toEqual([])
+      const none = fakeGoogle([report(['ageGroup', 'viewerPercentage']), report(['gender', 'viewerPercentage']), report(['country', 'views'])])
+      expect(await none.adapter.audience(null, { channel, token: 'ya29.access' })).toEqual({ of: 'viewers', days: 90, ages: null, genders: null, countries: null, cities: null })
+      for (const [reason, permission] of [['insufficientPermissions', 'https://www.googleapis.com/auth/youtube.readonly'], ['accessNotConfigured', null]] as const) {
+        const refused = fakeGoogle(Array.from({ length: 3 }, () => apiError(403, reason)))
+        expect(await refused.adapter.audience(null, { channel, token: 'ya29.access' }), reason).toEqual({ refused: permission })
+      }
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('reads account numbers in one request, which reserves its own unit of the daily share', async () => {

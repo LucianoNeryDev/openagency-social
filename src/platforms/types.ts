@@ -380,6 +380,8 @@ export interface ChannelLimits {
   takesLocation?: true
   /** A reel can play a track of the platform's library (`settings.music`), which `audio` searches; absent where not. */
   takesMusic?: true
+  /** The platform says who follows or watches the account (`audience`); absent where not. */
+  showsAudience?: true
   /** A reel can be tried on people who do not follow the account first (`settings.trial`); absent where not. */
   takesTrial?: true
   /** The labels a post can carry: made with AI (`settings.aiGenerated`), paid for by a brand (`settings.paidPartnership`); absent where none. */
@@ -408,6 +410,30 @@ export interface Place {
   id: string
   name: string
   address: string | null
+}
+
+/** One group and how many it holds, in the part's unit. */
+export interface AudienceGroup {
+  /** An age range as `18-24` or `65+`; `female`, `male` or `other`; a country's ISO 3166-1 code; a city's name as the platform writes it. */
+  key: string
+  value: number
+}
+
+/** The largest group first, except ages, which go up. */
+export interface AudiencePart {
+  /** `percent` of all who were counted. */
+  unit: 'people' | 'percent' | 'views'
+  groups: AudienceGroup[]
+}
+
+/** Who follows a channel now, or who watched it in the last `days`. A part the platform does not give, or not for so few people, is null. */
+export interface PlatformAudience {
+  of: 'followers' | 'viewers'
+  days: number | null
+  ages: AudiencePart | null
+  genders: AudiencePart | null
+  countries: AudiencePart | null
+  cities: AudiencePart | null
 }
 
 export const postLabels = ['aiGenerated', 'paidPartnership'] as const
@@ -956,6 +982,13 @@ export interface PlatformAdapter {
   place?(app: ResolvedProviderApp | null, input: PlaceInput): Promise<Place | null>
   /** Tracks of the platform's library for a reel (where `ChannelLimits.takesMusic`), the likeliest first. Reads only; throws as `metrics` does. */
   audio?(app: ResolvedProviderApp | null, input: AudioInput): Promise<AudioTrack[]>
+  /**
+   * Who follows or watches the account, in groups (where
+   * `ChannelLimits.showsAudience`); `refused` names the permission it lacks,
+   * null when the platform does not allow it for another reason. Reads only;
+   * throws as `metrics` does.
+   */
+  audience?(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token'>): Promise<PlatformAudience | { refused: string | null }>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
   findReply?(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome>
   /** Reads up a deep thread to its top-level comment (where `ReplyRules.deepThreads`). Reads only. */

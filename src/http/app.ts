@@ -7,6 +7,7 @@ import {
   createApp, createRouter, defineEventHandler, getQuery, getRequestHeader, getRouterParam, readRawBody,
   setResponseHeader, setResponseHeaders, setResponseStatus, type EventHandlerRequest, type H3Event,
 } from 'h3'
+import { channelAudience } from '../audience.js'
 import { channelAudio } from '../audio.js'
 import { z, ZodError } from 'zod'
 import { bodies, organizationId, queries, requestKey, submitSchema } from './schemas.js'
@@ -96,6 +97,8 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.post('/v1/tenants/:org/channels/:channel/disable', authed(async event => disableChannel(context,
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
   router.get('/v1/tenants/:org/channels/:channel/place', authed(async event => channelPlace(context,
+    organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
+  router.get('/v1/tenants/:org/channels/:channel/audience', authed(async event => channelAudience(context,
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
   router.get('/v1/tenants/:org/channels/:channel/audio', authed(async (event) => {
     const organization = organizationId.parse(getRouterParam(event, 'org'))
