@@ -278,11 +278,11 @@ export class GoogleBusinessAdapter implements PlatformAdapter {
     return { ...outcome, ...(outcome.code === 'permission_missing' ? { permission: googleBusinessScope } : {}) }
   }
 
-  /** The 50 reviews written or changed last. */
+  /** The 50 reviews written or changed last: Google's order when none is asked for. */
   async mentions(_app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string }): Promise<MentionsResult> {
     try {
       const { reviews } = reviewsSchema.parse(await guardRead(() => this.client.request('GET', business, `${locationPath(input.channel)}/reviews`, { token: input.token,
-        query: { pageSize: '50', orderBy: 'updateTime desc' } })))
+        query: { pageSize: '50' } })))
       return { kind: 'ok', mentions: reviews.flatMap(review => this.review(review) ?? []) }
     } catch (error) {
       // A place that is not verified, or no longer this account's.

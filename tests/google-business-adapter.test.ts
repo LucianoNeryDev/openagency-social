@@ -153,7 +153,8 @@ describe('reviews', () => {
     expect(await adapter.mentions(app, { channel, token })).toEqual({ kind: 'ok', mentions: [
       { externalId: 'AbC-1', kind: 'review', authorName: 'Ada', authorHandle: null, text: 'Ottimo pane', url: 'https://business.google.com/r/1', publishedAt: new Date('2026-12-20T10:00:00Z'), rating: 4, answeredAt: null },
       { externalId: 'b', kind: 'review', authorName: null, authorHandle: null, text: '', url: null, publishedAt: new Date('2026-12-20T10:00:00Z'), rating: 1, answeredAt: new Date('2026-12-21T10:00:00Z') }] })
-    expect(calls).toMatchObject([{ request: `GET ${path}`, query: { pageSize: '50', orderBy: 'updateTime desc' } }])
+    expect(calls).toMatchObject([{ request: `GET ${path}` }])
+    expect(calls[0]!.query).toEqual({ pageSize: '50' })
     expect(await google([refused(403)]).adapter.mentions(app, { channel, token })).toMatchObject({ kind: 'unavailable' })
     await expect(google([refused(429)]).adapter.mentions(app, { channel, token })).rejects.toBeInstanceOf(RateLimited)
   })
