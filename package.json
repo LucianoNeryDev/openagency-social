@@ -10,7 +10,7 @@
   },
   "type": "module",
   "private": true,
-  "packageManager": "pnpm@10.34.5",
+  "packageManager": "pnpm@10.34.10",
   "engines": {
     "node": ">=24"
   },
