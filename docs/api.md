@@ -803,6 +803,10 @@ platform does not give for that post:
 | Instagram (own login) | likes, comments | `instagram_business_manage_insights` for the others |
 | YouTube | views, likes, comments (`youtube.readonly`) | |
 
+When Facebook refuses a Page post's or video's reactions, comments and shares
+together, each is asked for alone, so one the token may not see does not hide
+the others. A post it may see nothing of is a failed read.
+
 A channel connected before its app asked for an insights permission keeps
 reporting those metrics as unavailable until it is connected again.
 

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A Facebook post keeps the numbers it may show**: one refused field (the
+  comments, say) hid the reactions, shares, views and reach too, and the post
+  had no statistics at all ([docs](docs/api.md#post-metrics)).
 - **Videos as an iPhone records them**: `POST …/media` takes a MOV and stores it
   as an MP4, without encoding it again ([docs](docs/api.md#media)). One in ProRes
   or with uncompressed sound is refused with `unsupported_video`.
