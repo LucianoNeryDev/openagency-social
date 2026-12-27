@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { toNodeListener } from 'h3'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { disableChannel, finishConnect, listChannels, setPublishing, startConnect } from '../src/channels.js'
@@ -9,7 +9,8 @@ import type { EngineContext } from '../src/context.js'
 import { runnerKeyPair } from '../src/crypto/sealed.js'
 import type { Database } from '../src/db/client.js'
 import { CallBudget, type ReserveUnits } from '../src/budget.js'
-import { channels, conversationChecks, conversations, directMessages, events, jobs, outgoingMessages, postResponses, providerApps, replies, replyCancellations, responseChecks } from '../src/db/schema.js'
+import { channels, conversationChecks, conversations, directMessages, events, inboundDrafts, jobs, outgoingMessages, postResponses, providerApps, replies, replyCancellations, responseChecks } from '../src/db/schema.js'
+import { putAnswering } from '../src/answering/settings.js'
 import { createEngineApp } from '../src/http/app.js'
 import { listJobs, submitJobs } from '../src/jobs/service.js'
 import { claimNext, executeClaimed } from '../src/jobs/worker.js'
@@ -595,6 +596,46 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     advance(11 * minute)
     await collectDueResponses(context)
     await expect(submitReply(context, org, replyFor(own.job.id, 'c1'))).rejects.toMatchObject({ code: 'reply_not_allowed' })
+  })
+
+  it('sends a YouTube reply only after a person approves it: an automatic one is refused and never reaches the adapter (E221)', async () => {
+    const own = await publishedPost(youtube)
+    await putAnswering(context, org, { version: 1, context: [], settings: {
+      enabled: true, drafts: true, kinds: { messages: true, comments: true }, decisionModel: 'd1.1', decisionPrompt: 'Answer questions about orders.',
+      decisionThreshold: 0.9, noneThreshold: 0.8, riskThreshold: 30, replyModel: 'haiku', voice: 'Friendly.', replyContext: '', delaySeconds: 120, cases: [],
+      learning: true, learningSimilarity: 0.85, allowedLinkDomains: [], allowedPhoneNumbers: [],
+    } })
+    const [response] = await db.select().from(postResponses).where(and(eq(postResponses.channelId, own.channel.id), eq(postResponses.externalId, 'c1')))
+    const text = 'Grazie mille!'
+    const digest = replyDigest({ jobId: own.job.id, parentExternalId: 'c1', text })
+    // A draft the automatic-send guards would otherwise accept: outcome `auto`, risk 7 under the threshold of 30, untouched text.
+    const [draft] = await db.insert(inboundDrafts).values({ organizationId: org, channelId: own.channel.id, kind: 'comment', responseId: response!.id,
+      inboundExternalId: 'c1', outcome: 'auto', reason: 'above_threshold', decisionThreshold: 0.9, noneThreshold: 0.8, riskLevel: 'low', riskScore: 7,
+      riskProbabilities: { low: 0.88, medium: 0.1, high: 0.02 }, riskConfidence: 0.81, riskThreshold: 30, draftText: text, draftDigest: digest,
+      settingsVersion: 1, outboxAt: now, createdAt: now }).returning()
+    const replyId = randomUUID()
+    const submission: ReplySubmission = { requestKey: replyRequestKey(org, replyId, 1, digest), replyId, revision: 1, digest, jobId: own.job.id,
+      parentExternalId: 'c1', text, approvedByUserId: 'automation', approvedAt: now.toISOString(), sendAt: new Date(now.getTime() + minute).toISOString(),
+      approvedVia: 'automation', draftId: draft!.id }
+    await expect(submitReply(context, org, submission)).rejects.toMatchObject({ code: 'guard_person' })
+    expect(await db.select().from(replies)).toHaveLength(0)
+
+    // One already queued before this rule: the claim cancels it instead of sending it.
+    await db.insert(replies).values({ organizationId: org, channelId: own.channel.id, jobId: own.job.id, requestKey: randomBytes(32).toString('hex'),
+      replyId: randomUUID(), revision: 1, digest: randomBytes(32).toString('hex'), parentExternalId: 'c1', targetExternalId: 'c1', text,
+      approvedByUserId: 'automation', approvedAt: now, approvedVia: 'automation', draftId: draft!.id,
+      sendAt: new Date(now.getTime() + minute), notBefore: new Date(now.getTime() + minute) })
+    advance(minute)
+    expect(await runReplies(context)).toMatchObject({ sent: 0 })
+    expect(youtube.replyCalls).toHaveLength(0)
+    expect((await db.select().from(replies)).map(row => [row.state, row.errorCode])).toEqual([['cancelled', 'guard_person']])
+
+    // A person's approval still goes out as before.
+    const person = await submitReply(context, org, replyFor(own.job.id, 'c1', { text: 'Grazie, lo diciamo!' }))
+    advance(minute)
+    expect(await runReplies(context)).toMatchObject({ sent: 1 })
+    expect(youtube.replyCalls).toHaveLength(1)
+    expect(await view(person.reply.requestKey)).toMatchObject({ state: 'sent' })
   })
 
   it('fails a YouTube reply as too_late when the next spaced slot falls past the last allowed start, instead of sending it at once', async () => {

@@ -48,6 +48,19 @@ class FakePage implements PlatformAdapter {
   async sendMessage() { return { kind: 'sent' as const, externalId: 'sent-1' } }
 }
 
+/** A YouTube channel: it replies and nothing more is asked of it here. */
+class FakeYouTube implements PlatformAdapter {
+  readonly platform = 'youtube' as const
+  authorizeUrl() { return 'https://example.test/oauth' }
+  async finishConnect() { return [] }
+  limits() { return { maxLength: 100, maxMedia: 1 } }
+  validateSettings() {}
+  async publish() { return { kind: 'published' as const, externalId: 'yt-post-1' } }
+  async reconcile() { return { kind: 'not_found' as const } }
+  replyRules() { return { permission: 'youtube.force-ssl', maxLength: 200 } }
+  async reply() { return { kind: 'sent' as const, externalId: 'yt-reply-1' } }
+}
+
 /** Decides by keyword: "auto" is full, "thanks" none, anything else draft; "risky" is high risk, anything else low. */
 class FakeDecision implements DecisionModel {
   calls: string[] = []
@@ -97,7 +110,10 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
   beforeAll(async () => {
     fixture = await postgresFixture()
     db = fixture.db
-    await db.insert(providerApps).values({ id: 'meta-agency', platform: 'meta', externalAppId: '111', ownerKind: 'agency', secretRef: 'meta-agency' })
+    await db.insert(providerApps).values([
+      { id: 'meta-agency', platform: 'meta', externalAppId: '111', ownerKind: 'agency', secretRef: 'meta-agency' },
+      { id: 'google-agency', platform: 'youtube', externalAppId: '333', ownerKind: 'agency', secretRef: 'google-agency' },
+    ])
   }, 180_000)
   afterAll(async () => { await fixture?.cleanup() }, 30_000)
 
@@ -408,6 +424,28 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
     expect(await submitReply(context, org, submission(asked.externalId))).toMatchObject({ created: true, reply: { approvedVia: 'automation', draftId: draft!.id } })
     await expect(submitReply(context, org, submission(asked.externalId))).rejects.toMatchObject({ code: 'guard_used' })
     expect(await db.select().from(replies)).toHaveLength(1)
+  })
+
+  it('routes a YouTube comment draft to a person: a YouTube reply is never sent automatically (E221)', async () => {
+    const adapters = new Map<string, PlatformAdapter>([['meta', new FakePage()], ['youtube', new FakeYouTube()]]) as EngineContext['adapters']
+    const ytContext: EngineContext = { ...context, adapters }
+    const page = await channel()
+    await put()
+    advance(minute)
+    const job = await post(page, day)
+    const asked = await comment(job, 'Please auto answer: do you ship?')
+    await runAnswering(ytContext)
+    const [draft] = await db.select().from(inboundDrafts).where(eq(inboundDrafts.responseId, asked.id))
+    expect(draft).toMatchObject({ outcome: 'auto' })
+
+    const [yt] = await db.insert(channels).values({ organizationId: org, providerAppId: 'google-agency', platform: 'youtube', kind: 'youtube_channel',
+      externalId: `yt_${randomUUID()}`, name: 'Example Channel' }).returning()
+    const ytJob = await post(yt!, day)
+    const ytAsked = await comment(ytJob, 'Please auto answer: do you ship?')
+    await runAnswering(ytContext)
+    const [ytDraft] = await db.select().from(inboundDrafts).where(eq(inboundDrafts.responseId, ytAsked.id))
+    expect(ytDraft).toMatchObject({ outcome: 'review', reason: 'automation_off' })
+    expect(ytDraft!.draftText).toBeTruthy()
   })
 
   it('checks an automatic send again when it is due: automation switched off since the submission cancels it, a person\'s answer still goes', async () => {

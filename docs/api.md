@@ -2048,7 +2048,10 @@ In order:
    (`decision_failed`). A failed risk call on a `never` case or without a
    policy keeps its reason and records `errorCode`.
 9. With `enabled: false`, an `auto` result keeps its numbers but is `review`
-   (`automation_off`).
+   (`automation_off`). So is an `auto` result on a browser account, and one
+   on a YouTube channel: a YouTube reply goes out only after a person
+   approves it (E221), and an automatic submission is refused with
+   `guard_person`.
 
 Every item the step decides gets a risk level when `LIQUID_API_KEY` is set
 and the call succeeds. Items the step never takes (DMs past the 24-hour
@@ -2214,6 +2217,7 @@ newest message's. Both are null for drafts made before they were kept
 | Code | Refused when |
 | --- | --- |
 | `guard_draft` | The draft is not the tenant's, or answers another conversation or comment. |
+| `guard_person` | The comment is on a YouTube channel: a YouTube reply goes out only after a person approves it, never automatically (E221). |
 | `guard_decision` | The draft's decision is not `auto`, or its stored risk score is missing, or not strictly below the `riskThreshold` stored with it or the tenant's current one, whichever is lower; or it came from a learned answer and `learning` is now off, or that answer was forgotten, approved again or edited after the draft. |
 | `guard_settings` | The tenant's current settings do not have `enabled`, `drafts` and the kind on. |
 | `guard_foreign_link` | The draft links to a host that is not the brand's under the tenant's current settings and context ([Links in a draft](#links-in-a-draft)); `detail.hosts` lists them. |
@@ -2225,9 +2229,9 @@ newest message's. Both are null for drafts made before they were kept
 
 The worker checks again when the send is due, under the same settings lock
 a settings change takes: `guard_draft` (the draft is gone),
-`guard_superseded`, `guard_decision`, `guard_settings` and
-`guard_foreign_link` are evaluated against the settings stored at that
-moment. A `guard_foreign_link` refusal for other hosts than the draft
+`guard_person`, `guard_superseded`, `guard_decision`, `guard_settings` and
+`guard_foreign_link` are evaluated again; the settings guards against the
+settings stored at that moment. A `guard_foreign_link` refusal for other hosts than the draft
 recorded (a domain taken off `allowedLinkDomains` since) stores them in
 `draft.foreignLinkHosts` and puts the draft back in the outbox, with
 `drafts.available`. One that fails now cancels the
