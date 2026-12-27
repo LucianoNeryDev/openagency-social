@@ -1,5 +1,9 @@
 # Running it
 
+For a local one-command try-out, the README's Compose quickstart
+(`docker-compose.yml` at the repository root) starts the engine and a
+PostgreSQL 17 database with throwaway demo values. This page is the long form.
+
 The engine is one Node process (HTTP API and worker) with its own PostgreSQL
 17 database. The browser runner is a second, optional container for
 platforms driven through a website.
