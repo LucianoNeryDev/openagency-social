@@ -10,7 +10,8 @@
   `GOOGLE_BUSINESS_REDIRECT_URI` and a `google_business` provider app are set,
   and Google lets the project into its API
   ([access](docs/platform-access.md#google-business-profile)). Migration
-  `0061_google_business`. Not yet tried on a real account.
+  `0061_google_business`. What Google refuses has the codes of the other
+  platforms. Not yet tried on a real account.
 - **An answer to a review or a mention can be drafted on request**: `POST
   /v1/tenants/:org/drafts/revise` takes `kind: "mention"` with `mentionId`, in the
   brand's voice and within the platform's limit, with rules of its own for reviews
