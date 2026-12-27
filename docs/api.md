@@ -1104,8 +1104,8 @@ answer: drafts and automatic answers go on. The event log records
 
 With `OUTSIDE_POSTS=true` (off by default) the engine also reads the comments
 of posts made on the platform's own app or website, or before the account was
-connected: Instagram, YouTube, Facebook Pages, Threads, Bluesky and browser
-channels. It lists an account's newest posts with the account's numbers, every
+connected: Instagram, YouTube, Facebook Pages, Threads, Bluesky, TikTok
+(Display API channels) and browser channels. It lists an account's newest posts with the account's numbers, every
 six hours (every half hour while a webhook watches the account; browser
 channels at their own pace), and takes those of the last 30 days, from a
 quarter of an hour after they came out.

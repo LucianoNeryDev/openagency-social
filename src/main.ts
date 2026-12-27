@@ -22,6 +22,7 @@ import { MetaAdapter } from './platforms/meta/adapter.js'
 import { WhatsAppAdapter } from './platforms/whatsapp/adapter.js'
 import { baileysTransport } from './platforms/whatsapp/baileys.js'
 import { WhatsAppLinks } from './whatsapp-links.js'
+import { TikTokAdapter, withBrowser as tiktokWithBrowser } from './platforms/tiktok/adapter.js'
 import { YoutubeAdapter } from './platforms/youtube/adapter.js'
 import { YoutubeReadShare } from './budget.js'
 import { LiquidDecisionModel } from './answering/decision.js'
@@ -48,6 +49,7 @@ const youtubeShare = new YoutubeReadShare(db)
 const runner = config.runner ? new RunnerClient(config.runner) : undefined
 const threads = new ThreadsAdapter(config.threads.redirectUri ? { redirectUri: config.threads.redirectUri } : {})
 const linkedin = new LinkedInAdapter({ version: config.linkedin.version, linkPreview: createLinkPreviewReader(), ...(config.linkedin.redirectUri ? { redirectUri: config.linkedin.redirectUri } : {}) })
+const tiktok = new TikTokAdapter(config.tiktok.redirectUri ? { redirectUri: config.tiktok.redirectUri } : {})
 const context: EngineContext = {
   db,
   ...(runner ? { runner } : {}),
@@ -68,10 +70,12 @@ const context: EngineContext = {
     ['bluesky', new BlueskyAdapter()],
     ['threads', threads],
     ['linkedin', linkedin],
+    ['tiktok', tiktok],
     ...(runner ? Object.values(browserRules).map(rules => {
       const browser = new BrowserAdapter(runner, rules)
       return [rules.platform, rules.platform === 'threads' ? threadsWithBrowser(threads, browser)
-        : rules.platform === 'linkedin' ? linkedInWithBrowser(linkedin, browser) : browser] as const
+        : rules.platform === 'linkedin' ? linkedInWithBrowser(linkedin, browser)
+          : rules.platform === 'tiktok' ? tiktokWithBrowser(tiktok, browser) : browser] as const
     }) : []),
   ]),
   ...(config.xMetrics ? { xMetrics: config.xMetrics } : {}),

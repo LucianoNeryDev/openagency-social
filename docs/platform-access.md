@@ -119,6 +119,34 @@ use, and possibly a security assessment for restricted scopes). The engine
 reads YouTube's daily quota (10,000 units by default) and pauses reads when it
 runs out; ask Google for more quota before many channels are connected.
 
+## TikTok (Display API)
+
+TikTok's Display API, for a `tiktok_display` channel, is read-only: an
+account's followers, following, video count and each video's views, likes,
+comments and shares. Publishing stays with the browser's `tiktok_account`.
+
+| Scope | Used for |
+| --- | --- |
+| `user.info.basic` | The account's display name and avatar |
+| `user.info.stats` | Follower, following and video counts |
+| `video.list` | The account's videos (20 a page) and one video's numbers |
+
+TikTok gives no watch time and no per-day history: the engine stores every
+read as its own snapshot. The Display API reads only videos the engine did
+not post through a `tiktok_display` channel (it publishes nothing: posting
+stays with the browser `tiktok_account`), so video numbers need
+`OUTSIDE_POSTS=true` (off by default) before the account's videos are listed
+and measured.
+
+The access token lasts 2 hours (`expires_in` 7200) and the refresh token 180
+days (`refresh_expires_in` 15552000); the engine renews the access token
+itself and asks for a new login only when TikTok answers `invalid_grant`
+(<https://developers.tiktok.com/docs/en/display-api-get-started>, read
+2026-12-27). The app needs TikTok's **App Review** to serve accounts outside
+its own developers; **Sandbox** works for up to 10 target users (the brand
+accounts connecting). Approved apps get 600 requests a minute; a refusal
+pauses the channel.
+
 ## Browser channels
 
 TikTok, X, LinkedIn Pages, Pinterest and Reddit, and LinkedIn profiles and
