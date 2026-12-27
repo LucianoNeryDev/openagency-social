@@ -55,12 +55,15 @@ approved.
   control plane's word alone is never enough.
 - **Revisions.** A person may ask for a new version with an instruction
   (`drafts/revise`); the engine answers synchronously and stores only an
-  audit event.
+  audit event. Mentions and reviews are drafted this way alone, since
+  2026-12-27: never decided on, never drafted unasked, never sent without the
+  person who asked. Google requires that of reviews.
 
 ## Consequences
 
 - The text of DMs and comments of tenants with answering on reaches two
-  processors, Liquid AI (decision) and Anthropic (draft). Tenants without
+  processors, Liquid AI (decision) and Anthropic (draft); a mention's or a
+  review's reaches Anthropic, when a person asks for a draft. Tenants without
   settings are never sent to either.
 - Drafts are model output about third-party content: kept like the inbound
   rows (180 days, removed when the channel is disabled).
