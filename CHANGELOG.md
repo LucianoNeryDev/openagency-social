@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Music under a reel** from Instagram's own library (`settings.music`, found with
+  `GET …/channels/:channel/audio`), **trial reels** (`settings.trial`) and the labels
+  for a post **made with AI** or **paid for by a brand** (`aiGenerated`,
+  `paidPartnership`), as the Instagram app has them
+  ([docs](docs/api.md#music-under-a-reel)). Not yet tried on a live account.
 - **Videos as an iPhone records them**: `POST …/media` takes a MOV and stores it
   as an MP4, without encoding it again ([docs](docs/api.md#media)). One in ProRes
   or with uncompressed sound is refused with `unsupported_video`.

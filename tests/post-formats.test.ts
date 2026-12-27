@@ -225,6 +225,59 @@ describe('Instagram formats', () => {
     for (const location of [undefined, { city: 'Reggio Emilia' }]) expect((await read({ location })).place).toBeNull()
   })
 
+  it('plays a track of Instagram\'s library under a reel, tries it on others first, and says what the post is', async () => {
+    const music = { id: '587784541076604', title: 'Birthday Wish', artist: 'Shuba' }
+    const everything = { format: 'reel', music: { ...music, musicVolume: 80, videoVolume: 50 }, trial: 'manual', aiGenerated: true, paidPartnership: true }
+    expect(ig(everything, [mp4()])).toBe('ok')
+    // Without a format a video is a reel.
+    expect(ig({ music }, [mp4()])).toBe('ok')
+    for (const labels of [{ aiGenerated: true }, { paidPartnership: true }]) {
+      for (const media of [[jpeg()], [jpeg(), jpeg()]]) expect(ig(labels, media)).toBe('ok')
+      expect(ig({ format: 'story', ...labels }, [jpeg()])).toBe('invalid_settings')
+    }
+    for (const settings of [{ music }, { trial: 'manual' }]) expect(ig(settings, [jpeg()])).toBe('invalid_settings')
+    for (const wrong of ['587', { id: '587' }, { ...music, id: 'birthday' }, { ...music, musicVolume: 0 }, { ...music, videoVolume: 101 }, { ...music, start: 3 }]) expect(ig({ music: wrong }, [mp4()])).toBe('invalid_settings')
+    expect(ig({ trial: 'always' }, [mp4()])).toBe('invalid_settings')
+
+    // Instagram's own login has neither the library nor the partnership label.
+    const login = new InstagramLoginAdapter({ version: 'v26.0' })
+    for (const settings of [{ music }, { paidPartnership: true }]) expect(() => login.validateSettings('instagram_account', settings, [mp4()])).toThrow('linked to a Facebook Page')
+    expect(() => login.validateSettings('instagram_account', { trial: 'performance', aiGenerated: true }, [mp4()])).not.toThrow()
+    expect(login.limits()).toMatchObject({ takesTrial: true, labels: ['aiGenerated'] })
+    expect(login.limits()).not.toHaveProperty('takesMusic')
+    expect(adapter.limits('instagram_account')).toMatchObject({ takesMusic: true, takesTrial: true, labels: ['aiGenerated', 'paidPartnership'] })
+    for (const name of ['takesMusic', 'takesTrial', 'labels']) expect(adapter.limits('facebook_page')).not.toHaveProperty(name)
+
+    const answers = () => [json({ id: '900' }), json({ status_code: 'FINISHED' }), json({ id: '18000' }), json({})]
+    const reel = meta(answers())
+    await reel.adapter.publish(app, input({ channel: igChannel, media: [file('v1', 'video/mp4')], settings: everything }))
+    expect(Object.fromEntries(reel.calls[0]!.body as URLSearchParams)).toMatchObject({ media_type: 'REELS', is_ai_generated: 'true', is_paid_partnership: 'true',
+      audio_configuration: '{"audio_id":"587784541076604","audio_volume":80,"video_volume":50}', trial_params: '{"graduation_strategy":"MANUAL"}' })
+    const plain = meta(answers())
+    await plain.adapter.publish(app, input({ channel: igChannel, media: [file('v1', 'video/mp4')], settings: { aiGenerated: false } }))
+    for (const name of ['is_ai_generated', 'is_paid_partnership', 'audio_configuration', 'trial_params']) expect((plain.calls[0]!.body as URLSearchParams).has(name)).toBe(false)
+    // Instagram refuses the label on a carousel's items.
+    const carousel = meta([json({ id: '901' }), json({ id: '902' }), json({ status_code: 'FINISHED' }), json({ status_code: 'FINISHED' }), ...answers()])
+    await carousel.adapter.publish(app, input({ channel: igChannel, media: [file('i1', 'image/jpeg'), file('i2', 'image/jpeg')], settings: { aiGenerated: true } }))
+    expect(carousel.calls.flatMap(call => call.body instanceof URLSearchParams && call.body.has('is_ai_generated') ? [call.body.get('media_type')] : [])).toEqual(['CAROUSEL'])
+  })
+
+  it('searches Instagram\'s library, and leaves out a track out of shape', async () => {
+    const found = { audio_id: '587784541076604', title: 'Birthday Wish', display_artist: 'Shuba', duration_in_ms: 153760, audio_type: 'music',
+      download_url: 'https://scontent.example/a.mp3', on_platform_audio_preview_link: 'https://www.instagram.com/reels/audio/587784541076604', is_ads_eligible: false }
+    const { adapter: reader, calls } = meta([json({ data: [found, { title: 'senza ID' }, { audio_id: '7', title: 'Audio originale', ig_username: 'cucina', download_url: 'http://plain.example/a.mp3', duration_in_ms: null }] })])
+    expect(await reader.audio(app, { channel: igChannel, token: 'page-token', kind: 'music', query: 'compleanno' })).toEqual([
+      { id: '587784541076604', title: 'Birthday Wish', artist: 'Shuba', durationMs: 153760, previewUrl: 'https://scontent.example/a.mp3', url: 'https://www.instagram.com/reels/audio/587784541076604' },
+      { id: '7', title: 'Audio originale', artist: '@cucina', durationMs: null, previewUrl: null, url: null }])
+    const asked = new URL(calls[0]!.url)
+    expect(asked.pathname).toBe('/v26.0/ig_audio')
+    expect(Object.fromEntries(asked.searchParams)).toMatchObject({ audio_type: 'music', user_id: igChannel.externalId, search_query: 'compleanno' })
+    // The popular ones, without words to look for.
+    const popular = meta([json({ data: [] })])
+    expect(await popular.adapter.audio(app, { channel: igChannel, token: 'page-token', kind: 'original_sound' })).toEqual([])
+    expect(new URL(popular.calls[0]!.url).searchParams.has('search_query')).toBe(false)
+  })
+
   it('publishes nothing when Instagram refuses an invited account', async () => {
     const { adapter, calls } = meta([json({ error: { message: 'Invalid user', type: 'OAuthException', code: 100 } }, 400)])
     expect(await adapter.publish(app, input({ channel: igChannel, media: [file('i1', 'image/jpeg')], settings: { collaborators: ['nobody'] } })))

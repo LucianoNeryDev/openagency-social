@@ -22,7 +22,7 @@ request cannot succeed later: it also answers `detail.restart: true`, and
 | --- | --- |
 | `POST /v1/connect/start` | `{organizationId, providerAppId}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. |
 | `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
-| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, maxCollaborators?, maxUserTags?, takesLocation?, replyAudiences?, topicMaxLength?, formats?, describesPhotos, replies, privateReplies, hidesComments, likesComments, switchesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `maxCollaborators`: how many accounts a post can [invite as co-authors](#collaborators-on-instagram); absent where none. `maxUserTags`: how many [people](#people-tagged-on-instagram) a photo, reel or story can tag; absent where none. `takesLocation`: a post can say the [place](#the-place-of-an-instagram-post) it is at. `replyAudiences`: who a post can leave its [replies](#who-can-reply) to; `topicMaxLength`: the longest [topic](#the-topic-of-a-threads-post) it can carry; each absent where it takes none. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
+| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, maxCollaborators?, maxUserTags?, takesLocation?, takesMusic?, takesTrial?, labels?, replyAudiences?, topicMaxLength?, formats?, describesPhotos, replies, privateReplies, hidesComments, likesComments, switchesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `maxCollaborators`: how many accounts a post can [invite as co-authors](#collaborators-on-instagram); absent where none. `maxUserTags`: how many [people](#people-tagged-on-instagram) a photo, reel or story can tag; absent where none. `takesLocation`: a post can say the [place](#the-place-of-an-instagram-post) it is at. `takesMusic`: a reel can play a [track](#music-under-a-reel) of the platform's library; `takesTrial`: a reel can be [tried](#trial-reels) on people who do not follow the account first; `labels`: what a post can [declare](#ai-and-paid-partnership-labels), `aiGenerated` or `paidPartnership`; each absent where not. `replyAudiences`: who a post can leave its [replies](#who-can-reply) to; `topicMaxLength`: the longest [topic](#the-topic-of-a-threads-post) it can carry; each absent where it takes none. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
 | `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?, timeZone?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in the organization's `timeZone`: an IANA name such as `America/New_York`, written exactly as the database lists it, `Europe/Rome` until one is set. A `PUT` without `maxPostsPerChannelPerDay` or `timeZone` keeps the stored one; `GET` and `PUT` answer both. Any other name, a UTC offset included, is refused (`invalid_time_zone`). The zone cannot change while any job of the tenant is `queued`, `running` or `uncertain` (`409 time_zone_has_queued_jobs`, nothing in the request is stored); a `PUT` that omits or repeats the stored zone still works. |
@@ -386,6 +386,47 @@ when it has to be connected again, `503 platform_unavailable` when the platform
 does not answer. Other places are not searched: Meta's Page search needs a
 feature this app does not have.
 
+### Music under a reel
+
+`settings.music` on an Instagram reel, `{"id": "587784541076604", "title":
+"Birthday Wish", "artist": "Shuba", "musicVolume": 80, "videoVolume": 50}`,
+plays a track of Instagram's own library under the video (`audio_configuration`,
+[Audio API](https://developers.facebook.com/docs/instagram-platform/content-publishing/audio-api),
+read 2026-12-27). The volumes, 1 to 100 and 100 when left out, are the track's
+and the video's own sound. `title` and `artist` are what the approver reads;
+Instagram is sent the rest. A track Instagram does not take fails the job before
+anything is visible. Only accounts linked to a Facebook Page have it: they say
+`takesMusic: true`.
+
+`GET /v1/tenants/:org/channels/:channel/audio?q=…&kind=music` → `{tracks: [{id,
+title, artist, durationMs, previewUrl, url}]}`, at most 50, finds one, or the
+popular ones without `q`. `kind` is `music` (the default) or `original_sound`, the
+sounds people made for their own videos, whose `artist` is their @username.
+Instagram offers the tracks it authorised for other apps, fewer than its own app
+shows. `previewUrl` plays one for about a day and a half, and `url` is its page on
+Instagram; either can be null. It is one read of the platform, stored nowhere,
+with the errors of the place above (`409 not_supported`, `409 channel_inactive`,
+`503 platform_unavailable`).
+
+### Trial reels
+
+`settings.trial` on an Instagram reel shows it to people who do not follow the
+account first (`trial_params`,
+[Content publishing](https://developers.facebook.com/docs/instagram-platform/content-publishing),
+read 2026-12-27): `manual`, until somebody shares it with everyone in the app, or
+`performance`, when Instagram shares it by itself if it does well. Which accounts
+may is Instagram's to say; a refusal fails the job before anything is visible.
+Channels that take it say `takesTrial: true`.
+
+### AI and paid partnership labels
+
+`settings.aiGenerated: true` on an Instagram `feed`, `carousel` or `reel` shows the
+post as made with AI (`is_ai_generated`, same page), and
+`settings.paidPartnership: true` as paid for by a brand (`is_paid_partnership`),
+without naming the brand. The page does not name stories, so they take neither.
+The second needs an account linked to a Facebook Page. A channel lists those it
+takes in `labels`.
+
 ### Who can reply
 
 `settings.replyAudience` leaves the replies to a post to some people; without it
@@ -599,10 +640,11 @@ Instagram's own login (`instagram`), take the formats above; without one,
 either an image post or a reel. An
 image post is 1 to 10 JPEG images of at most 8 MB each, with an aspect ratio
 between 4:5 and 1.91:1 (several become a carousel), and no settings but
-`format`, `firstComment`, `collaborators` and `location`, and `userTags` on a single photo. A reel is
+`format`, `firstComment`, `collaborators`, `location`, `aiGenerated` and
+`paidPartnership`, and `userTags` on a single photo. A reel is
 one MP4 video, optionally followed by one JPEG cover, with the settings
 `{"shareToFeed": true, "thumbOffsetMs": 15000}` besides (both optional; the offset
-picks the cover frame when no cover image is attached). The caption is limited
+picks the cover frame when no cover image is attached), and `music` and `trial`. The caption is limited
 to 2,200 characters. The video must be H.264 or HEVC with AAC sound (or
 none), 3 seconds to 15 minutes long and at most 300 MB, as Instagram's
 [reel specifications](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media#reel-specifications)

@@ -66,10 +66,31 @@ const userTagsSchema = z.array(z.strictObject({ username: z.string().regex(/^[A-
 const locationSchema = z.strictObject({ id: z.string().regex(/^\d{1,30}$/), name: z.string().trim().min(1).max(200) }).optional()
 
 /**
+ * Music or an original sound of Instagram's own library under a reel
+ * (`audio_configuration`, https://developers.facebook.com/docs/instagram-platform/content-publishing/audio-api,
+ * read 2026-12-27): its ID, and how loud it and the video's own sound are, 1
+ * to 100. Only what Instagram authorised for other apps is there, and only
+ * for accounts linked to a Page. `title` and `artist` are what the approver
+ * read; Instagram is sent the rest.
+ */
+const volume = z.number().int().min(1).max(100).optional()
+const musicSchema = z.strictObject({ id: z.string().regex(/^\d{1,30}$/), title: z.string().trim().min(1).max(300), artist: z.string().trim().min(1).max(300).optional(),
+  musicVolume: volume, videoVolume: volume }).optional()
+
+/**
+ * A reel shown to people who do not follow the account first (`trial_params`,
+ * https://developers.facebook.com/docs/instagram-platform/content-publishing,
+ * read 2026-12-27): shared with followers later by hand in the app, or by
+ * Instagram when it does well.
+ */
+export const trialReels = ['manual', 'performance'] as const
+const trialStrategies: Record<typeof trialReels[number], string> = { manual: 'MANUAL', performance: 'SS_PERFORMANCE' }
+
+/**
  * Instagram settings, for every format. Which ones a format takes is checked
  * by `validateInstagram`: image posts take `format`, `firstComment`,
- * `collaborators` and `location`, a single photo also `userTags`, reels all of them with
- * `shareToFeed` and `thumbOffsetMs`, stories only `format` and `userTags`.
+ * `collaborators`, `location` and the two labels, a single photo also `userTags`, reels all of them with
+ * `shareToFeed`, `thumbOffsetMs`, `music` and `trial`, stories only `format` and `userTags`.
  */
 const instagramSettingsSchema = z.strictObject({
   format: z.enum(['feed', 'carousel', 'reel', 'story']).optional(),
@@ -81,13 +102,18 @@ const instagramSettingsSchema = z.strictObject({
   collaborators: collaboratorsSchema,
   userTags: userTagsSchema,
   location: locationSchema,
+  music: musicSchema,
+  trial: z.enum(trialReels).optional(),
+  // Labels Instagram shows on the post: made with AI (`is_ai_generated`), and paid for by a brand (`is_paid_partnership`).
+  aiGenerated: z.boolean().optional(),
+  paidPartnership: z.boolean().optional(),
 })
 type InstagramSettings = z.infer<typeof instagramSettingsSchema>
 export type InstagramFormat = NonNullable<InstagramSettings['format']>
 const formatSettings: Record<InstagramFormat, ReadonlySet<string>> = {
-  feed: new Set(['format', 'firstComment', 'collaborators', 'userTags', 'location']),
-  carousel: new Set(['format', 'firstComment', 'collaborators', 'location']),
-  reel: new Set(['format', 'shareToFeed', 'thumbOffsetMs', 'firstComment', 'collaborators', 'userTags', 'location']),
+  feed: new Set(['format', 'firstComment', 'collaborators', 'userTags', 'location', 'aiGenerated', 'paidPartnership']),
+  carousel: new Set(['format', 'firstComment', 'collaborators', 'location', 'aiGenerated', 'paidPartnership']),
+  reel: new Set(['format', 'shareToFeed', 'thumbOffsetMs', 'firstComment', 'collaborators', 'userTags', 'location', 'music', 'trial', 'aiGenerated', 'paidPartnership']),
   story: new Set(['format', 'userTags']),
 }
 
@@ -159,12 +185,16 @@ function checkImage(file: MediaInfo, ratio: boolean) {
  * `carousel` 2 to 10 JPEG images and MP4 videos in any order, `reel` one MP4
  * video optionally followed by a JPEG cover, `story` one JPEG image or one
  * MP4 video (its text is not published). Without one, 1 to 10 JPEG images
- * (several make a carousel) or a reel, as always. `places`: the login takes
- * a `location`.
+ * (several make a carousel) or a reel, as always. `linkedToPage`: the account
+ * is connected through its Facebook Page, which a `location`, `music` and
+ * `paidPartnership` need.
  */
-export function validateInstagram(settings: Record<string, unknown>, media: MediaInfo[], places = false) {
+export function validateInstagram(settings: Record<string, unknown>, media: MediaInfo[], linkedToPage = false) {
   checkFormat('instagram_account', settings)
-  if (!places && settings.location !== undefined) throw invalid('invalid_settings', 'A location needs an Instagram account linked to a Facebook Page')
+  if (!linkedToPage) {
+    const needs = Object.entries({ location: 'A location', music: 'Music', paidPartnership: 'The paid partnership label' }).find(([key]) => settings[key] !== undefined)
+    if (needs) throw invalid('invalid_settings', `${needs[1]} needs an Instagram account linked to a Facebook Page`)
+  }
   if (!media.length) throw invalid('media_required', 'Instagram posts need at least one image or a video')
   const parsed = instagramSettingsSchema.safeParse(settings)
   const format = parsed.data?.format ?? inferInstagramFormat(media)
@@ -178,10 +208,13 @@ export function validateInstagram(settings: Record<string, unknown>, media: Medi
   if (!parsed.success && allowed.has('location') && parsed.error.issues.some(issue => issue.path[0] === 'location')) {
     throw invalid('invalid_settings', 'location is a Facebook Page with an address: {id, name}')
   }
+  if (!parsed.success && allowed.has('music') && parsed.error.issues.some(issue => issue.path[0] === 'music')) {
+    throw invalid('invalid_settings', 'music is a track of Instagram\'s library: {id, title, artist, musicVolume, videoVolume}, the volumes from 1 to 100')
+  }
   if (!parsed.success || Object.keys(settings).some(key => !allowed.has(key))) {
-    if (format === 'reel') throw invalid('invalid_settings', 'Instagram reels take only format, shareToFeed, thumbOffsetMs, firstComment, collaborators, userTags and location')
+    if (format === 'reel') throw invalid('invalid_settings', 'Instagram reels take only format, shareToFeed, thumbOffsetMs, firstComment, collaborators, userTags, location, music, trial, aiGenerated and paidPartnership')
     if (format === 'story') throw invalid('invalid_settings', 'Instagram stories take only format and userTags')
-    throw invalid('invalid_settings', 'Instagram image posts take no channel settings but format, firstComment, collaborators and location, and userTags on a single photo')
+    throw invalid('invalid_settings', 'Instagram image posts take no channel settings but format, firstComment, collaborators, location, aiGenerated and paidPartnership, and userTags on a single photo')
   }
   const tags = parsed.data.userTags ?? []
   if (format === 'feed' && tags.some(tag => tag.x === undefined || tag.y === undefined)) throw invalid('invalid_settings', 'People tagged in an Instagram photo need x and y')
@@ -252,6 +285,9 @@ export class InstagramPublisher {
     const invited: Record<string, string> = settings.collaborators ? { collaborators: JSON.stringify(settings.collaborators) } : {}
     const tagged: Record<string, string> = settings.userTags ? { user_tags: JSON.stringify(settings.userTags) } : {}
     const located: Record<string, string> = settings.location ? { location_id: settings.location.id } : {}
+    // On the container that is published too: Instagram refuses the AI label on a carousel's items.
+    const labelled: Record<string, string> = { ...(settings.aiGenerated ? { is_ai_generated: 'true' } : {}), ...(settings.paidPartnership ? { is_paid_partnership: 'true' } : {}) }
+    const { music } = settings
     let containerId: string
     try {
       if (format === 'reel') {
@@ -259,14 +295,16 @@ export class InstagramPublisher {
         containerId = await container({
           media_type: 'REELS', video_url: input.media[0]!.publicUrl!, caption: input.content,
           share_to_feed: String(settings.shareToFeed ?? true),
-          ...(cover ? { cover_url: cover } : settings.thumbOffsetMs === undefined ? {} : { thumb_offset: String(settings.thumbOffsetMs) }), ...invited, ...tagged, ...located,
+          ...(cover ? { cover_url: cover } : settings.thumbOffsetMs === undefined ? {} : { thumb_offset: String(settings.thumbOffsetMs) }), ...invited, ...tagged, ...located, ...labelled,
+          ...(music ? { audio_configuration: JSON.stringify({ audio_id: music.id, audio_volume: music.musicVolume ?? 100, video_volume: music.videoVolume ?? 100 }) } : {}),
+          ...(settings.trial ? { trial_params: JSON.stringify({ graduation_strategy: trialStrategies[settings.trial] }) } : {}),
         })
       } else if (format === 'story') {
         // A story publishes no caption.
         const file = input.media[0]!
         containerId = await container({ media_type: 'STORIES', ...(isVideo(file) ? { video_url: file.publicUrl! } : { image_url: file.publicUrl! }), ...tagged })
       } else if (format === 'feed') {
-        containerId = await container({ image_url: input.media[0]!.publicUrl!, caption: input.content, ...described(input.media[0]!), ...invited, ...tagged, ...located })
+        containerId = await container({ image_url: input.media[0]!.publicUrl!, caption: input.content, ...described(input.media[0]!), ...invited, ...tagged, ...located, ...labelled })
       } else {
         // Each item is its own container; videos are VIDEO items, never reels (reels cannot be in a carousel).
         const children: string[] = []
@@ -279,7 +317,7 @@ export class InstagramPublisher {
           const ready = await this.waitForContainer(call, child, poll, input.heartbeat)
           if (ready) return ready
         }
-        containerId = await container({ media_type: 'CAROUSEL', children: children.join(','), caption: input.content, ...invited, ...located })
+        containerId = await container({ media_type: 'CAROUSEL', children: children.join(','), caption: input.content, ...invited, ...located, ...labelled })
       }
       const ready = await this.waitForContainer(call, containerId, poll, input.heartbeat)
       if (ready) return ready

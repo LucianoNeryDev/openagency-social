@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { outgoingMessageStates } from '../db/schema.js'
 import { maxHistoryDays } from '../channel-metrics.js'
+import { audioKinds } from '../platforms/types.js'
 
 // The request bodies and queries the routes in src/http/app.ts parse, named
 // so that the OpenAPI document (src/http/openapi.ts) is built from the very
@@ -55,6 +56,7 @@ export const bodies = {
 
 export const queries = {
   mediaUpload: z.object({ name: z.string().min(1).max(255).regex(/^[^/\\\r\n]+$/) }),
+  audio: z.object({ q: z.string().trim().max(200).optional(), kind: z.enum(audioKinds).default('music') }),
   jobs: z.object({ organizationId, postId: identifier }),
   metrics: z.object({ jobIds: z.string().max(4_000) }),
   deletedPosts: z.object({ since: z.iso.datetime() }),
