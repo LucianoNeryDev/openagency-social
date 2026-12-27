@@ -10,16 +10,28 @@
   `GOOGLE_BUSINESS_REDIRECT_URI` and a `google_business` provider app are set,
   and Google lets the project into its API
   ([access](docs/platform-access.md#google-business-profile)). Migration
-  `0061_google_business`. Not yet tried on a real account.
+  `0061_google_business`. What Google refuses has the codes of the other
+  platforms. Not yet tried on a real account.
 - **An answer to a review or a mention can be drafted on request**: `POST
   /v1/tenants/:org/drafts/revise` takes `kind: "mention"` with `mentionId`, in the
   brand's voice and within the platform's limit, with rules of its own for reviews
   ([docs](docs/api.md#revising-a-draft)). Only when a person asks, and only they
-  can send it. No migration.
+  can send it. The list of mentions says whether that is possible (`drafts`). No
+  migration.
 - **An account Meta no longer shows its login** (a permission or a role on it is
   gone) is marked as needing a new login after three days in which no check
   passed. Until now it stayed connected while its posts and reads failed. No
   migration.
+- **A YouTube login that was not given every permission** no longer connects a
+  channel that then refuses every post: Google lets a person approve them one by
+  one, and without publishing or reading the connect answers `missing_permission`.
+  A Google account without a YouTube channel answers an empty list, as documented,
+  where Google refuses it instead. No migration.
+- **What the channels would refuse, before anyone approves** (`POST /v1/jobs/check`):
+  a post still being written is checked as a submission would, one answer per
+  channel; nothing is created. No migration.
+- **A post refused for one channel says which one** (`detail.channelId`), and for a
+  video what the limit is (`maxBytes`, `minMs`, `maxMs`). No migration.
 - **Who tags the brand**: posts of others that tag an Instagram account (through
   its Page) or a Facebook Page, or that mention or quote a Bluesky account, are
   read once an hour and listed at `GET /v1/tenants/:org/mentions`

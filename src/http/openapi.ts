@@ -19,7 +19,7 @@ import { webhookCreateSchema, webhookUpdateSchema } from '../webhooks.js'
 import { whatsappConnectSchema } from '../whatsapp.js'
 import { pairingStartSchema } from '../whatsapp-links.js'
 import { blueskyConnectSchema } from '../bluesky.js'
-import { bodies, organizationId, queries, requestKey, submitSchema } from './schemas.js'
+import { bodies, checkPostSchema, organizationId, queries, requestKey, submitSchema } from './schemas.js'
 
 // The engine's routes as OpenAPI 3.1, built from the zod schemas the routes
 // parse (src/http/schemas.ts and the feature modules). Request bodies,
@@ -73,6 +73,7 @@ export const operations: Operation[] = [
   { method: 'post', path: '/v1/tenants/:org/browser-accounts/:account/login', tag: 'Browser runner (experimental)', summary: 'Start a login through the runner' },
   { method: 'get', path: '/v1/tenants/:org/browser-accounts/:account/login/:action', tag: 'Browser runner (experimental)', summary: 'Check a login\'s progress' },
   { method: 'post', path: '/v1/jobs', tag: 'Jobs', summary: 'Submit an approved revision: one job per channel', body: submitSchema, status: 201, repeat: 200 },
+  { method: 'post', path: '/v1/jobs/check', tag: 'Jobs', summary: 'What each channel would refuse of a post still being written; creates nothing', body: checkPostSchema },
   { method: 'post', path: '/v1/jobs/cancel', tag: 'Jobs', summary: 'Cancel a revision\'s queued jobs', body: bodies.revision },
   { method: 'post', path: '/v1/jobs/restore', tag: 'Jobs', summary: 'Bring back jobs a pause cancelled', body: bodies.revision },
   { method: 'get', path: '/v1/jobs', tag: 'Jobs', summary: 'List a post\'s jobs', query: queries.jobs },

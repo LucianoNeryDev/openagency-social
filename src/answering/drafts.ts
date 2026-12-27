@@ -106,7 +106,7 @@ export async function ackDraftOutbox(context: EngineContext, ids: string[]) {
 }
 
 /** Guards of an automatic send, in the order they are checked. */
-export const automationGuards = ['guard_draft', 'guard_decision', 'guard_settings', 'guard_foreign_link', 'guard_revision', 'guard_digest', 'guard_superseded',
+export const automationGuards = ['guard_draft', 'guard_person', 'guard_decision', 'guard_settings', 'guard_foreign_link', 'guard_revision', 'guard_digest', 'guard_superseded',
   'guard_delay', 'guard_used'] as const
 
 /** `approvedVia` and `draftId` of a reply or message submission. `person` (or absent) needs no draft and keeps the old behaviour. */
@@ -160,7 +160,7 @@ export async function checkAutomation(executor: Executor, organizationId: string
   if (used) throw refuse('guard_used', 'This draft was already submitted for an automatic send')
 }
 
-type StateGuard = Extract<typeof automationGuards[number], 'guard_decision' | 'guard_settings' | 'guard_foreign_link' | 'guard_superseded'>
+type StateGuard = Extract<typeof automationGuards[number], 'guard_person' | 'guard_decision' | 'guard_settings' | 'guard_foreign_link' | 'guard_superseded'>
 type StateRefusal = { code: StateGuard, message: string, hosts?: string[] }
 
 /**
@@ -169,10 +169,16 @@ type StateRefusal = { code: StateGuard, message: string, hosts?: string[] }
  * learned answer with learning still on and the answer unchanged, the
  * settings with automatic answering and the kind on, and the draft's links
  * against the brand's current allowlist. Gives the settings when they pass.
+ * A comment reply on a YouTube channel is never sent automatically (E221,
+ * R125): its replies go out only after a person approves them.
  */
 async function automationState(executor: Executor, organizationId: string, draft: DraftRow, kind: 'message' | 'comment'):
   Promise<{ refusal: StateRefusal } | { refusal: null, settings: AnsweringSettings }> {
   const refuse = (code: StateGuard, message: string, hosts?: string[]) => ({ refusal: { code, message, ...hosts ? { hosts } : {} } })
+  if (kind === 'comment') {
+    const [channel] = await executor.select({ platform: channels.platform }).from(channels).where(eq(channels.id, draft.channelId)).limit(1)
+    if (channel?.platform === 'youtube') return refuse('guard_person', 'A YouTube reply goes out only after a person approves it')
+  }
   if (draft.outcome !== 'auto') return refuse('guard_decision', 'The engine did not clear this item for an automatic answer')
   const stored = await readAnswering(executor, organizationId)
   const settings = stored?.settings

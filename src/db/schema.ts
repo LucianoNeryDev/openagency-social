@@ -479,6 +479,8 @@ export const postResponses = pgTable('post_responses', {
   hiddenAt: timestamp('hidden_at', { withTimezone: true }),
   // When the account liked it from here (src/reactions.ts); null when it did not, or took it back. Reads do not change it.
   likedAt: timestamp('liked_at', { withTimezone: true }),
+  // YouTube's snippet.canReply: false when the video's owner set the comment not to be answered. Null elsewhere or unknown.
+  canReply: boolean('can_reply'),
 }, table => [
   check('post_responses_text_length', sql`char_length(text) <= 5000`),
   // Also the channel index: the channel cascade and the disabled-channel sweep use its leading column.

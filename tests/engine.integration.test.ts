@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { and, asc, eq, inArray } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connectChoice, disableChannel, finishConnect, importChannel, listChannels, setPublishing, startConnect } from '../src/channels.js'
 import { channelAccessToken, readCredential, refreshIdleCredentials } from '../src/credentials.js'
 import { resolveProviderApp, type EngineContext } from '../src/context.js'
@@ -9,7 +9,7 @@ import type { Database } from '../src/db/client.js'
 import { channelActivity, webhookDeliveries, webhooks, type WebhookEventType, attempts, browserAccounts, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents, events, jobs, media, mediaChunks, postMetrics, postMetricDays, postMetricSamples,
   postResponses, providerApps, responseChecks } from '../src/db/schema.js'
 import * as schema from '../src/db/schema.js'
-import { cancelJobs, listJobAttempts, listJobs, payloadHash, reconcileJob, resolveJob, restoreJobs, retryJob, submitJobs, type SubmitInput } from '../src/jobs/service.js'
+import { cancelJobs, checkPostForChannels, listJobAttempts, listJobs, payloadHash, reconcileJob, resolveJob, restoreJobs, retryJob, submitJobs, type SubmitInput } from '../src/jobs/service.js'
 import { autoReconcileJobs, maxAutoReconciles } from '../src/jobs/auto-reconcile.js'
 import { claimNext, executeClaimed, interrupted, lastStartMs, markSent, maxAttempts, requeueUnsent, settleAttempt, sweep, Worker } from '../src/jobs/worker.js'
 import { enableControlEvents } from '../src/control-events.js'
@@ -17,6 +17,7 @@ import { pauseForRateLimit } from '../src/pause.js'
 import { EngineError } from '../src/errors.js'
 import { publishingHealth } from '../src/jobs/health.js'
 import { AttemptClosedError, PostGone } from '../src/platforms/types.js'
+import { checkVideo } from '../src/platforms/video.js'
 import { maxImageBytes, mediaChunkBytes, mediaFileBytes, mediaSignature, publicMediaKey, readMedia, sniffMedia, storeMedia } from '../src/media.js'
 import { collectDueMetrics, nextDay, readMetricDays, readMetricHistory, readMetrics } from '../src/metrics.js'
 import { listDeletedPosts } from '../src/post-deletion.js'
@@ -401,6 +402,23 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       // Only the channel's own text is held to its limit.
       await expect(submitJobs(context, submission([a!], { channels: [{ channelId: a!, settings: {}, content: 'x'.repeat(101) }] })))
         .rejects.toMatchObject({ code: 'content_too_long', detail: { channelId: a, length: 101, maxLength: 100, lengthUnit: 'characters' } })
+      // What the platform's own checks refuse names the channel too, and nothing is created on either.
+      const refusal = vi.spyOn(adapter, 'validateSettings').mockImplementationOnce(() => undefined).mockImplementationOnce(() => checkVideo({ id: randomUUID(), mimeType: 'video/mp4', sizeBytes: 1, width: null, height: null, durationMs: 61_000 },
+        { platform: 'Fake', maxBytes: 10, maxMs: 60_000, videoCodecs: new Set() }))
+      const both = submission([a!, b!])
+      await expect(submitJobs(context, both)).rejects.toMatchObject({ status: 400, code: 'video_too_long', detail: { channelId: expect.any(String) as string, maxMs: 60_000 } })
+      refusal.mockRestore()
+      expect(await db.select().from(jobs).where(eq(jobs.postId, both.postId))).toHaveLength(0)
+      // The same is told while the post is being written, for every channel, and creates nothing.
+      const written = { organizationId: both.organizationId, content: 'x'.repeat(101), mediaIds: [], channels: [{ channelId: a!, settings: {} }, { channelId: b!, settings: {}, content: 'corto' }] }
+      expect(await checkPostForChannels(context, written)).toEqual({ refusals: [{ channelId: a, error: 'content_too_long', message: expect.any(String) as string,
+        detail: { channelId: a, length: 101, maxLength: 100, lengthUnit: 'characters' } }] })
+      expect(await checkPostForChannels(context, { ...written, content: 'corto' })).toEqual({ refusals: [] })
+      await setPublishing(context, both.organizationId, true, [])
+      expect(await checkPostForChannels(context, { ...written, content: '' })).toMatchObject({ refusals: [{ channelId: a, error: 'content_required' }] })
+      await setPublishing(context, both.organizationId, false, [])
+      await expect(checkPostForChannels(context, { ...written, organizationId: 'someone-else' })).rejects.toMatchObject({ status: 404 })
+      await expect(checkPostForChannels(context, { ...written, mediaIds: [randomUUID()] })).rejects.toMatchObject({ status: 404 })
       const long = submission([a!, b!], { content: 'x'.repeat(101), channels: [{ channelId: a!, settings: {}, content: 'corto' }, { channelId: b!, settings: {}, content: 'corto' }] })
       expect((await submitJobs(context, long)).created).toBe(true)
       advance(60 * 60_000)

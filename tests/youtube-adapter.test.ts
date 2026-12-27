@@ -92,6 +92,33 @@ describe('YouTube connect', () => {
       .refreshCredential(app, { accessToken: 'old', refreshToken: '1//refresh', expiresAt: null })).access).toBeUndefined()
   })
 
+  it('refuses a grant that leaves out what a channel cannot do without, before asking anything else', async () => {
+    const scope = (...names: string[]) => names.map(name => `https://www.googleapis.com/auth/${name}`).join(' ')
+    const token = (granted: string) => json({ access_token: 'ya29.new', expires_in: 3599, refresh_token: '1//refresh', scope: granted })
+    // The person approves each permission on its own on Google's page.
+    for (const granted of [scope('youtube.readonly'), scope('youtube.upload'), 'openid']) {
+      const { adapter, calls } = fakeGoogle([token(granted)])
+      await expect(adapter.finishConnect(app, 'code')).rejects.toMatchObject({ code: 'missing_permission', status: 400 })
+      expect(calls).toHaveLength(1)
+    }
+    // Comments may be left out: the channel says so itself. One wider permission does for both.
+    for (const granted of [scope('youtube.upload', 'youtube.readonly'), scope('youtube.force-ssl')]) {
+      const { adapter } = fakeGoogle([token(granted), json({ items: [{ id: 'UCexampleChannel0000001a' }] })])
+      expect((await adapter.finishConnect(app, 'code'))[0]!.grantedScopes).toEqual(granted.split(' '))
+    }
+    // A provider app set to ask only for reading gets what it asked for.
+    const reading = { ...app, settings: { ...app.settings, scopes: [scope('youtube.readonly')] } }
+    const { adapter } = fakeGoogle([token(scope('youtube.readonly')), json({ items: [{ id: 'UCexampleChannel0000001a' }] })])
+    expect(await adapter.finishConnect(reading, 'code')).toHaveLength(1)
+  })
+
+  it('finds no channel on a Google account that never made one', async () => {
+    const token = json({ access_token: 'ya29.new', expires_in: 3599, refresh_token: '1//refresh' })
+    const refused = (reason: string) => json({ error: { code: 401, message: 'Unauthorized', errors: [{ reason }] } }, 401)
+    expect(await fakeGoogle([token, refused('youtubeSignupRequired')]).adapter.finishConnect(app, 'code')).toEqual([])
+    await expect(fakeGoogle([token, refused('authError')]).adapter.finishConnect(app, 'code')).rejects.toThrow()
+  })
+
   it('refuses a grant without offline access', async () => {
     await expect(fakeGoogle([json({ access_token: 'ya29.new', expires_in: 3599 })]).adapter.finishConnect(app, 'code')).rejects.toThrow('offline')
   })
@@ -443,6 +470,22 @@ describe('YouTube analytics', () => {
     expect(JSON.stringify(result)).not.toContain('UCmario')
     expect(Object.fromEntries(calls[0]!.url.searchParams)).toEqual({ part: 'snippet,replies', videoId: 'vid00000001', order: 'time', maxResults: '100', textFormat: 'plainText' })
     expect(calls[1]!.url.searchParams.get('pageToken')).toBe('page-2')
+  })
+
+  it('takes canReply from the comment thread snippet, where YouTube sends it, not from the comment snippet', async () => {
+    const { adapter } = fakeGoogle([
+      json({ items: [{ snippet: { topLevelComment: comment('Ug1', '2030-01-01T10:00:00Z'), totalReplyCount: 1, canReply: false } }] }),
+      json({ items: [
+        { snippet: { topLevelComment: comment('Ug2', '2030-01-01T09:00:00Z'), totalReplyCount: 0, canReply: true } },
+        // A comment-level canReply is not part of CommentThread and must not leak into the response.
+        { snippet: { topLevelComment: comment('Ug3', '2030-01-01T08:00:00Z', { canReply: false }), totalReplyCount: 0 } },
+      ] }),
+    ])
+    const input = { channel, token: 'ya29.access', externalId: 'vid00000001' }
+    expect(await adapter.responses(null, input)).toMatchObject({ kind: 'ok', responses: [{ externalId: 'Ug1', canReply: false }] })
+    const second = await adapter.responses(null, input)
+    expect(second).toMatchObject({ kind: 'ok', responses: [{ externalId: 'Ug2', canReply: true }, { externalId: 'Ug3' }] })
+    expect(second.kind === 'ok' && 'canReply' in second.responses[1]!).toBe(false)
   })
 
   it('reports disabled comments as unavailable and quota errors as rate limits', async () => {
