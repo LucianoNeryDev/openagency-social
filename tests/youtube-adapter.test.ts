@@ -92,6 +92,33 @@ describe('YouTube connect', () => {
       .refreshCredential(app, { accessToken: 'old', refreshToken: '1//refresh', expiresAt: null })).access).toBeUndefined()
   })
 
+  it('refuses a grant that leaves out what a channel cannot do without, before asking anything else', async () => {
+    const scope = (...names: string[]) => names.map(name => `https://www.googleapis.com/auth/${name}`).join(' ')
+    const token = (granted: string) => json({ access_token: 'ya29.new', expires_in: 3599, refresh_token: '1//refresh', scope: granted })
+    // The person approves each permission on its own on Google's page.
+    for (const granted of [scope('youtube.readonly'), scope('youtube.upload'), 'openid']) {
+      const { adapter, calls } = fakeGoogle([token(granted)])
+      await expect(adapter.finishConnect(app, 'code')).rejects.toMatchObject({ code: 'missing_permission', status: 400 })
+      expect(calls).toHaveLength(1)
+    }
+    // Comments may be left out: the channel says so itself. One wider permission does for both.
+    for (const granted of [scope('youtube.upload', 'youtube.readonly'), scope('youtube.force-ssl')]) {
+      const { adapter } = fakeGoogle([token(granted), json({ items: [{ id: 'UCexampleChannel0000001a' }] })])
+      expect((await adapter.finishConnect(app, 'code'))[0]!.grantedScopes).toEqual(granted.split(' '))
+    }
+    // A provider app set to ask only for reading gets what it asked for.
+    const reading = { ...app, settings: { ...app.settings, scopes: [scope('youtube.readonly')] } }
+    const { adapter } = fakeGoogle([token(scope('youtube.readonly')), json({ items: [{ id: 'UCexampleChannel0000001a' }] })])
+    expect(await adapter.finishConnect(reading, 'code')).toHaveLength(1)
+  })
+
+  it('finds no channel on a Google account that never made one', async () => {
+    const token = json({ access_token: 'ya29.new', expires_in: 3599, refresh_token: '1//refresh' })
+    const refused = (reason: string) => json({ error: { code: 401, message: 'Unauthorized', errors: [{ reason }] } }, 401)
+    expect(await fakeGoogle([token, refused('youtubeSignupRequired')]).adapter.finishConnect(app, 'code')).toEqual([])
+    await expect(fakeGoogle([token, refused('authError')]).adapter.finishConnect(app, 'code')).rejects.toThrow()
+  })
+
   it('refuses a grant without offline access', async () => {
     await expect(fakeGoogle([json({ access_token: 'ya29.new', expires_in: 3599 })]).adapter.finishConnect(app, 'code')).rejects.toThrow('offline')
   })

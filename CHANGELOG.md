@@ -20,6 +20,11 @@
   gone) is marked as needing a new login after three days in which no check
   passed. Until now it stayed connected while its posts and reads failed. No
   migration.
+- **A YouTube login that was not given every permission** no longer connects a
+  channel that then refuses every post: Google lets a person approve them one by
+  one, and without publishing or reading the connect answers `missing_permission`.
+  A Google account without a YouTube channel answers an empty list, as documented,
+  where Google refuses it instead. No migration.
 - **Who tags the brand**: posts of others that tag an Instagram account (through
   its Page) or a Facebook Page, or that mention or quote a Bluesky account, are
   read once an hour and listed at `GET /v1/tenants/:org/mentions`
