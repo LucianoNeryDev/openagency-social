@@ -868,3 +868,36 @@ describe('Meta access expiry and publishing quota', () => {
     expect(await fakeGraph([json({ data: [] })]).adapter.publishingQuota(app, { channel: account, token: 't' })).toBeNull()
   })
 })
+
+describe('Meta posts that tag the account', () => {
+  const page = { id: 'c1', kind: 'facebook_page' as const, externalId: '1000000000000101' }
+  const account = { id: 'c2', kind: 'instagram_account' as const, externalId: '17841400000000000' }
+
+  it('reads who tagged an Instagram account, in one request', async () => {
+    const { adapter, calls } = fakeGraph([json({ data: [
+      { id: 'm1', username: 'anna', caption: 'Che pranzo!', permalink: 'https://www.instagram.com/p/m1/', timestamp: '2030-01-02T09:00:00+0000' },
+      { id: 'm2', username: 'luca', permalink: 'javascript:alert(1)', timestamp: '2030-01-01T09:00:00+0000' },
+      { id: 'm3', username: 'gone' }] })])
+    expect(await adapter.mentions(app, { channel: account, token: 'page-token-abc' })).toEqual({ kind: 'ok', mentions: [
+      { externalId: 'm1', kind: 'tag', authorName: null, authorHandle: 'anna', text: 'Che pranzo!', url: 'https://www.instagram.com/p/m1/', publishedAt: new Date('2030-01-02T09:00:00Z') },
+      { externalId: 'm2', kind: 'tag', authorName: null, authorHandle: 'luca', text: '', url: null, publishedAt: new Date('2030-01-01T09:00:00Z') }] })
+    expect(calls.map(call => call.url.pathname)).toEqual(['/v26.0/17841400000000000/tags'])
+  })
+
+  it('reads who tagged a Page, without the Page\'s own posts', async () => {
+    const { adapter, calls } = fakeGraph([json({ data: [
+      { id: '55_1', message: 'Grazie a @Studio', created_time: '2030-01-02T09:00:00+0000', permalink_url: 'https://www.facebook.com/55/posts/1' },
+      { id: '1000000000000101_7', message: 'Nostro', created_time: '2030-01-02T10:00:00+0000' }] })])
+    expect(await adapter.mentions(app, { channel: page, token: 'page-token-abc' })).toEqual({ kind: 'ok', mentions: [
+      { externalId: '55_1', kind: 'tag', authorName: null, authorHandle: null, text: 'Grazie a @Studio', url: 'https://www.facebook.com/55/posts/1', publishedAt: new Date('2030-01-02T09:00:00Z') }] })
+    expect(calls[0]!.url.pathname).toBe('/v26.0/1000000000000101/tagged')
+  })
+
+  it('says which permission is missing, and leaves any other failure to the retry', async () => {
+    const { adapter } = fakeGraph([graphError(403, 10), graphError(403, 200), graphError(400, 32), graphError(400, 100)])
+    expect(await adapter.mentions(app, { channel: page, token: 't' })).toMatchObject({ kind: 'unavailable', reason: expect.stringContaining('pages_read_user_content') })
+    expect(await adapter.mentions(app, { channel: account, token: 't' })).toMatchObject({ kind: 'unavailable', reason: expect.stringContaining('instagram_manage_comments') })
+    await expect(adapter.mentions(app, { channel: page, token: 't' })).rejects.toBeInstanceOf(RateLimited)
+    await expect(adapter.mentions(app, { channel: page, token: 't' })).rejects.toBeInstanceOf(GraphError)
+  })
+})

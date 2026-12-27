@@ -25,6 +25,7 @@ import { retryAfterSeconds } from '../pause.js'
 import { readChannelMetrics } from '../channel-metrics.js'
 import { readMetricDays, readMetricHistory, readMetrics } from '../metrics.js'
 import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
+import { listMentions } from '../mentions.js'
 import { listOutsidePosts } from '../outside-posts.js'
 import { readResponses, watchResponses } from '../responses.js'
 import { deletePost, deletePostSchema, listDeletedPosts } from '../post-deletion.js'
@@ -209,6 +210,8 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   }))
   // Posts made outside the engine whose comments it reads.
   router.get('/v1/tenants/:org/outside-posts', authed(async event => listOutsidePosts(context, organizationId.parse(getRouterParam(event, 'org')))))
+  // Posts of others that tag, mention or quote the tenant's accounts.
+  router.get('/v1/tenants/:org/mentions', authed(async event => listMentions(context, organizationId.parse(getRouterParam(event, 'org')), queries.mentions.parse(getQuery(event)))))
   router.post('/v1/tenants/:org/responses/watch', authed(async event => {
     const org = organizationId.parse(getRouterParam(event, 'org'))
     const body = bodies.watchResponses.parse(await readJson(event))

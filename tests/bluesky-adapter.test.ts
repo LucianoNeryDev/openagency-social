@@ -486,3 +486,16 @@ describe('Bluesky messages', () => {
     expect(await react(there, json({ message: { id: 'm1' } }), new Error('reset'))).toMatchObject({ kind: 'failed', retryable: true })
   })
 })
+
+describe('Bluesky mentions', () => {
+  it('reads who mentioned or quoted the account, from its notifications', async () => {
+    const said = (key: string, reason: string, repo = anna) => ({ ...view(key, repo, {}, { text: `Dice ${key}`, createdAt: '2030-01-02T09:00:00Z' }), indexedAt: '2030-01-02T09:00:05Z', reason, isRead: false })
+    const { adapter, calls } = bluesky([json({ notifications: [said('a', 'mention'), said('b', 'quote'), said('c', 'like'), said('d', 'mention', me), { ...said('e', 'mention'), record: null }] })])
+    expect(await adapter.mentions(null, { channel, token })).toEqual({ kind: 'ok', mentions: [
+      { externalId: uri('a', anna), kind: 'mention', authorName: 'Anna', authorHandle: 'anna.bsky.social', text: 'Dice a', url: url('a', anna), publishedAt: new Date('2030-01-02T09:00:00Z') },
+      { externalId: uri('b', anna), kind: 'quote', authorName: 'Anna', authorHandle: 'anna.bsky.social', text: 'Dice b', url: url('b', anna), publishedAt: new Date('2030-01-02T09:00:00Z') }] })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.url.pathname).toBe('/xrpc/app.bsky.notification.listNotifications')
+    expect(calls[0]!.url.searchParams.getAll('reasons')).toEqual(['mention', 'quote'])
+  })
+})
