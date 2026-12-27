@@ -435,6 +435,14 @@ describe('Meta replies', () => {
 })
 
 describe('Instagram login replies', () => {
+  it('sends the reply as POST /{comment}/replies with the message and surfaces rate limits and expired tokens', async () => {
+    const { adapter, calls } = instagramLogin([json({ id: '17999' }), graphError(400, 4), graphError(401, 190)])
+    expect(await adapter.reply(instagramApp, replyInput(igAccount, { targetExternalId: '17900', text: 'Grazie!' }))).toEqual({ kind: 'sent', externalId: '17999' })
+    expect([calls[0]!.method, calls[0]!.url.pathname, (calls[0]!.body as URLSearchParams).get('message')]).toEqual(['POST', '/v26.0/17900/replies', 'Grazie!'])
+    expect(await adapter.reply(instagramApp, replyInput(igAccount, { targetExternalId: '17900' }))).toMatchObject({ kind: 'failed', retryable: true, code: 'rate_limited' })
+    expect(await adapter.reply(instagramApp, replyInput(igAccount, { targetExternalId: '17900' }))).toMatchObject({ kind: 'failed', retryable: false, code: 'channel_inactive', reauth: true })
+  })
+
   it('replies on graph.instagram.com with the account token and names its own permission', async () => {
     const { adapter, calls } = instagramLogin([json({ id: '17999' }), graphError(403, 10, { message: 'Requires instagram_business_manage_comments permission' })])
     expect(adapter.replyRules('instagram_account')).toEqual({ permission: 'instagram_business_manage_comments', maxLength: 2_200 })
