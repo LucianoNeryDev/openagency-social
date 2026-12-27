@@ -268,14 +268,17 @@ export class GoogleBusinessAdapter implements PlatformAdapter {
       return { kind: 'done' }
     } catch (error) {
       if (error instanceof GoogleBusinessError && error.failure.kind === 'http' && error.failure.status === 404) return gone
-      return this.refusal(error)
+      return this.refusal(error, 'not_allowed')
     }
   }
 
-  private refusal(error: unknown) {
+  /** A refused answer or change, in the words the other platforms' have; `forbidden` is a 403 that is not about the login's scope. */
+  private refusal(error: unknown, forbidden: 'reply_not_allowed' | 'not_allowed') {
     const outcome = classifyWrite(error, false)
     if (outcome.kind !== 'failed') throw error
-    return { ...outcome, ...(outcome.code === 'permission_missing' ? { permission: googleBusinessScope } : {}) }
+    if (outcome.code === 'permission_missing') return { ...outcome, code: 'missing_permission', permission: googleBusinessScope }
+    if (outcome.code === 'auth') return { ...outcome, code: 'channel_inactive' }
+    return error instanceof GoogleBusinessError && error.failure.kind === 'http' && error.failure.status === 403 ? { ...outcome, code: forbidden } : outcome
   }
 
   /** The 50 reviews written or changed last: Google's order when none is asked for. */
@@ -326,7 +329,7 @@ export class GoogleBusinessAdapter implements PlatformAdapter {
       if (error instanceof GoogleBusinessError && error.failure.kind === 'http' && error.failure.status === 404) {
         return { kind: 'failed', retryable: false, code: 'comment_gone', detail: 'Google does not find the review' }
       }
-      return this.refusal(error)
+      return this.refusal(error, 'reply_not_allowed')
     }
     const sent = { kind: 'sent' as const, externalId: `${input.mentionExternalId}/reply` }
     try {
@@ -334,7 +337,7 @@ export class GoogleBusinessAdapter implements PlatformAdapter {
       return sent
     } catch (error) {
       const outcome = classifyWrite(error, true)
-      if (outcome.kind === 'failed') return this.refusal(error)
+      if (outcome.kind === 'failed') return this.refusal(error, 'reply_not_allowed')
       const there = await answered().catch(() => null)
       return there?.comment?.trim() === input.text ? sent : outcome
     }

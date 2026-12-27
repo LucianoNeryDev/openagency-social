@@ -107,7 +107,7 @@ export function classifyWrite(error: unknown, sent: boolean): Extract<PublishOut
   const { status, reason } = failure
   const detail = `HTTP ${status}: ${failure.message}`
   if (status === 401) return { kind: 'failed', retryable: false, code: 'auth', detail, reauth: true }
-  if (status === 403) return { kind: 'failed', retryable: false, code: reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' ? 'permission_missing' : 'forbidden', detail }
+  if (status === 403) return { kind: 'failed', retryable: false, code: reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' ? 'permission_missing' : 'rejected', detail }
   if (status === 429) return { kind: 'failed', retryable: true, code: 'rate_limited', detail }
   if (status >= 500) return lost('platform_error', detail)
   return { kind: 'failed', retryable: false, code: 'rejected', detail }

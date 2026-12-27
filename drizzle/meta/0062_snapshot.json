@@ -1,5 +1,5 @@
 {
-  "id": "32b43a07-0290-4123-a750-7517a995c0cf",
+  "id": "8aa17440-08f9-44ca-a3f4-abbdcacd6a7a",
   "prevId": "9466991c-c550-4545-8cc0-28d85d2cb322",
   "version": "7",
   "dialect": "postgresql",
@@ -508,7 +508,7 @@
       "checkConstraints": {
         "browser_pacing_problem": {
           "name": "browser_pacing_problem",
-          "value": "problem in ('challenge', 'signed_out', 'rate_limited', 'layout_changed', 'runner_outdated', 'browser_failed')"
+          "value": "problem in ('challenge', 'signed_out', 'rate_limited', 'layout_changed', 'runner_outdated')"
         },
         "browser_pacing_counts": {
           "name": "browser_pacing_counts",
@@ -4487,6 +4487,12 @@
         "liked_at": {
           "name": "liked_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "can_reply": {
+          "name": "can_reply",
+          "type": "boolean",
           "primaryKey": false,
           "notNull": false
         }

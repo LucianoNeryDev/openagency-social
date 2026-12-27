@@ -248,8 +248,11 @@ async function decideAndDraft(context: EngineContext, candidate: Candidate): Pro
     learned: learned && { id: learned.candidate.id, similarity: learned.similarity }, onCall: call => { measured.decisionCall = call } })
   const { decisionCall } = measured
   // A browser account is never answered without a person: its reads give little to check an automatic answer against, and a site that
-  // sees answers leave by themselves restricts the account.
-  if (decision.outcome === 'auto' && candidate.channel.browserAccountId) decision = { ...decision, outcome: 'review', reason: 'automation_off' }
+  // sees answers leave by themselves restricts the account. A YouTube channel neither: its replies go out only after a person approves
+  // them (E221, R125).
+  if (decision.outcome === 'auto' && (candidate.channel.browserAccountId || candidate.channel.platform === 'youtube')) {
+    decision = { ...decision, outcome: 'review', reason: 'automation_off' }
+  }
   if (decision.outcome === 'none') return { decision, draft: null, flags: [], draftErrorCode: null, decisionCall }
   const match = learned && decision.learnedAnswerId === learned.candidate.id ? learned : null
   const reused = match && learnedDraft(match)

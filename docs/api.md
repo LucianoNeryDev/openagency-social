@@ -21,7 +21,7 @@ request cannot succeed later: it also answers `detail.restart: true`, and
 | Route | Purpose |
 | --- | --- |
 | `POST /v1/connect/start` | `{organizationId, providerAppId, accountIds?}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. `accountIds` is for [Google Business Profile](#google-business-profile) alone (`400 not_supported` elsewhere). |
-| `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
+| `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `400 missing_permission` when the person did not approve, on Google's page, what a YouTube channel cannot do without: publishing videos and reading itself; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
 | `POST /v1/connect/choice` | `{organizationId, state}` → `{providerAppId, accounts}`: what a login that answered `409 choose_account` [offers to pick from](#google-business-profile). |
 | `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, maxCollaborators?, maxUserTags?, takesLocation?, takesMusic?, takesTrial?, showsAudience?, labels?, replyAudiences?, topicMaxLength?, formats?, describesPhotos, replies, privateReplies, hidesComments, likesComments, switchesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `maxCollaborators`: how many accounts a post can [invite as co-authors](#collaborators-on-instagram); absent where none. `maxUserTags`: how many [people](#people-tagged-on-instagram) a photo, reel or story can tag; absent where none. `takesLocation`: a post can say the [place](#the-place-of-an-instagram-post) it is at. `takesMusic`: a reel can play a [track](#music-under-a-reel) of the platform's library; `takesTrial`: a reel can be [tried](#trial-reels) on people who do not follow the account first; `labels`: what a post can [declare](#ai-and-paid-partnership-labels), `aiGenerated` or `paidPartnership`; each absent where not. `showsAudience`: the platform says [who follows or watches](#who-follows-or-watches-a-channel) it; absent where not. `replyAudiences`: who a post can leave its [replies](#who-can-reply) to; `topicMaxLength`: the longest [topic](#the-topic-of-a-threads-post) it can carry; each absent where it takes none. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
@@ -181,7 +181,25 @@ lists the kind's), `content_required`, `invalid_thread`,
 `media_required`, `unsupported_media`, `aspect_ratio`, `not_found`, and for
 videos `video_too_large`, `video_too_short`, `video_too_long` and
 `unsupported_codec`. Videos stored before their length and codecs were read
-are checked for size only.
+are checked for size only. What one channel refuses names it in
+`detail.channelId`, with the limit of a video in `detail`: `maxBytes`, `minMs`
+or `maxMs`.
+
+### Before a post is approved
+
+`POST /v1/jobs/check` tells what each channel would refuse of a post still
+being written. It takes `organizationId`, `content`, `mediaIds` and `channels`
+as `POST /v1/jobs` does, creates nothing and asks no platform:
+
+```json
+{ "refusals": [{ "channelId": "…", "error": "video_too_long", "message": "…", "detail": { "channelId": "…", "maxMs": 90000 } }] }
+```
+
+At most one refusal per channel, the one a submission would give for the text,
+the settings, the photos and the video; an empty list when every channel takes
+the post. What can change until the post is sent is left to the submission:
+a pause, a login to renew, the time and the day's limits. A channel or a file
+that is not there is `404 not_found`.
 
 ### Instagram's publishing limit
 
@@ -1254,14 +1272,16 @@ and lists nowhere:
 | Google Business Profile | Reviews of the place (`review`), the 50 written or changed last | `reviews`, with `business.manage` |
 
 `GET /v1/tenants/:org/mentions` (`channelId`, `after`, `limit` up to 100,
-default 50) answers `{mentions, channels, next}`, newest first by when each came
+default 50) answers `{mentions, channels, next, drafts}`, newest first by when each came
 out: `id`, `channelId`, `platform`, `kind`, `externalId`, `author` (`name`,
 `handle`, either may be null), `text`, `url`, `rating`, `answeredAt`,
 `publishedAt`, `firstSeenAt`, `answers` and `answer`
 ([below](#answering-a-mention)). `rating` is a review's stars, 1 to 5, and
 `answeredAt` when the business answered it, from here or on Google; both are
 null elsewhere.
-Send `next` as `after` for older ones. `channels` says how reading goes on each
+Send `next` as `after` for older ones. `drafts` says whether an answer can be
+[drafted on request](#revising-a-draft): false without a drafting model or
+without answering settings for the tenant. `channels` says how reading goes on each
 account: `ok`, `failing`, or `unavailable` with a `reason`, such as a missing
 permission, tried again once a day. Meta may not say whether a permission is
 missing or the app no longer sees the account: the `reason` then names both. An
@@ -1376,13 +1396,26 @@ Refusals of a submission: `400 text_too_long` (`detail.maxLength`),
 `digest_mismatch`, `request_key_mismatch`; `404 not_found` (the job); `409
 missing_permission` (`detail.permission`), `paused`, `channel_inactive`,
 `rate_limited` (30 an hour per channel), `daily_limit` (200 a day per
-channel; on YouTube also 20 a Pacific day per Google provider app, across
-tenants), `comment_gone` (the comment is not a stored response of that post,
+channel; on YouTube and Instagram 10 public replies a day per channel;
+on YouTube also 20 a Pacific day per Google provider app, across
+tenants), `duplicate_text` (a public YouTube or Instagram reply with the
+same exact text is already queued or was sent by this organization),
+`reply_not_allowed` (YouTube reported `canReply: false` for the comment),
+`comment_gone` (the comment is not a stored response of that post,
 or the post is not published), `not_supported` and `revision_conflict` (the
 key was used with other fields, or the revision under another key), and the
 `guard_*` codes of an automatic send.
+On Instagram hidden comments, and the hidden replies, are not offered for a
+reply: a read leaves them out, since Instagram cannot reply to them.
 
 States: `queued`, `sending`, `sent`, `failed`, `uncertain`, `cancelled`.
+
+- Two public YouTube or Instagram replies on one channel go out at least five
+  to twenty minutes apart (chosen from the second reply's ID); a due reply
+  waits until then instead of failing. When that next slot would fall past
+  the last start allowed before the hour, the reply fails as `too_late` at
+  its claim instead of going out early. The worker still never sends past
+  the hour, and a retry keeps its usual backoff.
 
 - The worker claims a due reply and commits `sending` before calling the
   platform, and checks just before the request that the claim still holds:
@@ -1400,6 +1433,12 @@ States: `queued`, `sending`, `sent`, `failed`, `uncertain`, `cancelled`.
   reservation that took that long), or when its refusal came back after it.
   Nothing is sent after the hour, and a request still in flight is
   abandoned at the hour (it is then uncertain).
+- On YouTube API channels two public replies go out at least five to twenty
+  minutes apart (chosen from the second reply's ID); a due reply waits until
+  then instead of failing. When that next slot would fall past the last start
+  allowed before the hour, the reply fails as `too_late` at its claim instead
+  of going out early. The worker still never sends past the hour, and a retry
+  keeps its usual backoff.
 - A lost or unreadable answer, a timeout, any network failure of the send (a
   reset, a refused connection or a failed DNS lookup included) or a 5xx is
   `uncertain`, and so is a
@@ -2029,7 +2068,10 @@ In order:
    (`decision_failed`). A failed risk call on a `never` case or without a
    policy keeps its reason and records `errorCode`.
 9. With `enabled: false`, an `auto` result keeps its numbers but is `review`
-   (`automation_off`).
+   (`automation_off`). So is an `auto` result on a browser account, and one
+   on a YouTube channel: a YouTube reply goes out only after a person
+   approves it (E221), and an automatic submission is refused with
+   `guard_person`.
 
 Every item the step decides gets a risk level when `LIQUID_API_KEY` is set
 and the call succeeds. Items the step never takes (DMs past the 24-hour
@@ -2195,6 +2237,7 @@ newest message's. Both are null for drafts made before they were kept
 | Code | Refused when |
 | --- | --- |
 | `guard_draft` | The draft is not the tenant's, or answers another conversation or comment. |
+| `guard_person` | The comment is on a YouTube channel: a YouTube reply goes out only after a person approves it, never automatically (E221). |
 | `guard_decision` | The draft's decision is not `auto`, or its stored risk score is missing, or not strictly below the `riskThreshold` stored with it or the tenant's current one, whichever is lower; or it came from a learned answer and `learning` is now off, or that answer was forgotten, approved again or edited after the draft. |
 | `guard_settings` | The tenant's current settings do not have `enabled`, `drafts` and the kind on. |
 | `guard_foreign_link` | The draft links to a host that is not the brand's under the tenant's current settings and context ([Links in a draft](#links-in-a-draft)); `detail.hosts` lists them. |
@@ -2206,9 +2249,9 @@ newest message's. Both are null for drafts made before they were kept
 
 The worker checks again when the send is due, under the same settings lock
 a settings change takes: `guard_draft` (the draft is gone),
-`guard_superseded`, `guard_decision`, `guard_settings` and
-`guard_foreign_link` are evaluated against the settings stored at that
-moment. A `guard_foreign_link` refusal for other hosts than the draft
+`guard_person`, `guard_superseded`, `guard_decision`, `guard_settings` and
+`guard_foreign_link` are evaluated again; the settings guards against the
+settings stored at that moment. A `guard_foreign_link` refusal for other hosts than the draft
 recorded (a domain taken off `allowedLinkDomains` since) stores them in
 `draft.foreignLinkHosts` and puts the draft back in the outbox, with
 `drafts.available`. One that fails now cancels the
@@ -2494,7 +2537,9 @@ WhatsApp number by ID; Instagram's login: `/me`; YouTube: `channels.list`,
 one unit), so a login revoked on the platform is found before a post is due.
 On Meta and WhatsApp a second call, `debug_token`, reads when the grant ends
 ("Access expiry" under Channels). A refusal makes the channel `needs_reauth`
-(`token_check_refused`). The background reads do the same (`read_refused`) when the platform says the token
+(`token_check_refused`), and so does Meta not showing a Page or an Instagram
+account to its login (code 100, subcode 33) for three days with no check
+passing in between: nothing can be published there any more. The background reads do the same (`read_refused`) when the platform says the token
 is invalid (Meta OAuthException 190 or 102, Google 401). A missing permission
 for one action does not mark the channel.
 

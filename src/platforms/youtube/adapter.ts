@@ -21,6 +21,17 @@ import { activityPostsPerRead, clipText } from '../activity.js'
 export const youtubeReplyScope = 'https://www.googleapis.com/auth/youtube.force-ssl'
 export const defaultYoutubeScopes = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube.readonly', youtubeReplyScope]
 
+const googleScope = (name: string) => `https://www.googleapis.com/auth/${name}`
+/**
+ * What a channel cannot do without: publish videos and read itself, each with
+ * any of the scopes Google takes for `videos.insert` and `channels.list`
+ * (https://developers.google.com/youtube/v3/docs/videos/insert, read 2026-12-27).
+ */
+const neededScopes = [
+  ['youtube.upload', 'youtube.force-ssl', 'youtube', 'youtubepartner'],
+  ['youtube.readonly', 'youtube.force-ssl', 'youtube', 'youtubepartner'],
+].map(names => names.map(googleScope))
+
 const api = 'https://www.googleapis.com/youtube/v3'
 /** YouTube Analytics reports: complete days only, in the Pacific day the quota resets on. */
 const analyticsApi = 'https://youtubeanalytics.googleapis.com/v2/reports'
@@ -117,7 +128,8 @@ const commentSchema = z.object({ id: z.string().min(1).max(200), snippet: commen
 const commentThreadsSchema = z.object({
   nextPageToken: z.string().max(1_000).optional(),
   items: z.array(z.object({
-    snippet: z.object({ topLevelComment: commentSchema, totalReplyCount: z.number().int().nonnegative().optional() }),
+    // `canReply` sits on the thread's snippet (CommentThread.snippet), not on the comment itself.
+    snippet: z.object({ topLevelComment: commentSchema, totalReplyCount: z.number().int().nonnegative().optional(), canReply: z.boolean().optional() }),
     replies: z.object({ comments: z.array(commentSchema.extend({ snippet: commentSnippetSchema.extend({ parentId: z.string().max(200).optional() }) })).max(100) }).optional(),
   })).max(100).default([]),
 })
@@ -143,7 +155,7 @@ const audienceDays = 90
 /** Refuses a video YouTube would not make a Short: wider than tall, or longer than three minutes. What the file does not say is let through. */
 function checkShort(video: MediaInfo) {
   if (video.width && video.height && video.width > video.height) throw invalid('aspect_ratio', 'A YouTube Short is vertical or square')
-  if (video.durationMs != null && video.durationMs > shortMaxMs) throw invalid('video_too_long', 'A YouTube Short is at most three minutes long')
+  if (video.durationMs != null && video.durationMs > shortMaxMs) throw invalid('video_too_long', 'A YouTube Short is at most three minutes long', { maxMs: shortMaxMs })
 }
 
 /** Thumbnails.set takes images up to 2 MB. */
@@ -194,9 +206,22 @@ export class YoutubeAdapter implements PlatformAdapter {
       code, client_id: app.externalAppId, client_secret: app.secret, redirect_uri: this.options.redirectUri, grant_type: 'authorization_code',
     } })).payload)
     if (!token.refresh_token) throw invalid('invalid_state', 'Google did not grant offline access; connect again')
+    // The person approves each permission on its own (https://developers.google.com/identity/protocols/oauth2/resources/granular-permissions)
+    // and Google comes back all the same. Without these the channel could not be found, or would connect and refuse every post.
+    // A provider app that asks for less on purpose misses nothing.
+    const asked = app.settings.scopes ?? defaultYoutubeScopes
+    const granted = token.scope?.split(' ')
+    const has = (scopes: string[], accepted: string[]) => accepted.some(scope => scopes.includes(scope))
+    if (granted && neededScopes.some(accepted => has(asked, accepted) && !has(granted, accepted))) {
+      throw invalid('missing_permission', 'Google was not given every permission asked for; connect again and approve them all')
+    }
     // Google's own quota refusal is a limit like the share's (src/channels.ts answers both with a restart).
     const { items } = channelListSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/channels`, { app, token: token.access_token,
-      query: { part: 'snippet', mine: 'true', maxResults: '50' } }))).payload)
+      query: { part: 'snippet', mine: 'true', maxResults: '50' } }).catch((error: unknown) => {
+      // A Google account that has no YouTube channel: nothing to connect, not a refused login.
+      if (error instanceof GoogleError && error.failure.kind === 'http' && error.failure.reason === 'youtubeSignupRequired') return { payload: { items: [] } }
+      throw error
+    }))).payload)
     const expiresAt = new Date(Date.now() + token.expires_in * 1000)
     return items.map(item => ({ kind: 'youtube_channel' as const, externalId: item.id, name: item.snippet?.title ?? item.id,
       token: token.access_token, refreshToken: token.refresh_token, tokenExpiresAt: expiresAt, ...scopesOf(token.scope),
@@ -508,14 +533,15 @@ export class YoutubeAdapter implements PlatformAdapter {
       }
       for (const thread of result.items) {
         const top = thread.snippet.topLevelComment
-        const entries = [{ comment: top, parent: null, replyCount: thread.snippet.totalReplyCount ?? null },
-          ...(thread.replies?.comments ?? []).map(reply => ({ comment: reply, parent: top.id, replyCount: null }))]
-        for (const { comment, parent, replyCount } of entries) {
+        const entries = [{ comment: top, parent: null, replyCount: thread.snippet.totalReplyCount ?? null, canReply: thread.snippet.canReply },
+          ...(thread.replies?.comments ?? []).map(reply => ({ comment: reply, parent: top.id, replyCount: null, canReply: undefined as boolean | undefined }))]
+        for (const { comment, parent, replyCount, canReply } of entries) {
           const publishedAt = Date.parse(comment.snippet.publishedAt)
           if (Number.isNaN(publishedAt)) continue
           responses.push({ externalId: comment.id, parentExternalId: parent, authorName: comment.snippet.authorDisplayName ?? null, authorHandle: null,
             text: comment.snippet.textDisplay ?? '', likeCount: comment.snippet.likeCount ?? null, replyCount, publishedAt: new Date(publishedAt),
-            url: commentUrl(input.externalId, comment.id), fromChannel: comment.snippet.authorChannelId?.value === input.channel.externalId })
+            url: commentUrl(input.externalId, comment.id), fromChannel: comment.snippet.authorChannelId?.value === input.channel.externalId,
+            ...(canReply === undefined ? {} : { canReply }) })
         }
       }
       pageToken = result.nextPageToken

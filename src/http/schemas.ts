@@ -12,7 +12,7 @@ export const organizationId = z.string().min(1).max(200).regex(/^[A-Za-z0-9._:-]
 export const identifier = z.string().min(1).max(200).regex(/^[A-Za-z0-9._:-]+$/)
 const settings = z.record(z.string(), z.unknown()).refine(value => JSON.stringify(value).length <= 10_000, 'settings too large')
 
-export const submitSchema = z.strictObject({
+const submission = z.strictObject({
   organizationId,
   postId: identifier,
   revision: z.number().int().positive(),
@@ -27,7 +27,11 @@ export const submitSchema = z.strictObject({
   mediaDescriptions: z.record(z.uuid(), z.string().trim().min(1).max(1_000)).optional(),
   // `content` on a channel replaces the post's for that channel only.
   channels: z.array(z.strictObject({ channelId: z.uuid(), settings: settings.default({}), content: z.string().max(100_000).optional() })).min(1).max(20),
-}).refine(value => Object.keys(value.mediaDescriptions ?? {}).every(id => value.mediaIds.includes(id)), { path: ['mediaDescriptions'], message: 'describes a file the post does not have' })
+})
+export const submitSchema = submission.refine(value => Object.keys(value.mediaDescriptions ?? {}).every(id => value.mediaIds.includes(id)), { path: ['mediaDescriptions'], message: 'describes a file the post does not have' })
+
+/** A post still being written, to hear what its channels would refuse. */
+export const checkPostSchema = submission.pick({ organizationId: true, content: true, mediaIds: true, channels: true })
 
 /** A comma-separated list of UUIDs in a query string. */
 export const uuidList = (max: number) => z.string().max(max * 37).transform(value => value.split(',')).pipe(z.array(z.uuid()).min(1).max(max))

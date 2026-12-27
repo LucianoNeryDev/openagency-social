@@ -87,9 +87,9 @@ export async function storeResponses(context: EngineContext, job: { id: string, 
     organizationId: job.organizationId, channelId: job.channelId, jobId: job.id, externalId: response.externalId,
     parentExternalId: response.parentExternalId, authorName: clip(response.authorName, 200), authorHandle: clip(response.authorHandle, 200),
     text: clip(response.text, maxTextLength)!, likeCount: response.likeCount, replyCount: response.replyCount, publishedAt: response.publishedAt,
-    firstSeenAt: now, updatedAt: now, url: response.url, fromChannel: response.fromChannel ?? null,
+    firstSeenAt: now, updatedAt: now, url: response.url, fromChannel: response.fromChannel ?? null, canReply: response.canReply ?? null,
   }))
-  const changed = ['parent_external_id', 'author_name', 'author_handle', 'text', 'like_count', 'reply_count', 'url', 'from_channel']
+  const changed = ['parent_external_id', 'author_name', 'author_handle', 'text', 'like_count', 'reply_count', 'url', 'from_channel', 'can_reply']
     .map(column => sql`${sql.identifier('post_responses')}.${sql.identifier(column)} is distinct from excluded.${sql.identifier(column)}`)
   await context.db.transaction(async transaction => {
     // A read begun before a person deleted the post, or a reply, still carries it: neither comes back.
@@ -103,7 +103,7 @@ export async function storeResponses(context: EngineContext, job: { id: string, 
       target: [postResponses.channelId, postResponses.externalId],
       set: { parentExternalId: sql`excluded.parent_external_id`, authorName: sql`excluded.author_name`, authorHandle: sql`excluded.author_handle`,
         text: sql`excluded.text`, likeCount: sql`excluded.like_count`, replyCount: sql`excluded.reply_count`, url: sql`excluded.url`,
-        fromChannel: sql`excluded.from_channel`, updatedAt: now },
+        fromChannel: sql`excluded.from_channel`, canReply: sql`excluded.can_reply`, updatedAt: now },
       setWhere: sql.join(changed, sql` or `),
     }).returning({ id: postResponses.id, externalId: postResponses.externalId, parentExternalId: postResponses.parentExternalId,
       authorName: postResponses.authorName, authorHandle: postResponses.authorHandle, text: postResponses.text, publishedAt: postResponses.publishedAt,

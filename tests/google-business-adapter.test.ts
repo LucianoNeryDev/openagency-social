@@ -90,7 +90,7 @@ describe('posts on Google', () => {
       [json({ name: post, state: 'REJECTED' }), { kind: 'failed', code: 'rejected', retryable: false }],
       [refused(400), { kind: 'failed', code: 'rejected', retryable: false }],
       [refused(401), { kind: 'failed', code: 'auth', reauth: true }],
-      [refused(403), { kind: 'failed', code: 'forbidden' }],
+      [refused(403), { kind: 'failed', code: 'rejected', retryable: false }],
       [refused(403, 'ACCESS_TOKEN_SCOPE_INSUFFICIENT'), { kind: 'failed', code: 'permission_missing' }],
       [refused(429), { kind: 'failed', code: 'rate_limited', retryable: true }],
       [refused(503), { kind: 'uncertain', code: 'platform_error' }],
@@ -122,6 +122,8 @@ describe('posts on Google', () => {
     expect(await adapter.deletePost(app, target)).toMatchObject({ code: 'post_gone' })
     expect(await adapter.deletePost(app, target)).toMatchObject({ kind: 'failed', retryable: true })
     expect(await adapter.deletePost(app, { ...target, postExternalId: '../../accounts/1' })).toMatchObject({ code: 'post_gone' })
+    expect(await google([refused(403)]).adapter.deletePost(app, target)).toMatchObject({ kind: 'failed', code: 'not_allowed', retryable: false })
+    expect(await google([refused(403, 'ACCESS_TOKEN_SCOPE_INSUFFICIENT')]).adapter.editPost(app, { ...target, content: 'x' })).toMatchObject({ code: 'missing_permission', permission: googleBusinessScope })
     expect(calls).toHaveLength(4)
     expect(calls[0]).toMatchObject({ request: `PATCH mybusiness.googleapis.com/v4/${post}`, query: { updateMask: 'summary' }, body: { summary: 'Panettone' } })
   })
@@ -169,7 +171,12 @@ describe('reviews', () => {
     expect(await there.adapter.answerMention(app, answer)).toMatchObject({ kind: 'failed', code: 'already_answered', retryable: false })
     expect(there.calls).toHaveLength(1)
     expect(await google([refused(404)]).adapter.answerMention(app, answer)).toMatchObject({ code: 'comment_gone' })
-    expect(await google([json(review()), refused(403, 'ACCESS_TOKEN_SCOPE_INSUFFICIENT')]).adapter.answerMention(app, answer)).toMatchObject({ code: 'permission_missing', permission: googleBusinessScope })
+    expect(await google([json(review()), refused(403, 'ACCESS_TOKEN_SCOPE_INSUFFICIENT')]).adapter.answerMention(app, answer)).toMatchObject({ code: 'missing_permission', permission: googleBusinessScope })
+    // Named as on the other platforms, when it is read and when it is written.
+    for (const before of [[], [json(review())]]) {
+      expect(await google([...before, refused(403)]).adapter.answerMention(app, answer)).toMatchObject({ kind: 'failed', code: 'reply_not_allowed', retryable: false })
+      expect(await google([...before, refused(401)]).adapter.answerMention(app, answer)).toMatchObject({ kind: 'failed', code: 'channel_inactive', reauth: true })
+    }
   })
 
   it('are read again when the answer got lost, and stay in doubt without it', async () => {
