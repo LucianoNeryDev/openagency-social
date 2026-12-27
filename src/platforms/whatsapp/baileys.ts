@@ -7,7 +7,7 @@ import makeWASocket, {
 import type { DeliveryStatus, MessageAttachment } from '../../db/schema.js'
 import { errorFields, log } from '../../log.js'
 import type { QuotedMessage } from '../types.js'
-import { linkedMediaId, type LinkAuthStore, type LinkCloseReason, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedStatus, type LinkedTransport } from './linked.js'
+import { linkedMediaId, NumberRefusedError, type LinkAuthStore, type LinkCloseReason, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedStatus, type LinkedTransport } from './linked.js'
 
 // The linked-device protocol, through Baileys. It is not an official WhatsApp
 // API (ADR 0007). Everything received here is untrusted third-party content.
@@ -267,6 +267,16 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
     async revoke(recipient, messageId) {
       const jid = address(recipient)
       await socket.sendMessage(jid, { delete: { remoteJid: jid, id: messageId, fromMe: true } })
+    },
+    async requestCode(phone) {
+      try {
+        return await socket.requestPairingCode(phone)
+      } catch (error) {
+        const status = (error as { data?: unknown }).data
+        // 429 is about how often codes are asked for, not about the number.
+        if (typeof status === 'number' && status >= 400 && status < 500 && status !== 429) throw new NumberRefusedError(`WhatsApp answered ${status}`)
+        throw error
+      }
     },
     async logout() {
       await socket.logout()
