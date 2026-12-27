@@ -1,5 +1,5 @@
 {
-  "id": "8c6a27c5-ba39-4dc4-9ca5-9bf00295cc93",
+  "id": "10e9d6db-ff60-44e9-96c6-c583ea756b38",
   "prevId": "63626838-ab19-4238-983e-342213f75d29",
   "version": "7",
   "dialect": "postgresql",
@@ -409,7 +409,7 @@
       "checkConstraints": {
         "browser_pacing_problem": {
           "name": "browser_pacing_problem",
-          "value": "problem in ('challenge', 'signed_out', 'rate_limited', 'layout_changed', 'runner_outdated', 'browser_failed')"
+          "value": "problem in ('challenge', 'signed_out', 'rate_limited', 'layout_changed', 'runner_outdated')"
         },
         "browser_pacing_counts": {
           "name": "browser_pacing_counts",
@@ -1504,6 +1504,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "person_reaction": {
+          "name": "person_reaction",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "linked_media": {
           "name": "linked_media",
           "type": "text",
@@ -1636,6 +1642,10 @@
       },
       "policies": {},
       "checkConstraints": {
+        "direct_messages_person_reaction_length": {
+          "name": "direct_messages_person_reaction_length",
+          "value": "char_length(person_reaction) <= 64"
+        },
         "direct_messages_reply_to_length": {
           "name": "direct_messages_reply_to_length",
           "value": "char_length(reply_to_external_id) <= 400"

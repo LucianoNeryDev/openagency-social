@@ -426,6 +426,29 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect(JSON.stringify(await db.select().from(events))).not.toContain('Vengo')
   })
 
+  it('keeps what the person reacted with, on their own chat\'s messages only', async () => {
+    const { socket } = await link()
+    const theirs = message('Vengo alle 5')
+    advance(1_000)
+    const mine = message('Ti aspettiamo', { fromMe: true })
+    const other = { userId: '11223344556677@lid', phone: '393409999999', name: 'Luca', username: null }
+    await deliver(socket, theirs, message('Ciao', { customer: other }))
+    await deliver(socket, mine)
+    const react = async (externalId: string, emoji: string | null, customer = theirs.customer) => {
+      socket.events.reactions([{ externalId, emoji, customer }])
+      await links.idle()
+      return (await db.select().from(directMessages).where(eq(directMessages.externalId, mine.externalId)))[0]!.personReaction
+    }
+    expect(await react(mine.externalId, '❤️', other)).toBeNull()
+    expect(await react(mine.externalId, '❤️')).toBe('❤️')
+    const { conversations: list } = await listConversations(context, org, { limit: 10 })
+    expect(list.map(item => item.lastMessage?.personReaction)).toContain('❤️')
+    expect(await react(mine.externalId, null)).toBeNull()
+    await react(theirs.externalId, '👍')
+    await alter(socket, change(theirs, null))
+    expect((await db.select().from(directMessages).where(eq(directMessages.externalId, theirs.externalId)))[0]).toMatchObject({ personReaction: null, deletedAt: now })
+  })
+
   it('deletes for everyone what the account sent, for two days', async () => {
     const { socket } = await link()
     await answering()

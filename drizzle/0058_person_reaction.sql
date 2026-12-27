@@ -1,0 +1,2 @@
+ALTER TABLE "direct_messages" ADD COLUMN "person_reaction" text;--> statement-breakpoint
+ALTER TABLE "direct_messages" ADD CONSTRAINT "direct_messages_person_reaction_length" CHECK (char_length(person_reaction) <= 64);

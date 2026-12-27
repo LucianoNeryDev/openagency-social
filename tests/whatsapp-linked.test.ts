@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { WAMessageStubType, type proto } from 'baileys'
-import { linkedChange, linkedMessage, quotedContent } from '../src/platforms/whatsapp/baileys.js'
+import { linkedChange, linkedMessage, linkedReaction, quotedContent } from '../src/platforms/whatsapp/baileys.js'
 import { linkedMessageId, linkedRecipientPattern } from '../src/platforms/whatsapp/linked.js'
 
 const own = new Set(['393200000001'])
@@ -99,7 +99,18 @@ describe('messages of a linked WhatsApp', () => {
     expect(linkedChange({ key: { ...key, remoteJid: '120363000000000000@g.us' }, update: { messageStubType: WAMessageStubType.REVOKE } }, own)).toBeNull()
   })
 
-  it('ignores reactions and protocol traffic', () => {
+  it('reads the person\'s reaction to a message, and that they took it away', () => {
+    const customer = { userId: null, phone: '393401234567', name: null, username: null }
+    const target = { ...key, id: 'SENT', fromMe: true }
+    expect(linkedReaction({ key: target, reaction: { key, text: '❤️' } }, own)).toEqual({ externalId: 'SENT', customer, emoji: '❤️' })
+    expect(linkedReaction({ key: target, reaction: { key, text: '' } }, own)).toEqual({ externalId: 'SENT', customer, emoji: null })
+    // The account's own, one in a group, and what is no emoji.
+    expect(linkedReaction({ key: target, reaction: { key: { ...key, fromMe: true }, text: '❤️' } }, own)).toBeNull()
+    expect(linkedReaction({ key: target, reaction: { key: { ...key, remoteJid: '120363000000000000@g.us' }, text: '❤️' } }, own)).toBeNull()
+    expect(linkedReaction({ key: target, reaction: { key, text: 'ciao' } }, own)).toBeNull()
+  })
+
+  it('does not take reactions and protocol traffic for messages', () => {
     expect(linkedMessage({ ...base, message: { reactionMessage: { text: '👍' } } }, own)).toBeNull()
     expect(linkedMessage({ ...base, message: { protocolMessage: {} } }, own)).toBeNull()
     expect(linkedMessage({ ...base }, own)).toBeNull()

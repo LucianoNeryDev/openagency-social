@@ -7,7 +7,21 @@
   a site that changed its page. Its reads and answers wait six hours at a
   time, and a post is tried again rather than failing at once. Works with the
   runner already installed. The list also gives each account's posts waiting
-  to go out (`scheduled`). Migration `0058_browser_failed`.
+  to go out (`scheduled`). Migration `0059_browser_failed`.
+- **Messages and comments of an account connected with Instagram's own login
+  arrive at once**: Instagram sends an app nothing about an account until the
+  account subscribes the app, which the engine never did, so they waited for the
+  scheduled reads (half an hour for messages). It now does at the connect and
+  with the daily check, for the accounts already connected too. New
+  `POST /v1/meta/signature`, for a control plane whose Meta app secret did not
+  sign a notification: Instagram's login has a secret of its own, which the engine
+  holds ([docs](docs/api.md#direct-messages)). Not yet seen on a live account.
+- **What a person reacted with**: a ❤️ put on a message, often the whole answer, is
+  in `personReaction` on the message and on a conversation's `lastMessage`, for
+  Messenger, Instagram, Bluesky and linked WhatsApp accounts
+  ([docs](docs/api.md#what-the-person-reacted-with)). `POST /v1/meta/notifications`
+  takes `reactedTo`, the messages Meta names. Migration `0058_person_reaction`. Not
+  yet tried on a live account.
 - **A Facebook post keeps the numbers it may show**: one refused field (the
   comments, say) hid the reactions, shares, views and reach too, and the post
   had no statistics at all ([docs](docs/api.md#post-metrics)).

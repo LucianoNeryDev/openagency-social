@@ -755,6 +755,8 @@ export const directMessages = pgTable('direct_messages', {
   firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull(),
   // The account's reaction to it, set from here (src/reactions.ts); reads do not change it.
   reaction: text('reaction').$type<MessageReaction>(),
+  // The emoji the person put on it, on the platform; the one thing of a stored message a read brings up to date.
+  personReaction: text('person_reaction'),
   // A linked WhatsApp account: where the message's media is and its key, sealed with the session's own secret (src/whatsapp-links.ts). Never returned.
   linkedMedia: text('linked_media'),
   // Its writer changed it, or it was deleted for everyone (src/message-changes.ts): the text is then the new one, or empty.
@@ -763,6 +765,7 @@ export const directMessages = pgTable('direct_messages', {
   // The platform's ID of the earlier message it answers, where the platform says so; that one may not be stored.
   replyToExternalId: text('reply_to_external_id'),
 }, table => [
+  check('direct_messages_person_reaction_length', sql`char_length(person_reaction) <= 64`),
   check('direct_messages_reply_to_length', sql`char_length(reply_to_external_id) <= 400`),
   check('direct_messages_linked_media_length', sql`char_length(linked_media) <= 4000`),
   check('direct_messages_direction', oneOf('direction', ['in', 'out'])),

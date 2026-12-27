@@ -413,7 +413,7 @@ describe('Meta replies', () => {
     const subscribes = calls.filter(call => call.url.pathname.endsWith('/subscribed_apps'))
     expect(subscribes.map(call => `${call.method} ${call.url.pathname} ${call.headers.Authorization}`)).toEqual([
       'POST /v26.0/1/subscribed_apps Bearer page-1', 'POST /v26.0/3/subscribed_apps Bearer page-3'])
-    expect((subscribes[0]!.body as URLSearchParams).get('subscribed_fields')).toBe('messages,message_echoes,messaging_postbacks')
+    expect((subscribes[0]!.body as URLSearchParams).get('subscribed_fields')).toBe('messages,message_echoes,messaging_postbacks,message_reactions')
   })
 
   it('subscribes a Page whose comments are read to its posts, and to messages alone when Meta refuses both', async () => {
@@ -429,8 +429,8 @@ describe('Meta replies', () => {
     await adapter.finishConnect(metaApp, 'code')
     expect(calls.filter(call => call.url.pathname.endsWith('/subscribed_apps')).map(call => [call.url.pathname, (call.body as URLSearchParams).get('subscribed_fields')])).toEqual([
       ['/v26.0/1/subscribed_apps', 'feed'],
-      ['/v26.0/3/subscribed_apps', 'messages,message_echoes,messaging_postbacks,feed'],
-      ['/v26.0/3/subscribed_apps', 'messages,message_echoes,messaging_postbacks']])
+      ['/v26.0/3/subscribed_apps', 'messages,message_echoes,messaging_postbacks,message_reactions,feed'],
+      ['/v26.0/3/subscribed_apps', 'messages,message_echoes,messaging_postbacks,message_reactions']])
   })
 })
 

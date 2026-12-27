@@ -9,7 +9,7 @@ import { pickPost } from '../post-match.js'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import {
-  messageReactions, PostGone, ReauthRequired, replyAudiences, type AccessExpiry, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult,
+  emojiOf, messageReactions, PostGone, ReauthRequired, replyAudiences, type AccessExpiry, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult,
   type ChannelCredential, type ChannelLimits, type ChannelTarget, type ConnectedAccount, type ConversationMessagesInput, type ConversationsInput,
   type ConversationsResult, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindMessageInput,
   type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentOutcome, type LikeCommentInput, type LikeCommentOutcome, type MediaFile,
@@ -80,12 +80,14 @@ const jobSchema = z.object({ jobId: z.string().min(1).max(500).optional(), state
 const chatMessageSchema = z.object({ $type: z.string().optional(), id: z.string().min(1).max(400), text: z.string().optional(), sentAt: z.string().max(40),
   sender: z.object({ did: z.string() }).optional(), embed: z.unknown().optional(),
   // The whole earlier message, or what is left of one that was deleted.
-  replyTo: z.object({ id: z.string().min(1).max(400) }).optional().catch(undefined) })
+  replyTo: z.object({ id: z.string().min(1).max(400) }).optional().catch(undefined),
+  reactions: z.array(z.object({ value: z.string().max(64), sender: z.object({ did: z.string() }) })).max(1_000).optional().catch(undefined) })
 const reactedSchema = z.object({ message: z.object({ reactions: z.array(z.object({ value: z.string().max(64), sender: z.object({ did: z.string() }) })).max(1_000).default([]) }) })
 /** An emoji without the mark that asks for its coloured form, which some apps leave out. */
 const plainEmoji = (value: string) => value.replaceAll('\uFE0F', '')
 const conversationSchema = z.object({
   id: z.string().min(1).max(400), kind: z.object({ $type: z.string().optional() }).optional(), lastMessage: z.object({ sentAt: z.string().max(40).optional() }).optional(),
+  lastReaction: z.object({ reaction: z.object({ createdAt: z.string().max(40) }) }).optional().catch(undefined),
   members: z.array(z.object({ did, handle: optionalText, displayName: optionalText })).max(100),
 })
 
@@ -628,7 +630,9 @@ export class BlueskyAdapter implements PlatformAdapter {
       throw error
     }
     return { kind: 'ok', conversations: read.convos.flatMap(conversation => {
-      const updatedAt = date(conversation.lastMessage?.sentAt)
+      const messagedAt = date(conversation.lastMessage?.sentAt)
+      const reactedAt = date(conversation.lastReaction?.reaction.createdAt)
+      const updatedAt = messagedAt && reactedAt && reactedAt > messagedAt ? reactedAt : messagedAt
       const others = conversation.members.filter(member => member.did !== input.channel.externalId)
       if (!updatedAt || others.length > 1 || conversation.kind?.$type?.endsWith('#groupConvo')) return []
       const [other] = others
@@ -643,9 +647,11 @@ export class BlueskyAdapter implements PlatformAdapter {
       // A deleted message has no text, a system message no sender.
       const message = chatMessageSchema.safeParse(value)
       if (!message.success || message.data.text === undefined || !message.data.sender) return []
-      const { id, text, sentAt: said, sender, embed, replyTo } = message.data
+      const { id, text, sentAt: said, sender, embed, replyTo, reactions } = message.data
       const sentAt = date(said)
-      return sentAt ? [{ externalId: id, fromChannel: sender.did === input.channel.externalId, text: clip(text, 5_000) ?? '', attachments: embed ? [{ type: 'share' }] : [], sentAt, ...(replyTo ? { replyToExternalId: replyTo.id } : {}) }] : []
+      return sentAt ? [{ externalId: id, fromChannel: sender.did === input.channel.externalId, text: clip(text, 5_000) ?? '', attachments: embed ? [{ type: 'share' }] : [], sentAt, ...(replyTo ? { replyToExternalId: replyTo.id } : {}),
+        // Of several, the one put last.
+        personReaction: emojiOf(reactions?.findLast(reaction => reaction.sender.did !== input.channel.externalId)?.value) }] : []
     })
   }
 
