@@ -147,6 +147,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     }
     await notFound('POST /v1/connect/start', '/v1/connect/start', { body: { organizationId: b, providerAppId: 'tenant-a-app' } })
     await notFound('GET /v1/tenants/:org/channels/:channel/place', tenantB(`/channels/${ids.channel}/place`))
+    await notFound('GET /v1/tenants/:org/channels/:channel/audio', tenantB(`/channels/${ids.channel}/audio?q=x`))
     await notFound('POST /v1/tenants/:org/channels/:channel/disable', tenantB(`/channels/${ids.channel}/disable`))
     await notFound('GET /v1/tenants/:org/media/:media', tenantB(`/media/${ids.media}`))
     await notFound('POST /v1/tenants/:org/browser-accounts/:account/login', tenantB(`/browser-accounts/${ids.browserAccount}/login`))

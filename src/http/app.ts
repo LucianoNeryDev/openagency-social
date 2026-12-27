@@ -7,6 +7,7 @@ import {
   createApp, createRouter, defineEventHandler, getQuery, getRequestHeader, getRouterParam, readRawBody,
   setResponseHeader, setResponseHeaders, setResponseStatus, type EventHandlerRequest, type H3Event,
 } from 'h3'
+import { channelAudio } from '../audio.js'
 import { z, ZodError } from 'zod'
 import { bodies, organizationId, queries, requestKey, submitSchema } from './schemas.js'
 import { disableChannel, finishConnect, listChannels, readPublishing, setPublishing, startConnect } from '../channels.js'
@@ -93,6 +94,10 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
   router.get('/v1/tenants/:org/channels/:channel/place', authed(async event => channelPlace(context,
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
+  router.get('/v1/tenants/:org/channels/:channel/audio', authed(async (event) => {
+    const organization = organizationId.parse(getRouterParam(event, 'org'))
+    return channelAudio(context, organization, z.uuid().parse(getRouterParam(event, 'channel')), queries.audio.parse(getQuery(event)))
+  }))
   router.get('/v1/tenants/:org/publishing', authed(async event => readPublishing(context.db, organizationId.parse(getRouterParam(event, 'org')))))
   router.put('/v1/tenants/:org/publishing', authed(async event => {
     const body = bodies.publishing.parse(await readJson(event))
