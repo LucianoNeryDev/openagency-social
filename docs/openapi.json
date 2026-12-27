@@ -5282,7 +5282,7 @@
         "tags": [
           "Notifications"
         ],
-        "summary": "Pages and Instagram accounts Meta says have new messages, or posts of theirs with a new comment (IDs only)",
+        "summary": "Pages and Instagram accounts Meta says have new messages or reactions, or posts of theirs with a new comment (IDs only)",
         "requestBody": {
           "required": true,
           "content": {
@@ -5316,6 +5316,15 @@
                             "type": "string",
                             "pattern": "^\\d{1,30}(_\\d{1,30})?$"
                           }
+                        },
+                        "reactedTo": {
+                          "minItems": 1,
+                          "maxItems": 100,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9_.=:+/-]{1,400}$"
+                          }
                         }
                       },
                       "required": [
@@ -5330,6 +5339,99 @@
                   "objects"
                 ],
                 "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK; docs/api.md describes the body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/meta/signature": {
+      "post": {
+        "operationId": "postV1MetaSignature",
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "Whether an Instagram login app registered here signed a notification, by its X-Hub-Signature-256",
+        "requestBody": {
+          "required": true,
+          "description": "The raw body Meta signed, at most 1.1 MB",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
               }
             }
           }

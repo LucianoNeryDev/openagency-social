@@ -261,6 +261,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
       'POST /v1/connect/finish': 'a state is spent only by its own tenant: tests/engine.integration.test.ts "uses each state once, only for its tenant"',
       'POST /v1/tenants/:org/media': 'stores a new file for the calling tenant only',
       'POST /v1/meta/notifications': 'IDs only; the engine reads the channels again, nothing from the body is trusted',
+      'POST /v1/meta/signature': 'answers yes or no about a body the caller holds; names no tenant',
       'POST /v1/whatsapp/notifications': 'stored only for channels whose own app signed the body: tests/whatsapp.integration.test.ts',
       'PUT /v1/tenants/:org/answering': 'settings keyed by the organization ID; B writing its own is not a probe of A',
       'GET /v1/drafts/outbox': 'the control plane pulls every tenant\'s drafts; each carries its organizationId',

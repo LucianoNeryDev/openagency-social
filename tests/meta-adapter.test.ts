@@ -829,19 +829,23 @@ describe('Meta access expiry and publishing quota', () => {
     expect(calls[1]!.headers.Authorization).toBe(`Bearer 111|${app.secret}`)
   })
 
-  it('adds comments to what a Page connected earlier is subscribed to, once', async () => {
+  it('adds comments and reactions to what a Page connected earlier is subscribed to, once', async () => {
     const grant = json({ data: { is_valid: true, expires_at: 0 } })
-    const subscriptions = async (fields: string[] | null) => {
+    const subscriptions = async (fields: string[] | null, answers = [json({ success: true })]) => {
       const { adapter, calls } = fakeGraph([json({ id: page.externalId }), json({ data: [{ id: '999', subscribed_fields: ['feed'] }, ...(fields ? [{ id: app.externalAppId, subscribed_fields: fields }] : [])] }),
-        ...(fields && !fields.includes('feed') ? [json({ success: true })] : []), grant])
+        ...answers, grant])
       let spent = 0
       expect(await adapter.checkCredential(app, { channel: page, token: 'page-token-abc', spendCall: () => { spent++ } })).toMatchObject({ expiresAt: null })
       expect(spent).toBe(calls.length - 1)
       return calls.filter(call => call.method === 'POST').map(call => (call.body as URLSearchParams).get('subscribed_fields'))
     }
-    expect(await subscriptions(['messages', 'message_echoes'])).toEqual(['messages,message_echoes,feed'])
-    expect(await subscriptions(['messages', 'feed'])).toEqual([])
-    expect(await subscriptions(null)).toEqual([])
+    expect(await subscriptions(['messages', 'message_echoes'])).toEqual(['messages,message_echoes,feed,message_reactions'])
+    expect(await subscriptions(['messages', 'feed'])).toEqual(['messages,feed,message_reactions'])
+    expect(await subscriptions(['feed'], [])).toEqual([])
+    expect(await subscriptions(['messages', 'feed', 'message_reactions'], [])).toEqual([])
+    expect(await subscriptions(null, [])).toEqual([])
+    // Refused together, each is asked for alone.
+    expect(await subscriptions(['messages'], [graphError(403, 200), graphError(403, 200), json({ success: true })])).toEqual(['messages,feed,message_reactions', 'messages,feed', 'messages,message_reactions'])
   })
 
   it('still passes the check when debug_token does not answer', async () => {

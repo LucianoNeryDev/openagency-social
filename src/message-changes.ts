@@ -1,4 +1,4 @@
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { unlearnMessage } from './answering/learning.js'
 import { channelTarget } from './channels.js'
@@ -9,7 +9,7 @@ import { conflict, notFound } from './errors.js'
 import { dashboardIdentifier } from './exactly-once.js'
 import { log } from './log.js'
 import { driverFor, failure, recordRefusal, refusal } from './moderation.js'
-import type { LinkedChange } from './platforms/whatsapp/linked.js'
+import type { LinkedChange, LinkedReaction } from './platforms/whatsapp/linked.js'
 import { messageAvailability } from './reply-availability.js'
 import { findConversation } from './whatsapp.js'
 
@@ -22,7 +22,7 @@ export const deleteMessageSchema = z.strictObject({ byUserId: dashboardIdentifie
 /** WhatsApp takes a message back for about two days; later it would stay on the other phone without a word. */
 export const deleteMessageWindowMs = 48 * 3_600_000
 
-const gone = { text: '', attachments: [], linkedMedia: null }
+const gone = { text: '', attachments: [], linkedMedia: null, personReaction: null }
 
 /**
  * Edits and deletions WhatsApp reports. Each names a message by ID, which its
@@ -50,6 +50,20 @@ export async function applyChanges(context: EngineContext, channel: typeof chann
     })
   }
   return changed
+}
+
+/** The emoji people put on messages of a linked account, or took away: only on a message of the same person's conversation. */
+export async function applyPersonReactions(context: EngineContext, channel: typeof channels.$inferSelect, reactions: LinkedReaction[]) {
+  for (const reaction of reactions) {
+    await context.db.transaction(async transaction => {
+      const conversation = await findConversation(transaction, channel.id, reaction.customer)
+      if (!conversation) return
+      const [message] = await transaction.update(directMessages).set({ personReaction: reaction.emoji })
+        .where(and(eq(directMessages.channelId, channel.id), eq(directMessages.externalId, reaction.externalId), eq(directMessages.conversationId, conversation.id),
+          isNull(directMessages.deletedAt), sql`${directMessages.personReaction} is distinct from ${reaction.emoji}`)).returning({ id: directMessages.id })
+      if (message) await queueControlEvent(transaction, 'messages.changed', channel.organizationId, clock(context))
+    })
+  }
 }
 
 /** Deletes for everyone a message the account sent, from here or from the phone. Asking twice changes nothing. */
