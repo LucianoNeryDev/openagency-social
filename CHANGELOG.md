@@ -26,6 +26,9 @@
   one, and without publishing or reading the connect answers `missing_permission`.
   A Google account without a YouTube channel answers an empty list, as documented,
   where Google refuses it instead. No migration.
+- **What the channels would refuse, before anyone approves** (`POST /v1/jobs/check`):
+  a post still being written is checked as a submission would, one answer per
+  channel; nothing is created. No migration.
 - **A post refused for one channel says which one** (`detail.channelId`), and for a
   video what the limit is (`maxBytes`, `minMs`, `maxMs`). No migration.
 - **Who tags the brand**: posts of others that tag an Instagram account (through

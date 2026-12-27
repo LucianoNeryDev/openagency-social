@@ -9,7 +9,7 @@ import type { Database } from '../src/db/client.js'
 import { channelActivity, webhookDeliveries, webhooks, type WebhookEventType, attempts, browserAccounts, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents, events, jobs, media, mediaChunks, postMetrics, postMetricDays, postMetricSamples,
   postResponses, providerApps, responseChecks } from '../src/db/schema.js'
 import * as schema from '../src/db/schema.js'
-import { cancelJobs, listJobAttempts, listJobs, payloadHash, reconcileJob, resolveJob, restoreJobs, retryJob, submitJobs, type SubmitInput } from '../src/jobs/service.js'
+import { cancelJobs, checkPostForChannels, listJobAttempts, listJobs, payloadHash, reconcileJob, resolveJob, restoreJobs, retryJob, submitJobs, type SubmitInput } from '../src/jobs/service.js'
 import { autoReconcileJobs, maxAutoReconciles } from '../src/jobs/auto-reconcile.js'
 import { claimNext, executeClaimed, interrupted, lastStartMs, markSent, maxAttempts, requeueUnsent, settleAttempt, sweep, Worker } from '../src/jobs/worker.js'
 import { enableControlEvents } from '../src/control-events.js'
@@ -409,6 +409,16 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       await expect(submitJobs(context, both)).rejects.toMatchObject({ status: 400, code: 'video_too_long', detail: { channelId: expect.any(String) as string, maxMs: 60_000 } })
       refusal.mockRestore()
       expect(await db.select().from(jobs).where(eq(jobs.postId, both.postId))).toHaveLength(0)
+      // The same is told while the post is being written, for every channel, and creates nothing.
+      const written = { organizationId: both.organizationId, content: 'x'.repeat(101), mediaIds: [], channels: [{ channelId: a!, settings: {} }, { channelId: b!, settings: {}, content: 'corto' }] }
+      expect(await checkPostForChannels(context, written)).toEqual({ refusals: [{ channelId: a, error: 'content_too_long', message: expect.any(String) as string,
+        detail: { channelId: a, length: 101, maxLength: 100, lengthUnit: 'characters' } }] })
+      expect(await checkPostForChannels(context, { ...written, content: 'corto' })).toEqual({ refusals: [] })
+      await setPublishing(context, both.organizationId, true, [])
+      expect(await checkPostForChannels(context, { ...written, content: '' })).toMatchObject({ refusals: [{ channelId: a, error: 'content_required' }] })
+      await setPublishing(context, both.organizationId, false, [])
+      await expect(checkPostForChannels(context, { ...written, organizationId: 'someone-else' })).rejects.toMatchObject({ status: 404 })
+      await expect(checkPostForChannels(context, { ...written, mediaIds: [randomUUID()] })).rejects.toMatchObject({ status: 404 })
       const long = submission([a!, b!], { content: 'x'.repeat(101), channels: [{ channelId: a!, settings: {}, content: 'corto' }, { channelId: b!, settings: {}, content: 'corto' }] })
       expect((await submitJobs(context, long)).created).toBe(true)
       advance(60 * 60_000)

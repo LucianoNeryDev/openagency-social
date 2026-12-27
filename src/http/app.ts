@@ -10,13 +10,13 @@ import {
 import { channelAudience } from '../audience.js'
 import { channelAudio } from '../audio.js'
 import { z, ZodError } from 'zod'
-import { bodies, organizationId, queries, requestKey, submitSchema } from './schemas.js'
+import { bodies, checkPostSchema, organizationId, queries, requestKey, submitSchema } from './schemas.js'
 import { connectChoice, disableChannel, finishConnect, listChannels, readPublishing, setPublishing, startConnect } from '../channels.js'
 import type { EngineContext } from '../context.js'
 import { databaseTimeoutOf, EngineError, invalid } from '../errors.js'
 import { eraseTenant } from '../erasure.js'
 import { retryFollowUp, retryFollowUpSchema } from '../jobs/follow-ups.js'
-import { cancelJobs, listJobAttempts, listJobs, reconcileJob, resolveJob, resolveJobSchema, restoreJobs, retryJob, retryJobSchema, submitJobs } from '../jobs/service.js'
+import { cancelJobs, checkPostForChannels, listJobAttempts, listJobs, reconcileJob, resolveJob, resolveJobSchema, restoreJobs, retryJob, retryJobSchema, submitJobs } from '../jobs/service.js'
 import { answeringHealth, publishingHealth } from '../jobs/health.js'
 import type { WorkerHealth } from '../jobs/worker.js'
 import { errorFields, log } from '../log.js'
@@ -161,6 +161,8 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     setResponseStatus(event, result.created ? 201 : 200)
     return result
   }))
+  // What each channel would refuse of a post still being written; creates nothing.
+  router.post('/v1/jobs/check', authed(async event => checkPostForChannels(context, checkPostSchema.parse(await readJson(event)))))
   router.post('/v1/jobs/cancel', authed(async event => {
     const body = bodies.revision.parse(await readJson(event))
     return cancelJobs(context, body.organizationId, body.postId, body.revision)
