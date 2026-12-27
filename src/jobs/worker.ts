@@ -571,6 +571,7 @@ export class Worker {
           .then(result => { if (result.posted || result.failed || result.retried) log('info', 'threads processed', result) })
           .catch(error => log('error', 'threads pass failed', errorFields(error)))
           .finally(() => { this.threads = undefined })
+      }
       if (!this.rollups && Date.now() - this.lastRollups >= rollupsIntervalMs) {
         this.lastRollups = Date.now()
         this.rollups = rollUpBrandDays(this.context)

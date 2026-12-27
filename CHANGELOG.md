@@ -142,7 +142,7 @@
   used once and never stored. Accounts on Bluesky's own servers only. Not yet
   tried with a real account's writes. Migration `0054_bluesky`.
 - **Stored daily rollups per channel** (`brand_day_rollups`, migration
-  `0057_brand_day_rollups`): the worker recomputes each hour every channel's
+  `0058_brand_day_rollups`): the worker recomputes each hour every channel's
   day views, engagements and latest follower count from `post_metric_days`
   and metric samples, filling up to 400 days of history on the first run, so
   the portal can show 7/28-day totals and compare them with the previous
