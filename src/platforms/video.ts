@@ -25,11 +25,11 @@ const minutes = (value: number) => value % 60_000 === 0 ? `${value / 60_000} min
  */
 export function checkVideo(file: MediaInfo, rules: VideoRules) {
   if (file.sizeBytes > rules.maxBytes) {
-    throw invalid('video_too_large', `${rules.platform} takes videos up to ${Math.floor(rules.maxBytes / 1_048_576)} MB`)
+    throw invalid('video_too_large', `${rules.platform} takes videos up to ${Math.floor(rules.maxBytes / 1_048_576)} MB`, { maxBytes: rules.maxBytes })
   }
   if (file.durationMs == null) return
-  if (rules.minMs !== undefined && file.durationMs < rules.minMs) throw invalid('video_too_short', `${rules.platform} needs a video of at least ${minutes(rules.minMs)}`)
-  if (file.durationMs > rules.maxMs) throw invalid('video_too_long', `${rules.platform} takes videos up to ${minutes(rules.maxMs)}`)
+  if (rules.minMs !== undefined && file.durationMs < rules.minMs) throw invalid('video_too_short', `${rules.platform} needs a video of at least ${minutes(rules.minMs)}`, { minMs: rules.minMs })
+  if (file.durationMs > rules.maxMs) throw invalid('video_too_long', `${rules.platform} takes videos up to ${minutes(rules.maxMs)}`, { maxMs: rules.maxMs })
   if (!file.videoCodec) throw invalid('unsupported_codec', 'The MP4 has no video track')
   if (!rules.videoCodecs.has(file.videoCodec)) throw invalid('unsupported_codec', `${rules.platform} does not take ${file.videoCodec} video`)
   if (rules.audioCodecs && file.audioCodec && !rules.audioCodecs.has(file.audioCodec)) {

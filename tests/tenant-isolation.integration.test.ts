@@ -170,6 +170,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     await notFound('GET /v1/tenants/:org/browser-accounts/:account/login/:action', tenantB(`/browser-accounts/${ids.browserAccount}/login/${randomUUID()}`))
     await notFound('POST /v1/jobs', '/v1/jobs', { body: { organizationId: b, postId: 'post-b', revision: 1, approvedByUserId: 'user-b', approvedAt: now.toISOString(),
       publishAt: new Date(now.getTime() + 3_600_000).toISOString(), content: 'Hello', mediaIds: [ids.media], channels: [{ channelId: ids.channel }] } })
+    await notFound('POST /v1/jobs/check', '/v1/jobs/check', { body: { organizationId: b, content: 'Hello', mediaIds: [], channels: [{ channelId: ids.channel }] } })
     await notFound('POST /v1/jobs/cancel', '/v1/jobs/cancel', { body: { organizationId: b, postId: ids.postId, revision: 1 } })
     await notFound('POST /v1/jobs/restore', '/v1/jobs/restore', { body: { organizationId: b, postId: ids.postId, revision: 1 } })
     await notFound('POST /v1/jobs/:id/resolve', `/v1/jobs/${ids.job}/resolve`, { body: { organizationId: b, outcome: 'not_published', resolvedByUserId: 'user-b' } })

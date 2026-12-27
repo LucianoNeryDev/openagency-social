@@ -181,7 +181,25 @@ lists the kind's), `content_required`, `invalid_thread`,
 `media_required`, `unsupported_media`, `aspect_ratio`, `not_found`, and for
 videos `video_too_large`, `video_too_short`, `video_too_long` and
 `unsupported_codec`. Videos stored before their length and codecs were read
-are checked for size only.
+are checked for size only. What one channel refuses names it in
+`detail.channelId`, with the limit of a video in `detail`: `maxBytes`, `minMs`
+or `maxMs`.
+
+### Before a post is approved
+
+`POST /v1/jobs/check` tells what each channel would refuse of a post still
+being written. It takes `organizationId`, `content`, `mediaIds` and `channels`
+as `POST /v1/jobs` does, creates nothing and asks no platform:
+
+```json
+{ "refusals": [{ "channelId": "…", "error": "video_too_long", "message": "…", "detail": { "channelId": "…", "maxMs": 90000 } }] }
+```
+
+At most one refusal per channel, the one a submission would give for the text,
+the settings, the photos and the video; an empty list when every channel takes
+the post. What can change until the post is sent is left to the submission:
+a pause, a login to renew, the time and the day's limits. A channel or a file
+that is not there is `404 not_found`.
 
 ### Instagram's publishing limit
 

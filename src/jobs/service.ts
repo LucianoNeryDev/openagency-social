@@ -7,8 +7,9 @@ import { adapterFor, clock, recordEvent, type EngineContext } from '../context.j
 import { emitJobOutcome } from '../webhooks.js'
 import { channelDriver } from './driver.js'
 import { attempts, channels, jobs, type JobLane, type JobPayload } from '../db/schema.js'
-import { conflict, invalid, notFound } from '../errors.js'
+import { conflict, EngineError, invalid, notFound } from '../errors.js'
 import { loadMediaInfo } from '../media.js'
+import type { MediaInfo } from '../platforms/types.js'
 import { refusal } from '../moderation.js'
 import { replyAvailability } from '../reply-availability.js'
 import type { Executor } from '../db/client.js'
@@ -63,6 +64,71 @@ export function payloadHash(value: { content: string, mediaIds: string[], mediaD
   return createHash('sha256').update(canonicalJson({ ...value, publishAt: new Date(value.publishAt).toISOString() })).digest('hex')
 }
 
+/** Runs a channel's own checks of a post; what they refuse names the channel, as one post goes to many. */
+function forChannel(channelId: string, check: () => void) {
+  try {
+    check()
+  } catch (error) {
+    if (error instanceof EngineError) throw new EngineError(error.status, error.code, error.message, { channelId, ...error.detail })
+    throw error
+  }
+}
+
+/** What a channel publishes of a post, before anyone approved it. */
+export type PostToCheck = Pick<SubmitInput, 'organizationId' | 'content' | 'mediaIds' | 'channels'>
+
+/** Refuses a post its channel would not take as it is written: its settings, text, photos and video. */
+function checkPost(context: EngineContext, channel: typeof channels.$inferSelect, target: SubmitInput['channels'][number], input: Pick<SubmitInput, 'content' | 'mediaIds'>, mediaInfo: MediaInfo[]) {
+  // Instagram, Threads, Google, the browser runner and Facebook's video formats fetch media from PUBLIC_MEDIA_URL: refused now rather than failing when due.
+  const fetched = channel.kind === 'instagram_account' || channel.platform === 'instagram' || channel.kind === 'threads_profile' || channel.kind === 'google_location' || channel.browserAccountId
+    || (channel.kind === 'facebook_page' && facebookVideoFormats.has(formatOf(target.settings) ?? '') && mediaInfo.some(file => file.mimeType === 'video/mp4'))
+  if (input.mediaIds.length && !context.publicMedia && fetched) {
+    throw invalid('public_media_unavailable', `${channel.name} needs PUBLIC_MEDIA_URL to post media`, { channelId: channel.id })
+  }
+  const adapter = adapterFor(context, channel.platform)
+  // A thread written one post at a time answers itself: without that permission only its first post would come out.
+  if (formatOf(target.settings) === 'thread' && oneByOneThreads.has(channel.kind)) {
+    const replying = replyAvailability(context, channel)
+    if (!replying.available) throw refusal(replying.reason, replying.permission)
+  }
+  const content = channelContent(input, target)
+  forChannel(channel.id, () => adapter.validateSettings(channel.kind, target.settings, mediaInfo, content))
+  const limits = adapter.limits(channel.kind)
+  const unit = limits.lengthUnit ?? 'characters'
+  // A story publishes no text; a thread's posts are each checked by the adapter.
+  const rule = textRule(target.settings)
+  if (rule !== 'none' && !content) throw invalid('content_required', `${channel.name} needs text`, { channelId: channel.id })
+  const length = textLength(content, unit)
+  if (rule === 'whole' && length > limits.maxLength) {
+    throw invalid('content_too_long', `Content is too long for ${channel.name}`, { channelId: channel.id, length, maxLength: limits.maxLength, lengthUnit: unit })
+  }
+  if (input.mediaIds.length > limits.maxMedia) throw invalid('too_many_media', `Too many images for ${channel.name}`, { channelId: channel.id })
+}
+
+/**
+ * What each channel would refuse of a post as it is written, for whoever is
+ * still writing it: nothing is created and nothing is asked of a platform.
+ * What changes by itself until the post is sent (a pause, an expired login,
+ * the day's limits, the time) is only checked by `submitJobs`.
+ */
+export async function checkPostForChannels(context: EngineContext, input: PostToCheck) {
+  const channelIds = input.channels.map(channel => channel.channelId)
+  if (new Set(channelIds).size !== channelIds.length) throw invalid('duplicate_channel', 'Each channel may appear once')
+  const rows = await context.db.select().from(channels)
+    .where(and(eq(channels.organizationId, input.organizationId), inArray(channels.id, channelIds)))
+  if (rows.length !== channelIds.length) throw notFound('Channel')
+  const mediaInfo = await loadMediaInfo(context.db, input.organizationId, input.mediaIds)
+  return { refusals: input.channels.flatMap((target) => {
+    try {
+      checkPost(context, rows.find(row => row.id === target.channelId)!, target, input, mediaInfo)
+      return []
+    } catch (error) {
+      if (!(error instanceof EngineError) || error.status >= 500) throw error
+      return [{ channelId: target.channelId, error: error.code, message: error.message, ...(error.detail ? { detail: error.detail } : {}) }]
+    }
+  }) }
+}
+
 export async function submitJobs(context: EngineContext, input: SubmitInput) {
   const channelIds = input.channels.map(channel => channel.channelId)
   if (new Set(channelIds).size !== channelIds.length) throw invalid('duplicate_channel', 'Each channel may appear once')
@@ -93,30 +159,7 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
         throw conflict('channel_access_expired', `The platform's access for ${channel.name} has run out: connect it again`,
           { channelId: channel.id, expiredAt: accessEndsAt(channel)!.toISOString() })
       }
-      // Instagram, Threads, Google, the browser runner and Facebook's video formats fetch media from PUBLIC_MEDIA_URL: refused now rather than failing when due.
-      const fetched = channel.kind === 'instagram_account' || channel.platform === 'instagram' || channel.kind === 'threads_profile' || channel.kind === 'google_location' || channel.browserAccountId
-        || (channel.kind === 'facebook_page' && facebookVideoFormats.has(formatOf(target.settings) ?? '') && mediaInfo.some(file => file.mimeType === 'video/mp4'))
-      if (input.mediaIds.length && !context.publicMedia && fetched) {
-        throw invalid('public_media_unavailable', `${channel.name} needs PUBLIC_MEDIA_URL to post media`)
-      }
-      const adapter = adapterFor(context, channel.platform)
-      // A thread written one post at a time answers itself: without that permission only its first post would come out.
-      if (formatOf(target.settings) === 'thread' && oneByOneThreads.has(channel.kind)) {
-        const replying = replyAvailability(context, channel)
-        if (!replying.available) throw refusal(replying.reason, replying.permission)
-      }
-      const content = channelContent(input, target)
-      adapter.validateSettings(channel.kind, target.settings, mediaInfo, content)
-      const limits = adapter.limits(channel.kind)
-      const unit = limits.lengthUnit ?? 'characters'
-      // A story publishes no text; a thread's posts are each checked by the adapter.
-      const rule = textRule(target.settings)
-      if (rule !== 'none' && !content) throw invalid('content_required', `${channel.name} needs text`, { channelId: channel.id })
-      const length = textLength(content, unit)
-      if (rule === 'whole' && length > limits.maxLength) {
-        throw invalid('content_too_long', `Content is too long for ${channel.name}`, { channelId: channel.id, length, maxLength: limits.maxLength, lengthUnit: unit })
-      }
-      if (input.mediaIds.length > limits.maxMedia) throw invalid('too_many_media', `Too many images for ${channel.name}`)
+      checkPost(context, channel, target, input, mediaInfo)
     }
     // Counted under the tenant lock, so concurrent submissions cannot both pass.
     const counts = await transaction.select({ channelId: jobs.channelId, count: sql<number>`count(*)::int` }).from(jobs)

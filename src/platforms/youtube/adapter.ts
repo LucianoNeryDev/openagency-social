@@ -155,7 +155,7 @@ const audienceDays = 90
 /** Refuses a video YouTube would not make a Short: wider than tall, or longer than three minutes. What the file does not say is let through. */
 function checkShort(video: MediaInfo) {
   if (video.width && video.height && video.width > video.height) throw invalid('aspect_ratio', 'A YouTube Short is vertical or square')
-  if (video.durationMs != null && video.durationMs > shortMaxMs) throw invalid('video_too_long', 'A YouTube Short is at most three minutes long')
+  if (video.durationMs != null && video.durationMs > shortMaxMs) throw invalid('video_too_long', 'A YouTube Short is at most three minutes long', { maxMs: shortMaxMs })
 }
 
 /** Thumbnails.set takes images up to 2 MB. */
