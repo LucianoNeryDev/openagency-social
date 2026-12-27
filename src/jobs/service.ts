@@ -7,7 +7,7 @@ import { adapterFor, clock, recordEvent, type EngineContext } from '../context.j
 import { emitJobOutcome } from '../webhooks.js'
 import { channelDriver } from './driver.js'
 import { attempts, channels, jobs, type JobLane, type JobPayload } from '../db/schema.js'
-import { conflict, invalid, notFound } from '../errors.js'
+import { conflict, EngineError, invalid, notFound } from '../errors.js'
 import { loadMediaInfo } from '../media.js'
 import { refusal } from '../moderation.js'
 import { replyAvailability } from '../reply-availability.js'
@@ -63,6 +63,16 @@ export function payloadHash(value: { content: string, mediaIds: string[], mediaD
   return createHash('sha256').update(canonicalJson({ ...value, publishAt: new Date(value.publishAt).toISOString() })).digest('hex')
 }
 
+/** Runs a channel's own checks of a post; what they refuse names the channel, as one post goes to many. */
+function forChannel(channelId: string, check: () => void) {
+  try {
+    check()
+  } catch (error) {
+    if (error instanceof EngineError) throw new EngineError(error.status, error.code, error.message, { channelId, ...error.detail })
+    throw error
+  }
+}
+
 export async function submitJobs(context: EngineContext, input: SubmitInput) {
   const channelIds = input.channels.map(channel => channel.channelId)
   if (new Set(channelIds).size !== channelIds.length) throw invalid('duplicate_channel', 'Each channel may appear once')
@@ -106,7 +116,7 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
         if (!replying.available) throw refusal(replying.reason, replying.permission)
       }
       const content = channelContent(input, target)
-      adapter.validateSettings(channel.kind, target.settings, mediaInfo, content)
+      forChannel(channel.id, () => adapter.validateSettings(channel.kind, target.settings, mediaInfo, content))
       const limits = adapter.limits(channel.kind)
       const unit = limits.lengthUnit ?? 'characters'
       // A story publishes no text; a thread's posts are each checked by the adapter.
@@ -116,7 +126,7 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
       if (rule === 'whole' && length > limits.maxLength) {
         throw invalid('content_too_long', `Content is too long for ${channel.name}`, { channelId: channel.id, length, maxLength: limits.maxLength, lengthUnit: unit })
       }
-      if (input.mediaIds.length > limits.maxMedia) throw invalid('too_many_media', `Too many images for ${channel.name}`)
+      if (input.mediaIds.length > limits.maxMedia) throw invalid('too_many_media', `Too many images for ${channel.name}`, { channelId: channel.id })
     }
     // Counted under the tenant lock, so concurrent submissions cannot both pass.
     const counts = await transaction.select({ channelId: jobs.channelId, count: sql<number>`count(*)::int` }).from(jobs)

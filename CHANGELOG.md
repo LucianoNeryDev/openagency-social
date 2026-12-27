@@ -26,6 +26,8 @@
   one, and without publishing or reading the connect answers `missing_permission`.
   A Google account without a YouTube channel answers an empty list, as documented,
   where Google refuses it instead. No migration.
+- **A post refused for one channel says which one** (`detail.channelId`), and for a
+  video what the limit is (`maxBytes`, `minMs`, `maxMs`). No migration.
 - **Who tags the brand**: posts of others that tag an Instagram account (through
   its Page) or a Facebook Page, or that mention or quote a Bluesky account, are
   read once an hour and listed at `GET /v1/tenants/:org/mentions`

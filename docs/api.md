@@ -181,7 +181,9 @@ lists the kind's), `content_required`, `invalid_thread`,
 `media_required`, `unsupported_media`, `aspect_ratio`, `not_found`, and for
 videos `video_too_large`, `video_too_short`, `video_too_long` and
 `unsupported_codec`. Videos stored before their length and codecs were read
-are checked for size only.
+are checked for size only. What one channel refuses names it in
+`detail.channelId`, with the limit of a video in `detail`: `maxBytes`, `minMs`
+or `maxMs`.
 
 ### Instagram's publishing limit
 
