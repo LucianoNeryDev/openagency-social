@@ -127,16 +127,25 @@ comments and shares. Publishing stays with the browser's `tiktok_account`.
 
 | Scope | Used for |
 | --- | --- |
-| `user.info.basic` | The account's name and username |
+| `user.info.basic` | The account's display name and avatar |
 | `user.info.stats` | Follower, following and video counts |
 | `video.list` | The account's videos (20 a page) and one video's numbers |
 
-TikTok gives no watch time and no per-day history, and only the last 60 days
-of the account's videos: the engine stores every read as its own snapshot.
-The app needs TikTok's **App Review** to serve accounts outside its own
-developers; **Sandbox** works for up to 10 target users (the brand accounts
-connecting). Approved apps get 600 requests a minute; a refusal pauses the
-channel.
+TikTok gives no watch time and no per-day history: the engine stores every
+read as its own snapshot. The Display API reads only videos the engine did
+not post through a `tiktok_display` channel (it publishes nothing: posting
+stays with the browser `tiktok_account`), so video numbers need
+`OUTSIDE_POSTS=true` (off by default) before the account's videos are listed
+and measured.
+
+The access token lasts 24 hours (`expires_in` 86400) and the refresh token a
+year (`refresh_expires_in` 31536000); the engine renews the access token
+itself and asks for a new login only when TikTok answers `invalid_grant`
+(<https://developers.tiktok.com/docs/en/display-api-get-started>, read
+2026-12-27). The app needs TikTok's **App Review** to serve accounts outside
+its own developers; **Sandbox** works for up to 10 target users (the brand
+accounts connecting). Approved apps get 600 requests a minute; a refusal
+pauses the channel.
 
 ## Browser channels
 

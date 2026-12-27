@@ -103,12 +103,13 @@
   and each video's views, likes, comments and shares. Connected with TikTok
   Login Kit (`user.info.basic`, `user.info.stats`, `video.list`); the account's
   videos are listed 20 a page and numbers are stored on the engine's own
-  snapshot schedule, since TikTok keeps no watch time, no day history and its
-  video list only 60 days. Publishing stays in the browser channel. Off until
-  `TIKTOK_REDIRECT_URI` and a `tiktok` provider app are set; a TikTok developer
-  app needs Sandbox (our own accounts as target users) or App Review
-  ([setup](docs/deploy.md), [limits](docs/platform-access.md)). Migration
-  `0058_tiktok_display`.
+  snapshot schedule, since TikTok keeps no watch time or day history. Videos
+  the engine did not post are listed (and their numbers read) only with
+  `OUTSIDE_POSTS=true`, off by default. Publishing stays in the browser
+  channel. Off until `TIKTOK_REDIRECT_URI` and a `tiktok` provider app are
+  set; a TikTok developer app needs Sandbox (our own accounts as target
+  users) or App Review ([setup](docs/deploy.md),
+  [limits](docs/platform-access.md)). Migration `0057_tiktok_display`.
 - **Bluesky through its own API** (`bluesky_account`): posts with text, up to
   four images or one video, links, hashtags and mentions marked, threads
   (`format: thread`) written whole or not at all, a first comment, comments read and answered at every depth, liked and deleted, posts

@@ -45,13 +45,14 @@ describe('TikTok login', () => {
     const { adapter, calls } = tiktok([json(tokenAnswer),
       json({ data: { user: { open_id: openId, display_name: 'OrbVora', username: 'orbvora', avatar_url: 'https://p16.tiktokcdn.com/avatar.jpg' } }, ...ok })])
     const [account] = await adapter.finishConnect(app, 'code-1')
-    expect(account).toMatchObject({ kind: 'tiktok_display', externalId: openId, name: '@orbvora', token, refreshToken: 'refresh-1',
+    // `username` needs user.info.profile, which is not requested: the display name is used and username is never asked for.
+    expect(account).toMatchObject({ kind: 'tiktok_display', externalId: openId, name: 'OrbVora', token, refreshToken: 'refresh-1',
       grantedScopes: ['user.info.basic', 'user.info.stats', 'video.list'] })
     expect(account!.tokenExpiresAt!.getTime()).toBeGreaterThan(Date.now() + 23 * 3_600_000)
     expect(account!.access).toEqual({ expiresAt: account!.tokenExpiresAt, dataAccessExpiresAt: null })
     expect(calls.map(call => `${call.request.split('?')[0]}`)).toEqual(['POST open.tiktokapis.com/v2/oauth/token/',
       'GET open.tiktokapis.com/v2/user/info/'])
-    expect(calls[1]!.url.searchParams.get('fields')).toBe('open_id,display_name,username,avatar_url')
+    expect(calls[1]!.url.searchParams.get('fields')).toBe('open_id,display_name,avatar_url')
     expect(calls[0]!.body).toMatchObject({ grant_type: 'authorization_code', code: 'code-1', client_key: 'client-key-1',
       client_secret: 'tt-secret', redirect_uri: redirectUri })
     expect(calls[1]!.headers.Authorization).toBe(`Bearer ${token}`)
@@ -74,10 +75,15 @@ describe('TikTok tokens', () => {
     expect(calls[0]!.body).toMatchObject({ grant_type: 'refresh_token', refresh_token: 'refresh-1', client_key: 'client-key-1', client_secret: 'tt-secret' })
   })
 
-  it('wants a new login when TikTok refuses the refresh token, and keeps it on a busy answer', async () => {
+  it('wants a new login only when TikTok says invalid_grant, and keeps it on a wrong secret or a busy answer', async () => {
     await expect(tiktok([json({ error: 'invalid_grant', error_description: 'Refresh token revoked' }, 400)]).adapter.refreshCredential(app, credential))
       .rejects.toBeInstanceOf(ReauthRequired)
     await expect(tiktok([json({ error: 'server_error', error_description: 'busy' }, 500)]).adapter.refreshCredential(app, credential))
+      .rejects.not.toBeInstanceOf(ReauthRequired)
+    // A wrong app secret (400 or 401) must not sign the account out.
+    await expect(tiktok([json({ error: 'invalid_client', error_description: 'bad secret' }, 401)]).adapter.refreshCredential(app, credential))
+      .rejects.not.toBeInstanceOf(ReauthRequired)
+    await expect(tiktok([json({ error: 'access_denied', error_description: 'denied' }, 400)]).adapter.refreshCredential(app, credential))
       .rejects.not.toBeInstanceOf(ReauthRequired)
   })
 
@@ -119,14 +125,15 @@ describe('TikTok numbers', () => {
     const page = (ids: string[], cursor: number | null, hasMore: boolean) => json({ data: { videos: ids.map((id, i) => ({
       id, title: `video ${id}`, video_description: 'description', share_url: `https://www.tiktok.com/@orbvora/video/${id}`,
       create_time: 1_766_000_000 + i })), cursor, has_more: hasMore }, ...ok })
-    const { adapter, calls } = tiktok([json({ data: { user: { open_id: openId, display_name: 'OrbVora', username: 'orbvora' } }, ...ok }),
+    const { adapter, calls } = tiktok([json({ data: { user: { open_id: openId, display_name: 'OrbVora' } }, ...ok }),
       page(['1', '2'], 12345, true), page(['3'], null, false)])
     let spent = 0
     const result = await adapter.accountActivity(app, { channel, token, spendCall: () => { spent++ } })
     expect(result.posts.map(post => post.externalId)).toEqual(['1', '2', '3'])
     expect(result.posts[0]).toMatchObject({ type: 'video', text: 'video 1', url: 'https://www.tiktok.com/@orbvora/video/1' })
     expect(result.posts[0]!.publishedAt!.getTime()).toBe(1_766_000_000_000)
-    expect(result.profile).toMatchObject({ name: 'OrbVora', username: 'orbvora' })
+    expect(result.profile).toMatchObject({ name: 'OrbVora', username: null })
+    expect(calls[0]!.url.searchParams.get('fields')).toBe('open_id,display_name,avatar_url')
     expect(calls.filter(call => call.url.pathname === '/v2/video/list/')).toHaveLength(2)
     expect(calls[1]!.body).toEqual({ max_count: 20 })
     expect(calls[2]!.body).toEqual({ max_count: 20, cursor: 12345 })
@@ -149,9 +156,10 @@ describe('TikTok with the browser channel', () => {
       .toMatchObject({ kind: 'unavailable' })
   })
 
-  it('validates a Display channel\'s media like TikTok\'s own rules', () => {
-    const image: ({ mimeType: string, sizeBytes: number, width: null, height: null, id: string }) = { id: 'm1', mimeType: 'image/jpeg', sizeBytes: 1000, width: null, height: null }
-    expect(() => hybrid.validateSettings('tiktok_display', { format: 'photo' }, [image])).not.toThrow()
-    expect(() => hybrid.validateSettings('tiktok_display', {}, [])).toThrow('one MP4 video')
+  it('refuses a post queued to the read-only Display channel up front, as WhatsApp does, not when it is due', () => {
+    let error: unknown
+    try { hybrid.validateSettings('tiktok_display', {}, []) } catch (e) { error = e }
+    expect(error).toMatchObject({ code: 'unsupported_channel' })
+    expect(() => hybrid.validateSettings('tiktok_display', { format: 'photo' }, [])).toThrow('does not publish')
   })
 })

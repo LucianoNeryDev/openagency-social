@@ -4,7 +4,7 @@ import { invalid } from '../../errors.js'
 import { clipText } from '../activity.js'
 import {
   PostGone, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult,
-  type ChannelCredential, type ChannelLimits, type ChannelTarget, type ConnectedAccount, type MediaInfo, type MetricsInput, type MetricsResult,
+  type ChannelCredential, type ChannelLimits, type ChannelTarget, type ConnectedAccount, type MetricsInput, type MetricsResult,
   type PlatformAdapter, type PlatformPost, type PublishOutcome, type ReconcileOutcome, type ResolvedProviderApp, type ResponsesResult,
 } from '../types.js'
 import { apiError, oauthError, TikTokClient, TikTokError, type TikTokOptions } from './client.js'
@@ -54,17 +54,16 @@ function mapError(error: unknown): never {
   throw error
 }
 
-const isVideo = (file: { mimeType: string }) => file.mimeType === 'video/mp4'
-const isImage = (file: { mimeType: string }) => file.mimeType === 'image/jpeg' || file.mimeType === 'image/png'
 const httpsUrl = (value: string | null | undefined) => value && value.startsWith('https://') ? value : null
 
 /**
  * A TikTok account's numbers and videos through TikTok's official Display API
  * (Login Kit OAuth: `user.info.stats` and `video.list`, plus `user.info.basic`
  * for the name). Read-only: posts are published from the browser channel.
- * TikTok keeps no watch time or day history there, gives 20 videos a page and
- * keeps the video list 60 days, so the engine's own snapshots are the history.
- * https://developers.tiktok.com/doc/tiktok-api-v2-video-list/ (read 2026-12-26)
+ * TikTok keeps no watch time or day history there and gives 20 videos a page,
+ * so the engine's own snapshots are the history. Videos TikTok did not see the
+ * engine post are read only with `OUTSIDE_POSTS=true` (off by default).
+ * https://developers.tiktok.com/docs/en/tiktok-api-v2-video-list (read 2026-12-27)
  */
 export class TikTokAdapter implements PlatformAdapter {
   readonly platform = 'tiktok' as const
@@ -96,16 +95,22 @@ export class TikTokAdapter implements PlatformAdapter {
       }
       throw error
     }
-    const user = await this.readUser(token.access_token, 'open_id,display_name,username,avatar_url').catch((error: unknown) => mapError(error))
+    // `username` needs the `user.info.profile` scope, which this app does not ask for: the display name only.
+    const user = await this.readUser(token.access_token, 'open_id,display_name,avatar_url').catch((error: unknown) => mapError(error))
     const expiresAt = new Date(Date.now() + token.expires_in * 1000)
     const scopes = token.scope?.split(',').map(scope => scope.trim()).filter(Boolean)
     const externalId = user.open_id || token.open_id
-    return [{ kind: tiktokDisplayKind, externalId, name: user.username ? `@${user.username}` : user.display_name || 'TikTok', token: token.access_token,
+    return [{ kind: tiktokDisplayKind, externalId, name: user.display_name || 'TikTok', token: token.access_token,
       ...(token.refresh_token ? { refreshToken: token.refresh_token } : {}), tokenExpiresAt: expiresAt,
       access: { expiresAt, dataAccessExpiresAt: null }, ...(scopes?.length ? { grantedScopes: scopes } : {}) }]
   }
 
-  /** TikTok's access token lasts a day; its refresh token a year, and a refused one needs a new login. */
+  /**
+   * TikTok's token answer has `expires_in` 86400 (a day) and `refresh_expires_in`
+   * 31536000 (a year): https://developers.tiktok.com/docs/en/display-api-get-started
+   * (read 2026-12-27). Only `invalid_grant` means the grant died and needs a new
+   * login; a wrong secret or a TikTok outage must keep the account connected.
+   */
   async refreshCredential(app: ResolvedProviderApp, credential: ChannelCredential): Promise<ChannelCredential> {
     if (!credential.refreshToken) throw new ReauthRequired('The TikTok grant has no refresh token')
     let payload: unknown
@@ -113,7 +118,7 @@ export class TikTokAdapter implements PlatformAdapter {
       payload = await this.client.request('POST', '/v2/oauth/token/', { form: {
         client_key: app.externalAppId, client_secret: app.secret, grant_type: 'refresh_token', refresh_token: credential.refreshToken } })
     } catch (error) {
-      if (error instanceof TikTokError && error.failure.kind === 'http' && (error.failure.status === 400 || error.failure.status === 401)) {
+      if (error instanceof TikTokError && error.failure.kind === 'http' && error.failure.code === 'invalid_grant') {
         throw new ReauthRequired(`TikTok refused the refresh token: ${error.failure.message}`)
       }
       throw error
@@ -121,7 +126,7 @@ export class TikTokAdapter implements PlatformAdapter {
     const parsed = tokenSchema.safeParse(payload)
     if (!parsed.success) {
       const refusedAnswer = oauthError(payload)
-      if (refusedAnswer) throw new ReauthRequired(`TikTok refused the refresh token: ${refusedAnswer.message || refusedAnswer.code}`)
+      if (refusedAnswer?.code === 'invalid_grant') throw new ReauthRequired(`TikTok refused the refresh token: ${refusedAnswer.message || refusedAnswer.code}`)
       throw new Error('TikTok answered the refresh with no token')
     }
     const token = parsed.data
@@ -158,7 +163,7 @@ export class TikTokAdapter implements PlatformAdapter {
     return { values, unavailable }
   }
 
-  /** The video's own numbers, read by ID. TikTok keeps the video list 60 days; numbers stay in the engine's snapshots. */
+  /** The video's own numbers, read by ID; the engine's snapshots keep their history. */
   async metrics(_app: ResolvedProviderApp | null, input: MetricsInput): Promise<MetricsResult> {
     const fields = 'id,view_count,like_count,comment_count,share_count'
     const payload = await this.client.request('POST', '/v2/video/query/', { token: input.token, query: { fields },
@@ -204,10 +209,10 @@ export class TikTokAdapter implements PlatformAdapter {
   }
 
   async accountActivity(_app: ResolvedProviderApp | null, input: AccountActivityInput): Promise<AccountActivityResult> {
-    const user = await this.readUser(input.token, 'open_id,display_name,username,avatar_url').catch((error: unknown) => mapError(error))
+    const user = await this.readUser(input.token, 'open_id,display_name,avatar_url').catch((error: unknown) => mapError(error))
     const posts = await this.listVideos(input.token, input.spendCall).catch((error: unknown) => mapError(error))
     return {
-      profile: { name: user.display_name ?? null, username: user.username ?? null, description: null, website: null, category: null,
+      profile: { name: user.display_name ?? null, username: null, description: null, website: null, category: null,
         pictureUrl: httpsUrl(user.avatar_url) },
       posts,
     }
@@ -217,15 +222,10 @@ export class TikTokAdapter implements PlatformAdapter {
     return { maxLength, maxMedia }
   }
 
-  validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[]) {
+  /** A read-only channel: a post queued to it is refused now, as WhatsApp's adapter does, not when it is due. */
+  validateSettings(kind: ChannelKind) {
     if (kind !== tiktokDisplayKind) throw invalid('unsupported_channel', 'Not a TikTok Display API channel')
-    const parsed = z.strictObject({ format: z.enum(['video', 'photo']).optional() }).safeParse(settings)
-    if (!parsed.success) throw invalid('invalid_settings', 'TikTok takes no channel settings but format')
-    if (parsed.data.format === 'photo') {
-      if (!media.length || media.length > maxMedia || !media.every(isImage)) throw invalid('unsupported_media', `TikTok photo posts take 1 to ${maxMedia} JPEG or PNG images`)
-      return
-    }
-    if (media.length !== 1 || !isVideo(media[0]!)) throw invalid('unsupported_media', 'TikTok posts need exactly one MP4 video')
+    throw invalid('unsupported_channel', 'A TikTok statistics channel (Display API) does not publish: post from the TikTok browser channel')
   }
 
   /** Posts come from the TikTok browser channel (`tiktok_account`); this one reads the account's numbers. */

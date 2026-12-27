@@ -343,6 +343,8 @@ node dist/cli/provider-app.js scopes --id youtube-agency --default          # un
   in **Sandbox** (up to 10 target users, the brand accounts connecting); going
   live needs TikTok's App Review. The connected channel (`tiktok_display`)
   reads numbers only: posting stays with the browser channel (`tiktok_account`).
+  Its videos and per-video numbers are read only with `OUTSIDE_POSTS=true`
+  (off by default), since the Display channel publishes nothing itself.
 
 ## Importing channels
 

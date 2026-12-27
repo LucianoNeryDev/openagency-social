@@ -1,5 +1,5 @@
 {
-  "id": "12b2db55-27f6-464e-b291-cf2b8f669004",
+  "id": "63626838-ab19-4238-983e-342213f75d29",
   "prevId": "1cd77bf3-bc6e-4ae5-bdc4-dd8ba9bf9770",
   "version": "7",
   "dialect": "postgresql",
@@ -4414,6 +4414,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "private": {
+          "name": "private",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "approved_by_user_id": {
           "name": "approved_by_user_id",
           "type": "text",
@@ -4777,6 +4784,10 @@
         "replies_approved_via": {
           "name": "replies_approved_via",
           "value": "approved_via in ('person', 'automation') and (approved_via = 'automation') = (draft_id is not null)"
+        },
+        "replies_private": {
+          "name": "replies_private",
+          "value": "not private or approved_via = 'person'"
         }
       },
       "isRLSEnabled": false
