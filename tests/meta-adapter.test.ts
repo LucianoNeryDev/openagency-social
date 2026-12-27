@@ -894,9 +894,11 @@ describe('Meta posts that tag the account', () => {
   })
 
   it('says which permission is missing, and leaves any other failure to the retry', async () => {
-    const { adapter } = fakeGraph([graphError(403, 10), graphError(403, 200), graphError(400, 32), graphError(400, 100)])
+    const { adapter } = fakeGraph([graphError(403, 10), graphError(403, 200), graphError(400, 100, { error_subcode: 33 }), graphError(400, 32), graphError(400, 100)])
     expect(await adapter.mentions(app, { channel: page, token: 't' })).toMatchObject({ kind: 'unavailable', reason: expect.stringContaining('pages_read_user_content') })
     expect(await adapter.mentions(app, { channel: account, token: 't' })).toMatchObject({ kind: 'unavailable', reason: expect.stringContaining('instagram_manage_comments') })
+    // Meta does not say which of the two it is: neither does the reason.
+    expect(await adapter.mentions(app, { channel: account, token: 't' })).toMatchObject({ kind: 'unavailable', reason: expect.stringMatching(/permission is missing, or/) })
     await expect(adapter.mentions(app, { channel: page, token: 't' })).rejects.toBeInstanceOf(RateLimited)
     await expect(adapter.mentions(app, { channel: page, token: 't' })).rejects.toBeInstanceOf(GraphError)
   })

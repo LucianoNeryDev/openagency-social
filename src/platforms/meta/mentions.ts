@@ -19,13 +19,19 @@ function mention(value: { id: string, name?: string | null | undefined, handle?:
     text: clip(value.text, 5_000) ?? '', url: webAddress(value.url), publishedAt }]
 }
 
-/** A permission the account did not give, or a feature Meta has not granted the app. */
+/**
+ * A permission the account did not give, or a feature Meta has not granted the app. For some accounts Meta answers the
+ * same (100/33) for a missing permission and for an account the app no longer sees, so the reason names neither alone.
+ */
 async function orRefused(permission: string, read: () => Promise<PlatformMention[]>): Promise<MentionsResult> {
   try {
     return { kind: 'ok', mentions: await read() }
   } catch (error) {
     const code = error instanceof GraphError && error.failure.kind === 'http' ? error.failure.code ?? 0 : 0
     if (code === 3 || code === 10 || (code >= 200 && code <= 299)) return { kind: 'unavailable', reason: `Reading the posts that tag the account needs the ${permission} permission, approved by Meta for the app.` }
+    if (error instanceof GraphError && error.failure.kind === 'http' && code === 100 && error.failure.subcode === 33) {
+      return { kind: 'unavailable', reason: 'Meta does not show the app the posts that tag this account: a permission is missing, or the app can no longer see the account.' }
+    }
     throw error
   }
 }
