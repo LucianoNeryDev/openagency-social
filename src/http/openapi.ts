@@ -3,6 +3,7 @@ import { accountConnectSchema, accountSlotSchema } from '../vault.js'
 import { answeringPutSchema } from '../answering/settings.js'
 import { reviseSchema } from '../answering/revise.js'
 import { learnedListQuery, learnedScopeQuery, learnedUpdateSchema } from '../answering/learning.js'
+import { retryFollowUpSchema } from '../jobs/follow-ups.js'
 import { resolveJobSchema, retryJobSchema } from '../jobs/service.js'
 import { deletePostSchema } from '../post-deletion.js'
 import { readPostCommentsSchema, setPostCommentsSchema } from '../post-comments.js'
@@ -130,6 +131,7 @@ export const operations: Operation[] = [
   { method: 'post', path: '/v1/jobs/:id/resolve', tag: 'Jobs', summary: 'A person settles an uncertain job', body: resolveJobSchema },
   { method: 'post', path: '/v1/jobs/:id/reconcile', tag: 'Jobs', summary: 'Read the platform to settle an uncertain job', body: bodies.reconcileJob },
   { method: 'post', path: '/v1/jobs/:id/retry', tag: 'Jobs', summary: 'Send one failed job again after approval', body: retryJobSchema },
+  { method: 'post', path: '/v1/jobs/:id/follow-up/retry', tag: 'Jobs', summary: 'Try a published post\'s failed first comment again, or go on with its thread, after approval', body: retryFollowUpSchema },
   { method: 'post', path: '/v1/jobs/:id/delete', tag: 'Jobs', summary: 'Delete a published post on the platform', body: deletePostSchema },
   { method: 'post', path: '/v1/jobs/:id/edit', tag: 'Jobs', summary: 'Replace the text of a published post on the platform', body: editPostSchema },
   { method: 'get', path: '/v1/jobs/:id/comments', tag: 'Jobs', summary: 'Whether people can comment on a published post', query: readPostCommentsSchema },
