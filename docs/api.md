@@ -1310,8 +1310,11 @@ Refusals of a submission: `400 text_too_long` (`detail.maxLength`),
 `digest_mismatch`, `request_key_mismatch`; `404 not_found` (the job); `409
 missing_permission` (`detail.permission`), `paused`, `channel_inactive`,
 `rate_limited` (30 an hour per channel), `daily_limit` (200 a day per
-channel; on YouTube also 20 a Pacific day per Google provider app, across
-tenants), `comment_gone` (the comment is not a stored response of that post,
+channel; on YouTube 10 a day per channel and 20 a Pacific day per Google
+provider app, across tenants), `duplicate_text` (a public YouTube reply with
+the same exact text is already queued or was sent by this organization),
+`reply_not_allowed` (YouTube reported `canReply: false` for the comment),
+`comment_gone` (the comment is not a stored response of that post,
 or the post is not published), `not_supported` and `revision_conflict` (the
 key was used with other fields, or the revision under another key), and the
 `guard_*` codes of an automatic send.
@@ -1334,6 +1337,10 @@ States: `queued`, `sending`, `sent`, `failed`, `uncertain`, `cancelled`.
   reservation that took that long), or when its refusal came back after it.
   Nothing is sent after the hour, and a request still in flight is
   abandoned at the hour (it is then uncertain).
+- On YouTube API channels two public replies go out at least five to twenty
+  minutes apart (chosen from the second reply's ID); a due reply waits until
+  then instead of failing. The worker still never sends past the hour, and a
+  retry keeps its usual backoff.
 - A lost or unreadable answer, a timeout, any network failure of the send (a
   reset, a refused connection or a failed DNS lookup included) or a 5xx is
   `uncertain`, and so is a

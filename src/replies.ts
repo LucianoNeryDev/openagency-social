@@ -59,6 +59,13 @@ export const repliesPerChannelHour = 30
 export const repliesPerChannelDay = 200
 /** `comments.insert` costs 50 of the Google project's 10,000 daily units, which uploads and reads share. */
 export const youtubeRepliesPerDay = 20
+/** R051: at most ten replies a day on one YouTube channel, spaced over the day. */
+export const youtubeRepliesPerChannelDay = 10
+/** R051 spacing: between five and twenty minutes between two YouTube replies on one channel, chosen from the reply's ID. */
+export function youtubeReplySpacingMs(replyId: string) {
+  const digest = sha256Json(['youtube-reply-spacing-v1', replyId])
+  return (5 + parseInt(digest.slice(0, 2), 16) % 16) * minuteMs
+}
 export const replyCancellationRetentionMs = 30 * 86_400_000
 /** How often the worker sends due replies and looks for uncertain ones. */
 export const repliesIntervalMs = 5_000
@@ -210,11 +217,11 @@ async function linkedView(executor: Executor, reply: Reply): Promise<ReplyView> 
 async function threadTop(executor: Executor, channelId: string, jobId: string, parentExternalId: string, deepThreads: boolean) {
   let current = parentExternalId
   for (let depth = 0; depth < maxThreadDepth; depth++) {
-    const [row] = await executor.select({ jobId: postResponses.jobId, parent: postResponses.parentExternalId }).from(postResponses)
+    const [row] = await executor.select({ jobId: postResponses.jobId, parent: postResponses.parentExternalId, canReply: postResponses.canReply }).from(postResponses)
       .where(and(eq(postResponses.channelId, channelId), eq(postResponses.externalId, current))).limit(1)
-    if (!row) return depth === 0 ? null : { target: current, resolved: !deepThreads }
+    if (!row) return depth === 0 ? null : { target: current, resolved: !deepThreads, canReply: null }
     if (row.jobId !== jobId) return null
-    if (!row.parent) return { target: current, resolved: true }
+    if (!row.parent) return { target: current, resolved: true, canReply: row.canReply }
     current = row.parent
   }
   return { target: current, resolved: !deepThreads }
@@ -328,6 +335,7 @@ export async function submitReply(context: EngineContext, organizationId: string
     // A browser answers under the comment itself, as a person would.
     if (thread && (rules.exactTarget || inPrivate)) thread = { target: input.parentExternalId, resolved: true }
     if (!thread) throw conflict('comment_gone', 'The comment is not among the post\'s responses')
+    if (thread.canReply === false) throw conflict('reply_not_allowed', 'The comment cannot be replied to (canReply is false)')
 
     // Counted under a lock per channel, and per provider app on YouTube, so concurrent submissions cannot both pass.
     await advisoryLock(transaction, `reply-channel:${channel.id}`)
@@ -335,8 +343,15 @@ export async function submitReply(context: EngineContext, organizationId: string
     const [recent] = await transaction.select({
       hour: sql<number>`count(*) filter (where ${replies.sendAt} > ${new Date(sendAt.getTime() - hourMs)})::int`, day: sql<number>`count(*)::int`,
     }).from(replies).where(and(eq(replies.channelId, channel.id), gt(replies.sendAt, new Date(sendAt.getTime() - 24 * hourMs)), counted))
+    // R051: no two public YouTube replies with the same text in one organization (spam policy).
+    if (!input.private && channel.platform === 'youtube') {
+      const [repeat] = await transaction.select({ id: replies.id }).from(replies).innerJoin(channels, eq(channels.id, replies.channelId))
+        .where(and(eq(replies.organizationId, organizationId), eq(channels.platform, 'youtube'), eq(replies.private, false),
+          eq(replies.text, input.text), inArray(replies.state, ['queued', 'sending', 'uncertain', 'sent']))).limit(1)
+      if (repeat) throw conflict('duplicate_text', 'This exact reply text was already sent or queued for this organization')
+    }
     const perHour = channel.browserAccountId ? browserSendsPerHour : repliesPerChannelHour
-    const perDay = channel.browserAccountId ? browserSendsPerDay : repliesPerChannelDay
+    const perDay = channel.browserAccountId ? browserSendsPerDay : channel.platform === 'youtube' ? youtubeRepliesPerChannelDay : repliesPerChannelDay
     if (recent!.hour >= perHour) throw conflict('rate_limited', `At most ${perHour} replies an hour on a channel`, { limit: perHour })
     if (recent!.day >= perDay) throw conflict('daily_limit', `At most ${perDay} replies a day on a channel`, { limit: perDay })
     if (channel.platform === 'youtube' && channel.providerAppId) {
@@ -481,6 +496,17 @@ export async function claimNextReply(context: EngineContext, scope?: SendScope):
         : accessState(channel, now) === 'expired' ? 'channel_access_expired'
           : replyDeadlineInMs(reply.sendAt, now) <= 0 ? 'too_late'
             : channel.browserAccountId && await browserAccountBlocked(transaction, channel.browserAccountId, now) ? 'account_blocked' : null
+      // R051: YouTube replies on one channel are spaced 5-20 minutes apart; wait instead of failing.
+      if (!refusal && channel?.platform === 'youtube' && !channel.browserAccountId && reply.attemptCount === 0) {
+        const [last] = await transaction.select({ at: sql<Date | null>`max(${replies.attemptedAt})` }).from(replies)
+          .where(and(eq(replies.channelId, reply.channelId), isNotNull(replies.attemptedAt), ne(replies.id, reply.id)))
+        const lastAt = last?.at ? new Date(last.at) : null
+        const earliest = lastAt ? new Date(lastAt.getTime() + youtubeReplySpacingMs(reply.replyId)) : null
+        if (earliest && earliest > now && earliest.getTime() < reply.sendAt.getTime() + replyLastStartMs) {
+          await transaction.update(replies).set({ notBefore: earliest, updatedAt: now }).where(eq(replies.id, reply.id))
+          return 'skipped' as const
+        }
+      }
       // Submission counted one insert; each try after it may reach Google too, so it needs room in the day's inserts.
       if (!refusal && reply.attemptCount > 0 && channel?.platform === 'youtube' && channel.providerAppId) {
         await advisoryLock(transaction, `reply-app:${channel.providerAppId}`)

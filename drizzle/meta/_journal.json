@@ -421,6 +421,13 @@
       "when": 1798365715020,
       "tag": "0059_mentions",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1798385546552,
+      "tag": "0060_can_reply",
+      "breakpoints": true
     }
   ]
 }

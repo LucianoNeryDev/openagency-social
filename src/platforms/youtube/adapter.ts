@@ -112,6 +112,8 @@ const commentSnippetSchema = z.object({
   textOriginal: z.string().optional(),
   likeCount: z.number().int().nonnegative().optional(),
   publishedAt: z.string().max(40),
+  // False when the comment cannot be answered (`operationNotSupported` otherwise), absent on some comments.
+  canReply: z.boolean().optional(),
 })
 const commentSchema = z.object({ id: z.string().min(1).max(200), snippet: commentSnippetSchema })
 const commentThreadsSchema = z.object({
@@ -477,7 +479,8 @@ export class YoutubeAdapter implements PlatformAdapter {
           if (Number.isNaN(publishedAt)) continue
           responses.push({ externalId: comment.id, parentExternalId: parent, authorName: comment.snippet.authorDisplayName ?? null, authorHandle: null,
             text: comment.snippet.textDisplay ?? '', likeCount: comment.snippet.likeCount ?? null, replyCount, publishedAt: new Date(publishedAt),
-            url: commentUrl(input.externalId, comment.id), fromChannel: comment.snippet.authorChannelId?.value === input.channel.externalId })
+            url: commentUrl(input.externalId, comment.id), fromChannel: comment.snippet.authorChannelId?.value === input.channel.externalId,
+            ...(comment.snippet.canReply === undefined ? {} : { canReply: comment.snippet.canReply }) })
         }
       }
       pageToken = result.nextPageToken

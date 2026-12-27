@@ -509,19 +509,61 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     const own = await publishedPost(youtube)
     const otherOrg = `org-${randomUUID()}`
     const other = await publishedPost(youtube, { organizationId: otherOrg })
-    // Nineteen earlier today (Pacific) on the first channel.
-    await db.insert(replies).values(Array.from({ length: 19 }, () => {
+    // Nineteen earlier today (Pacific), spread over two other channels of the same project so no channel passes its own cap.
+    const spares = [await connect(youtube), await connect(youtube)]
+    await db.insert(replies).values(Array.from({ length: 19 }, (_, index) => {
       const sendAt = new Date(now.getTime() - 3 * hour)
-      return { organizationId: org, channelId: own.channel.id, jobId: own.job.id, requestKey: randomBytes(32).toString('hex'), replyId: randomUUID(), revision: 1,
-        digest: randomBytes(32).toString('hex'), parentExternalId: 'c1', targetExternalId: 'c1', text: 'Grazie', approvedByUserId: 'user-1', approvedAt: sendAt,
+      return { organizationId: org, channelId: spares[index < 10 ? 0 : 1]!.id, jobId: own.job.id, requestKey: randomBytes(32).toString('hex'), replyId: randomUUID(), revision: 1,
+        digest: randomBytes(32).toString('hex'), parentExternalId: 'c1', targetExternalId: 'c1', text: `Grazie ${index}`, approvedByUserId: 'user-1', approvedAt: sendAt,
         sendAt, notBefore: sendAt, state: 'sent' as const, attemptCount: 1 }
     }))
     await submitReply(context, otherOrg, replyFor(other.job.id, 'c1', { organizationId: otherOrg }))
     await expect(submitReply(context, org, replyFor(own.job.id, 'c1'))).rejects.toMatchObject({ code: 'daily_limit', detail: { limit: 20 } })
-    await expect(submitReply(context, otherOrg, replyFor(other.job.id, 'c1', { organizationId: otherOrg }))).rejects.toMatchObject({ code: 'daily_limit' })
+    await expect(submitReply(context, otherOrg, replyFor(other.job.id, 'c1', { organizationId: otherOrg, text: 'Altra risposta' }))).rejects.toMatchObject({ code: 'daily_limit' })
     // The count is in the database: a new day in Pacific time starts over, whatever the process did.
     advance(24 * hour)
     expect(await submitReply(context, org, replyFor(own.job.id, 'c1'))).toMatchObject({ created: true })
+  })
+
+  it('keeps YouTube to 10 replies a day per channel and refuses the same exact reply text twice in an organization', async () => {
+    const own = await publishedPost(youtube)
+    await db.insert(replies).values(Array.from({ length: 9 }, (_, index) => {
+      const sendAt = new Date(now.getTime() - 3 * hour)
+      return { organizationId: org, channelId: own.channel.id, jobId: own.job.id, requestKey: randomBytes(32).toString('hex'), replyId: randomUUID(), revision: 1,
+        digest: randomBytes(32).toString('hex'), parentExternalId: 'c1', targetExternalId: 'c1', text: `Grazie ${index}`, approvedByUserId: 'user-1', approvedAt: sendAt,
+        sendAt, notBefore: sendAt, state: 'sent' as const, attemptCount: 1 }
+    }))
+    const first = await submitReply(context, org, replyFor(own.job.id, 'c1', { text: 'Grazie mille!' }))
+    expect(first.created).toBe(true)
+    await expect(submitReply(context, org, replyFor(own.job.id, 'c1', { text: 'Grazie mille!' }))).rejects.toMatchObject({ code: 'duplicate_text' })
+    await expect(submitReply(context, org, replyFor(own.job.id, 'c1', { text: 'Un\'altra risposta' }))).rejects.toMatchObject({ code: 'daily_limit', detail: { limit: 10 } })
+  })
+
+  it('refuses a reply to a YouTube comment whose canReply is false', async () => {
+    const own = await publishedPost(youtube)
+    youtube.comments = [comment('c1', { canReply: false })]
+    advance(11 * minute)
+    await collectDueResponses(context)
+    await expect(submitReply(context, org, replyFor(own.job.id, 'c1'))).rejects.toMatchObject({ code: 'reply_not_allowed' })
+  })
+
+  it('spaces two YouTube replies on one channel by 5 to 20 minutes', async () => {
+    const own = await publishedPost(youtube)
+    const first = await submitReply(context, org, replyFor(own.job.id, 'c1', { text: 'Prima risposta' }))
+    const second = await submitReply(context, org, replyFor(own.job.id, 'c1', { text: 'Seconda risposta' }))
+    advance(minute)
+    expect(await runReplies(context)).toMatchObject({ sent: 1 })
+    const [row] = await db.select().from(replies).where(eq(replies.requestKey, second.reply.requestKey))
+    const delay = row!.notBefore!.getTime() - now.getTime()
+    expect(delay).toBeGreaterThanOrEqual(5 * minute)
+    expect(delay).toBeLessThanOrEqual(20 * minute)
+    expect(await view(first.reply.requestKey)).toMatchObject({ state: 'sent' })
+    expect(await view(second.reply.requestKey)).toMatchObject({ state: 'queued' })
+    advance(4 * minute)
+    expect(await runReplies(context)).toMatchObject({ sent: 0 })
+    advance(16 * minute)
+    expect(await runReplies(context)).toMatchObject({ sent: 1 })
+    expect(await view(second.reply.requestKey)).toMatchObject({ state: 'sent' })
   })
 
   it('deletes replies with the post\'s responses after 180 days and with a disabled channel, which waits for unsettled replies', async () => {
@@ -693,10 +735,12 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
   // Review N5.
   it('counts every YouTube insert that may reach Google against the day\'s 20, retries included', async () => {
     const own = await publishedPost(youtube)
-    await db.insert(replies).values(Array.from({ length: 18 }, () => {
+    // Eighteen earlier today (Pacific) on two other channels of the same project, under each channel's own cap of ten.
+    const spares = [await connect(youtube), await connect(youtube)]
+    await db.insert(replies).values(Array.from({ length: 18 }, (_, index) => {
       const sendAt = new Date(now.getTime() - 3 * hour)
-      return { organizationId: org, channelId: own.channel.id, jobId: own.job.id, requestKey: randomBytes(32).toString('hex'), replyId: randomUUID(), revision: 1,
-        digest: randomBytes(32).toString('hex'), parentExternalId: 'c1', targetExternalId: 'c1', text: 'Grazie', approvedByUserId: 'user-1', approvedAt: sendAt,
+      return { organizationId: org, channelId: spares[index < 10 ? 0 : 1]!.id, jobId: own.job.id, requestKey: randomBytes(32).toString('hex'), replyId: randomUUID(), revision: 1,
+        digest: randomBytes(32).toString('hex'), parentExternalId: 'c1', targetExternalId: 'c1', text: `Grazie ${index}`, approvedByUserId: 'user-1', approvedAt: sendAt,
         sendAt, notBefore: sendAt, state: 'sent' as const, attemptCount: 1 }
     }))
     youtube.replyWith = async () => ({ kind: 'failed', retryable: true, code: 'rate_limited', detail: 'HTTP 429' })
@@ -704,6 +748,10 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     const twentieth = await submitReply(context, org, replyFor(own.job.id, 'c1', { text: 'Venti' }))
     await expect(submitReply(context, org, replyFor(own.job.id, 'c1'))).rejects.toMatchObject({ code: 'daily_limit' })
     advance(minute)
+    await runReplies(context)
+    expect(youtube.replyCalls).toHaveLength(1)
+    // The second waits for the channel's spacing (R051, 5-20 minutes), then goes out.
+    advance(25 * minute)
     await runReplies(context)
     expect(youtube.replyCalls).toHaveLength(2)
     // Each retry would be a 21st insert today: neither is tried again.
@@ -721,6 +769,7 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     const own = await publishedPost(youtube)
     const row = async (requestKey: string) => (await db.select().from(replies).where(eq(replies.requestKey, requestKey)))[0]!
     for (const retryInMs of [20 * minute, -5_000, 90_000]) {
+      advance(25 * minute)
       youtube.replyCalls = []
       youtube.replyWith = async () => ({ kind: 'failed', retryable: true, code: 'rate_limited', detail: 'share used up', heldBack: true,
         retryAt: new Date(now.getTime() + retryInMs), retryInMs })
@@ -1011,6 +1060,7 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
         google(fetchFailed(code))
         await runReplies(context)
         expect(await row(reply.requestKey), code).toMatchObject({ state: 'uncertain', errorCode: 'response_lost', reconciling: true, attemptCount: 1 })
+        advance(25 * minute)
       }
     })
 

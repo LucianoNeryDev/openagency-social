@@ -354,6 +354,8 @@ export interface PlatformResponse {
   url: string | null
   /** Written by the channel's own account. Worked out while reading; no author ID is kept. */
   fromChannel?: boolean
+  /** The platform says whether the comment may be replied to; absent where it says nothing. */
+  canReply?: boolean
 }
 
 export type ResponsesResult =
