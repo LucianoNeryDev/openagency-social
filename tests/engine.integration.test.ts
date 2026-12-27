@@ -1494,6 +1494,41 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect(await checkDueTokens(context)).toMatchObject({ checked: 1, valid: 1 })
     })
 
+    it('an account Meta hides from its login for three days needs a new login, unless a check passes meanwhile', async () => {
+      const [channel] = await connect()
+      const hidden = async () => { throw Object.assign(new Error('Unsupported get request'), { failure: { kind: 'http', status: 400, code: 100, subcode: 33, transient: false, message: 'x' } }) }
+      const status = async () => (await listChannels(context, org))[0]!.status
+      adapter.checkWith = hidden
+      for (let day = 0; day < 3; day++) {
+        expect(await checkDueTokens(context)).toMatchObject({ refused: 0, failed: 1 })
+        advance(24 * 60 * 60_000 + 1)
+      }
+      expect(await status()).toBe('active')
+      // One that passes starts the three days over.
+      adapter.checkWith = async () => undefined
+      expect(await checkDueTokens(context)).toMatchObject({ valid: 1 })
+      adapter.checkWith = hidden
+      for (let day = 0; day < 2; day++) {
+        advance(25 * 60 * 60_000)
+        expect(await checkDueTokens(context)).toMatchObject({ refused: 0, failed: 1 })
+      }
+      advance(25 * 60 * 60_000)
+      expect(await checkDueTokens(context)).toMatchObject({ refused: 1, failed: 0 })
+      expect(await status()).toBe('needs_reauth')
+      const last = (await db.select().from(events).where(eq(events.channelId, channel!.id)).orderBy(events.id)).at(-1)
+      expect(last).toMatchObject({ kind: 'channel.needs_reauth', detail: { reason: 'token_check_refused' } })
+    })
+
+    it('another refusal of the read never marks the login, however long it lasts', async () => {
+      await connect()
+      adapter.checkWith = async () => { throw Object.assign(new Error('Permission'), { failure: { kind: 'http', status: 403, code: 10, transient: false, message: 'x' } }) }
+      for (let day = 0; day < 5; day++) {
+        expect(await checkDueTokens(context)).toMatchObject({ refused: 0, failed: 1 })
+        advance(25 * 60 * 60_000)
+      }
+      expect((await listChannels(context, org))[0]).toMatchObject({ status: 'active' })
+    })
+
     it('a transient error leaves the channel active and due again', async () => {
       await connect()
       adapter.checkWith = async () => { throw new Error('socket hang up') }

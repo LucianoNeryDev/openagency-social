@@ -221,7 +221,7 @@ export async function storeConnectedAccount(context: EngineContext, transaction:
   // Lock order (src/credentials.ts `lockChannelCredential`): the channel row here, then its credential row in `storeCredential`.
   const previous = await previousStatus(transaction, providerAppId, account.externalId, organizationId)
   const [channel] = await transaction.insert(channels).values({ organizationId, providerAppId, platform,
-    kind: account.kind, externalId: account.externalId, name: account.name, ...parent, ...grant })
+    kind: account.kind, externalId: account.externalId, name: account.name, ...parent, ...grant, updatedAt: clock(context) })
     .onConflictDoUpdate({ target: [channels.providerAppId, channels.externalId, channels.organizationId],
       set: { name: account.name, kind: account.kind, status: 'active', ...parent, ...grant, updatedAt: clock(context) } })
     .returning()
@@ -292,7 +292,7 @@ export async function importChannel(context: EngineContext, input: ImportedChann
     const grant = { grantedScopes: null, refusedScopes: [] }
     const previous = await previousStatus(transaction, app.id, input.externalId, input.organizationId)
     const [channel] = await transaction.insert(channels).values({ organizationId: input.organizationId, providerAppId: app.id, platform: app.platform,
-      kind: input.kind, externalId: input.externalId, name: input.name, ...grant })
+      kind: input.kind, externalId: input.externalId, name: input.name, ...grant, updatedAt: clock(context) })
       .onConflictDoUpdate({ target: [channels.providerAppId, channels.externalId, channels.organizationId],
         set: { name: input.name, kind: input.kind, status: 'active', ...grant, updatedAt: clock(context) } })
       .returning()

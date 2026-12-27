@@ -71,7 +71,7 @@ class FakeReplyPlatform implements PlatformAdapter {
   threadParents: Record<string, string> = {}
   targetCalls: ReplyTargetInput[] = []
 
-  constructor(readonly platform: 'meta' | 'youtube', private readonly now: () => Date, private readonly permission: string) {
+  constructor(readonly platform: 'meta' | 'youtube' | 'instagram', private readonly now: () => Date, private readonly permission: string) {
     this.hideComment = async (_app, input) => { this.hideCalls.push(input); return this.hideWith() }
     this.deleteReply = async (_app, input) => {
       this.deleteCalls.push(input)
@@ -131,6 +131,7 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
   let db: Database
   let meta: FakeReplyPlatform
   let youtube: FakeReplyPlatform
+  let instagram: FakeReplyPlatform
   let context: EngineContext
   let now: Date
   let org: string
@@ -141,6 +142,7 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     await db.insert(providerApps).values([
       { id: 'meta-agency', platform: 'meta', externalAppId: '111', ownerKind: 'agency', secretRef: 'meta-agency' },
       { id: 'google-agency', platform: 'youtube', externalAppId: '333', ownerKind: 'agency', secretRef: 'google-agency' },
+      { id: 'instagram-agency', platform: 'instagram', externalAppId: '222', ownerKind: 'agency', secretRef: 'meta-agency' },
     ])
   }, 120_000)
   afterAll(async () => { await fixture?.cleanup() }, 30_000)
@@ -151,7 +153,8 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     org = `org-${randomUUID()}`
     meta = new FakeReplyPlatform('meta', () => now, 'pages_manage_engagement')
     youtube = new FakeReplyPlatform('youtube', () => now, youtubeScope)
-    context = { db, adapters: new Map<'meta' | 'youtube', PlatformAdapter>([['meta', meta], ['youtube', youtube]]), keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) },
+    instagram = new FakeReplyPlatform('instagram', () => now, 'instagram_business_manage_comments')
+    context = { db, adapters: new Map<'meta' | 'youtube' | 'instagram', PlatformAdapter>([['meta', meta], ['youtube', youtube], ['instagram', instagram]]), keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) },
       providerSecrets: new Map([['meta-agency', 'agency-secret'], ['google-agency', 'google-secret']]), now: () => now }
   })
 
@@ -161,10 +164,12 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     authorHandle: null, text: `text ${id}`, likeCount: 0, replyCount: 0, publishedAt: now, url: null, fromChannel: false, ...extra })
 
   async function connect(platform = meta, options: { organizationId?: string, grantedScopes?: string[], externalId?: string } = {}) {
-    platform.accounts = [{ kind: platform === youtube ? 'youtube_channel' : 'facebook_page', externalId: options.externalId ?? `acct-${randomUUID()}`, name: 'Bottega',
+    const kind = platform === youtube ? 'youtube_channel' : platform === instagram ? 'instagram_account' : 'facebook_page'
+    const appId = platform === youtube ? 'google-agency' : platform === instagram ? 'instagram-agency' : 'meta-agency'
+    platform.accounts = [{ kind, externalId: options.externalId ?? `acct-${randomUUID()}`, name: 'Bottega',
       token: 'token-secret', tokenExpiresAt: null, ...(options.grantedScopes ? { grantedScopes: options.grantedScopes } : {}) }]
     const organizationId = options.organizationId ?? org
-    const { state } = await startConnect(context, organizationId, platform === youtube ? 'google-agency' : 'meta-agency')
+    const { state } = await startConnect(context, organizationId, appId)
     return (await finishConnect(context, organizationId, state, 'code')).channels[0]!
   }
 
@@ -525,18 +530,63 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     expect(await submitReply(context, org, replyFor(own.job.id, 'c1'))).toMatchObject({ created: true })
   })
 
-  it('keeps YouTube to 10 replies a day per channel and refuses the same exact reply text twice in an organization', async () => {
-    const own = await publishedPost(youtube)
-    await db.insert(replies).values(Array.from({ length: 9 }, (_, index) => {
-      const sendAt = new Date(now.getTime() - 3 * hour)
-      return { organizationId: org, channelId: own.channel.id, jobId: own.job.id, requestKey: randomBytes(32).toString('hex'), replyId: randomUUID(), revision: 1,
-        digest: randomBytes(32).toString('hex'), parentExternalId: 'c1', targetExternalId: 'c1', text: `Grazie ${index}`, approvedByUserId: 'user-1', approvedAt: sendAt,
-        sendAt, notBefore: sendAt, state: 'sent' as const, attemptCount: 1 }
-    }))
-    const first = await submitReply(context, org, replyFor(own.job.id, 'c1', { text: 'Grazie mille!' }))
-    expect(first.created).toBe(true)
-    await expect(submitReply(context, org, replyFor(own.job.id, 'c1', { text: 'Grazie mille!' }))).rejects.toMatchObject({ code: 'duplicate_text' })
-    await expect(submitReply(context, org, replyFor(own.job.id, 'c1', { text: 'Un\'altra risposta' }))).rejects.toMatchObject({ code: 'daily_limit', detail: { limit: 10 } })
+  it('keeps YouTube and Instagram to 10 public replies a day per channel and refuses the same exact text twice in an organization', async () => {
+    for (const platform of [youtube, instagram]) {
+      const own = await publishedPost(platform)
+      await db.insert(replies).values(Array.from({ length: 9 }, (_, index) => {
+        const sendAt = new Date(now.getTime() - 3 * hour)
+        return { organizationId: org, channelId: own.channel.id, jobId: own.job.id, requestKey: randomBytes(32).toString('hex'), replyId: randomUUID(), revision: 1,
+          digest: randomBytes(32).toString('hex'), parentExternalId: 'c1', targetExternalId: 'c1', text: `Grazie ${platform.platform} ${index}`, approvedByUserId: 'user-1', approvedAt: sendAt,
+          sendAt, notBefore: sendAt, state: 'sent' as const, attemptCount: 1 }
+      }))
+      const first = await submitReply(context, org, replyFor(own.job.id, 'c1', { text: `Grazie mille ${platform.platform}!` }))
+      expect(first.created).toBe(true)
+      await expect(submitReply(context, org, replyFor(own.job.id, 'c1', { text: `Grazie mille ${platform.platform}!` }))).rejects.toMatchObject({ code: 'duplicate_text' })
+      await expect(submitReply(context, org, replyFor(own.job.id, 'c1', { text: `Un'altra risposta ${platform.platform}` }))).rejects.toMatchObject({ code: 'daily_limit', detail: { limit: 10 } })
+    }
+  })
+
+  it('spaces two public YouTube or Instagram replies on one channel by 5 to 20 minutes', async () => {
+    for (const platform of [youtube, instagram]) {
+      const own = await publishedPost(platform)
+      const first = await submitReply(context, org, replyFor(own.job.id, 'c1', { text: `Prima risposta ${platform.platform}` }))
+      const second = await submitReply(context, org, replyFor(own.job.id, 'c1', { text: `Seconda risposta ${platform.platform}` }))
+      advance(minute)
+      expect(await runReplies(context)).toMatchObject({ sent: 1 })
+      const [row] = await db.select().from(replies).where(eq(replies.requestKey, second.reply.requestKey))
+      const delay = row!.notBefore!.getTime() - now.getTime()
+      expect(delay).toBeGreaterThanOrEqual(5 * minute)
+      expect(delay).toBeLessThanOrEqual(20 * minute)
+      expect(await view(first.reply.requestKey)).toMatchObject({ state: 'sent' })
+      expect(await view(second.reply.requestKey)).toMatchObject({ state: 'queued' })
+      advance(4 * minute)
+      expect(await runReplies(context)).toMatchObject({ sent: 0 })
+      advance(16 * minute)
+      expect(await runReplies(context)).toMatchObject({ sent: 1 })
+      expect(await view(second.reply.requestKey)).toMatchObject({ state: 'sent' })
+    }
+  })
+
+  it('ends a rate-limited Instagram reply as failed after its tries, and an expired token as channel_inactive', async () => {
+    const own = await publishedPost(instagram)
+    instagram.replyWith = async () => ({ kind: 'failed', retryable: true, code: 'rate_limited', detail: 'HTTP 400 code 4: Application request limit reached' })
+    const limited = await submitReply(context, org, replyFor(own.job.id, 'c1', { text: 'Risposta limitata' }))
+    advance(minute)
+    for (let pass = 0; pass < 10; pass++) { await runReplies(context); advance(minute) }
+    expect(instagram.replyCalls).toHaveLength(maxReplyAttempts)
+    expect(await view(limited.reply.requestKey)).toMatchObject({ state: 'failed', errorCode: 'rate_limited', attemptCount: maxReplyAttempts })
+
+    // A new try after the failed one: the token is expired (Meta code 190), so the channel needs a new login.
+    advance(25 * minute)
+    instagram.replyCalls = []
+    instagram.replyWith = async () => ({ kind: 'failed', retryable: false, code: 'channel_inactive', detail: 'HTTP 401 code 190: Error validating access token', reauth: true })
+    const expired = await submitReply(context, org, replyFor(own.job.id, 'c1', { text: 'Risposta con token scaduto' }))
+    advance(minute)
+    await runReplies(context)
+    expect(instagram.replyCalls).toHaveLength(1)
+    expect(await view(expired.reply.requestKey)).toMatchObject({ state: 'failed', errorCode: 'channel_inactive', attemptCount: 1 })
+    const [channel] = await db.select().from(channels).where(eq(channels.id, own.channel.id))
+    expect(channel!.status).toBe('needs_reauth')
   })
 
   it('refuses a reply to a YouTube comment whose canReply is false', async () => {
@@ -545,25 +595,6 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     advance(11 * minute)
     await collectDueResponses(context)
     await expect(submitReply(context, org, replyFor(own.job.id, 'c1'))).rejects.toMatchObject({ code: 'reply_not_allowed' })
-  })
-
-  it('spaces two YouTube replies on one channel by 5 to 20 minutes', async () => {
-    const own = await publishedPost(youtube)
-    const first = await submitReply(context, org, replyFor(own.job.id, 'c1', { text: 'Prima risposta' }))
-    const second = await submitReply(context, org, replyFor(own.job.id, 'c1', { text: 'Seconda risposta' }))
-    advance(minute)
-    expect(await runReplies(context)).toMatchObject({ sent: 1 })
-    const [row] = await db.select().from(replies).where(eq(replies.requestKey, second.reply.requestKey))
-    const delay = row!.notBefore!.getTime() - now.getTime()
-    expect(delay).toBeGreaterThanOrEqual(5 * minute)
-    expect(delay).toBeLessThanOrEqual(20 * minute)
-    expect(await view(first.reply.requestKey)).toMatchObject({ state: 'sent' })
-    expect(await view(second.reply.requestKey)).toMatchObject({ state: 'queued' })
-    advance(4 * minute)
-    expect(await runReplies(context)).toMatchObject({ sent: 0 })
-    advance(16 * minute)
-    expect(await runReplies(context)).toMatchObject({ sent: 1 })
-    expect(await view(second.reply.requestKey)).toMatchObject({ state: 'sent' })
   })
 
   it('fails a YouTube reply as too_late when the next spaced slot falls past the last allowed start, instead of sending it at once', async () => {
