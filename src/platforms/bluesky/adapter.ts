@@ -13,7 +13,7 @@ import {
   type ChannelCredential, type ChannelLimits, type ChannelTarget, type ConnectedAccount, type ConversationMessagesInput, type ConversationsInput,
   type ConversationsResult, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindMessageInput,
   type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentOutcome, type LikeCommentInput, type LikeCommentOutcome, type MediaFile,
-  type MediaInfo, type MentionsResult, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformMessage, type PlatformPostType,
+  type MediaInfo, type MentionAnswerInput, type MentionsResult, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformMessage, type PlatformPostType,
   type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyAudience, type ReplyInput, type ReplyOutcome,
   type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome,
 } from '../types.js'
@@ -471,6 +471,15 @@ export class BlueskyAdapter implements PlatformAdapter {
       return kind && record.success && publishedAt && entry.author.did !== input.channel.externalId ? [{ externalId: entry.uri, kind, authorName: clip(entry.author.displayName, 200),
         authorHandle: entry.author.handle ?? null, text: clip(record.data.text, 5_000) ?? '', url: postUrl(entry.uri) ?? null, publishedAt }] : []
     }) }
+  }
+
+  /** Any post that takes replies can be answered, whoever wrote it. */
+  mentionAnswerRules(kind: ChannelKind) {
+    return this.replyRules(kind)
+  }
+
+  async answerMention(_app: ResolvedProviderApp | null, input: MentionAnswerInput): Promise<ReplyOutcome> {
+    return this.answer(input.token, input.channel, input.mentionExternalId, input.text)
   }
 
   async responses(_app: ResolvedProviderApp | null, input: ResponsesInput): Promise<ResponsesResult> {
