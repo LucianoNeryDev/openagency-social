@@ -94,16 +94,49 @@ export async function orGone<T>(graph: GraphClient, call: GraphCall, edge: strin
   }
 }
 
+const facebookCounts = {
+  likes: 'reactions.summary(total_count).limit(0)', comments: 'comments.summary(total_count).limit(0)', shares: 'shares',
+} as const
+type FacebookCount = keyof typeof facebookCounts
+
+/** Permission refused: not a post that is gone (100), nor any other failure. */
+const denied = (error: unknown) => refused(error) && error instanceof GraphError && error.failure.kind === 'http' && error.failure.code !== 100
+
+/**
+ * What people did with a post or a video of a Page. Graph refuses the whole
+ * request when the token may not see one field, so each is then asked for
+ * alone: those it may see are read and the others are unavailable. Refused
+ * them all, the read goes on to the views and reach, which another
+ * permission gives; `refusal` says why, for a read that finds nothing at all.
+ */
+async function facebookCountsOf(graph: GraphClient, call: GraphCall, id: string, names: FacebookCount[]) {
+  const read = async (wanted: FacebookCount[]) => {
+    const post = facebookPostSchema.parse(await graph.request('GET', `/${id}`, { ...call, query: { fields: wanted.map(name => facebookCounts[name]).join(',') } }))
+    const counts = { likes: post.reactions?.summary.total_count ?? 0, comments: post.comments?.summary.total_count ?? 0, shares: post.shares?.count ?? 0 }
+    return Object.fromEntries(wanted.map(name => [name, counts[name]])) as MetricValues
+  }
+  try {
+    return { values: await read(names), unavailable: [] as FacebookCount[], refusal: null }
+  } catch (error) {
+    if (!denied(error)) throw error
+    const values: MetricValues = {}
+    const unavailable: FacebookCount[] = []
+    for (const name of names) {
+      try { Object.assign(values, await read([name])) } catch (cause) {
+        if (!denied(cause)) throw cause
+        unavailable.push(name)
+      }
+    }
+    return { values, unavailable, refusal: unavailable.length === names.length ? error : null }
+  }
+}
+
 /** Reactions, comments and shares need `pages_read_engagement`; views and reach need `read_insights`. */
 export async function facebookPostMetrics(graph: GraphClient, call: GraphCall, postId: string): Promise<MetricsResult> {
-  const post = facebookPostSchema.parse(await graph.request('GET', `/${postId}`, { ...call, query: {
-    fields: 'reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0),shares',
-  } }))
+  const counted = await facebookCountsOf(graph, call, postId, ['likes', 'comments', 'shares'])
   const viewed = await insights(graph, call, postId, { post_media_view: 'views', post_total_media_view_unique: 'reach' })
-  return {
-    values: { likes: post.reactions?.summary.total_count ?? 0, comments: post.comments?.summary.total_count ?? 0, shares: post.shares?.count ?? 0, ...viewed.values },
-    unavailable: viewed.unavailable,
-  }
+  if (counted.refusal && !Object.keys(viewed.values).length) throw counted.refusal
+  return { values: { ...counted.values, ...viewed.values }, unavailable: [...counted.unavailable, ...viewed.unavailable] }
 }
 
 /**
@@ -177,11 +210,6 @@ export async function instagramStoryMetrics(graph: GraphClient, call: GraphCall,
   }
 }
 
-const facebookVideoSchema = z.object({
-  reactions: z.object({ summary: z.object({ total_count: count }) }).optional(),
-  comments: z.object({ summary: z.object({ total_count: count }) }).optional(),
-})
-
 /**
  * A Page video's or reel's reactions and comments (the Video node's edges;
  * it has no `shares` field), and its views and reach from `video_insights`
@@ -190,15 +218,11 @@ const facebookVideoSchema = z.object({
  * `read_insights` and are unavailable without it.
  */
 export async function facebookVideoMetrics(graph: GraphClient, call: GraphCall, videoId: string, reel: boolean): Promise<MetricsResult> {
-  const video = facebookVideoSchema.parse(await graph.request('GET', `/${videoId}`, { ...call, query: {
-    fields: 'reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0)',
-  } }))
+  const counted = await facebookCountsOf(graph, call, videoId, ['likes', 'comments'])
   const viewed = await insights(graph, call, videoId, reel ? { blue_reels_play_count: 'views', post_impressions_unique: 'reach' }
     : { total_video_views: 'views', total_video_impressions_unique: 'reach' }, { edge: 'video_insights' })
-  return {
-    values: { likes: video.reactions?.summary.total_count ?? 0, comments: video.comments?.summary.total_count ?? 0, ...viewed.values },
-    unavailable: [...viewed.unavailable, 'shares'],
-  }
+  if (counted.refusal && !Object.keys(viewed.values).length) throw counted.refusal
+  return { values: { ...counted.values, ...viewed.values }, unavailable: [...counted.unavailable, ...viewed.unavailable, 'shares'] }
 }
 
 /** A Page story's numbers are not read: the engine asks for none, and the read is final at once. */

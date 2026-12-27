@@ -362,6 +362,12 @@ export interface ChannelLimits {
   maxUserTags?: number
   /** A post can say the place it is at (`settings.location`), which `place` names; absent where not. */
   takesLocation?: true
+  /** A reel can play a track of the platform's library (`settings.music`), which `audio` searches; absent where not. */
+  takesMusic?: true
+  /** A reel can be tried on people who do not follow the account first (`settings.trial`); absent where not. */
+  takesTrial?: true
+  /** The labels a post can carry: made with AI (`settings.aiGenerated`), paid for by a brand (`settings.paidPartnership`); absent where none. */
+  labels?: readonly PostLabel[]
   /** Who a post can leave its replies to (`settings.replyAudience`), beside everyone; absent where it cannot say. */
   replyAudiences?: readonly ReplyAudience[]
   /** The longest topic a post can carry (`settings.topic`), in characters; absent where none. */
@@ -386,6 +392,34 @@ export interface Place {
   id: string
   name: string
   address: string | null
+}
+
+export const postLabels = ['aiGenerated', 'paidPartnership'] as const
+export type PostLabel = typeof postLabels[number]
+
+/** Songs, or the sounds people made for their own videos. */
+export const audioKinds = ['music', 'original_sound'] as const
+export type AudioKind = typeof audioKinds[number]
+
+export interface AudioInput {
+  channel: ChannelTarget
+  token: string
+  kind: AudioKind
+  /** The words to look for; absent: what is popular now. */
+  query?: string
+}
+
+/** A track a reel can play: the platform's ID, and what a person recognises it by. */
+export interface AudioTrack {
+  id: string
+  title: string
+  /** Who plays it; for an original sound, the @username of who made it. */
+  artist: string | null
+  durationMs: number | null
+  /** Where it can be heard, for a day or so; not to be stored. */
+  previewUrl: string | null
+  /** Its page on the platform. */
+  url: string | null
 }
 
 /** What a reply on a channel kind needs: the permission the grant must hold, and the longest text. */
@@ -878,6 +912,8 @@ export interface PlatformAdapter {
   replyPrivately?(app: ResolvedProviderApp | null, input: PrivateReplyInput): Promise<ReplyOutcome>
   /** The account's own place (where `ChannelLimits.takesLocation`), or null when it has none. Reads only; throws as `metrics` does. */
   place?(app: ResolvedProviderApp | null, input: PlaceInput): Promise<Place | null>
+  /** Tracks of the platform's library for a reel (where `ChannelLimits.takesMusic`), the likeliest first. Reads only; throws as `metrics` does. */
+  audio?(app: ResolvedProviderApp | null, input: AudioInput): Promise<AudioTrack[]>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
   findReply?(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome>
   /** Reads up a deep thread to its top-level comment (where `ReplyRules.deepThreads`). Reads only. */

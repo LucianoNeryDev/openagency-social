@@ -6,12 +6,13 @@ import { mediaFileBytes, maxVideoBytes } from '../../media.js'
 import { checkFormat, firstCommentSchema, formatOf, formatsOf } from '../formats.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import type {
-  AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome,
+  AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, AudioInput, AudioTrack, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome,
   MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome,
   ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MessageRules, Place, PlaceInput, PrivateReplyInput, MetricsInput, MetricsResult, PlatformAdapter, PlatformMessage,
   PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyInput, ReplyOutcome, ReplyRules, ReplyTargetInput, ReplyTargetOutcome, ResolvedProviderApp,
   ResponsesInput, ResponsesResult, SendMessageInput, SendMessageOutcome, CommentsOpenOutcome, SetCommentsOpenInput,
 } from '../types.js'
+import { postLabels } from '../types.js'
 import { classify, guardRateLimit, watchUsage } from './classify.js'
 import { pickPost, pickStory, type PostCandidate } from '../post-match.js'
 import { GraphClient, graphTime, spendAfterFirst, type GraphCall, type GraphOptions } from './graph.js'
@@ -63,6 +64,12 @@ const pageSchema = z.object({
 })
 const placeSchema = z.object({ id: z.string().regex(/^\d+$/), name: z.string().min(1).max(1000),
   location: z.object({ street: z.string().optional(), city: z.string().optional(), latitude: z.number().optional(), longitude: z.number().optional() }).optional().catch(undefined) })
+const audioListSchema = z.object({ data: z.array(z.unknown()) })
+const audioText = z.string().trim().nullish().catch(null)
+const audioSchema = z.object({ audio_id: z.string().regex(/^\d{1,30}$/), title: z.string().trim().min(1), display_artist: audioText, ig_username: audioText,
+  duration_in_ms: z.number().int().nonnegative().nullish().catch(null), download_url: audioText, on_platform_audio_preview_link: audioText })
+const maxAudioTracks = 50
+const httpsUrl = (value: string | null | undefined) => value && URL.canParse(value) && new URL(value).protocol === 'https:' ? value : null
 /** The apps a Page is subscribed to, and to what. */
 const subscribedAppsSchema = z.object({ data: z.array(z.object({ id: z.string(), subscribed_fields: z.array(z.string()).default([]) })) })
 const debugTokenSchema = z.object({ data: z.object({
@@ -223,7 +230,7 @@ export class MetaAdapter implements PlatformAdapter {
 
   limits(kind: ChannelKind): ChannelLimits {
     if (kind === 'facebook_page') return { maxLength: 63_206, maxMedia: 10, titleMaxLength: 255, describesPhotos: true, ...formatsOf(kind) }
-    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, takesLocation: true, describesPhotos: true, ...formatsOf('instagram_account') }
+    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, takesLocation: true, takesMusic: true, takesTrial: true, labels: postLabels, describesPhotos: true, ...formatsOf('instagram_account') }
   }
 
   /** The Page an Instagram account is linked to, when it has an address on the map: `me` with its Page token (`messagingNode`). */
@@ -233,6 +240,20 @@ export class MetaAdapter implements PlatformAdapter {
     const { location } = page
     if (location?.latitude === undefined || location.longitude === undefined) return null
     return { id: page.id, name: page.name, address: [location.street, location.city].flatMap(part => part?.trim() || []).join(', ') || null }
+  }
+
+  /** `GET /ig_audio`: tracks Instagram lets other apps use, or the popular ones without `query`. The page names no paging: the first answer is all there is. */
+  async audio(app: ResolvedProviderApp | null, input: AudioInput): Promise<AudioTrack[]> {
+    if (!app || input.channel.kind !== 'instagram_account') return []
+    const found = audioListSchema.parse(await guardRateLimit(() => this.graph.request('GET', '/ig_audio', { token: input.token, appSecret: app.secret,
+      query: { audio_type: input.kind, user_id: input.channel.externalId, ...(input.query ? { search_query: input.query } : {}) } })))
+    return found.data.flatMap((entry) => {
+      // One track out of shape does not hide the others.
+      const track = audioSchema.safeParse(entry)
+      if (!track.success) return []
+      const { audio_id: id, title, display_artist: artist, ig_username: maker, duration_in_ms: durationMs, download_url: preview, on_platform_audio_preview_link: page } = track.data
+      return [{ id, title: title.slice(0, 300), artist: artist?.slice(0, 300) || (maker ? `@${maker}` : null), durationMs: durationMs ?? null, previewUrl: httpsUrl(preview), url: httpsUrl(page) }]
+    }).slice(0, maxAudioTracks)
   }
 
   /**

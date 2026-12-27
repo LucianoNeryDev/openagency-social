@@ -55,6 +55,7 @@ export const operations: Operation[] = [
   { method: 'get', path: '/v1/tenants/:org/channels', tag: 'Channels', summary: 'List the tenant\'s channels' },
   { method: 'post', path: '/v1/tenants/:org/channels/:channel/disable', tag: 'Channels', summary: 'Disable a channel and delete its credential and third-party data' },
   { method: 'get', path: '/v1/tenants/:org/channels/:channel/place', tag: 'Channels', summary: 'Read the account\'s own place, for a post to say it is at' },
+  { method: 'get', path: '/v1/tenants/:org/channels/:channel/audio', tag: 'Channels', summary: 'Find a track of the platform\'s library, for a reel to play', query: queries.audio },
   { method: 'get', path: '/v1/tenants/:org/publishing', tag: 'Publishing', summary: 'Read pause, daily limit and time zone' },
   { method: 'put', path: '/v1/tenants/:org/publishing', tag: 'Publishing', summary: 'Set pause, daily limit and time zone', body: bodies.publishing },
   { method: 'post', path: '/v1/tenants/:org/media', tag: 'Media', summary: 'Upload a media file', query: queries.mediaUpload, status: 201,

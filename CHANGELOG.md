@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A Facebook post keeps the numbers it may show**: one refused field (the
+  comments, say) hid the reactions, shares, views and reach too, and the post
+  had no statistics at all ([docs](docs/api.md#post-metrics)).
+- **Music under a reel** from Instagram's own library (`settings.music`, found with
+  `GET …/channels/:channel/audio`), **trial reels** (`settings.trial`) and the labels
+  for a post **made with AI** or **paid for by a brand** (`aiGenerated`,
+  `paidPartnership`), as the Instagram app has them
+  ([docs](docs/api.md#music-under-a-reel)). Not yet tried on a live account.
 - **One-command Docker Compose quickstart**: `docker compose up -d --wait`
   starts the engine with PostgreSQL 17, creates the roles and runs the
   migrations with throwaway demo values (`docker-compose.yml`,
