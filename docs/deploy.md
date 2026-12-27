@@ -318,10 +318,13 @@ node dist/cli/provider-app.js scopes --id youtube-agency --default          # un
   (Facebook replies) and `instagram_manage_comments` (Instagram replies and
   comment reads), and `ads_read` when an Instagram account's Page role comes
   from Business Manager.
-- Google project (YouTube): `youtube.force-ssl` beside `youtube.upload` and
-  `youtube.readonly` on the OAuth consent screen. It is a sensitive scope, so
-  an app in production shows the unverified-app warning until Google verifies
-  it.
+- Google project (YouTube): `youtube.force-ssl`, `yt-analytics.readonly`
+  beside `youtube.upload` and `youtube.readonly` on the OAuth consent screen.
+  They are sensitive scopes, so an app in production shows the
+  unverified-app warning until Google verifies it; also enable the YouTube
+  Analytics API in the project. A provider app that pinned its scopes before
+  `yt-analytics.readonly` was a default (`--set ...` or `--without-replies`)
+  must be unpinned or pinned again with it, and the channel connected again.
 - Instagram login: `instagram_business_manage_comments` (comments) and
   `instagram_business_manage_messages` (direct messages), which must be added to
   the app. The account's own "Allow access to messages" setting must be on too.

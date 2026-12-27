@@ -8,6 +8,11 @@
   time, and a post is tried again rather than failing at once. Works with the
   runner already installed. The list also gives each account's posts waiting
   to go out (`scheduled`). Migration `0063_browser_failed`.
+- **YouTube daily numbers and audience need the Analytics scope**: YouTube
+  Analytics `reports.query` requires `yt-analytics.readonly` beside
+  `youtube.readonly` (its reference, read 2026-12-27); without it the call was
+  refused and no day rows were stored. The YouTube login now asks for it, and a
+  refusal names it. Channels connected before must be connected again ([access](docs/platform-access.md#google-youtube)).
 - **Google Business Profile** (`google_location`): updates with a photo and a
   button, edited and deleted from here, and the reviews of a place, read once an
   hour with the mentions and answered once by a person, never over an answer that
