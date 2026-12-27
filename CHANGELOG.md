@@ -7,12 +7,44 @@
   a site that changed its page. Its reads and answers wait six hours at a
   time, and a post is tried again rather than failing at once. Works with the
   runner already installed. The list also gives each account's posts waiting
-  to go out (`scheduled`). Migration `0060_browser_failed`.
+  to go out (`scheduled`). Migration `0062_browser_failed`.
+- **Google Business Profile** (`google_location`): updates with a photo and a
+  button, edited and deleted from here, and the reviews of a place, read once an
+  hour with the mentions and answered once by a person, never over an answer that
+  is there ([docs](docs/api.md#google-business-profile)). A login that manages
+  several places connects only those picked. Off until
+  `GOOGLE_BUSINESS_REDIRECT_URI` and a `google_business` provider app are set,
+  and Google lets the project into its API
+  ([access](docs/platform-access.md#google-business-profile)). Migration
+  `0061_google_business`. Not yet tried on a real account.
+- **An answer to a review or a mention can be drafted on request**: `POST
+  /v1/tenants/:org/drafts/revise` takes `kind: "mention"` with `mentionId`, in the
+  brand's voice and within the platform's limit, with rules of its own for reviews
+  ([docs](docs/api.md#revising-a-draft)). Only when a person asks, and only they
+  can send it. No migration.
 - **Who tags the brand**: posts of others that tag an Instagram account (through
   its Page) or a Facebook Page, or that mention or quote a Bluesky account, are
   read once an hour and listed at `GET /v1/tenants/:org/mentions`
   ([docs](docs/api.md#mentions)), with no new permission to ask for. Read only.
-  Migration `0059_mentions`. Not yet seen on a live account.
+  Migration `0059_mentions`. Read in production since 27 December. An account
+  whose tags Meta does not show the app says so and is asked again once a day,
+  instead of failing over and over.
+- **Who names an Instagram account with an @**, in a caption or a comment, is read
+  as soon as Meta tells of it and can be answered from here, for accounts connected
+  through a Facebook Page ([docs](docs/api.md#mentions)). `POST /v1/meta/notifications`
+  takes `mentionedIn`. Needs the `mentions` field in the Meta app's webhooks and a
+  control plane that passes it on. No migration. Not yet tried on a live account.
+- **Who follows or watches a channel**, by age, gender, country and city, never
+  one by one: `GET /v1/tenants/:org/channels/:channel/audience` for Instagram
+  (its followers, from 100 up) and YouTube (who watched in the last 90 days).
+  Read when it is asked and never stored; channels that have it say
+  `showsAudience: true` ([docs](docs/api.md#who-follows-or-watches-a-channel)). No
+  new permission, no migration. Not yet tried on a live account.
+- **A mention can be answered**: `POST /v1/tenants/:org/mentions/:mention/answer`
+  sends what a person wrote under a Bluesky post that mentions or quotes the
+  account, at most once, and each mention says whether it can be answered and
+  what became of its answer ([docs](docs/api.md#answering-a-mention)). No
+  migration. Not yet tried on a live account.
 - **Messages and comments of an account connected with Instagram's own login
   arrive at once**: Instagram sends an app nothing about an account until the
   account subscribes the app, which the engine never did, so they waited for the
@@ -166,6 +198,16 @@
   with an app password (`POST /v1/tenants/:org/bluesky/accounts`), which is
   used once and never stored. Accounts on Bluesky's own servers only. Not yet
   tried with a real account's writes. Migration `0054_bluesky`.
+- **Stored daily rollups per channel** (`brand_day_rollups`, migration
+  `0060_brand_day_rollups`): the worker recomputes each hour every channel's
+  day views, engagements and latest follower count from `post_metric_days`
+  and metric samples, filling up to 400 days of history on the first run, so
+  the portal can show 7/28-day totals and compare them with the previous
+  period without rescanning posts. Job and day with platform day rows are
+  never counted twice from samples; platforms without day rows use the
+  growth between the daily latest samples, and the first day seen adds
+  nothing. Missing values stay null, never zero. Kept with the 400-day metric
+  history. `GET /v1/tenants/:org/metrics/rollups`.
 - **LinkedIn profiles through LinkedIn's own API** (`linkedin_member`), beside
   the browser: posts with text, up to 20 images or one video, edited and
   deleted afterwards. Free with any LinkedIn app, no approval needed

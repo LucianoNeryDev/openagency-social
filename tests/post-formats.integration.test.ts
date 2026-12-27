@@ -11,10 +11,11 @@ import { reconcileJob, resolveJob, submitJobs, type SubmitInput } from '../src/j
 import { claimNext, executeClaimed } from '../src/jobs/worker.js'
 import { storeMedia } from '../src/media.js'
 import { collectDueMetrics, metricsWindowMs } from '../src/metrics.js'
+import { channelAudience } from '../src/audience.js'
 import { channelAudio } from '../src/audio.js'
 import { channelPlace } from '../src/places.js'
 import type {
-  AudioInput, AudioTrack, ConnectedAccount, FirstCommentInput, MetricsInput, MetricsResult, Place, PlaceInput, PlatformAdapter, PublishOutcome, ReconcileOutcome, ReplyOutcome,
+  AudioInput, AudioTrack, ConnectedAccount, FirstCommentInput, MetricsInput, MetricsResult, Place, PlaceInput, PlatformAdapter, PlatformAudience, PublishOutcome, ReconcileOutcome, ReplyOutcome,
 } from '../src/platforms/types.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
@@ -137,6 +138,26 @@ describe.skipIf(!required)('post formats on PostgreSQL 17', () => {
     await db.update(channels).set({ status: 'needs_reauth' }).where(eq(channels.id, channel.id))
     await expect(search()).rejects.toMatchObject({ status: 409, code: 'channel_inactive' })
     expect(asked).toHaveLength(2)
+  })
+
+  it('reads who follows a channel for its own tenant, and says why it cannot', async () => {
+    const channel = await connect()
+    const read = (organizationId = org) => channelAudience(context, organizationId, channel.id)
+    await expect(read()).rejects.toMatchObject({ status: 409, code: 'not_supported' })
+    const audience: PlatformAudience = { of: 'followers', days: null, ages: { unit: 'people', groups: [{ key: '18-24', value: 3 }] }, genders: null, countries: null, cities: null }
+    let answer = async (): Promise<PlatformAudience | { refused: string | null }> => audience
+    Object.assign(adapter, { limits: () => ({ maxLength: 100, maxMedia: 2, showsAudience: true as const }), audience: () => answer() })
+    expect((await listChannels(context, org))[0]).toMatchObject({ showsAudience: true })
+    expect(await read()).toEqual({ audience })
+    answer = async () => ({ refused: 'instagram_manage_insights' })
+    await expect(read()).rejects.toMatchObject({ status: 409, code: 'missing_permission', detail: { permission: 'instagram_manage_insights' } })
+    answer = async () => ({ refused: null })
+    await expect(read()).rejects.toMatchObject({ status: 409, code: 'platform_refused' })
+    answer = async () => { throw new Error('boom') }
+    await expect(read()).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    await expect(read('org-other')).rejects.toMatchObject({ status: 404 })
+    await db.update(channels).set({ status: 'needs_reauth' }).where(eq(channels.id, channel.id))
+    await expect(read()).rejects.toMatchObject({ status: 409, code: 'channel_inactive' })
   })
 
   it('posts the first comment once, after the post, and never again', async () => {

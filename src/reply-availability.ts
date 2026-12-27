@@ -1,5 +1,5 @@
 import type { EngineContext } from './context.js'
-import type { channels } from './db/schema.js'
+import type { channels, MentionKind } from './db/schema.js'
 import { messageReactions, type MessageReaction, type MessageRules, type MessageVideoRules, type PhotoRules } from './platforms/types.js'
 
 type Channel = typeof channels.$inferSelect
@@ -36,6 +36,13 @@ function availability(channel: AvailabilityChannel, rules: { permission: string,
 export function replyAvailability(context: EngineContext, channel: AvailabilityChannel): ReplyAvailability {
   const adapter = context.adapters.get(channel.platform)
   const rules = (channel.providerAppId || channel.browserAccountId) && adapter?.reply ? adapter.replyRules?.(channel.kind) ?? null : null
+  return availability(channel, rules, adapter?.messageRules?.(channel.kind)?.permission)
+}
+
+/** Whether people can answer a mention of this kind on a channel (src/mention-answers.ts). */
+export function mentionAnswerAvailability(context: EngineContext, channel: AvailabilityChannel, mention: MentionKind): ReplyAvailability {
+  const adapter = context.adapters.get(channel.platform)
+  const rules = channel.providerAppId && adapter?.answerMention ? adapter.mentionAnswerRules?.(channel.kind, mention) ?? null : null
   return availability(channel, rules, adapter?.messageRules?.(channel.kind)?.permission)
 }
 

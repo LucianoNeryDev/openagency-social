@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { bigserial, boolean, check, customType, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { bigint, bigserial, boolean, check, customType, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 import type { MessageReaction } from '../platforms/types.js'
 
 const bytea = customType<{ data: Buffer, driverData: Buffer }>({ dataType: () => 'bytea' })
@@ -11,10 +11,11 @@ const updatedAt = () => timestamp('updated_at', { withTimezone: true }).notNull(
 // `whatsapp` is WhatsApp: the Business Platform (Cloud API, `whatsapp_number`), connected through a Meta app of its own record,
 // or an account linked as a companion device by QR code (`whatsapp_linked`, ADR 0007), which has no provider app.
 // `bluesky` is connected with an app password; all its channels share one built-in provider app, which has no secret (src/bluesky.ts).
-export const platforms = ['meta', 'tiktok', 'youtube', 'instagram', 'x', 'linkedin', 'threads', 'pinterest', 'reddit', 'whatsapp', 'bluesky'] as const
+// `google_business` is a business's place on Google Search and Maps, apart from `youtube`: another Google project, permission and quota.
+export const platforms = ['meta', 'tiktok', 'youtube', 'instagram', 'x', 'linkedin', 'threads', 'pinterest', 'reddit', 'whatsapp', 'bluesky', 'google_business'] as const
 export type Platform = typeof platforms[number]
 export const channelKinds = ['facebook_page', 'instagram_account', 'tiktok_account', 'youtube_channel', 'x_account',
-  'linkedin_profile', 'linkedin_page', 'threads_account', 'pinterest_account', 'reddit_account', 'whatsapp_number', 'whatsapp_linked', 'threads_profile', 'linkedin_member', 'bluesky_account', 'tiktok_display'] as const
+  'linkedin_profile', 'linkedin_page', 'threads_account', 'pinterest_account', 'reddit_account', 'whatsapp_number', 'whatsapp_linked', 'threads_profile', 'linkedin_member', 'bluesky_account', 'tiktok_display', 'google_location'] as const
 export type ChannelKind = typeof channelKinds[number]
 export const channelStatuses = ['active', 'needs_reauth', 'disabled'] as const
 export type ChannelStatus = typeof channelStatuses[number]
@@ -131,10 +132,17 @@ export const whatsappLinkKeys = pgTable('whatsapp_link_keys', {
   primaryKey({ columns: [table.channelId, table.name] }),
 ])
 
+/** One account a person can pick; `detail` tells it from another of the same name (an address). */
+export interface OfferedAccount { externalId: string, name: string, detail: string | null }
+
 export const oauthStates = pgTable('oauth_states', {
   stateHash: text('state_hash').primaryKey(),
   organizationId: text('organization_id').notNull(),
   providerAppId: text('provider_app_id').notNull().references(() => providerApps.id),
+  /** The accounts the person picked, of the several the sign-in gives (`PlatformAdapter.choosesAccounts`). */
+  accountIds: text('account_ids').array(),
+  /** What a sign-in that gave several offered to pick from, until `expiresAt`. */
+  offeredAccounts: jsonb('offered_accounts').$type<OfferedAccount[]>(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   usedAt: timestamp('used_at', { withTimezone: true }),
   createdAt: createdAt(),
@@ -383,6 +391,28 @@ export const postMetricDays = pgTable('post_metric_days', {
   index('post_metric_days_channel').on(table.channelId, table.day),
 ])
 
+/**
+ * One stored daily rollup per channel and day (YYYY-MM-DD, Pacific), computed
+ * from `post_metric_days` and metric samples (src/rollups.ts) so history
+ * outlives platform API windows and the dashboard can compare periods without
+ * rescanning every post. `views` and `engagements` are that day's numbers
+ * when the source has them; `followers` is the latest follower count of the
+ * day. Null means no data for that metric that day, never zero. Kept with the
+ * 400-day metric history.
+ */
+export const brandDayRollups = pgTable('brand_day_rollups', {
+  organizationId: text('organization_id').notNull(),
+  channelId: uuid('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  day: date('day').notNull(),
+  views: bigint('views', { mode: 'number' }),
+  engagements: bigint('engagements', { mode: 'number' }),
+  followers: bigint('followers', { mode: 'number' }),
+  collectedAt: timestamp('collected_at', { withTimezone: true }).notNull(),
+}, table => [
+  primaryKey({ columns: [table.channelId, table.day] }),
+  index('brand_day_rollups_organization').on(table.organizationId, table.day),
+])
+
 /** Account-level numbers. `views`, `reach` and `profileViews` cover the last full day. */
 export const channelMetricNames = ['followers', 'following', 'posts', 'views', 'reach', 'profileViews', 'totalViews'] as const
 export type ChannelMetricName = typeof channelMetricNames[number]
@@ -484,10 +514,10 @@ export const responseChecks = pgTable('response_checks', {
   index('response_checks_channel').on(table.channelId),
 ])
 
-export const mentionKinds = ['tag', 'mention', 'quote'] as const
+export const mentionKinds = ['tag', 'mention', 'quote', 'review'] as const
 export type MentionKind = typeof mentionKinds[number]
 
-/** Posts of others that tag, mention or quote the account (src/mentions.ts): third-party text. */
+/** Posts of others that tag, mention or quote the account, and reviews of it (src/mentions.ts): third-party text. */
 export const mentions = pgTable('mentions', {
   id: uuid('id').primaryKey().defaultRandom(),
   organizationId: text('organization_id').notNull(),
@@ -498,12 +528,17 @@ export const mentions = pgTable('mentions', {
   authorHandle: text('author_handle'),
   text: text('text').notNull(),
   url: text('url'),
+  /** A review's stars, 1 to 5. */
+  rating: integer('rating'),
+  /** When the business answered it, from here or anywhere, where the platform says: another answer would take its place. */
+  answeredAt: timestamp('answered_at', { withTimezone: true }),
   publishedAt: timestamp('published_at', { withTimezone: true }).notNull(),
   firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull(),
   updatedAt: updatedAt(),
 }, table => [
   check('mentions_kind', oneOf('kind', mentionKinds)),
   check('mentions_text_length', sql`char_length(text) <= 5000`),
+  check('mentions_rating', sql`rating between 1 and 5`),
   // Also the channel index: the channel cascade and the disabled-channel sweep use its leading column.
   unique('mentions_channel_external').on(table.channelId, table.externalId),
   index('mentions_feed').on(table.organizationId, table.publishedAt, table.id),

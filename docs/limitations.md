@@ -38,6 +38,11 @@ limit comes from.
   comments is not read whole: Bluesky lists a few hundred. Reading is checked
   against the live service; publishing, answering and messages are not yet
   proven on a real account.
+- **Google Business Profile** has not been tried on a real account: it is
+  written from Google's documentation, and Google must first let the project in.
+  Posts are plain updates, without events or offers, and take no video. Google
+  gives an app no notice of a new review here: they are read once an hour, the 50
+  written or changed last.
 - **WhatsApp accounts linked by QR code** use an unofficial library and can
   be logged out by WhatsApp at any time
   ([ADR 0007](adr/0007-whatsapp-linked-devices.md)). WhatsApp business

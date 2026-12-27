@@ -7,10 +7,11 @@ import {
   createApp, createRouter, defineEventHandler, getQuery, getRequestHeader, getRouterParam, readRawBody,
   setResponseHeader, setResponseHeaders, setResponseStatus, type EventHandlerRequest, type H3Event,
 } from 'h3'
+import { channelAudience } from '../audience.js'
 import { channelAudio } from '../audio.js'
 import { z, ZodError } from 'zod'
 import { bodies, organizationId, queries, requestKey, submitSchema } from './schemas.js'
-import { disableChannel, finishConnect, listChannels, readPublishing, setPublishing, startConnect } from '../channels.js'
+import { connectChoice, disableChannel, finishConnect, listChannels, readPublishing, setPublishing, startConnect } from '../channels.js'
 import type { EngineContext } from '../context.js'
 import { databaseTimeoutOf, EngineError, invalid } from '../errors.js'
 import { eraseTenant } from '../erasure.js'
@@ -24,6 +25,7 @@ import { RateLimited } from '../platforms/types.js'
 import { retryAfterSeconds } from '../pause.js'
 import { readChannelMetrics } from '../channel-metrics.js'
 import { readMetricDays, readMetricHistory, readMetrics } from '../metrics.js'
+import { readRollups } from '../rollups.js'
 import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
 import { listMentions } from '../mentions.js'
 import { listOutsidePosts } from '../outside-posts.js'
@@ -38,6 +40,7 @@ import { channelPlace } from '../places.js'
 import { deleteReplySchema, deleteSentReply, hideCommentSchema, setCommentHidden } from '../moderation.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
+import { answerMention, mentionAnswerSchema } from '../mention-answers.js'
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
 import { cancelMessage, listOutgoingMessages, messageSubmissionSchema, resolveMessage, submitMessage } from '../messages.js'
 import { blueskyConnectSchema, connectBlueskyAccount } from '../bluesky.js'
@@ -78,11 +81,15 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
 
   router.post('/v1/connect/start', authed(async event => {
     const body = bodies.connectStart.parse(await readJson(event))
-    return startConnect(context, body.organizationId, body.providerAppId)
+    return startConnect(context, body.organizationId, body.providerAppId, body.accountIds)
   }))
   router.post('/v1/connect/finish', authed(async event => {
     const body = bodies.connectFinish.parse(await readJson(event))
     return finishConnect(context, body.organizationId, body.state, body.code)
+  }))
+  router.post('/v1/connect/choice', authed(async event => {
+    const body = bodies.connectChoice.parse(await readJson(event))
+    return connectChoice(context, body.organizationId, body.state)
   }))
   // Erasure of one tenant on the control plane's request: everything the engine holds for it (src/erasure.ts).
   router.delete('/v1/tenants/:org', authed(async event => {
@@ -95,6 +102,8 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.post('/v1/tenants/:org/channels/:channel/disable', authed(async event => disableChannel(context,
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
   router.get('/v1/tenants/:org/channels/:channel/place', authed(async event => channelPlace(context,
+    organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
+  router.get('/v1/tenants/:org/channels/:channel/audience', authed(async event => channelAudience(context,
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
   router.get('/v1/tenants/:org/channels/:channel/audio', authed(async (event) => {
     const organization = organizationId.parse(getRouterParam(event, 'org'))
@@ -197,6 +206,11 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     const query = queries.metricsDays.parse(getQuery(event))
     return { days: await readMetricDays(context, organizationId.parse(getRouterParam(event, 'org')), [...new Set(query.jobIds)], query.days) }
   }))
+  // Stored per-channel daily rollups: views and engagements of the day, latest follower count.
+  router.get('/v1/tenants/:org/metrics/rollups', authed(async event => {
+    const query = queries.metricsRollups.parse(getQuery(event))
+    return { rollups: await readRollups(context, organizationId.parse(getRouterParam(event, 'org')), query.days, query.channelIds) }
+  }))
   // Account numbers of the tenant's channels, with their history.
   router.get('/v1/tenants/:org/channel-metrics', authed(async event => {
     const query = queries.channelMetrics.parse(getQuery(event))
@@ -212,6 +226,13 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.get('/v1/tenants/:org/outside-posts', authed(async event => listOutsidePosts(context, organizationId.parse(getRouterParam(event, 'org')))))
   // Posts of others that tag, mention or quote the tenant's accounts.
   router.get('/v1/tenants/:org/mentions', authed(async event => listMentions(context, organizationId.parse(getRouterParam(event, 'org')), queries.mentions.parse(getQuery(event)))))
+  // A person's answer to one of them, sent at once; a known request key returns what became of it.
+  router.post('/v1/tenants/:org/mentions/:mention/answer', authed(async event => {
+    const result = await answerMention(context, organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'mention')),
+      mentionAnswerSchema.parse(await readJson(event)))
+    setResponseStatus(event, result.created ? 201 : 200)
+    return { answer: result.answer }
+  }))
   router.post('/v1/tenants/:org/responses/watch', authed(async event => {
     const org = organizationId.parse(getRouterParam(event, 'org'))
     const body = bodies.watchResponses.parse(await readJson(event))

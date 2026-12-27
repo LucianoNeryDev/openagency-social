@@ -62,18 +62,23 @@ WhatsApp accounts linked by QR code are experimental, unofficial
 integrations: they can break when a site changes and can conflict with a
 platform's terms ([risks](docs/architecture.md#official-apis-and-the-browser-runner)).
 
-| Platform | Publishing | Statistics | Comments and replies | Direct messages |
-| --- | --- | --- | --- | --- |
-| Facebook Pages | Text, image and link posts | Account and posts | Read and reply | Messenger |
-| Instagram (through a Page or Instagram's own login) | Images, carousels, reels | Account and posts | Read and reply | Yes |
-| YouTube | Videos | Channel and videos | Read and reply | — |
-| Threads (Threads' own login) | Text, images, videos, carousels | Account and posts | Read and reply | — |
-| LinkedIn profiles (LinkedIn's own login) | Text, images, videos | — | — | — |
-| Bluesky (its own API, with an app password) | Text, images, videos | Account and posts, no views | Read, reply and like | Yes |
-| WhatsApp business numbers (Cloud API) | — | — | — | Yes |
-| WhatsApp accounts linked by QR code (experimental, unofficial) | — | — | — | Yes |
-| TikTok, LinkedIn (profiles and Pages), Threads, Pinterest, Reddit | Through the browser runner (experimental, unofficial) | — | Read and reply, each answer approved by a person; reads are hours apart | Yes, the same way |
-| X | Through the browser runner (experimental, unofficial) | Daily post numbers and the account's numbers, read through X's API with a user token (`X_METRICS_TOKEN_FILE`) | Read and reply, the same way | — |
+| Platform | Publishing | Statistics | Comments and replies | Who names the account | Direct messages |
+| --- | --- | --- | --- | --- | --- |
+| Facebook Pages | Text, links, photos, videos, reels, stories | Account and posts | Read and reply | Read | Messenger |
+| Instagram (through a Page) | Photos, carousels, reels, stories | Account and posts | Read and reply | Read; an @ is answered | Yes |
+| Instagram (its own login) | Photos, carousels, reels, stories | Account and posts | Read and reply | — | Yes |
+| YouTube | Videos and Shorts | Channel and videos | Read and reply | — | — |
+| Threads (Threads' own login) | Text, images, videos, carousels, threads | Account and posts | Read and reply | — | — |
+| LinkedIn profiles (LinkedIn's own login) | Text, images, videos | — | — | — | — |
+| Google Business Profile (not yet tried on a real account) | Updates with a photo and a button | — | — | Reviews, read and answered | — |
+| Bluesky (its own API, with an app password) | Text, images, videos, threads | Account and posts, no views | Read, reply and like | Read and answered | Yes |
+| WhatsApp business numbers (Cloud API) | — | — | — | — | Yes |
+| WhatsApp accounts linked by QR code (experimental, unofficial) | — | — | — | — | Yes |
+| TikTok, LinkedIn (profiles and Pages), Threads, Pinterest, Reddit, through the browser runner (experimental, unofficial) | Posts; threads on Threads, photo posts on TikTok | — (TikTok's through its Display API) | Read and reply | — | Yes |
+| X, through the browser runner (experimental, unofficial) | Posts and threads | Daily post numbers and the account's, through X's API with a user token (`X_METRICS_TOKEN_FILE`) | Read and reply | — | — |
+
+What browser accounts read and answer is not yet proven on the live sites
+([known limitations](docs/limitations.md#platforms)).
 
 Across all of them:
 

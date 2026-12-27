@@ -28,6 +28,8 @@ export interface ConnectedAccount {
   kind: ChannelKind
   externalId: string
   name: string
+  /** What tells it from another of the same name, where a person has to choose (an address). */
+  detail?: string
   token: string
   /** For platforms whose access tokens are short-lived (Google). */
   refreshToken?: string
@@ -267,7 +269,7 @@ export interface AccountMetricsResult {
   unavailable: ChannelMetricName[]
 }
 
-/** A post of somebody else that tags, mentions or quotes the account: untrusted text. */
+/** A post of somebody else that tags, mentions or quotes the account, or a review of it: untrusted text. */
 export interface PlatformMention {
   externalId: string
   kind: MentionKind
@@ -277,8 +279,15 @@ export interface PlatformMention {
   text: string
   url: string | null
   publishedAt: Date
+  /** A review's stars, 1 to 5; null when it has none. */
+  rating?: number | null
+  /** When the account answered it, by whatever way; null while it has not, absent where the platform does not say. */
+  answeredAt?: Date | null
 }
 export type MentionsResult = { kind: 'ok', mentions: PlatformMention[] } | { kind: 'unavailable', reason: string }
+
+/** Where Meta says an Instagram account was named: the caption of a post, or one of its comments. */
+export interface MentionPlace { mediaId: string, commentId?: string | undefined }
 
 export interface AccountActivityInput {
   channel: ChannelTarget
@@ -377,6 +386,8 @@ export interface ChannelLimits {
   takesLocation?: true
   /** A reel can play a track of the platform's library (`settings.music`), which `audio` searches; absent where not. */
   takesMusic?: true
+  /** The platform says who follows or watches the account (`audience`); absent where not. */
+  showsAudience?: true
   /** A reel can be tried on people who do not follow the account first (`settings.trial`); absent where not. */
   takesTrial?: true
   /** The labels a post can carry: made with AI (`settings.aiGenerated`), paid for by a brand (`settings.paidPartnership`); absent where none. */
@@ -405,6 +416,30 @@ export interface Place {
   id: string
   name: string
   address: string | null
+}
+
+/** One group and how many it holds, in the part's unit. */
+export interface AudienceGroup {
+  /** An age range as `18-24` or `65+`; `female`, `male` or `other`; a country's ISO 3166-1 code; a city's name as the platform writes it. */
+  key: string
+  value: number
+}
+
+/** The largest group first, except ages, which go up. */
+export interface AudiencePart {
+  /** `percent` of all who were counted. */
+  unit: 'people' | 'percent' | 'views'
+  groups: AudienceGroup[]
+}
+
+/** Who follows a channel now, or who watched it in the last `days`. A part the platform does not give, or not for so few people, is null. */
+export interface PlatformAudience {
+  of: 'followers' | 'viewers'
+  days: number | null
+  ages: AudiencePart | null
+  genders: AudiencePart | null
+  countries: AudiencePart | null
+  cities: AudiencePart | null
 }
 
 export const postLabels = ['aiGenerated', 'paidPartnership'] as const
@@ -499,6 +534,15 @@ export type ReplyOutcome =
   | ReplyFailure
   /** The request may have reached the platform and no result was confirmed. */
   | { kind: 'uncertain', code: string, detail: string }
+
+/** What a person wrote under somebody else's post that names the account (src/mention-answers.ts). */
+export interface MentionAnswerInput {
+  channel: ChannelTarget
+  token: string
+  /** As `PlatformMention.externalId`. */
+  mentionExternalId: string
+  text: string
+}
 
 /**
  * An approved comment on a video the channel does not own (src/engagement.ts):
@@ -860,6 +904,12 @@ export interface PlatformAdapter {
   readonly platform: Platform
   authorizeUrl(app: ResolvedProviderApp, state: string): string
   finishConnect(app: ResolvedProviderApp, code: string): Promise<ConnectedAccount[]>
+  /**
+   * One sign-in gives every account the person manages, which may be other
+   * clients' too, and the platform does not ask which: with more than one,
+   * the engine does (src/channels.ts, `chosenAccounts`).
+   */
+  readonly choosesAccounts?: boolean
   limits(kind: ChannelKind): ChannelLimits
   /** Throws an EngineError when the settings or media do not suit the channel kind. */
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string): void
@@ -874,6 +924,12 @@ export interface PlatformAdapter {
   accountActivity?(app: ResolvedProviderApp | null, input: AccountActivityInput): Promise<AccountActivityResult>
   /** Posts of others that tag, mention or quote the account, in one request. Absent where the platform does not say. */
   mentions?(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token' | 'slowDown'>): Promise<MentionsResult>
+  /** Reads one mention the platform told of (src/mentions.ts, `notifyMentions`); null when it is not to be shown or no longer there. Throws as `mentions` does. */
+  mention?(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token' | 'slowDown'> & { place: MentionPlace }): Promise<PlatformMention | null>
+  /** What answering this kind of mention needs; null where the platform takes no answer to one. Absent, with `answerMention`, where none can be answered. */
+  mentionAnswerRules?(kind: ChannelKind, mention: MentionKind): ReplyRules | null
+  /** Answers a mention under it, as the account: a single write. */
+  answerMention?(app: ResolvedProviderApp | null, input: MentionAnswerInput): Promise<ReplyOutcome>
   /** Reads the newest comments and replies on a published post. Absent where they are not read. */
   responses?(app: ResolvedProviderApp | null, input: ResponsesInput): Promise<ResponsesResult>
   /** What replying needs on this channel kind; null when the kind cannot reply. Absent where nothing can. */
@@ -938,6 +994,13 @@ export interface PlatformAdapter {
   place?(app: ResolvedProviderApp | null, input: PlaceInput): Promise<Place | null>
   /** Tracks of the platform's library for a reel (where `ChannelLimits.takesMusic`), the likeliest first. Reads only; throws as `metrics` does. */
   audio?(app: ResolvedProviderApp | null, input: AudioInput): Promise<AudioTrack[]>
+  /**
+   * Who follows or watches the account, in groups (where
+   * `ChannelLimits.showsAudience`); `refused` names the permission it lacks,
+   * null when the platform does not allow it for another reason. Reads only;
+   * throws as `metrics` does.
+   */
+  audience?(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token'>): Promise<PlatformAudience | { refused: string | null }>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
   findReply?(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome>
   /** Reads up a deep thread to its top-level comment (where `ReplyRules.deepThreads`). Reads only. */

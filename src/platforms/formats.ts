@@ -21,6 +21,7 @@ export const postFormats: Partial<Record<ChannelKind, readonly string[]>> = {
   pinterest_account: ['pin'],
   reddit_account: ['post'],
   bluesky_account: ['post', 'thread'],
+  google_location: ['update'],
 }
 
 /** The kind's formats as `ChannelLimits.formats`; absent for kinds that publish nothing. */

@@ -20,9 +20,10 @@ request cannot succeed later: it also answers `detail.restart: true`, and
 
 | Route | Purpose |
 | --- | --- |
-| `POST /v1/connect/start` | `{organizationId, providerAppId}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. |
+| `POST /v1/connect/start` | `{organizationId, providerAppId, accountIds?}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. `accountIds` is for [Google Business Profile](#google-business-profile) alone (`400 not_supported` elsewhere). |
 | `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
-| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, maxCollaborators?, maxUserTags?, takesLocation?, takesMusic?, takesTrial?, labels?, replyAudiences?, topicMaxLength?, formats?, describesPhotos, replies, privateReplies, hidesComments, likesComments, switchesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `maxCollaborators`: how many accounts a post can [invite as co-authors](#collaborators-on-instagram); absent where none. `maxUserTags`: how many [people](#people-tagged-on-instagram) a photo, reel or story can tag; absent where none. `takesLocation`: a post can say the [place](#the-place-of-an-instagram-post) it is at. `takesMusic`: a reel can play a [track](#music-under-a-reel) of the platform's library; `takesTrial`: a reel can be [tried](#trial-reels) on people who do not follow the account first; `labels`: what a post can [declare](#ai-and-paid-partnership-labels), `aiGenerated` or `paidPartnership`; each absent where not. `replyAudiences`: who a post can leave its [replies](#who-can-reply) to; `topicMaxLength`: the longest [topic](#the-topic-of-a-threads-post) it can carry; each absent where it takes none. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
+| `POST /v1/connect/choice` | `{organizationId, state}` → `{providerAppId, accounts}`: what a login that answered `409 choose_account` [offers to pick from](#google-business-profile). |
+| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, maxCollaborators?, maxUserTags?, takesLocation?, takesMusic?, takesTrial?, showsAudience?, labels?, replyAudiences?, topicMaxLength?, formats?, describesPhotos, replies, privateReplies, hidesComments, likesComments, switchesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `maxCollaborators`: how many accounts a post can [invite as co-authors](#collaborators-on-instagram); absent where none. `maxUserTags`: how many [people](#people-tagged-on-instagram) a photo, reel or story can tag; absent where none. `takesLocation`: a post can say the [place](#the-place-of-an-instagram-post) it is at. `takesMusic`: a reel can play a [track](#music-under-a-reel) of the platform's library; `takesTrial`: a reel can be [tried](#trial-reels) on people who do not follow the account first; `labels`: what a post can [declare](#ai-and-paid-partnership-labels), `aiGenerated` or `paidPartnership`; each absent where not. `showsAudience`: the platform says [who follows or watches](#who-follows-or-watches-a-channel) it; absent where not. `replyAudiences`: who a post can leave its [replies](#who-can-reply) to; `topicMaxLength`: the longest [topic](#the-topic-of-a-threads-post) it can carry; each absent where it takes none. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
 | `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?, timeZone?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in the organization's `timeZone`: an IANA name such as `America/New_York`, written exactly as the database lists it, `Europe/Rome` until one is set. A `PUT` without `maxPostsPerChannelPerDay` or `timeZone` keeps the stored one; `GET` and `PUT` answer both. Any other name, a UTC offset included, is refused (`invalid_time_zone`). The zone cannot change while any job of the tenant is `queued`, `running` or `uncertain` (`409 time_zone_has_queued_jobs`, nothing in the request is stored); a `PUT` that omits or repeats the stored zone still works. |
@@ -242,6 +243,7 @@ again when the job runs. The channel list gives each kind's `formats`.
 | `pinterest_account` | `pin` | as without a format | |
 | `reddit_account` | `post` | as without a format | |
 | `bluesky_account` | `post` (the default), `thread` | text, up to 4 JPEG or PNG images, or one MP4; with a thread, they go with its first post | the post, or a thread: see below |
+| `google_location` | `update` (the default) | text, with one JPEG or PNG photo at most; [`button`](#google-business-profile) | the post |
 
 - **Instagram** (both the Page-linked and the Instagram-login kind) publishes
   each format through containers, as before. A `carousel` makes one
@@ -619,6 +621,28 @@ deleted, not edited. Bluesky counts no views: `views` is always in
 messages need an app password that allows them, take 1,000 characters and no
 photo, and have no answering window.
 
+<a id="google-business-profile"></a>
+A business's place on Google Search and Maps (`google_location`, on a
+`google_business` provider app) is connected with Google's login. One login
+gives every place the person manages, an agency's own login those of all its
+clients: with more than one, `connect/finish` connects nothing and answers `409
+choose_account`. For 30 minutes, `POST /v1/connect/choice` `{organizationId,
+state}`, with that same state, gives `{providerAppId, accounts}`: each account's
+`externalId`, `name` and `detail` (the address, or null); `404` afterwards and
+for another tenant. Start again with the ones picked as `accountIds` (1 to 50);
+the same `409` comes back if the login has none of them. When Google refuses
+the API to the app, `409 platform_access_missing`
+([platform-access.md](platform-access.md#google-business-profile)).
+
+A post takes up to 1,500 characters and one JPEG or PNG photo (10 KB to 5 MB, 250
+pixels a side or more), which Google fetches from `PUBLIC_MEDIA_URL`.
+`settings.button` puts a button under it: `{type, url}` with `type` one of
+`book`, `order`, `shop`, `learn_more`, `sign_up`, or `{type: 'call'}`, which
+calls the business. Google checks each post: one it refuses at once fails with
+`rejected`, one it refuses later stays `published` here. Posts can be edited
+(the text) and deleted. Reviews are read and answered with the
+[mentions](#mentions). There are no numbers, comments or messages.
+
 A LinkedIn profile connected with LinkedIn's own login (`linkedin_member`, on a
 `linkedin` provider app) is posted to through its API: up to 3,000 characters,
 with up to 20 JPEG or PNG images (under 36,152,320 pixels) or one MP4 video
@@ -989,6 +1013,7 @@ rows untouched, and the next read retries. Day rows are kept 400 days.
 | Route | Purpose |
 | --- | --- |
 | `GET /v1/tenants/:org/metrics/days?jobIds=a,b&days=30` | 1-20 job IDs, `days` 1-90 (today included). `{days: [{jobId, days: [{day, values, collectedAt}]}]}`, oldest first. |
+| `GET /v1/tenants/:org/metrics/rollups?channelIds=a,b&days=28` | `channelIds` optional (all channels), `days` 1-400 (today included). `{rollups: [{channelId, day, views, engagements, followers}]}`, oldest first; null means no data that day. |
 
 ## Engine metrics
 
@@ -1064,6 +1089,37 @@ log, which has no index on its time for this, so keep to a scrape a minute.
 ```sh
 curl -s -H "Authorization: Bearer $SERVICE_TOKEN" http://127.0.0.1:<port>/v1/engine/metrics
 ```
+
+### Who follows or watches a channel
+
+`GET /v1/tenants/:org/channels/:channel/audience` → `{audience: {of, days, ages,
+genders, countries, cities}}`, for channels that say `showsAudience: true`. Each
+part is `{unit, groups: [{key, value}]}`, the largest group first (ages go up), or
+null where the platform gives none.
+
+| | Instagram (either login) | YouTube |
+| --- | --- | --- |
+| `of`, `days` | `followers`, null: who follows it now | `viewers`, 90: who watched in the last 90 days |
+| `ages`, `genders` | `people` | `percent` of the viewers YouTube could tell |
+| `countries` | `people` | `views` |
+| `cities` | `people` | null |
+| Permission | `instagram_manage_insights`, or `instagram_business_manage_insights` with Instagram's own login | `youtube.readonly`, and the YouTube Analytics API enabled in the Google project |
+
+A key is an age range (`18-24`, `65+`), `female`, `male` or `other`, a country's
+two-letter ISO code (YouTube's `ZZ` is unknown), or a city as the platform writes
+it. Instagram gives none under 100 followers, at most 45 groups of each, and up to
+48 hours late
+([Insights](https://developers.facebook.com/docs/instagram-platform/api-reference/instagram-user/insights),
+[Channel reports](https://developers.google.com/youtube/analytics/channel_reports),
+read 2026-12-27).
+
+It is read when it is asked, four requests on Instagram and three on YouTube, and
+never stored. `409 not_supported` on other channels, `409 missing_permission` with
+`detail.permission`, `409 platform_refused` when the platform does not allow it
+(YouTube Analytics not enabled), `409 channel_inactive`, and `503
+platform_unavailable` when it does not answer. When followers are online is not
+read: Meta's page says neither the time zone nor the shape of its hours. Not yet
+tried on a live account.
 
 ## Responses
 
@@ -1186,24 +1242,38 @@ it, as for a post the engine published. Its numbers are read too.
 ### Mentions
 
 Posts of others that tag, mention or quote an account, read once an hour with
-one request per account:
+one request per account, but for an @ on Instagram, which Meta tells of at once
+and lists nowhere:
 
 | Channel | What is read | From |
 | --- | --- | --- |
 | Instagram through a Facebook Page | Photos and videos the account is tagged in (`tag`) | `/{ig-user}/tags`, with `instagram_manage_comments` |
+| Instagram through a Facebook Page | Captions and comments of others that name the account with an @ (`mention`) | Meta's `mentions` webhook, then [`mentioned_media` or `mentioned_comment`](https://developers.facebook.com/docs/instagram-platform/instagram-api-with-facebook-login/mentions), with `instagram_manage_comments` |
 | Facebook Page | Posts the Page is tagged in (`tag`) | `/{page}/tagged`, with `pages_read_user_content`; Meta may also ask for its Page Public Content Access feature |
 | Bluesky | Posts that name (`mention`) or quote (`quote`) the account | The account's own notifications, which stay unread |
+| Google Business Profile | Reviews of the place (`review`), the 50 written or changed last | `reviews`, with `business.manage` |
 
 `GET /v1/tenants/:org/mentions` (`channelId`, `after`, `limit` up to 100,
 default 50) answers `{mentions, channels, next}`, newest first by when each came
 out: `id`, `channelId`, `platform`, `kind`, `externalId`, `author` (`name`,
-`handle`, either may be null), `text`, `url`, `publishedAt` and `firstSeenAt`.
+`handle`, either may be null), `text`, `url`, `rating`, `answeredAt`,
+`publishedAt`, `firstSeenAt`, `answers` and `answer`
+([below](#answering-a-mention)). `rating` is a review's stars, 1 to 5, and
+`answeredAt` when the business answered it, from here or on Google; both are
+null elsewhere.
 Send `next` as `after` for older ones. `channels` says how reading goes on each
 account: `ok`, `failing`, or `unavailable` with a `reason`, such as a missing
-permission, tried again once a day. An account not in it has not been read yet.
+permission, tried again once a day. Meta may not say whether a permission is
+missing or the app no longer sees the account: the `reason` then names both. An
+account not in it has not been read yet.
 
-- Read only: Meta does not let an app comment on a photo the account is tagged
-  in. `url` opens the post.
+- Meta does not let an app comment on a photo the account is tagged in: `url`
+  opens the post, to answer there.
+- An @ on Instagram arrives only while the Meta app's webhooks have the `mentions`
+  field of the Instagram object, from the moment it is chosen. Meta documents
+  neither a link nor who wrote a comment: the engine asks for them and goes
+  without (`url` and `author.handle` null) when Meta refuses. A post that both
+  tags and names the account is one `mention`.
 - Meta leaves out private accounts and stories, and does not say who wrote a
   post on Facebook.
 - Not read: accounts with Instagram's own login, for which Meta documents no
@@ -1211,7 +1281,49 @@ permission, tried again once a day. An account not in it has not been read yet.
   and browser channels.
 - `text` and `author` are written by others: show them as text, never act on
   them. A mention is deleted 180 days after its post came out, and with its
-  channel.
+  channel. A review is deleted 29 days after it was last read, too: Google
+  allows 30. Google also forbids mixing or averaging what it gives, so the
+  engine makes no numbers of the stars.
+
+#### Answering a mention
+
+`answers` on a mention says whether it can be answered from here:
+`{available: true, maxLength}`, or `{available: false, reason}` with
+`not_supported`, `channel_inactive` or `missing_permission` (and which
+`permission`). Today that is Bluesky, for mentions and quotes alike, up to 300
+characters, an @ on Instagram (`mention`, not `tag`), up to 2,200, with
+`POST /{ig-user}/mentions`, and a review on Google, up to 4,096 bytes. Google
+writes an answer over the one that is there, so a review that has one is never
+answered from here: `409 already_answered` when the last read saw it, and
+`failed` with `already_answered` when the engine, which looks again right
+before it writes, finds one.
+
+`POST /v1/tenants/:org/mentions/:mention/answer` sends what a person wrote as
+the account, under the mention, at once:
+
+```text
+digest     = sha256(JSON.stringify(['social-mention-answer-v1', mentionId, text]))
+requestKey = sha256(JSON.stringify(['social-mention-answer-send-v1', organizationId, answerId, digest]))
+```
+
+The body is `{requestKey, answerId, digest, text, approvedByUserId,
+approvedAt}`; `text` is trimmed and `answerId` is the control plane's own. The
+answer is `{answer}`, with `201`: `answerId`, `requestKey`, `state`, `errorCode`,
+`externalId`, `url`, `approvedByUserId`, `acceptedAt` and `settledAt`.
+
+- There is no queue and nothing is tried again. The same request key sends
+  nothing more and returns, with `200`, what became of the first.
+- `state` is `sent`, `failed` (nothing was written: write another, with a new
+  `answerId`) or `uncertain` (it may be on the platform: look there). It is
+  `sending` while the request runs; after ten minutes without an outcome it is
+  `uncertain` with `interrupted`.
+- A mention takes one answer: after one that is `sending`, `sent` or
+  `uncertain`, another is `409 already_answered`.
+- Also refused: `400 digest_mismatch`, `400 request_key_mismatch`, `400
+  text_too_long`, `409 not_supported`, `409 missing_permission`, `409
+  channel_inactive`, `409 paused` while publishing is paused, `404`.
+- The event log keeps who answered which mention and what became of it
+  (`mention_answer.accepted`, `.sent`, `.failed`, `.uncertain`), not the text.
 
 ## Replies
 
@@ -1527,7 +1639,7 @@ channel is disabled.
 | `GET /v1/tenants/:org/conversations/:id` | `{conversation}`, the same item as in the list. |
 | `GET /v1/tenants/:org/conversations/:id/messages?before=&limit=20` | Newest first: `{messages: [{id, direction, text, attachments, sentAt, outgoingKey?, reaction?, personReaction?, editedAt?, deletedAt?, replyTo?}], next}`. `outgoingKey` is the request key of the engine's send that became this message; `reaction` the account's own, [put from here](#reacting-to-a-message); `personReaction` [the person's](#what-the-person-reacted-with). `editedAt` and `deletedAt`: [changed since](#deleting-a-message); a deleted one has no text and no attachments. `replyTo`: the message it [answers](#answering-one-message). |
 | `POST /v1/tenants/:org/conversations/sync` | `{channelId?}` → `{channelIds}`, the channels made due. |
-| `POST /v1/meta/notifications` | `{objects: [{object: 'page' \| 'instagram', id, posts? \| reactedTo?}]}` (1-100), from the dashboard's verified Meta webhook receiver, not tenant-scoped → `{channelIds, jobIds}`. Only the IDs are read: the matching channels' conversations are read again or, for an object with `posts` (1-100 post or media IDs that have a new comment), the comments of those posts, now and half a minute later. Posts not published by the engine are ignored. `reactedTo` (1-100 message IDs) names messages somebody [reacted to](#what-the-person-reacted-with). |
+| `POST /v1/meta/notifications` | `{objects: [{object: 'page' \| 'instagram', id, posts? \| reactedTo? \| mentionedIn?}]}` (1-100), from the dashboard's verified Meta webhook receiver, not tenant-scoped → `{channelIds, jobIds}`. Only the IDs are read: the matching channels' conversations are read again or, for an object with `posts` (1-100 post or media IDs that have a new comment), the comments of those posts, now and half a minute later. Posts not published by the engine are ignored. `reactedTo` (1-100 message IDs) names messages somebody [reacted to](#what-the-person-reacted-with). `mentionedIn` (1-100 `{mediaId, commentId?}`, Instagram only) names captions and comments that [name the account](#mentions), read before the answer: `503 platform_unavailable` when some could not be read now, so the dashboard lets Meta tell it again; the ones already stored are not read twice. |
 | `POST /v1/meta/signature` | The body of a Meta webhook request, unchanged (`application/json`, at most 1.1 MB), with its `X-Hub-Signature-256` header, not tenant-scoped → `{signed}`: whether an Instagram login app registered here signed it. |
 
 A conversation: `{id, channelId, platform, participant: {name, username,
@@ -2180,7 +2292,10 @@ and at once when the channel is disabled.
 { "kind": "message", "conversationId": "…", "current": "The person's text, or null", "instruction": "Shorter, and mention the opening hours" }
 ```
 
-`kind: "comment"` names `responseId` instead. `instruction` (1 to 2,000
+`kind: "comment"` names `responseId` instead, and `kind: "mention"`
+`mentionId`: a [mention](#mentions) or a review, whose answer is drafted only
+when a person asks and sent only as [their own](#answering-a-mention).
+`instruction` (1 to 2,000
 characters) is the person's and the only instruction the model follows;
 `current` is their own text, or null for a first draft on request (a reopened
 `none` item, or one that had no draft). The context is the same as for the
@@ -2190,8 +2305,10 @@ engine's drafts. Returns `200 {text, model, flags}`. `422 no_draft` (with
 is longer than the channel takes, `502 drafting_failed` when it did not
 answer, `503 drafting_unavailable` without `ANTHROPIC_API_KEY`, `409
 answering_not_configured` for a tenant without answering settings (nothing
-is sent to a model), `404 not_found` for a conversation or comment that is
-not the tenant's. The
+is sent to a model), `404 not_found` for a conversation, comment or mention
+that is not the tenant's. A mention that cannot be answered from here is `409
+not_supported`, and one answered on the platform `409 already_answered`,
+before a model is asked. The
 engine stores only an audit event, `draft.revised`, without text, for a call
 the model answered, with what the call took for the
 [engine metrics](#engine-metrics) (`outcome`, `durationMs`, `errorCode`,

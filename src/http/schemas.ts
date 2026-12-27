@@ -36,7 +36,8 @@ const requestKeyList = (max: number) => z.string().max(max * 65).transform(value
 export const cursor = z.string().min(1).max(500).regex(/^[A-Za-z0-9_-]+$/)
 
 export const bodies = {
-  connectStart: z.strictObject({ organizationId, providerAppId: identifier }),
+  connectStart: z.strictObject({ organizationId, providerAppId: identifier, accountIds: z.array(z.string().min(1).max(300)).min(1).max(50).optional() }),
+  connectChoice: z.strictObject({ organizationId, state: z.string().min(1).max(500) }),
   connectFinish: z.strictObject({ organizationId, state: z.string().min(1).max(500), code: z.string().min(1).max(4_000) }),
   eraseTenant: z.strictObject({ confirm: organizationId }),
   publishing: z.strictObject({ paused: z.boolean(), pausedChannelIds: z.array(z.uuid()).max(1_000),
@@ -51,8 +52,11 @@ export const bodies = {
     /** The posts that have a new comment, by any ID Meta gives them; without it, the messages have news. */
     posts: z.array(z.string().regex(/^\d{1,30}(_\d{1,30})?$/)).min(1).max(100).optional(),
     /** Messages somebody put a reaction on, or took one from. */
-    reactedTo: z.array(z.string().regex(/^[A-Za-z0-9_.=:+/-]{1,400}$/)).min(1).max(100).optional() })
-    .refine(value => !value.posts || !value.reactedTo, 'posts and reactedTo go in objects of their own')).min(1).max(100) }),
+    reactedTo: z.array(z.string().regex(/^[A-Za-z0-9_.=:+/-]{1,400}$/)).min(1).max(100).optional(),
+    /** Captions, or comments, that name the Instagram account. */
+    mentionedIn: z.array(z.strictObject({ mediaId: z.string().regex(/^\d{1,30}$/), commentId: z.string().regex(/^\d{1,30}$/).optional() })).min(1).max(100).optional() })
+    .refine(value => [value.posts, value.reactedTo, value.mentionedIn].filter(Boolean).length < 2, 'posts, reactedTo and mentionedIn go in objects of their own')
+    .refine(value => !value.mentionedIn || value.object === 'instagram', 'mentionedIn is for Instagram accounts')).min(1).max(100) }),
   outboxAck: z.strictObject({ ids: z.array(z.uuid()).min(1).max(200) }),
   reconcileJob: z.strictObject({ organizationId }),
 }
@@ -67,6 +71,7 @@ export const queries = {
   metricsHistory: z.object({ jobIds: uuidList(20) }),
   metricsDays: z.object({ jobIds: uuidList(20), days: z.coerce.number().int().min(1).max(90).default(30) }),
   channelMetrics: z.object({ channelIds: uuidList(100).optional(), days: z.coerce.number().int().min(1).max(maxHistoryDays).default(30) }),
+  metricsRollups: z.object({ channelIds: uuidList(100).optional(), days: z.coerce.number().int().min(1).max(maxHistoryDays).default(28) }),
   responses: z.object({ jobIds: uuidList(50).optional(), channelId: z.uuid().optional(), after: cursor.optional(), before: cursor.optional(), limit: z.coerce.number().int().min(1).max(200).default(50) })
     .refine(query => !query.after || !query.before, 'after or before, not both'),
   replies: z.object({ requestKeys: requestKeyList(50) }),

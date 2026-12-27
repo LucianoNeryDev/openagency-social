@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { facebookVideoId } from '../src/platforms/meta/activity.js'
 import { MetaAdapter } from '../src/platforms/meta/adapter.js'
 import { appSecretProof, GraphError } from '../src/platforms/meta/graph.js'
-import { PostGone, RateLimited, type MediaInfo, type PublishInput, type ResolvedProviderApp } from '../src/platforms/types.js'
+import { PostGone, RateLimited, type MediaInfo, type MentionPlace, type PublishInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { mediaFile } from './fixtures/media.js'
 
 const app: ResolvedProviderApp = { id: 'meta-test', platform: 'meta', externalAppId: '111', secret: 'app-secret-123', settings: { configId: '222' } }
@@ -616,6 +616,27 @@ describe('Meta account metrics', () => {
       since: String(Date.parse('2030-01-01T00:00:00Z') / 1000), until: String(Date.parse('2030-01-02T00:00:00Z') / 1000) })
   })
 
+  it('reads who follows an Instagram account, one breakdown at a time', async () => {
+    const groups = (key: string, results: Array<[string, number]>) => json({ data: [{ name: 'follower_demographics', total_value: { breakdowns: [
+      { dimension_keys: ['timeframe', key], results: results.map(([value, people]) => ({ dimension_values: ['LAST_90_DAYS', value], value: people })) }] } }] })
+    const { adapter, calls } = fakeGraph([groups('age', [['65+', 4], ['18-24', 30], ['25-34', 90]]), groups('gender', [['M', 40], ['F', 80], ['U', 4]]),
+      groups('country', [['CH', 5], ['IT', 119]]), json({ data: [] })])
+    expect(await adapter.audience(app, { channel: account, token: 'page-token-abc' })).toEqual({ of: 'followers', days: null,
+      ages: { unit: 'people', groups: [{ key: '18-24', value: 30 }, { key: '25-34', value: 90 }, { key: '65+', value: 4 }] },
+      genders: { unit: 'people', groups: [{ key: 'female', value: 80 }, { key: 'male', value: 40 }, { key: 'other', value: 4 }] },
+      countries: { unit: 'people', groups: [{ key: 'IT', value: 119 }, { key: 'CH', value: 5 }] }, cities: null })
+    expect(calls.map(call => call.url.searchParams.get('breakdown'))).toEqual(['age', 'gender', 'country', 'city'])
+    expect(Object.fromEntries(calls[0]!.url.searchParams)).toMatchObject({ metric: 'follower_demographics', period: 'lifetime', metric_type: 'total_value' })
+    // One the account does not have hides only itself; a missing permission is all of them.
+    const partial = fakeGraph([groups('age', [['18-24', 1]]), graphError(400, 100), graphError(400, 100), graphError(400, 100)])
+    expect(await partial.adapter.audience(app, { channel: account, token: 'page-token-abc' })).toMatchObject({ ages: { groups: [{ key: '18-24', value: 1 }] }, genders: null })
+    const refused = fakeGraph(Array.from({ length: 4 }, () => graphError(403, 10)))
+    expect(await refused.adapter.audience(app, { channel: account, token: 'page-token-abc' })).toEqual({ refused: 'instagram_manage_insights' })
+    // Meta retired a Page's.
+    expect(await adapter.audience(app, { channel: page, token: 'page-token-abc' })).toEqual({ refused: null })
+    expect(adapter.limits('facebook_page')).not.toHaveProperty('showsAudience')
+  })
+
   it('spends one budget call for each request after the first, refused insights included', async () => {
     const refusedInsights = fakeGraph([json({ fan_count: 88 }), graphError(403, 10), graphError(403, 10), graphError(403, 10), graphError(403, 10)])
     let spent = 0
@@ -884,6 +905,41 @@ describe('Meta posts that tag the account', () => {
     expect(calls.map(call => call.url.pathname)).toEqual(['/v26.0/17841400000000000/tags'])
   })
 
+  it('reads a caption or a comment that names an Instagram account, with a link when Meta gives one', async () => {
+    const read = (answers: Parameters<typeof fakeGraph>[0], place: MentionPlace, handle?: string) => {
+      const { adapter, calls } = fakeGraph(answers)
+      return { result: adapter.mention(app, { channel: { ...account, ...(handle ? { handle } : {}) }, token: 'page-token-abc', place }), fields: () => calls.map(call => call.url.searchParams.get('fields')), calls }
+    }
+    const caption = { id: '17900', caption: 'Pranzo da studio', username: 'anna', timestamp: '2030-01-02T09:00:00+0000' }
+    const linked = read([json({ mentioned_media: { ...caption, permalink: 'https://www.instagram.com/p/x/' }, id: account.externalId })], { mediaId: '17900' })
+    expect(await linked.result).toEqual({ externalId: '17900', kind: 'mention', authorName: null, authorHandle: 'anna', text: 'Pranzo da studio', url: 'https://www.instagram.com/p/x/', publishedAt: new Date('2030-01-02T09:00:00Z') })
+    expect([linked.calls[0]!.url.pathname, linked.fields()]).toEqual(['/v26.0/17841400000000000', ['mentioned_media.media_id(17900){id,caption,username,timestamp,permalink}']])
+
+    // Without the fields its reference leaves out, when Meta refuses them.
+    const comment = read([graphError(400, 100), json({ mentioned_comment: { id: '18000', text: '@studio guarda', timestamp: '2030-01-02T09:00:00+0000' }, id: account.externalId })], { mediaId: '17900', commentId: '18000' })
+    expect(await comment.result).toMatchObject({ externalId: '17900_18000', kind: 'mention', authorHandle: null, text: '@studio guarda', url: null })
+    expect(comment.fields()).toEqual(['mentioned_comment.comment_id(18000){id,text,timestamp,username,media{permalink}}', 'mentioned_comment.comment_id(18000){id,text,timestamp}'])
+
+    expect(await read([json({ mentioned_media: caption })], { mediaId: '17900' }, 'Anna').result).toBeNull()
+    const gone = read([graphError(400, 100, { error_subcode: 33 })], { mediaId: '17900' })
+    await expect(gone.result).rejects.toBeInstanceOf(GraphError)
+    expect(gone.calls).toHaveLength(1)
+    await expect(read([graphError(400, 32)], { mediaId: '17900' }).result).rejects.toBeInstanceOf(RateLimited)
+  })
+
+  it('answers under the caption or the comment, and not under a photo tag', async () => {
+    const { adapter, calls } = fakeGraph([json({ id: '1' }), json({ id: '2' }), graphError(400, 100, { error_subcode: 33 }), () => { throw new Error('reset') }])
+    expect([adapter.mentionAnswerRules('instagram_account', 'mention'), adapter.mentionAnswerRules('instagram_account', 'tag'), adapter.mentionAnswerRules('facebook_page', 'tag')])
+      .toEqual([{ permission: 'instagram_manage_comments', maxLength: 2_200 }, null, null])
+    const answer = (mentionExternalId: string) => adapter.answerMention(app, { channel: account, token: 'page-token-abc', mentionExternalId, text: 'Grazie!' })
+    expect(await answer('17900')).toEqual({ kind: 'sent', externalId: '1' })
+    expect(await answer('17900_18000')).toEqual({ kind: 'sent', externalId: '2' })
+    expect(calls.map(({ method, url, body }) => [method, url.pathname, ...['media_id', 'comment_id', 'message'].map(key => (body as URLSearchParams).get(key))])).toEqual([
+      ['POST', '/v26.0/17841400000000000/mentions', '17900', null, 'Grazie!'], ['POST', '/v26.0/17841400000000000/mentions', '17900', '18000', 'Grazie!']])
+    expect(await answer('17900')).toMatchObject({ kind: 'failed', code: 'comment_gone' })
+    expect(await answer('17900')).toMatchObject({ kind: 'uncertain' })
+  })
+
   it('reads who tagged a Page, without the Page\'s own posts', async () => {
     const { adapter, calls } = fakeGraph([json({ data: [
       { id: '55_1', message: 'Grazie a @Studio', created_time: '2030-01-02T09:00:00+0000', permalink_url: 'https://www.facebook.com/55/posts/1' },
@@ -894,9 +950,11 @@ describe('Meta posts that tag the account', () => {
   })
 
   it('says which permission is missing, and leaves any other failure to the retry', async () => {
-    const { adapter } = fakeGraph([graphError(403, 10), graphError(403, 200), graphError(400, 32), graphError(400, 100)])
+    const { adapter } = fakeGraph([graphError(403, 10), graphError(403, 200), graphError(400, 100, { error_subcode: 33 }), graphError(400, 32), graphError(400, 100)])
     expect(await adapter.mentions(app, { channel: page, token: 't' })).toMatchObject({ kind: 'unavailable', reason: expect.stringContaining('pages_read_user_content') })
     expect(await adapter.mentions(app, { channel: account, token: 't' })).toMatchObject({ kind: 'unavailable', reason: expect.stringContaining('instagram_manage_comments') })
+    // Meta does not say which of the two it is: neither does the reason.
+    expect(await adapter.mentions(app, { channel: account, token: 't' })).toMatchObject({ kind: 'unavailable', reason: expect.stringMatching(/permission is missing, or/) })
     await expect(adapter.mentions(app, { channel: page, token: 't' })).rejects.toBeInstanceOf(RateLimited)
     await expect(adapter.mentions(app, { channel: page, token: 't' })).rejects.toBeInstanceOf(GraphError)
   })

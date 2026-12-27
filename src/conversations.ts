@@ -12,7 +12,8 @@ import { notFound } from './errors.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
 import { isSyntheticId } from './platforms/browser/protocol.js'
-import { RateLimited, ReauthRequired, type PlatformAdapter, type PlatformConversation, type PlatformMessage } from './platforms/types.js'
+import { notifyMentions } from './mentions.js'
+import { RateLimited, ReauthRequired, type MentionPlace, type PlatformAdapter, type PlatformConversation, type PlatformMessage } from './platforms/types.js'
 import { decodeCursor, encodeCursor, notifyComments, responseRetryDelayMs } from './responses.js'
 import { messagesRetentionMs } from './retention.js'
 import { emitWebhookEvents } from './webhooks.js'
@@ -105,16 +106,24 @@ export async function requestConversationSync(context: EngineContext, organizati
  * an object that names `posts`, the comments of those posts. `reactedTo`
  * names messages somebody reacted to: Meta does not say that a reaction moves
  * a conversation's `updated_time`, so theirs are read whatever it says.
+ * `mentionedIn` names what somebody named an Instagram account in: read last,
+ * since one that cannot be read now fails the request (`notifyMentions`).
  */
-export async function notifyMeta(context: EngineContext, objects: Array<{ object: 'page' | 'instagram', id: string, posts?: string[] | undefined, reactedTo?: string[] | undefined }>) {
+export async function notifyMeta(context: EngineContext, objects: Array<{ object: 'page' | 'instagram', id: string, posts?: string[] | undefined, reactedTo?: string[] | undefined, mentionedIn?: MentionPlace[] | undefined }>) {
   const jobIds: string[] = []
   for (const { posts, ...object } of objects) if (posts) jobIds.push(...await notifyComments(context, metaChannels([object])!, posts))
-  const matching = metaChannels(objects.filter(value => !value.posts))
-  if (!matching) return { channelIds: [], jobIds }
+  const channelIds = await notifyMessages(context, objects.filter(value => !value.posts && !value.mentionedIn))
+  await notifyMentions(context, objects.flatMap(({ id, mentionedIn }) => mentionedIn ? [{ id, mentionedIn }] : []))
+  return { channelIds, jobIds }
+}
+
+async function notifyMessages(context: EngineContext, objects: Array<{ object: 'page' | 'instagram', id: string, reactedTo?: string[] | undefined }>) {
+  const matching = metaChannels(objects)
+  if (!matching) return []
   await ensureChecks(context, matching)
   for (const { reactedTo, ...object } of objects) if (reactedTo?.length) await readAgain(context, metaChannels([object])!, reactedTo)
   const ids = context.db.select({ id: channels.id }).from(channels).where(matching)
-  return { channelIds: await makeDue(context.db, inArray(conversationChecks.channelId, ids), clock(context)), jobIds }
+  return makeDue(context.db, inArray(conversationChecks.channelId, ids), clock(context))
 }
 
 /**

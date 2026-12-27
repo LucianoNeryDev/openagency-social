@@ -7,15 +7,19 @@ import type { Executor } from './db/client.js'
 import { channelMetrics, channels, mentionChecks, mentions } from './db/schema.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
+import { mentionAnswers } from './mention-answers.js'
 import { metricsRetryDelayMs } from './metrics.js'
 import { notPaused, pauseForRateLimit, SlowDown } from './pause.js'
-import { RateLimited, ReauthRequired, type PlatformMention } from './platforms/types.js'
+import { EngineError } from './errors.js'
+import { GraphError } from './platforms/meta/graph.js'
+import { RateLimited, ReauthRequired, type MentionPlace, type PlatformMention } from './platforms/types.js'
+import { mentionAnswerAvailability } from './reply-availability.js'
 import { decodeCursor, encodeCursor } from './responses.js'
 import { markNeedsReauth } from './token-check.js'
 
-// Posts of others that tag, mention or quote the account (docs/api.md,
-// "Mentions"). Read only: the content is untrusted, is stored as text, and
-// nothing here writes to a platform.
+// Posts of others that tag, mention or quote the account, and reviews of a
+// business (docs/api.md, "Mentions"). The content is untrusted and is stored as text, and nothing here
+// writes to a platform: answers are in mention-answers.ts.
 
 const dayMs = 86_400_000
 
@@ -28,6 +32,8 @@ export const mentionReadIntervalMs = 60 * 60_000
 export const unavailableMentionRetryMs = dayMs
 /** Third-party personal data, kept as long as comments: 180 days after the post came out. */
 export const mentionsRetentionMs = 180 * dayMs
+/** Google lets a review be kept 30 days from when it was read: one no longer among those read every hour goes a day before. */
+export const reviewsUnreadMs = 29 * dayMs
 
 /** Stores one read; what is stored already takes the newest text and address. Returns how many are new. */
 export async function storeMentions(executor: Executor, channel: { id: string, organizationId: string }, found: PlatformMention[], now: Date) {
@@ -37,7 +43,10 @@ export async function storeMentions(executor: Executor, channel: { id: string, o
   if (!unique.length) return 0
   const rows = await executor.insert(mentions).values(unique.map(mention => ({ organizationId: channel.organizationId, channelId: channel.id, ...mention, firstSeenAt: now, updatedAt: now })))
     .onConflictDoUpdate({ target: [mentions.channelId, mentions.externalId], set: {
-      kind: sql`excluded.kind`, authorName: sql`excluded.author_name`, authorHandle: sql`excluded.author_handle`, text: sql`excluded.text`, url: sql`excluded.url`, updatedAt: now,
+      // A post can both tag the account and name it: it stays the one that can be answered, with the link only the other read gives.
+      kind: sql`case when ${mentions.kind} = 'mention' then ${mentions.kind} else excluded.kind end`, authorName: sql`coalesce(excluded.author_name, ${mentions.authorName})`,
+      authorHandle: sql`coalesce(excluded.author_handle, ${mentions.authorHandle})`, text: sql`excluded.text`, url: sql`coalesce(excluded.url, ${mentions.url})`,
+      rating: sql`excluded.rating`, answeredAt: sql`excluded.answered_at`, updatedAt: now,
     } }).returning({ firstSeenAt: mentions.firstSeenAt })
   return rows.filter(row => row.firstSeenAt.getTime() === now.getTime()).length
 }
@@ -101,6 +110,70 @@ export async function collectDueMentions(context: EngineContext, budget?: CallBu
   return { read, failed }
 }
 
+/** Mentions read for one notification at once; a longer one is told again, and those already stored are not read twice. */
+const readsPerNotification = 20
+
+/**
+ * Meta told the dashboard that somebody named these Instagram accounts, in a
+ * caption or a comment. It tells once, in no list to read later, so one that
+ * cannot be read now is a 503: the dashboard passes it to Meta, which tells it
+ * again. What Meta will not show, however often it is asked, is dropped.
+ */
+export async function notifyMentions(context: EngineContext, objects: Array<{ id: string, mentionedIn: MentionPlace[] }>) {
+  let left = readsPerNotification
+  let again = false
+  for (const { id, mentionedIn } of objects) {
+    const rows = await context.db.select({ channel: channels, pausedUntil: channelMetrics.pausedUntil }).from(channels).leftJoin(channelMetrics, eq(channelMetrics.channelId, channels.id))
+      .where(and(eq(channels.platform, 'meta'), eq(channels.kind, 'instagram_account'), eq(channels.externalId, id), eq(channels.status, 'active'), isNotNull(channels.providerAppId)))
+    for (const { channel, pausedUntil } of rows) {
+      const adapter = context.adapters.get(channel.platform)
+      if (!adapter?.mention) continue
+      const known = new Set((await context.db.select({ externalId: mentions.externalId }).from(mentions).where(and(eq(mentions.channelId, channel.id), eq(mentions.kind, 'mention'),
+        inArray(mentions.externalId, mentionedIn.map(mentionId))))).map(row => row.externalId))
+      const places = mentionedIn.filter(place => !known.has(mentionId(place)))
+      if (!places.length) continue
+      if (pausedUntil && pausedUntil > clock(context)) {
+        again = true
+        continue
+      }
+      const slowDown = new SlowDown()
+      try {
+        const { app, token } = await channelDriver(context, context.db, channel)
+        for (const place of places) {
+          if (left-- <= 0) {
+            again = true
+            break
+          }
+          try {
+            const found = await adapter.mention(app, { channel: channelTarget(channel), token, slowDown: slowDown.note, place })
+            if (found) await storeMentions(context.db, channel, [found], clock(context))
+          } catch (error) {
+            if (error instanceof RateLimited || error instanceof ReauthRequired) throw error
+            const passing = passes(error)
+            again ||= passing
+            log('warn', 'mention not read', { channelId: channel.id, again: passing, ...errorFields(error) })
+          }
+        }
+        await slowDown.apply(context.db, channel, clock(context))
+      } catch (error) {
+        if (error instanceof ReauthRequired) {
+          await markNeedsReauth(context, channel, 'read_refused')
+          continue
+        }
+        again = true
+        if (error instanceof RateLimited) await pauseForRateLimit(context.db, channel, error, clock(context))
+        else log('warn', 'mentions not read', { channelId: channel.id, ...errorFields(error) })
+      }
+    }
+  }
+  if (again) throw new EngineError(503, 'platform_unavailable', 'Some mentions could not be read now; tell again later')
+}
+
+/** As the adapter names a stored one. */
+const mentionId = (place: MentionPlace) => place.commentId ? `${place.mediaId}_${place.commentId}` : place.mediaId
+/** Whether a failed read may work later: no answer, or one Meta says is passing. */
+const passes = (error: unknown) => error instanceof GraphError && (error.failure.kind !== 'http' || error.failure.transient || error.failure.status >= 500)
+
 /**
  * The tenant's mentions, newest first by when they came out; `after`
  * continues from the previous page. `channels` says how reading goes on each
@@ -108,29 +181,33 @@ export async function collectDueMentions(context: EngineContext, budget?: CallBu
  */
 export async function listMentions(context: EngineContext, organizationId: string, options: { channelId?: string | undefined, after?: string | undefined, limit: number }) {
   const after = options.after ? decodeCursor(options.after) : null
-  const rows = await context.db.select({ mention: mentions, platform: channels.platform }).from(mentions).innerJoin(channels, eq(channels.id, mentions.channelId))
+  const rows = await context.db.select({ mention: mentions, channel: channels }).from(mentions).innerJoin(channels, eq(channels.id, mentions.channelId))
     .where(and(eq(mentions.organizationId, organizationId), options.channelId ? eq(mentions.channelId, options.channelId) : undefined,
       after ? sql`(${mentions.publishedAt}, ${mentions.id}) < (${after.firstSeenAt}, ${after.id})` : undefined))
     .orderBy(desc(mentions.publishedAt), desc(mentions.id)).limit(options.limit)
   const checks = await context.db.select({ check: mentionChecks }).from(mentionChecks).innerJoin(channels, eq(channels.id, mentionChecks.channelId))
     .where(and(eq(mentionChecks.organizationId, organizationId), eq(channels.status, 'active'), options.channelId ? eq(mentionChecks.channelId, options.channelId) : undefined))
     .orderBy(mentionChecks.channelId)
+  const answers = await mentionAnswers(context.db, organizationId, rows.map(row => row.mention.id))
   const end = rows.at(-1)?.mention
   return {
-    mentions: rows.map(({ mention, platform }) => ({ id: mention.id, channelId: mention.channelId, platform, kind: mention.kind, externalId: mention.externalId,
+    mentions: rows.map(({ mention, channel }) => ({ id: mention.id, channelId: mention.channelId, platform: channel.platform, kind: mention.kind, externalId: mention.externalId,
       author: { name: mention.authorName, handle: mention.authorHandle }, text: mention.text, url: mention.url,
-      publishedAt: mention.publishedAt.toISOString(), firstSeenAt: mention.firstSeenAt.toISOString() })),
+      rating: mention.rating, answeredAt: mention.answeredAt?.toISOString() ?? null,
+      publishedAt: mention.publishedAt.toISOString(), firstSeenAt: mention.firstSeenAt.toISOString(),
+      answers: mentionAnswerAvailability(context, channel, mention.kind), answer: answers.get(mention.id) ?? null })),
     channels: checks.map(({ check }) => ({ channelId: check.channelId, state: check.state, reason: check.reason, checkedAt: check.checkedAt?.toISOString() ?? null })),
     next: end && rows.length === options.limit ? encodeCursor(end.publishedAt, end.id) : null,
   }
 }
 
-/** Mentions past retention, and those of disabled channels. */
+/** Mentions past retention, reviews not read again for too long, and those of disabled channels. */
 export async function expireMentions(executor: Executor, now: number) {
   const disabled = executor.select({ id: channels.id }).from(channels).where(eq(channels.status, 'disabled'))
   const old = await executor.delete(mentions).where(lt(mentions.publishedAt, new Date(now - mentionsRetentionMs))).returning({ id: mentions.id })
+  const unread = await executor.delete(mentions).where(and(eq(mentions.kind, 'review'), lt(mentions.updatedAt, new Date(now - reviewsUnreadMs)))).returning({ id: mentions.id })
   const left = await executor.delete(mentions).where(inArray(mentions.channelId, disabled)).returning({ id: mentions.id })
-  return old.length + left.length
+  return old.length + unread.length + left.length
 }
 
 /** Mentions of one channel and how reading them went, removed when it is disabled. */

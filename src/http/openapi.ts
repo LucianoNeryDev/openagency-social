@@ -11,6 +11,7 @@ import { editPostSchema } from '../post-editing.js'
 import { messageSubmissionSchema } from '../messages.js'
 import { replySubmissionSchema } from '../replies.js'
 import { engagementCommentSchema } from '../engagement.js'
+import { mentionAnswerSchema } from '../mention-answers.js'
 import { deleteMessageSchema } from '../message-changes.js'
 import { likeCommentSchema, messageReactionSchema } from '../reactions.js'
 import { deleteReplySchema, hideCommentSchema } from '../moderation.js'
@@ -50,11 +51,13 @@ export const operations: Operation[] = [
   { method: 'get', path: '/readyz', tag: 'Health', summary: 'Readiness: database, publishing, answering and retention health', public: true },
   { method: 'post', path: '/v1/connect/start', tag: 'Channels', summary: 'Start an OAuth connection through a provider app', body: bodies.connectStart },
   { method: 'post', path: '/v1/connect/finish', tag: 'Channels', summary: 'Finish an OAuth connection and store its channels', body: bodies.connectFinish },
+  { method: 'post', path: '/v1/connect/choice', tag: 'Channels', summary: 'What a sign-in that gave several accounts offers to pick from', body: bodies.connectChoice },
   { method: 'delete', path: '/v1/tenants/:org', tag: 'Tenants', summary: 'Erase everything the engine holds for a tenant', body: bodies.eraseTenant },
   { method: 'post', path: '/v1/tenants/:org/bluesky/accounts', tag: 'Channels', summary: 'Connect a Bluesky account with an app password', body: blueskyConnectSchema, status: 201 },
   { method: 'get', path: '/v1/tenants/:org/channels', tag: 'Channels', summary: 'List the tenant\'s channels' },
   { method: 'post', path: '/v1/tenants/:org/channels/:channel/disable', tag: 'Channels', summary: 'Disable a channel and delete its credential and third-party data' },
   { method: 'get', path: '/v1/tenants/:org/channels/:channel/place', tag: 'Channels', summary: 'Read the account\'s own place, for a post to say it is at' },
+  { method: 'get', path: '/v1/tenants/:org/channels/:channel/audience', tag: 'Analytics', summary: 'Who follows or watches the channel, by age, gender, country and city' },
   { method: 'get', path: '/v1/tenants/:org/channels/:channel/audio', tag: 'Channels', summary: 'Find a track of the platform\'s library, for a reel to play', query: queries.audio },
   { method: 'get', path: '/v1/tenants/:org/publishing', tag: 'Publishing', summary: 'Read pause, daily limit and time zone' },
   { method: 'put', path: '/v1/tenants/:org/publishing', tag: 'Publishing', summary: 'Set pause, daily limit and time zone', body: bodies.publishing },
@@ -80,8 +83,10 @@ export const operations: Operation[] = [
   { method: 'get', path: '/v1/tenants/:org/metrics/history', tag: 'Analytics', summary: 'Metric samples of published jobs, oldest first', query: queries.metricsHistory },
   { method: 'get', path: '/v1/tenants/:org/metrics/days', tag: 'Analytics', summary: 'Daily numbers of published jobs, oldest first', query: queries.metricsDays },
   { method: 'get', path: '/v1/tenants/:org/channel-metrics', tag: 'Analytics', summary: 'Account numbers and their history', query: queries.channelMetrics },
+  { method: 'get', path: '/v1/tenants/:org/metrics/rollups', tag: 'Analytics', summary: 'Stored per-channel daily rollups', query: queries.metricsRollups },
   { method: 'get', path: '/v1/tenants/:org/outside-posts', tag: 'Comments', summary: 'Posts made outside the engine whose comments it reads' },
   { method: 'get', path: '/v1/tenants/:org/mentions', tag: 'Comments', summary: 'Posts of others that tag, mention or quote the accounts, newest first', query: queries.mentions },
+  { method: 'post', path: '/v1/tenants/:org/mentions/:mention/answer', tag: 'Comments', summary: 'Answer a mention as the account', body: mentionAnswerSchema, status: 201, repeat: 200 },
   { method: 'get', path: '/v1/tenants/:org/responses', tag: 'Comments', summary: 'Comments on published posts, and how reading them goes', query: queries.responses },
   { method: 'post', path: '/v1/tenants/:org/responses/watch', tag: 'Comments', summary: 'Read these posts\' comments every 30 seconds for five minutes', body: bodies.watchResponses },
   { method: 'put', path: '/v1/tenants/:org/responses/:response/hidden', tag: 'Comments', summary: 'Hide a comment on the platform, or show it again', body: hideCommentSchema },
@@ -97,7 +102,7 @@ export const operations: Operation[] = [
   { method: 'get', path: '/v1/tenants/:org/conversations/:conversation', tag: 'Direct messages', summary: 'Read one conversation' },
   { method: 'get', path: '/v1/tenants/:org/conversations/:conversation/messages', tag: 'Direct messages', summary: 'A conversation\'s messages, newest first',
     query: queries.conversationMessages },
-  { method: 'post', path: '/v1/meta/notifications', tag: 'Notifications', summary: 'Pages and Instagram accounts Meta says have new messages or reactions, or posts of theirs with a new comment (IDs only)', body: bodies.metaNotifications },
+  { method: 'post', path: '/v1/meta/notifications', tag: 'Notifications', summary: 'Pages and Instagram accounts Meta says have new messages or reactions, posts of theirs with a new comment, or posts of others that name them (IDs only)', body: bodies.metaNotifications },
   { method: 'post', path: '/v1/meta/signature', tag: 'Notifications', summary: 'Whether an Instagram login app registered here signed a notification, by its X-Hub-Signature-256',
     rawBody: { contentType: 'application/json', description: 'The raw body Meta signed, at most 1.1 MB' } },
   { method: 'post', path: '/v1/whatsapp/notifications', tag: 'Notifications', summary: 'A WhatsApp notification as Meta sent it, with its X-Hub-Signature-256',
