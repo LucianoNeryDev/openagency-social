@@ -2021,7 +2021,41 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       const quiet = await readResponses(context, org, { after: appended.cursor!, limit: 50 })
       expect(quiet).toMatchObject({ responses: [], cursor: appended.cursor })
       expect((await readResponses(context, org, { limit: 1 })).responses.map(item => item.externalId)).toEqual(['c3'])
-      expect(await readResponses(context, 'other-org', { limit: 50, jobIds: [job!.id] })).toEqual({ responses: [], status: [], cursor: null })
+      expect(await readResponses(context, 'other-org', { limit: 50, jobIds: [job!.id] })).toEqual({ responses: [], status: [], cursor: null, next: null })
+    })
+
+    it('reads back through the comments a page at a time, of one channel when asked', async () => {
+      const { channels: [channel, other], jobs: created } = await published(['Bottega', 'Altra'])
+      const job = created.find(value => value.channelId === channel!.id)!, second = created.find(value => value.channelId === other!.id)!
+      const at = (seconds: number) => new Date(now.getTime() + seconds * 1000)
+      // Two seen in the same second: neither is skipped nor read twice.
+      const seen: Array<[typeof job, string, number]> = [[job, 'a1', 0], [job, 'a2', 1], [job, 'a3', 1], [second, 'b1', 2], [second, 'b2', 3], [job, 'a4', 4]]
+      await db.insert(postResponses).values(seen.map(([of, externalId, seconds]) => ({ organizationId: org, channelId: of.channelId, jobId: of.id, externalId, text: externalId,
+        publishedAt: at(seconds), firstSeenAt: at(seconds), updatedAt: at(seconds) })))
+      const pages = async (options: { channelId?: string, jobIds?: string[] }) => {
+        const read: string[][] = []
+        let before: string | undefined
+        for (let page = 0; page < 5; page++) {
+          const result = await readResponses(context, org, { ...options, before, limit: 2 })
+          read.push(result.responses.map(item => item.externalId))
+          if (!result.next) break
+          before = result.next
+        }
+        return read
+      }
+      const all = await pages({})
+      expect([all[0], all[1]!.slice(0, 1), all.flat().sort()]).toEqual([['a4', 'b2'], ['b1'], ['a1', 'a2', 'a3', 'a4', 'b1', 'b2']])
+      expect(await pages({ channelId: other!.id })).toEqual([['b2', 'b1'], []])
+      const mine = await pages({ channelId: channel!.id })
+      expect([mine[0]![0], mine.flat().sort()]).toEqual(['a4', ['a1', 'a2', 'a3', 'a4']])
+      expect((await readResponses(context, org, { channelId: other!.id, limit: 50 })).status.map(row => row.jobId)).toEqual([second.id])
+
+      // Going on from the newest is unchanged, and says nothing of what is older.
+      const newest = await readResponses(context, org, { channelId: channel!.id, limit: 1 })
+      expect(await readResponses(context, org, { channelId: channel!.id, after: newest.cursor!, limit: 50 })).toMatchObject({ responses: [], cursor: newest.cursor, next: null })
+      await db.insert(postResponses).values({ organizationId: org, channelId: other!.id, jobId: second.id, externalId: 'b3', text: 'b3', publishedAt: at(9), firstSeenAt: at(9), updatedAt: at(9) })
+      expect((await readResponses(context, org, { channelId: channel!.id, after: newest.cursor!, limit: 50 })).responses).toEqual([])
+      expect((await readResponses(context, 'other-org', { channelId: channel!.id, limit: 50 }))).toEqual({ responses: [], status: [], cursor: null, next: null })
     })
 
     it('checks one post per channel at a time, by age cadence and within the call budget', async () => {
@@ -2328,7 +2362,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
           days: [{ day: pacificDay(new Date(job!.publishAt)), values: { views: 30, watchTimeSeconds: 60 }, collectedAt: now.toISOString() }] }] } })
         const responses = await call(`/v1/tenants/${org}/responses?jobIds=${job!.id}&limit=10`)
         expect(responses.status).toBe(200)
-        expect(Object.keys(responses.body).sort()).toEqual(['cursor', 'responses', 'status'])
+        expect(Object.keys(responses.body).sort()).toEqual(['cursor', 'next', 'responses', 'status'])
         expect(responses.body.responses).toMatchObject([{ externalId: 'c1', jobId: job!.id, author: { name: 'Mario Rossi', handle: null } }])
         expect(await call(`/v1/tenants/${org}/responses/watch`, { method: 'POST', body: JSON.stringify({ jobIds: [job!.id] }) }))
           .toEqual({ status: 200, body: { watchUntil: new Date(now.getTime() + 5 * minute).toISOString() } })
@@ -2336,7 +2370,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
         expect(await call(`/v1/tenants/other-org/channel-metrics?channelIds=${channel!.id}`)).toEqual({ status: 200, body: { channels: [] } })
         expect(await call(`/v1/tenants/other-org/metrics/history?jobIds=${job!.id}`)).toEqual({ status: 200, body: { history: [] } })
         expect(await call(`/v1/tenants/other-org/metrics/days?jobIds=${job!.id}`)).toEqual({ status: 200, body: { days: [] } })
-        expect(await call(`/v1/tenants/other-org/responses`)).toEqual({ status: 200, body: { responses: [], status: [], cursor: null } })
+        expect(await call(`/v1/tenants/other-org/responses`)).toEqual({ status: 200, body: { responses: [], status: [], cursor: null, next: null } })
         // Restore answers per job; another tenant's post is not found.
         expect(await call('/v1/jobs/restore', { method: 'POST', body: JSON.stringify({ organizationId: org, postId: job!.postId, revision: 1 }) }))
           .toEqual({ status: 200, body: { jobs: [{ jobId: job!.id, channelId: channel!.id, state: 'published', result: 'not_cancelled_by_pause' }] } })

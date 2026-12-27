@@ -315,7 +315,8 @@ held while publishing is paused), `sending` (its request is out), `posted` or
   It may be out; it is never sent again, and nothing is written after it.
 - `too_late`: not finished within 24 hours of `publishAt`.
 - `channel_inactive` (a refused token also makes the channel `needs_reauth`,
-  `detail.reason` `thread_refused`), `post_deleted`, `post_gone`, or the
+  `detail.reason` `thread_refused`), `post_deleted`, `stopped_to_delete` (stopped
+  for a deletion the platform then refused), `post_gone`, or the
   platform's refusal. One answered before anything was made (a rate limit, or
   a post before it that Threads does not find yet) is tried again after 1 and
   2 minutes, three tries for each post.
@@ -470,6 +471,26 @@ reconciled job can never send it again. It is asked for when the job becomes
 settled comment records `job.first_comment` (`detail` `{state, code?}`) and
 sends Portal `jobs.changed`.
 
+### Trying a follow-up again
+
+A first comment or a thread that failed for sure can be asked for again by a
+person: `POST /v1/jobs/:id/follow-up/retry` with `{organizationId,
+approvedByUserId, approvedAt}` gives `{job}`. A job says `followUpRetry: true`
+while it can. The approved text is then written as the first time: the comment
+from the start, the thread from the post where it stopped, with three new tries
+and 24 hours from now (`retriedAt` on the receipt) instead of from `publishAt`.
+
+Never for `uncertain`, which may be out (`409 follow_up_uncertain`), nor where
+asking again cannot help (`post_deleted`, `post_gone`, `comment_gone`,
+`not_supported`, `invalid_settings`, `invalid_thread`) or nothing failed:
+`409 nothing_to_retry`. `409 paused` while publishing is paused and
+`409 channel_inactive` until the channel is reconnected. A thread stopped for a
+deletion answers `409 thread_in_progress` for two minutes, in case it still goes
+through. Asking again while it
+is waiting, on its way or done changes nothing and gives the job as it is. It
+records `job.follow_up_retried` (`detail` `{followUp, code,
+approvedByUserId}`).
+
 ### Text length
 
 Each channel's text is checked against its kind's `maxLength`, counted the
@@ -602,10 +623,11 @@ ordinary video.
 | --- | --- |
 | `POST /v1/jobs/cancel` | `{organizationId, postId, revision}` → per job `cancelled`, or `too_late` with its current state. |
 | `POST /v1/jobs/restore` | `{organizationId, postId, revision}` brings back the jobs a pause cancelled (`cancelled` with `lastError` `paused`), for Portal's "Ripristina" once the pause is lifted → per job `{jobId, channelId, state, result}`. `result` is `restored` (queued again, `lastError` null, to start now or at `publishAt` if still ahead), `paused` (publishing is still paused for its channel), `too_late` (more than 59 minutes past `publishAt`: submit a new revision), `channel_inactive`, `channel_access_expired`, `daily_limit` (the channel's day filled up meanwhile) or `not_cancelled_by_pause` (any other state, or cancelled by a person). Unknown post: `404`. |
-| `GET /v1/jobs?organizationId=&postId=` | Jobs with state, attempt count, receipt, last error, the base `failureCode` and `failedAt` (the instant the job last failed; both null unless it failed), `deletedAt` once a person had it [deleted](#deleting-a-post) and `editedAt` once one [edited](#editing-a-post) it. |
+| `GET /v1/jobs?organizationId=&postId=` | Jobs with state, attempt count, receipt, last error, the base `failureCode` and `failedAt` (the instant the job last failed; both null unless it failed), `deletedAt` once a person had it [deleted](#deleting-a-post) and `editedAt` once one [edited](#editing-a-post) it; `followUpRetry` while its first comment or thread can be [tried again](#trying-a-follow-up-again). |
 | `POST /v1/jobs/:id/reconcile` | `{organizationId}`. Reads the platform for an `uncertain` job: `published`, `failed`, `ambiguous` or `too_early`. A post matches when its caption equals the job's once both are normalised (Unicode NFKC, emoji variation selectors and zero-width characters removed, whitespace collapsed), or, when none does, when the first 60 characters of a caption of 20 or more agree and the post appeared within 30 minutes of the attempt (Meta may trim a caption or change its hashtags and emojis). Posts other jobs hold are skipped. On Facebook, posts the Page hid or made with `unpublished` are found in the feed (`include_hidden`) when the published posts have no match. A Facebook `video` or `reel` is looked for among the Page's videos or reels (`/{page-id}/videos`, `/{page-id}/video_reels`) by its description. A `story`, which has no text, is the one story made within 30 minutes of the attempt that no other job holds (`/{page-id}/stories`, Instagram's `/{ig-user-id}/stories`); two are `ambiguous`, and a story with no readable time is not taken. Stories are listed for 24 hours only, so a story not found a day or more after its attempt is `ambiguous` (a person decides with `resolve`), never `failed`. |
 | `POST /v1/jobs/:id/resolve` | A person settles an `uncertain` job: `{organizationId, outcome: "published", externalId, url?, resolvedByUserId}` (the post's platform ID, so metrics and replies keep working; refused with `receipt_taken` when another post of the channel has it) or `{organizationId, outcome: "not_published", resolvedByUserId}` (`failed`, `resolved_not_published`; submit a new revision to post it). Any other state: `409 not_uncertain`. |
 | `POST /v1/jobs/:id/retry` | `{organizationId, approvedByUserId, approvedAt, publishAt?}`. Sends one `failed` job again after a person's approval, through the same checks as `POST /v1/jobs` (publishing not paused, channel active and access not expired, daily limit and Instagram's limit with room): the job is queued again from the start with a new attempt count, `lastError`, `failureCode` and `failedAt` cleared. Its time stays `publishAt`, or five minutes from now when a retry time is not given; a given time must be at least five minutes ahead. A job `queued`, `running` or `uncertain` is refused (`409 retry_pending`, nothing sent); a `published` one `409 already_published`; any other state `409 not_failed`; one whose post was since submitted to that channel as a later revision `409 newer_revision` (`detail.revision`), whatever became of that one. |
+| `POST /v1/jobs/:id/follow-up/retry` | `{organizationId, approvedByUserId, approvedAt}`. Tries a published post's failed first comment again, or goes on with its thread: see [Trying a follow-up again](#trying-a-follow-up-again). |
 | `POST /v1/jobs/:id/delete` | `{organizationId, byUserId}` → `{job}`. Deletes a published post on the platform; see [Deleting a post](#deleting-a-post). |
 | `POST /v1/jobs/:id/edit` | `{organizationId, byUserId, content, title?}` → `{job}`. Replaces the text of a published post on the platform; see [Editing a post](#editing-a-post). |
 | `GET`/`PUT /v1/jobs/:id/comments` | `?organizationId=` / `{organizationId, byUserId, open}` → `{comments: {open}}`. Whether people can comment on a published post, and the switch; see [Comments on or off](#comments-on-or-off). |
@@ -1011,7 +1033,7 @@ or username, counts, times and the comment's link are stored.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/tenants/:org/responses?jobIds=a,b&after=<cursor>&limit=50` | `jobIds` optional (at most 50), `limit` 1-200. Without `after`, the newest responses, newest first; with it, those first seen after the cursor, oldest first. `{responses: [{id, jobId, channelId, platform, externalId, parentExternalId, author: {name, handle}, text, likeCount, replyCount, publishedAt, firstSeenAt, updatedAt, url, fromChannel, replyId, hidden, liked}], status: [{jobId, state, reason, checkedAt, nextCheckAt}], cursor}`. `fromChannel`: written by the channel's own account. `fromChannel` is `null` until a read says. `replyId`: the dashboard reply it came from, once a sent reply is read back. `hidden`: see [Hiding a comment](#hiding-a-comment); `liked`: see [Liking a comment](#liking-a-comment). `status` covers the requested jobs; without `jobIds`, the newest 500 posts by publish time with stored responses or checked in the last 90 days, newest first. |
+| `GET /v1/tenants/:org/responses?jobIds=a,b&channelId=&after=<cursor>&before=<cursor>&limit=50` | `jobIds` (at most 50) and `channelId` optional, `limit` 1-200. Without a cursor, the newest responses, newest first; `after` one, those first seen since, oldest first; `before` one, those first seen earlier, newest first. Pass `cursor` as `after` to go on from the newest, `next` as `before` to go back from the oldest: `null` when there is nothing older. `{responses: [{id, jobId, channelId, platform, externalId, parentExternalId, author: {name, handle}, text, likeCount, replyCount, publishedAt, firstSeenAt, updatedAt, url, fromChannel, replyId, hidden, liked}], status: [{jobId, state, reason, checkedAt, nextCheckAt}], cursor, next}`. `fromChannel`: written by the channel's own account. `fromChannel` is `null` until a read says. `replyId`: the dashboard reply it came from, once a sent reply is read back. `hidden`: see [Hiding a comment](#hiding-a-comment); `liked`: see [Liking a comment](#liking-a-comment). `status` covers the requested jobs; without `jobIds`, the newest 500 posts (of the channel, with `channelId`) by publish time with stored responses or checked in the last 90 days, newest first. |
 | `PUT /v1/tenants/:org/responses/:response/hidden` | `{hidden, byUserId}` → `{response: {id, hidden}}`. See [Hiding a comment](#hiding-a-comment). |
 | `PUT /v1/tenants/:org/responses/:response/liked` | `{liked, byUserId}` → `{response: {id, liked}}`. See [Liking a comment](#liking-a-comment). |
 | `POST /v1/tenants/:org/responses/watch` | `{jobIds}` (1-20) → `{watchUntil}`. Watches those published posts for five minutes. |

@@ -6,7 +6,8 @@ import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
 import { channels, events, jobs, providerApps, type ChannelKind } from '../src/db/schema.js'
 import { postThreads, threadMaxTries, threadStaleMs, threadWindowMs } from '../src/jobs/thread-posts.js'
-import { reconcileJob, submitJobs } from '../src/jobs/service.js'
+import { retryFollowUp } from '../src/jobs/follow-ups.js'
+import { listJobs, reconcileJob, submitJobs } from '../src/jobs/service.js'
 import { claimNext, executeClaimed } from '../src/jobs/worker.js'
 import type {
   ConnectedAccount, DeletePostInput, DeletePostOutcome, PlatformAdapter, PublishOutcome, ReconcileOutcome, ReplyOutcome, ThreadPostInput,
@@ -222,6 +223,69 @@ describe.skipIf(!required)('threads written one post at a time, on PostgreSQL 17
     expect(await postThreads(context)).toMatchObject({ posted: 1, finished: 0, failed: 1 })
     expect(adapter.deletions).toHaveLength(1)
     expect(await thread(busy.id)).toMatchObject({ state: 'failed', code: 'post_deleted' })
+  })
+
+  it('goes on from where it stopped when a person asks, with a new day', async () => {
+    const { id, channelId } = await published()
+    adapter.answers = [{ kind: 'sent', externalId: '101' }, { kind: 'failed', retryable: false, code: 'channel_inactive', detail: 'token', reauth: true }]
+    await postThreads(context)
+    const retry = () => retryFollowUp(context, id, { organizationId: org, approvedByUserId: 'user-2', approvedAt: now.toISOString() })
+    await expect(retry()).rejects.toMatchObject({ status: 409, code: 'channel_inactive' })
+    await db.update(channels).set({ status: 'active' }).where(eq(channels.id, channelId))
+    advance(3 * threadWindowMs)
+    await setPublishing(context, org, true, [])
+    await expect(retry()).rejects.toMatchObject({ status: 409, code: 'paused' })
+    await setPublishing(context, org, false, [])
+    const other = { organizationId: `org-${randomUUID()}`, approvedByUserId: 'user-2', approvedAt: now.toISOString() }
+    await expect(retryFollowUp(context, id, other)).rejects.toMatchObject({ status: 404 })
+
+    const { job } = await retry()
+    expect(job).toMatchObject({ followUpRetry: false, receipt: { thread: { state: 'pending', total: 3, externalIds: ['101'], tries: 0 } } })
+    expect(job.receipt!.thread).not.toHaveProperty('code')
+    // Asked twice, it is still one thread.
+    await retry()
+    expect(await postThreads(context)).toEqual({ posted: 1, finished: 1, failed: 0, retried: 0 })
+    await retry()
+    await postThreads(context)
+    expect(texts()).toEqual([['100', 'Due'], ['101', 'Tre'], ['101', 'Tre']])
+    expect(await thread(id)).toMatchObject({ state: 'posted', externalIds: ['101', '103'] })
+    const recorded = await db.select().from(events).where(and(eq(events.jobId, id), eq(events.kind, 'job.follow_up_retried')))
+    expect(recorded.map(event => event.detail)).toEqual([{ followUp: 'thread', code: 'channel_inactive', approvedByUserId: 'user-2' }])
+  })
+
+  it('is never asked for again when a post may be out, or its post is gone', async () => {
+    const { id } = await published()
+    const retry = (jobId: string) => retryFollowUp(context, jobId, { organizationId: org, approvedByUserId: 'user-2', approvedAt: now.toISOString() })
+    adapter.answers = [{ kind: 'uncertain', code: 'response_lost', detail: 'lost' }]
+    await postThreads(context)
+    await expect(retry(id)).rejects.toMatchObject({ status: 409, code: 'follow_up_uncertain' })
+    const gone = await published()
+    adapter.answers = [{ kind: 'failed', retryable: false, code: 'rejected', detail: 'no' }]
+    await postThreads(context)
+    const offered = async (jobId: string) => (await listJobs(context, org, (await read(jobId)).postId)).jobs[0]!.followUpRetry
+    expect([await offered(id), await offered(gone.id)]).toEqual([false, true])
+    await recordPostGone(context, gone.id)
+    expect(await offered(gone.id)).toBe(false)
+    await expect(retry(gone.id)).rejects.toMatchObject({ status: 409, code: 'nothing_to_retry' })
+    const plain = await published({})
+    await expect(retry(plain.id)).rejects.toMatchObject({ status: 409, code: 'nothing_to_retry' })
+    advance(60_000)
+    await postThreads(context)
+    expect(adapter.written).toHaveLength(2)
+  })
+
+  it('can go on when the platform refused to delete its post, but not while it is being deleted', async () => {
+    const { id } = await published()
+    const retry = () => retryFollowUp(context, id, { organizationId: org, approvedByUserId: 'user-2', approvedAt: now.toISOString() })
+    await postThreads(context, () => adapter.written.length > 0)
+    adapter.deletion = { kind: 'failed', retryable: false, code: 'platform_refused', detail: 'no' }
+    await expect(deletePost(context, id, { organizationId: org, byUserId: 'user-1' })).rejects.toMatchObject({ code: 'platform_refused' })
+    expect(await read(id)).toMatchObject({ deletedAt: null, receipt: { thread: { state: 'failed', code: 'stopped_to_delete', externalIds: ['101'] } } })
+    await expect(retry()).rejects.toMatchObject({ status: 409, code: 'thread_in_progress' })
+    advance(3 * 60_000)
+    await retry()
+    expect(await postThreads(context)).toMatchObject({ posted: 1, finished: 1 })
+    expect(await thread(id)).toMatchObject({ state: 'posted', externalIds: ['101', '102'] })
   })
 
   it('is refused at submission without the permission to reply', async () => {

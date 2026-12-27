@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, inArray, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, or, sql } from 'drizzle-orm'
 import { accessState } from '../access.js'
 import { readPublishing } from '../channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from '../context.js'
@@ -88,6 +88,8 @@ export type FirstCommentsResult = {
 
 const commentState = sql<string | null>`${jobs.receipt}->'firstComment'->>'state'`
 const commentUpdatedAt = sql`(${jobs.receipt}->'firstComment'->>'updatedAt')::timestamptz`
+/** A comment's day counts from its post's time, or from when a person asked to try it again. */
+const commentSince = sql`greatest(${jobs.publishAt}, (${jobs.receipt}->'firstComment'->>'retriedAt')::timestamptz)`
 const commentNotBefore = sql`coalesce((${jobs.receipt}->'firstComment'->>'notBefore')::timestamptz, '-infinity'::timestamptz)`
 
 /**
@@ -98,7 +100,8 @@ const commentNotBefore = sql`coalesce((${jobs.receipt}->'firstComment'->>'notBef
 export async function postFirstComments(context: EngineContext): Promise<FirstCommentsResult> {
   const result: FirstCommentsResult = { posted: 0, failed: 0, retried: 0 }
   const now = clock(context)
-  const recent = and(eq(jobs.state, 'published'), gt(jobs.publishAt, new Date(now.getTime() - lookBackMs)))
+  const lookBack = new Date(now.getTime() - lookBackMs).toISOString()
+  const recent = and(eq(jobs.state, 'published'), sql`${commentSince} > ${lookBack}::timestamptz`)
   const staleBefore = new Date(now.getTime() - firstCommentStaleMs).toISOString()
   const stale = await context.db.select({ id: jobs.id }).from(jobs)
     .where(and(recent, sql`${commentState} = 'sending'`, sql`${commentUpdatedAt} < ${staleBefore}::timestamptz`))
@@ -110,7 +113,7 @@ export async function postFirstComments(context: EngineContext): Promise<FirstCo
   // A first comment past the week's lookback is never picked by the queries above: a
   // pause or an outage held it back, so it is given up `too_late` (a dead claim
   // `uncertain`) instead of staying pending or sending forever.
-  const old = and(eq(jobs.state, 'published'), lte(jobs.publishAt, new Date(now.getTime() - lookBackMs)))
+  const old = and(eq(jobs.state, 'published'), sql`${commentSince} <= ${lookBack}::timestamptz`)
   const abandoned = await context.db.select({ id: jobs.id, state: commentState }).from(jobs)
     .where(and(old, or(sql`${commentState} = 'pending'`,
       and(sql`${commentState} = 'sending'`, sql`${commentUpdatedAt} < ${staleBefore}::timestamptz`))))
@@ -123,14 +126,14 @@ export async function postFirstComments(context: EngineContext): Promise<FirstCo
   // A paused tenant or channel holds its comments back, so they must not take a
   // batch slot: only comments past the day's window are still looked at (to settle
   // them `too_late`). A tenant with no controls row is not paused.
-  const dueCutoff = new Date(now.getTime() - firstCommentWindowMs)
+  const dueCutoff = new Date(now.getTime() - firstCommentWindowMs).toISOString()
   const running = sql`coalesce(${publishingControls.paused}, false) = false
     and not (${channels.id}::text = any(coalesce(${publishingControls.pausedChannelIds}, '{}'::text[])))`
   const due = await context.db.select({ job: jobs, channel: channels }).from(jobs)
     .innerJoin(channels, eq(channels.id, jobs.channelId))
     .leftJoin(publishingControls, eq(publishingControls.organizationId, jobs.organizationId))
     .where(and(recent, sql`${commentState} = 'pending'`, sql`${commentNotBefore} <= ${now.toISOString()}::timestamptz`,
-      or(lte(jobs.publishAt, dueCutoff), running)))
+      or(sql`${commentSince} <= ${dueCutoff}::timestamptz`, running)))
     .orderBy(asc(jobs.publishAt)).limit(batchSize)
   for (const { job, channel } of due) {
     try {
@@ -147,7 +150,8 @@ export async function postFirstComments(context: EngineContext): Promise<FirstCo
 
 async function postOne(context: EngineContext, job: typeof jobs.$inferSelect, channel: typeof channels.$inferSelect) {
   const now = clock(context)
-  const late = now.getTime() - job.publishAt.getTime() > firstCommentWindowMs
+  const since = Math.max(job.publishAt.getTime(), Date.parse(job.receipt?.firstComment?.retriedAt ?? '') || 0)
+  const late = now.getTime() - since > firstCommentWindowMs
   const text = firstCommentText(job.payload)
   if (!late) {
     // A pause holds the comment back, within its day: it is a write on the account like the post.
@@ -160,7 +164,7 @@ async function postOne(context: EngineContext, job: typeof jobs.$inferSelect, ch
 
   // The claim commits before the request: from here the comment is never sent twice.
   const claimed = await settle(context, job.id, 'pending', comment => ({ state: 'sending', tries: comment.tries + 1, updatedAt: now.toISOString(),
-    ...(comment.processingUntil ? { processingUntil: comment.processingUntil } : {}) }))
+    ...kept(comment) }))
   if (!claimed) return null
   let prepared
   try {
@@ -185,21 +189,23 @@ async function postOne(context: EngineContext, job: typeof jobs.$inferSelect, ch
   return finish(context, job.id, claimed, outcome)
 }
 
+/** What stays on a comment through its tries. */
+const kept = (comment: FirstCommentReceipt) => ({ ...(comment.processingUntil ? { processingUntil: comment.processingUntil } : {}), ...(comment.retriedAt ? { retriedAt: comment.retriedAt } : {}) })
+
 function finish(context: EngineContext, jobId: string, claimed: FirstCommentReceipt, outcome: ReplyOutcome) {
   const now = clock(context)
   const updatedAt = now.toISOString()
-  const kept = claimed.processingUntil ? { processingUntil: claimed.processingUntil } : {}
   // A video Meta is still processing refuses the comment as if it did not exist, or without saying which permission.
   const notReady = outcome.kind === 'failed' && !outcome.reauth && !outcome.permission && claimed.processingUntil !== undefined
     && now.getTime() < Date.parse(claimed.processingUntil) && (outcome.platformCode === 100 || outcome.code === 'reply_not_allowed')
   return settle(context, jobId, 'sending', () => {
-    if (outcome.kind === 'sent') return { state: 'posted', externalId: outcome.externalId, tries: claimed.tries, updatedAt, ...kept }
-    if (outcome.kind === 'uncertain') return { state: 'failed', code: 'uncertain', tries: claimed.tries, updatedAt, ...kept }
+    if (outcome.kind === 'sent') return { state: 'posted', externalId: outcome.externalId, tries: claimed.tries, updatedAt, ...kept(claimed) }
+    if (outcome.kind === 'uncertain') return { state: 'failed', code: 'uncertain', tries: claimed.tries, updatedAt, ...kept(claimed) }
     if ((outcome.retryable || notReady) && claimed.tries < firstCommentMaxTries) {
-      return { state: 'pending', code: outcome.code, tries: claimed.tries, updatedAt, ...kept,
+      return { state: 'pending', code: outcome.code, tries: claimed.tries, updatedAt, ...kept(claimed),
         notBefore: new Date(now.getTime() + (notReady ? firstCommentVideoDelayMs : sendRetryDelayMs(claimed.tries))).toISOString() }
     }
-    return { state: 'failed', code: outcome.code, tries: claimed.tries, updatedAt, ...kept }
+    return { state: 'failed', code: outcome.code, tries: claimed.tries, updatedAt, ...kept(claimed) }
   }, outcome.kind === 'failed' && outcome.reauth ? async (transaction, job) => {
     // The platform refused the token: the channel needs a new login, as when a reply is refused (src/replies.ts).
     await changeChannelStatus(transaction, job.channelId, 'needs_reauth', 'first_comment_refused', now)
