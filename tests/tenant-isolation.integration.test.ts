@@ -10,7 +10,7 @@ import type { EngineContext } from '../src/context.js'
 import { storeCredential } from '../src/credentials.js'
 import type { Database } from '../src/db/client.js'
 import {
-  browserAccounts, channels, conversations, directMessages, jobs, learnedAnswers, media, mentionChecks, mentions, oauthStates, outgoingMessages, postResponses, providerApps, replies, webhooks,
+  brandDayRollups, browserAccounts, channels, conversations, directMessages, jobs, learnedAnswers, media, mentionChecks, mentions, oauthStates, outgoingMessages, postResponses, providerApps, replies, webhooks,
 } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
 import { claimNext } from '../src/jobs/worker.js'
@@ -95,6 +95,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
       inboundText: 'Hello', normalizedText: 'hello', inboundAt: now, replyText: 'Hi there', edited: false, approvedByUserId: 'user-a', approvedAt: now }).returning()
     ids.learned = learned!.id
     ids.webhook = (await createWebhook(context, a, { url: 'https://hooks.example.com/a', eventTypes: ['post.published'], channelIds: null, description: null })).webhook.id
+    await db.insert(brandDayRollups).values({ organizationId: a, channelId: channel!.id, day: '2029-12-31', views: 42, engagements: 3, followers: 10, collectedAt: now })
 
     server = createServer(toNodeListener(createEngineApp(context, token)))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -124,6 +125,9 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     expect(await call('GET /v1/tenants/:org/metrics', tenantB(`/metrics?jobIds=${ids.job}`))).toEqual({ status: 200, body: { metrics: [] } })
     expect(await call('GET /v1/tenants/:org/metrics/history', tenantB(`/metrics/history?jobIds=${ids.job}`))).toEqual({ status: 200, body: { history: [] } })
     expect(await call('GET /v1/tenants/:org/metrics/days', tenantB(`/metrics/days?jobIds=${ids.job}`))).toEqual({ status: 200, body: { days: [] } })
+    expect(await call('GET /v1/tenants/:org/metrics/rollups', tenantB(`/metrics/rollups?channelIds=${ids.channel}`))).toEqual({ status: 200, body: { rollups: [] } })
+    expect(await call('GET /v1/tenants/:org/metrics/rollups', `/v1/tenants/${a}/metrics/rollups?channelIds=${ids.channel}`))
+      .toEqual({ status: 200, body: { rollups: [{ channelId: ids.channel, day: '2029-12-31', views: 42, engagements: 3, followers: 10 }] } })
     expect(await call('GET /v1/tenants/:org/channel-metrics', tenantB(`/channel-metrics?channelIds=${ids.channel}`))).toEqual({ status: 200, body: { channels: [] } })
     await db.update(jobs).set({ deletedAt: now }).where(eq(jobs.id, ids.job!))
     const since = `since=${new Date(now.getTime() - 60_000).toISOString()}`

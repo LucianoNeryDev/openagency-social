@@ -71,6 +71,7 @@ export const queries = {
   metricsHistory: z.object({ jobIds: uuidList(20) }),
   metricsDays: z.object({ jobIds: uuidList(20), days: z.coerce.number().int().min(1).max(90).default(30) }),
   channelMetrics: z.object({ channelIds: uuidList(100).optional(), days: z.coerce.number().int().min(1).max(maxHistoryDays).default(30) }),
+  metricsRollups: z.object({ channelIds: uuidList(100).optional(), days: z.coerce.number().int().min(1).max(maxHistoryDays).default(28) }),
   responses: z.object({ jobIds: uuidList(50).optional(), channelId: z.uuid().optional(), after: cursor.optional(), before: cursor.optional(), limit: z.coerce.number().int().min(1).max(200).default(50) })
     .refine(query => !query.after || !query.before, 'after or before, not both'),
   replies: z.object({ requestKeys: requestKeyList(50) }),
