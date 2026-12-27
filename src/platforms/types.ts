@@ -500,6 +500,15 @@ export type ReplyOutcome =
   /** The request may have reached the platform and no result was confirmed. */
   | { kind: 'uncertain', code: string, detail: string }
 
+/** What a person wrote under somebody else's post that names the account (src/mention-answers.ts). */
+export interface MentionAnswerInput {
+  channel: ChannelTarget
+  token: string
+  /** As `PlatformMention.externalId`. */
+  mentionExternalId: string
+  text: string
+}
+
 /**
  * An approved comment on a video the channel does not own (src/engagement.ts):
  * a new top-level comment, or a reply under the comment a link names.
@@ -874,6 +883,10 @@ export interface PlatformAdapter {
   accountActivity?(app: ResolvedProviderApp | null, input: AccountActivityInput): Promise<AccountActivityResult>
   /** Posts of others that tag, mention or quote the account, in one request. Absent where the platform does not say. */
   mentions?(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token' | 'slowDown'>): Promise<MentionsResult>
+  /** What answering this kind of mention needs; null where the platform takes no answer to one. Absent, with `answerMention`, where none can be answered. */
+  mentionAnswerRules?(kind: ChannelKind, mention: MentionKind): ReplyRules | null
+  /** Answers a mention under it, as the account: a single write. */
+  answerMention?(app: ResolvedProviderApp | null, input: MentionAnswerInput): Promise<ReplyOutcome>
   /** Reads the newest comments and replies on a published post. Absent where they are not read. */
   responses?(app: ResolvedProviderApp | null, input: ResponsesInput): Promise<ResponsesResult>
   /** What replying needs on this channel kind; null when the kind cannot reply. Absent where nothing can. */

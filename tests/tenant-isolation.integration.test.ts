@@ -19,6 +19,7 @@ import { messageRequestKey } from '../src/messages.js'
 import { replyRequestKey } from '../src/replies.js'
 import { createWebhook } from '../src/webhooks.js'
 import { engagementCommentDigest, engagementCommentRequestKey } from '../src/engagement.js'
+import { mentionAnswerDigest, mentionAnswerRequestKey } from '../src/mention-answers.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
 const required = process.env.REQUIRE_DATABASE_TESTS === 'true'
@@ -177,6 +178,10 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     await notFound('POST /v1/tenants/:org/replies/:key/cancel', tenantB(`/replies/${ids.replyKey}/cancel`))
     await notFound('POST /v1/tenants/:org/replies/:key/resolve', tenantB(`/replies/${ids.replyKey}/resolve`), { body: { outcome: 'sent' } })
     await notFound('POST /v1/tenants/:org/replies/:key/delete', tenantB(`/replies/${ids.replyKey}/delete`), { body: { byUserId: 'user-b' } })
+    const [mentionA] = await db.select({ id: mentions.id }).from(mentions).where(eq(mentions.externalId, 'mention-a'))
+    const answerDigestB = mentionAnswerDigest(mentionA!.id, replyText)
+    await notFound('POST /v1/tenants/:org/mentions/:mention/answer', tenantB(`/mentions/${mentionA!.id}/answer`), { body: {
+      requestKey: mentionAnswerRequestKey(b, 'answer-b', answerDigestB), answerId: 'answer-b', digest: answerDigestB, text: replyText, approvedByUserId: 'user-b', approvedAt: now.toISOString() } })
     const commentDigestB = engagementCommentDigest({ videoId: 'videoTenantA', text: replyText })
     await notFound('POST /v1/tenants/:org/engagement-comments', tenantB('/engagement-comments'), { body: {
       requestKey: engagementCommentRequestKey(b, ids.channel, 1, commentDigestB), suggestionId: ids.channel, revision: 1, digest: commentDigestB,

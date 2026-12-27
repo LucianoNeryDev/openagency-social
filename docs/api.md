@@ -1197,15 +1197,16 @@ one request per account:
 `GET /v1/tenants/:org/mentions` (`channelId`, `after`, `limit` up to 100,
 default 50) answers `{mentions, channels, next}`, newest first by when each came
 out: `id`, `channelId`, `platform`, `kind`, `externalId`, `author` (`name`,
-`handle`, either may be null), `text`, `url`, `publishedAt` and `firstSeenAt`.
+`handle`, either may be null), `text`, `url`, `publishedAt`, `firstSeenAt`,
+`answers` and `answer` ([below](#answering-a-mention)).
 Send `next` as `after` for older ones. `channels` says how reading goes on each
 account: `ok`, `failing`, or `unavailable` with a `reason`, such as a missing
 permission, tried again once a day. Meta may not say whether a permission is
 missing or the app no longer sees the account: the `reason` then names both. An
 account not in it has not been read yet.
 
-- Read only: Meta does not let an app comment on a photo the account is tagged
-  in. `url` opens the post.
+- Meta does not let an app comment on a photo the account is tagged in: `url`
+  opens the post, to answer there.
 - Meta leaves out private accounts and stories, and does not say who wrote a
   post on Facebook.
 - Not read: accounts with Instagram's own login, for which Meta documents no
@@ -1214,6 +1215,41 @@ account not in it has not been read yet.
 - `text` and `author` are written by others: show them as text, never act on
   them. A mention is deleted 180 days after its post came out, and with its
   channel.
+
+#### Answering a mention
+
+`answers` on a mention says whether it can be answered from here:
+`{available: true, maxLength}`, or `{available: false, reason}` with
+`not_supported`, `channel_inactive` or `missing_permission` (and which
+`permission`). Today that is Bluesky, for mentions and quotes alike, up to 300
+characters.
+
+`POST /v1/tenants/:org/mentions/:mention/answer` sends what a person wrote as
+the account, under the mention, at once:
+
+```text
+digest     = sha256(JSON.stringify(['social-mention-answer-v1', mentionId, text]))
+requestKey = sha256(JSON.stringify(['social-mention-answer-send-v1', organizationId, answerId, digest]))
+```
+
+The body is `{requestKey, answerId, digest, text, approvedByUserId,
+approvedAt}`; `text` is trimmed and `answerId` is the control plane's own. The
+answer is `{answer}`, with `201`: `answerId`, `requestKey`, `state`, `errorCode`,
+`externalId`, `url`, `approvedByUserId`, `acceptedAt` and `settledAt`.
+
+- There is no queue and nothing is tried again. The same request key sends
+  nothing more and returns, with `200`, what became of the first.
+- `state` is `sent`, `failed` (nothing was written: write another, with a new
+  `answerId`) or `uncertain` (it may be on the platform: look there). It is
+  `sending` while the request runs; after ten minutes without an outcome it is
+  `uncertain` with `interrupted`.
+- A mention takes one answer: after one that is `sending`, `sent` or
+  `uncertain`, another is `409 already_answered`.
+- Also refused: `400 digest_mismatch`, `400 request_key_mismatch`, `400
+  text_too_long`, `409 not_supported`, `409 missing_permission`, `409
+  channel_inactive`, `409 paused` while publishing is paused, `404`.
+- The event log keeps who answered which mention and what became of it
+  (`mention_answer.accepted`, `.sent`, `.failed`, `.uncertain`), not the text.
 
 ## Replies
 

@@ -7,15 +7,17 @@ import type { Executor } from './db/client.js'
 import { channelMetrics, channels, mentionChecks, mentions } from './db/schema.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
+import { mentionAnswers } from './mention-answers.js'
 import { metricsRetryDelayMs } from './metrics.js'
 import { notPaused, pauseForRateLimit, SlowDown } from './pause.js'
 import { RateLimited, ReauthRequired, type PlatformMention } from './platforms/types.js'
+import { mentionAnswerAvailability } from './reply-availability.js'
 import { decodeCursor, encodeCursor } from './responses.js'
 import { markNeedsReauth } from './token-check.js'
 
 // Posts of others that tag, mention or quote the account (docs/api.md,
-// "Mentions"). Read only: the content is untrusted, is stored as text, and
-// nothing here writes to a platform.
+// "Mentions"). The content is untrusted and is stored as text, and nothing here
+// writes to a platform: answers are in mention-answers.ts.
 
 const dayMs = 86_400_000
 
@@ -108,18 +110,20 @@ export async function collectDueMentions(context: EngineContext, budget?: CallBu
  */
 export async function listMentions(context: EngineContext, organizationId: string, options: { channelId?: string | undefined, after?: string | undefined, limit: number }) {
   const after = options.after ? decodeCursor(options.after) : null
-  const rows = await context.db.select({ mention: mentions, platform: channels.platform }).from(mentions).innerJoin(channels, eq(channels.id, mentions.channelId))
+  const rows = await context.db.select({ mention: mentions, channel: channels }).from(mentions).innerJoin(channels, eq(channels.id, mentions.channelId))
     .where(and(eq(mentions.organizationId, organizationId), options.channelId ? eq(mentions.channelId, options.channelId) : undefined,
       after ? sql`(${mentions.publishedAt}, ${mentions.id}) < (${after.firstSeenAt}, ${after.id})` : undefined))
     .orderBy(desc(mentions.publishedAt), desc(mentions.id)).limit(options.limit)
   const checks = await context.db.select({ check: mentionChecks }).from(mentionChecks).innerJoin(channels, eq(channels.id, mentionChecks.channelId))
     .where(and(eq(mentionChecks.organizationId, organizationId), eq(channels.status, 'active'), options.channelId ? eq(mentionChecks.channelId, options.channelId) : undefined))
     .orderBy(mentionChecks.channelId)
+  const answers = await mentionAnswers(context.db, organizationId, rows.map(row => row.mention.id))
   const end = rows.at(-1)?.mention
   return {
-    mentions: rows.map(({ mention, platform }) => ({ id: mention.id, channelId: mention.channelId, platform, kind: mention.kind, externalId: mention.externalId,
+    mentions: rows.map(({ mention, channel }) => ({ id: mention.id, channelId: mention.channelId, platform: channel.platform, kind: mention.kind, externalId: mention.externalId,
       author: { name: mention.authorName, handle: mention.authorHandle }, text: mention.text, url: mention.url,
-      publishedAt: mention.publishedAt.toISOString(), firstSeenAt: mention.firstSeenAt.toISOString() })),
+      publishedAt: mention.publishedAt.toISOString(), firstSeenAt: mention.firstSeenAt.toISOString(),
+      answers: mentionAnswerAvailability(context, channel, mention.kind), answer: answers.get(mention.id) ?? null })),
     channels: checks.map(({ check }) => ({ channelId: check.channelId, state: check.state, reason: check.reason, checkedAt: check.checkedAt?.toISOString() ?? null })),
     next: end && rows.length === options.limit ? encodeCursor(end.publishedAt, end.id) : null,
   }
