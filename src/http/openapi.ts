@@ -16,6 +16,7 @@ import { likeCommentSchema, messageReactionSchema } from '../reactions.js'
 import { deleteReplySchema, hideCommentSchema } from '../moderation.js'
 import { webhookCreateSchema, webhookUpdateSchema } from '../webhooks.js'
 import { whatsappConnectSchema } from '../whatsapp.js'
+import { pairingStartSchema } from '../whatsapp-links.js'
 import { blueskyConnectSchema } from '../bluesky.js'
 import { bodies, organizationId, queries, requestKey, submitSchema } from './schemas.js'
 
@@ -98,8 +99,8 @@ export const operations: Operation[] = [
     rawBody: { contentType: 'application/json', description: 'The raw body Meta signed, at most 1.1 MB' } },
   { method: 'post', path: '/v1/tenants/:org/whatsapp/numbers', tag: 'Direct messages', summary: 'Connect a WhatsApp business number with an operator token',
     body: whatsappConnectSchema, status: 201 },
-  { method: 'post', path: '/v1/tenants/:org/whatsapp/links', tag: 'Direct messages', summary: 'Start linking a WhatsApp account by QR code (unofficial)', status: 201 },
-  { method: 'get', path: '/v1/tenants/:org/whatsapp/links/:link', tag: 'Direct messages', summary: 'A pairing\'s state and QR code' },
+  { method: 'post', path: '/v1/tenants/:org/whatsapp/links', tag: 'Direct messages', summary: 'Start linking a WhatsApp account by QR code, or by a code for a phone number (unofficial)', body: pairingStartSchema, status: 201 },
+  { method: 'get', path: '/v1/tenants/:org/whatsapp/links/:link', tag: 'Direct messages', summary: 'A pairing\'s state and its QR code or code' },
   { method: 'delete', path: '/v1/tenants/:org/whatsapp/links/:link', tag: 'Direct messages', summary: 'Give up a pairing' },
   { method: 'put', path: '/v1/tenants/:org/conversations/:conversation/messages/:message/reaction', tag: 'Direct messages',
     summary: 'React to a message the person sent, or take the reaction away', body: messageReactionSchema },

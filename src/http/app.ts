@@ -38,6 +38,7 @@ import { engagementCommentSchema, sendEngagementComment } from '../engagement.js
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
 import { cancelMessage, listOutgoingMessages, messageSubmissionSchema, resolveMessage, submitMessage } from '../messages.js'
 import { blueskyConnectSchema, connectBlueskyAccount } from '../bluesky.js'
+import { pairingStartSchema } from '../whatsapp-links.js'
 import { connectWhatsAppNumber, readAttachment, receiveWhatsAppNotification, whatsappConnectSchema } from '../whatsapp.js'
 import { answeringPutSchema, getAnswering, putAnswering } from '../answering/settings.js'
 import { ackDraftOutbox, listDraftOutbox } from '../answering/drafts.js'
@@ -285,13 +286,15 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     setResponseStatus(event, 201)
     return result
   }))
-  // A WhatsApp account linked by QR code, as WhatsApp Web is (ADR 0007): start, watch until scanned, or give up.
+  // A WhatsApp account linked by QR code or by a code typed on its phone, as WhatsApp Web is (ADR 0007): start, watch until linked, or give up.
   const links = () => {
     if (!context.whatsappLinks) throw new EngineError(503, 'platform_unavailable', 'WhatsApp linking is not available')
     return context.whatsappLinks
   }
   router.post('/v1/tenants/:org/whatsapp/links', authed(async event => {
-    const link = await links().startPairing(organizationId.parse(getRouterParam(event, 'org')))
+    // Without a body, or an empty one: by QR code.
+    const input = getRequestHeader(event, 'content-type') ? pairingStartSchema.parse(await readJson(event)) : {}
+    const link = await links().startPairing(organizationId.parse(getRouterParam(event, 'org')), input)
     setResponseStatus(event, 201)
     return { link }
   }))

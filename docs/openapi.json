@@ -5408,7 +5408,7 @@
         "tags": [
           "Direct messages"
         ],
-        "summary": "Start linking a WhatsApp account by QR code (unofficial)",
+        "summary": "Start linking a WhatsApp account by QR code, or by a code for a phone number (unofficial)",
         "parameters": [
           {
             "name": "org",
@@ -5422,6 +5422,23 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "phoneNumber": {
+                    "type": "string",
+                    "pattern": "^\\+?[1-9]\\d{7,14}$"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
             "description": "OK; docs/api.md describes the body",
@@ -5502,7 +5519,7 @@
         "tags": [
           "Direct messages"
         ],
-        "summary": "A pairing's state and QR code",
+        "summary": "A pairing's state and its QR code or code",
         "parameters": [
           {
             "name": "org",

@@ -1654,7 +1654,7 @@ and not tried again, 131005 `missing_permission`, 133010
 `payment_required`, 131000 and 5xx `uncertain`. Failed statuses use the
 same codes in `deliveryErrorCode`.
 
-### Linked by QR code
+### Linked by QR code or phone number
 
 A WhatsApp account can instead be linked as a companion device
 ([ADR 0007](adr/0007-whatsapp-linked-devices.md)): channel kind
@@ -1663,15 +1663,23 @@ This is not an official API, and WhatsApp may ban the account.
 
 | Request | Answer |
 | --- | --- |
-| `POST /v1/tenants/:org/whatsapp/links` | `201 {link}`: starts a pairing, replacing the tenant's pending one |
-| `GET /v1/tenants/:org/whatsapp/links/:link` | `{link}`; ask every two seconds while it is `starting` or `qr` |
+| `POST /v1/tenants/:org/whatsapp/links` `{phoneNumber?}` | `201 {link}`: starts a pairing, replacing the tenant's pending one |
+| `GET /v1/tenants/:org/whatsapp/links/:link` | `{link}`; ask every two seconds while it is `starting`, `qr` or `code` |
 | `DELETE /v1/tenants/:org/whatsapp/links/:link` | `{cancelled: true}` |
 
-`link` is `{id, state, qr, channelId, error, expiresAt}`. `state` is
+`link` is `{id, state, qr, code, channelId, error, expiresAt}`. `state` is
 `starting`, `qr` (draw `qr` as a QR code; it changes every few seconds),
-`connected` (`channelId` is set), `expired` or `failed` (`error`:
-`number_linked_elsewhere` or `connection_failed`). The person scans it in
-WhatsApp under Settings, Linked devices.
+`code` (show `code`, eight characters that do not change), `connected`
+(`channelId` is set), `expired` or `failed` (`error`:
+`number_linked_elsewhere`, `number_refused` or `connection_failed`). The
+person scans the QR code in WhatsApp under Settings, Linked devices.
+
+With `phoneNumber` (8 to 15 digits with the country code, a leading `+`
+allowed) there is nothing to scan, for a person whose only screen is that
+phone: WhatsApp notifies it, and the person types `code` under Settings,
+Linked devices, Link with phone number instead. `number_refused` means
+WhatsApp gave no code for that number. Since each request reaches a phone, a
+tenant can ask for 10 codes an hour (`429 rate_limited`).
 
 The channel then behaves like any message channel. Disconnecting it
 (`DELETE` on the channel) removes the device from the account. If the person
