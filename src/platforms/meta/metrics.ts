@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { ChannelMetricName, ChannelMetricValues, MetricName, MetricValues } from '../../db/schema.js'
-import { PostGone, type AccountMetricsResult, type MetricsResult } from '../types.js'
+import { PostGone, type AccountMetricsResult, type AudiencePart, type MetricsResult, type PlatformAudience } from '../types.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
 
 const count = z.number().int().nonnegative()
@@ -272,4 +272,42 @@ export async function instagramAccountMetrics(graph: GraphClient, call: GraphCal
     else values[name] = value
   }
   return { values, unavailable }
+}
+
+const demographicsSchema = z.object({ data: z.array(z.object({ total_value: z.object({ breakdowns: z.array(z.object({
+  dimension_keys: z.array(z.string()),
+  results: z.array(z.object({ dimension_values: z.array(z.string()), value: count })).default([]),
+})).default([]) }).optional() })) })
+const genderNames: Record<string, string> = { F: 'female', M: 'male', U: 'other' }
+
+/**
+ * Who follows an Instagram account
+ * (https://developers.facebook.com/docs/instagram-platform/api-reference/instagram-user/insights,
+ * read 2026-12-27): `follower_demographics`, one request per breakdown, since
+ * the page does not say they combine. Meta names at most 45 groups of each,
+ * up to 48 hours old, and none under 100 followers: an empty answer, so a null
+ * part. When followers are online is left out: the page says neither the time
+ * zone of the hours nor their shape.
+ */
+export async function instagramAudience(graph: GraphClient, call: GraphCall, userId: string, permission: string): Promise<PlatformAudience | { refused: string }> {
+  const read = async (breakdown: 'age' | 'gender' | 'country' | 'city'): Promise<AudiencePart | null | 'refused'> => {
+    try {
+      const { data } = demographicsSchema.parse(await graph.request('GET', `/${userId}/insights`, { ...call,
+        query: { metric: 'follower_demographics', period: 'lifetime', metric_type: 'total_value', breakdown } }))
+      const groups = (data[0]?.total_value?.breakdowns ?? []).flatMap(({ dimension_keys: keys, results }) => results.flatMap(({ dimension_values: values, value }) => {
+        const key = values[keys.indexOf(breakdown)]?.trim().slice(0, 200)
+        return key && value > 0 ? [{ key: breakdown === 'gender' ? genderNames[key] ?? 'other' : key, value }] : []
+      }))
+      if (!groups.length) return null
+      return { unit: 'people', groups: groups.sort((a, b) => breakdown === 'age' ? Number.parseInt(a.key, 10) - Number.parseInt(b.key, 10) : b.value - a.value) }
+    } catch (error) {
+      if (!refused(error)) throw error
+      // 100: not for this account; the rest: the permission.
+      return error instanceof GraphError && error.failure.kind === 'http' && error.failure.code === 100 ? null : 'refused'
+    }
+  }
+  const parts = await Promise.all((['age', 'gender', 'country', 'city'] as const).map(read))
+  if (parts.includes('refused')) return { refused: permission }
+  const [ages, genders, countries, cities] = parts as Array<AudiencePart | null>
+  return { of: 'followers', days: null, ages: ages!, genders: genders!, countries: countries!, cities: cities! }
 }

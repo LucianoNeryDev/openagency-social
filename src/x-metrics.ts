@@ -1,12 +1,13 @@
 import { randomBytes } from 'node:crypto'
 import { open, readFile, rename, stat, unlink } from 'node:fs/promises'
-import { and, eq, gt, gte, isNotNull, sql } from 'drizzle-orm'
+import { and, eq, gt, isNotNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { clock, type EngineContext } from './context.js'
 import { channelMetricSamples, channelMetrics, channels, jobs, postMetricDays, postMetricSamples, postMetrics,
   type ChannelMetricName, type ChannelMetricValues, type DayMetricValues, type MetricValues } from './db/schema.js'
 import { errorFields, log } from './log.js'
 import { metricsWindowMs } from './metrics.js'
+import { pacificDay } from './budget.js'
 
 /**
  * X's own daily numbers for our own posts (R064): an official API reader
@@ -14,16 +15,17 @@ import { metricsWindowMs } from './metrics.js'
  * pass logs why it skipped and touches nothing. Tokens live outside the repo
  * (X_METRICS_TOKEN_FILE, mode 600); a refreshed token is written back there.
  *
- * A day row is a snapshot: one row per own post per UTC day, written once a
- * day, with the numbers X's owned read returns at that moment. Reading the
- * same post twice in one UTC day bills once (Owned Reads), and the day row's
- * primary key (job_id, day) replaces a same-day rerun instead of adding one.
+ * A day row is a snapshot: one row per own post per Pacific day (the same
+ * reporting day as the sample written with it), written once a day, with the
+ * numbers X's owned read returns at that moment. Reading the same post twice
+ * in one Pacific day bills once (Owned Reads), and the day row's primary key
+ * (job_id, day) replaces a same-day rerun instead of adding one.
  */
 
 /** The X API version base: `GET /2/users/{id}/tweets` and `GET /2/users/{id}` live under it; the token endpoint too. */
 export const xApiBase = 'https://api.x.com/2'
 export const xReadTimeoutMs = 30_000
-/** The day rows of one account are read once a UTC day; a same-day rerun replaces its rows. */
+/** The day rows of one account are read once a Pacific day; a same-day rerun replaces its rows. */
 export const xMetricsIntervalMs = 24 * 60 * 60_000
 /** At most this many pages of 100 posts per account and day (500 posts: far more than an account has in 90 days). */
 export const xTweetsPageLimit = 5
@@ -305,7 +307,7 @@ export async function collectXDayMetrics(context: EngineContext, options: XMetri
   const fetcher = options.fetcher ?? fetch
   const baseUrl = options.baseUrl ?? xApiBase
   const now = clock(context)
-  const today = now.toISOString().slice(0, 10)
+  const today = pacificDay(now)
   const xChannels = await context.db.select().from(channels).where(and(eq(channels.platform, 'x'), eq(channels.status, 'active')))
   if (!xChannels.length) return { accounts: 0, posts: 0, rows: 0, failed: 0 }
 
@@ -357,7 +359,6 @@ export async function collectXDayMetrics(context: EngineContext, options: XMetri
         return [{ jobId: job.id, organizationId: job.organizationId, channelId: channel.id, day: today, values: mapTweetMetrics(tweet), collectedAt: now }]
       })
       if (matched.length) {
-        const dayStart = new Date(`${today}T00:00:00Z`)
         await context.db.transaction(async transaction => {
           await transaction.insert(postMetricDays).values(matched)
             .onConflictDoUpdate({ target: [postMetricDays.jobId, postMetricDays.day], set: { values: sql`excluded.values`, collectedAt: sql`excluded.collected_at` } })
@@ -367,7 +368,8 @@ export async function collectXDayMetrics(context: EngineContext, options: XMetri
             const latest = { values, unavailable: [], collectedAt: now, nextCollectAt: new Date(now.getTime() + xMetricsIntervalMs), failureCount: 0, lastError: null, updatedAt: now }
             await transaction.insert(postMetrics).values({ ...base, ...latest }).onConflictDoUpdate({ target: postMetrics.jobId, set: latest })
             const [sample] = await transaction.select({ id: postMetricSamples.id }).from(postMetricSamples)
-              .where(and(eq(postMetricSamples.jobId, row.jobId), gte(postMetricSamples.collectedAt, dayStart))).limit(1)
+              .where(and(eq(postMetricSamples.jobId, row.jobId),
+                sql`(${postMetricSamples.collectedAt} AT TIME ZONE 'America/Los_Angeles')::date = ${today}::date`)).limit(1)
             if (!sample) await transaction.insert(postMetricSamples).values({ ...base, collectedAt: now, values })
           }
         })
