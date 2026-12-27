@@ -6,8 +6,8 @@ import makeWASocket, {
 } from 'baileys'
 import type { DeliveryStatus, MessageAttachment } from '../../db/schema.js'
 import { errorFields, log } from '../../log.js'
-import type { QuotedMessage } from '../types.js'
-import { linkedMediaId, type LinkAuthStore, type LinkCloseReason, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedStatus, type LinkedTransport } from './linked.js'
+import { emojiOf, type QuotedMessage } from '../types.js'
+import { linkedMediaId, NumberRefusedError, type LinkAuthStore, type LinkCloseReason, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedReaction, type LinkedStatus, type LinkedTransport } from './linked.js'
 
 // The linked-device protocol, through Baileys. It is not an official WhatsApp
 // API (ADR 0007). Everything received here is untrusted third-party content.
@@ -126,6 +126,15 @@ export function linkedChange({ key, update }: { key: WAMessage['key'], update: P
   return content && !content.attachments.some(item => item.type === 'unsupported') ? { ...change, text: content.text } : null
 }
 
+/** A reaction of the person's to a message; null for one of the account's own. An empty text is how WhatsApp takes one away. */
+export function linkedReaction({ key, reaction }: { key: WAMessage['key'], reaction: proto.IReaction }, ownUsers: ReadonlySet<string>): LinkedReaction | null {
+  // `key` is the message's, `reaction.key` that of the reaction itself: who sent it, and in which chat.
+  const customer = key.id && reaction.key && !reaction.key.fromMe ? chatWith(reaction.key, ownUsers) : null
+  if (!customer) return null
+  const emoji = emojiOf(reaction.text)
+  return emoji || !reaction.text ? { externalId: key.id!, customer: { ...customer, name: null, username: null }, emoji } : null
+}
+
 /** The message an answer quotes, as WhatsApp's own apps carry it along: its words, or the kind of its file with the caption. */
 export function quotedContent({ text, attachmentType }: Pick<QuotedMessage, 'text' | 'attachmentType'>): proto.IMessage {
   const caption = text ? { caption: text } : {}
@@ -212,6 +221,11 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
     const found = messages.map(message => linkedMessage(message, own)).filter((value): value is LinkedMessage => value !== null)
     if (found.length) events.messages(found)
   })
+  socket.ev.on('messages.reaction', updates => {
+    const own = ownUsers()
+    const reactions = updates.map(item => linkedReaction(item, own)).filter((value): value is LinkedReaction => value !== null)
+    if (reactions.length) events.reactions(reactions)
+  })
   socket.ev.on('messages.update', updates => {
     const statuses: LinkedStatus[] = []
     const own = ownUsers()
@@ -267,6 +281,16 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
     async revoke(recipient, messageId) {
       const jid = address(recipient)
       await socket.sendMessage(jid, { delete: { remoteJid: jid, id: messageId, fromMe: true } })
+    },
+    async requestCode(phone) {
+      try {
+        return await socket.requestPairingCode(phone)
+      } catch (error) {
+        const status = (error as { data?: unknown }).data
+        // 429 is about how often codes are asked for, not about the number.
+        if (typeof status === 'number' && status >= 400 && status < 500 && status !== 429) throw new NumberRefusedError(`WhatsApp answered ${status}`)
+        throw error
+      }
     },
     async logout() {
       await socket.logout()

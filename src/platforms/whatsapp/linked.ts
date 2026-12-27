@@ -43,6 +43,9 @@ export type LinkedMessage = WhatsAppInbound & { fromMe: boolean, media?: LinkedM
 /** An edit (`text`) or a deletion (`text` null) of an earlier message, by whoever wrote it. */
 export type LinkedChange = Pick<LinkedMessage, 'customer' | 'fromMe' | 'externalId'> & { text: string | null }
 
+/** The emoji the person put on a message of the chat, whoever wrote it; null when they took it away. */
+export type LinkedReaction = Pick<LinkedMessage, 'customer' | 'externalId'> & { emoji: string | null }
+
 export interface LinkedStatus {
   externalId: string
   status: DeliveryStatus
@@ -64,6 +67,7 @@ export interface LinkedEvents {
   messages(messages: LinkedMessage[]): void
   statuses(statuses: LinkedStatus[]): void
   changes(changes: LinkedChange[]): void
+  reactions(reactions: LinkedReaction[]): void
 }
 
 /** An uploaded photo or video, ready to go out once. */
@@ -84,11 +88,21 @@ export interface LinkedSocket {
   react(recipient: string, messageId: string, emoji: string | null): Promise<void>
   /** Deletes for everyone a message the account sent. */
   revoke(recipient: string, messageId: string): Promise<void>
+  /**
+   * The eight characters the account's owner types on the phone in place of
+   * scanning a QR code; WhatsApp also notifies that phone. Only before the
+   * account is linked, once a QR code was given. Rejects with
+   * `NumberRefusedError` when WhatsApp does not take the number.
+   */
+  requestCode(phone: string): Promise<string>
   /** Removes this device from the account. */
   logout(): Promise<void>
   /** Ends the connection and keeps the session. */
   close(): Promise<void>
 }
+
+/** WhatsApp gives no code for the number: it is wrong, or has no account. */
+export class NumberRefusedError extends Error {}
 
 export type LinkedTransport = (store: LinkAuthStore, events: LinkedEvents) => Promise<LinkedSocket>
 

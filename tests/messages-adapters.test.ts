@@ -4,7 +4,7 @@ import { conversationBackoffMs, windowOpenUntil } from '../src/conversations.js'
 import { messageDigest, messageFits, messageRequestKey, messageSubmissionSchema, windowOpenAt } from '../src/messages.js'
 import { InstagramLoginAdapter } from '../src/platforms/instagram/adapter.js'
 import { MetaAdapter } from '../src/platforms/meta/adapter.js'
-import { attachmentOf } from '../src/platforms/meta/messages.js'
+import { attachmentOf, personReaction } from '../src/platforms/meta/messages.js'
 import { RateLimited, type FindMessageInput, type ResolvedProviderApp, type MediaDownloadInput, type SendMessageInput } from '../src/platforms/types.js'
 
 // Every platform call goes to a recorded fake; nothing here reaches a real platform.
@@ -170,18 +170,19 @@ describe('Meta direct messages', () => {
 
   it('reads a conversation\'s newest 20 messages, telling the brand\'s own and dropping attachment URLs', async () => {
     const { adapter, calls } = meta([json({ id: 't_100', messages: { data: [
-      { id: 'm_2', created_time: '2030-01-01T10:05:00+0000', from: { id: page.externalId, name: 'Bottega' }, message: 'Ciao Mario!' },
+      { id: 'm_2', created_time: '2030-01-01T10:05:00+0000', from: { id: page.externalId, name: 'Bottega' }, message: 'Ciao Mario!',
+        reactions: { data: [{ reaction: '❤️', users: [{ id: '24000000000000001' }] }] } },
       { id: 'm_1', created_time: '2030-01-01T10:04:00+0000', from: { id: '24000000000000001', name: 'Mario' }, message: 'Siete aperti?',
         attachments: { data: [{ mime_type: 'image/png', name: 'menu.png', image_data: { url: 'https://scontent.example/menu.png' } }] } },
     ] } })])
     const messages = await adapter.conversationMessages(metaApp, { channel: page, token: 'token-abc', conversationExternalId: 't_100' })
     expect(messages).toEqual([
-      { externalId: 'm_2', fromChannel: true, text: 'Ciao Mario!', attachments: [], sentAt: new Date('2030-01-01T10:05:00Z') },
-      { externalId: 'm_1', fromChannel: false, text: 'Siete aperti?', attachments: [{ type: 'image', name: 'menu.png', mediaId: 'message' }], sentAt: new Date('2030-01-01T10:04:00Z') },
+      { externalId: 'm_2', fromChannel: true, text: 'Ciao Mario!', attachments: [], sentAt: new Date('2030-01-01T10:05:00Z'), personReaction: '❤️' },
+      { externalId: 'm_1', fromChannel: false, text: 'Siete aperti?', attachments: [{ type: 'image', name: 'menu.png', mediaId: 'message' }], sentAt: new Date('2030-01-01T10:04:00Z'), personReaction: null },
     ])
     expect(JSON.stringify(messages)).not.toContain('scontent')
     expect(calls[0]!.url.pathname).toBe('/v26.0/t_100')
-    expect(calls[0]!.url.searchParams.get('fields')).toBe('messages.limit(20){id,created_time,from,to,message,attachments}')
+    expect(calls[0]!.url.searchParams.get('fields')).toBe('messages.limit(20){id,created_time,from,to,message,attachments,reactions}')
     // An Instagram message from the account's own username is the brand's even without its ID.
     const instagram = meta([json({ messages: { data: [{ id: 'aWdf1', created_time: '2030-01-01T10:05:00+0000', from: { username: 'Bottega', id: '999' }, message: 'Ciao' }] } })])
     expect((await instagram.adapter.conversationMessages(metaApp, { channel: igAccount, token: 't', conversationExternalId: 'aWdfZAG06' }))[0]!.fromChannel).toBe(true)
@@ -329,6 +330,29 @@ describe('Instagram login direct messages', () => {
   })
 })
 
+describe('what the person reacted with', () => {
+  const person = { id: '24' }
+  const own = { id: '999', username: 'Bottega' }
+
+  it('is read in either shape Meta gives, and is never the account\'s own', () => {
+    expect(personReaction({ data: [{ reaction: '❤', users: [person] }] }, igAccount)).toBe('❤')
+    expect(personReaction({ reaction: '👍🏽', users: { data: [own, person] } }, igAccount)).toBe('👍🏽')
+    expect(personReaction([{ reaction: 'love', emoji: '\u2764\uFE0F', users: [person] }], igAccount)).toBe('❤️')
+    expect(personReaction({ data: [{ reaction: 'love', users: [person] }] }, igAccount)).toBe('❤️')
+    expect(personReaction({ data: [{ reaction: '😮', users: [own] }, { reaction: '😢', users: [person] }] }, igAccount)).toBe('😢')
+    for (const nothing of [undefined, null, {}, { data: [] }, 'x', { data: [{ reaction: '❤', users: [own] }] }, { data: [{ reaction: '❤' }] }, { data: [{ reaction: '<b>', users: [person] }] }, { data: [{ reaction: '7', users: [person] }] }, { data: [{ reaction: '❤'.repeat(65), users: [person] }] }]) {
+      expect(personReaction(nothing, igAccount)).toBeNull()
+    }
+  })
+
+  it('is left unsaid, not taken away, when Meta refuses the field', async () => {
+    const answer = json({ messages: { data: [{ id: 'm_1', created_time: '2030-01-01T10:05:00+0000', from: person, message: 'Ciao' }] } })
+    const { adapter, calls } = meta([graphError(400, 100), answer, answer])
+    for (let time = 0; time < 2; time++) expect((await adapter.conversationMessages(metaApp, { channel: page, token: 't', conversationExternalId: 't_100' }))[0]).not.toHaveProperty('personReaction')
+    expect(calls.map(call => call.url.searchParams.get('fields')!.includes('reactions'))).toEqual([true, false, false])
+  })
+})
+
 describe('opening a received attachment', () => {
   const input = (channel: SendMessageInput['channel'], over: Partial<MediaDownloadInput> = {}): MediaDownloadInput =>
     ({ channel, token: 'token-abc', mediaId: 'message', messageExternalId: 'm_1', index: 1, maxBytes: 100, ...over })
@@ -393,7 +417,7 @@ describe('what an Instagram message is about', () => {
     const story = { type: 'story', mediaId: 'story' }
     expect(result.map(message => message.attachments)).toEqual([[story], [story], [story], [story], [story], [{ type: 'story' }], [{ type: 'image' }, story], [], []])
     expect(JSON.stringify(result)).not.toContain('lookaside')
-    expect(calls[0]!.url.searchParams.get('fields')).toBe('messages.limit(20){id,created_time,from,to,message,attachments,story,shares{link,name}}')
+    expect(calls[0]!.url.searchParams.get('fields')).toBe('messages.limit(20){id,created_time,from,to,message,attachments,reactions,story,shares{link,name}}')
   })
 
   it('a post shared in the chat is named, and opens when Meta gives its file rather than its page', async () => {
@@ -407,20 +431,20 @@ describe('what an Instagram message is about', () => {
   })
 
   it('never keeps messages from being read: a refusal is asked again without it, and it is not asked for after that', async () => {
-    const { adapter, calls } = instagramLogin([graphError(400, 100), graphError(400, 100), messages({ message: 'Ciao' }), messages({ message: 'Ciao' })])
+    const { adapter, calls } = instagramLogin([graphError(400, 100), graphError(400, 100), graphError(400, 100), messages({ message: 'Ciao' }), messages({ message: 'Ciao' })])
     for (let time = 0; time < 2; time++) expect(await adapter.conversationMessages(instagramApp, read)).toMatchObject([{ text: 'Ciao', attachments: [] }])
-    const asked = (call: Call) => ['story', 'shares'].filter(field => call.url.searchParams.get('fields')!.includes(field))
-    expect(calls.map(asked)).toEqual([['story', 'shares'], ['story'], [], []])
+    const asked = (call: Call) => ['reactions', 'story', 'shares'].filter(field => call.url.searchParams.get('fields')!.includes(field))
+    expect(calls.map(asked)).toEqual([['reactions', 'story', 'shares'], ['story', 'shares'], ['story'], [], []])
     // Only what is refused is left out.
-    const noShares = instagramLogin([graphError(400, 100), messages({ message: 'Ciao', story: { link, id: '1' } }), messages({ message: 'Ciao' })])
+    const noShares = instagramLogin([graphError(400, 100), graphError(400, 100), messages({ message: 'Ciao', story: { link, id: '1' } }), messages({ message: 'Ciao' })])
     expect((await noShares.adapter.conversationMessages(instagramApp, read))[0]!.attachments).toHaveLength(1)
     await noShares.adapter.conversationMessages(instagramApp, read)
-    expect(noShares.calls.map(asked)).toEqual([['story', 'shares'], ['story'], ['story']])
+    expect(noShares.calls.map(asked)).toEqual([['reactions', 'story', 'shares'], ['story', 'shares'], ['story'], ['story']])
     // A conversation that cannot be read either way says so, and says nothing about the field.
-    const gone = instagramLogin([graphError(400, 100), graphError(400, 100), graphError(400, 100), messages({ message: 'Ciao' })])
+    const gone = instagramLogin([graphError(400, 100), graphError(400, 100), graphError(400, 100), graphError(400, 100), messages({ message: 'Ciao' })])
     await expect(gone.adapter.conversationMessages(instagramApp, read)).rejects.toThrow()
     await gone.adapter.conversationMessages(instagramApp, read)
-    expect(asked(gone.calls[3]!)).toEqual(['story', 'shares'])
+    expect(asked(gone.calls[4]!)).toEqual(['reactions', 'story', 'shares'])
     // Another refusal is not about the field.
     const refusedRead = instagramLogin([graphError(403, 10)])
     await expect(refusedRead.adapter.conversationMessages(instagramApp, read)).rejects.toThrow()

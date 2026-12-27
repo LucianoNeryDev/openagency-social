@@ -108,10 +108,10 @@ export function videoDetails(data: Buffer) {
   return scanner.details()
 }
 
-interface Box { type: string, start: number, end: number }
+export interface Box { type: string, start: number, end: number }
 
 /** The boxes between `start` and `end`: each one's type and payload range. */
-function* boxes(data: Buffer, start: number, end: number): Generator<Box> {
+export function* boxes(data: Buffer, start: number, end: number): Generator<Box> {
   let offset = start
   while (offset + 8 <= end) {
     const size32 = data.readUInt32BE(offset)
@@ -131,7 +131,8 @@ function* boxes(data: Buffer, start: number, end: number): Generator<Box> {
   }
 }
 
-function child(data: Buffer, parent: Box, type: string) {
+/** The first box of a type inside another. */
+export function child(data: Buffer, parent: Box, type: string) {
   for (const box of boxes(data, parent.start, parent.end)) if (box.type === type) return box
   return undefined
 }

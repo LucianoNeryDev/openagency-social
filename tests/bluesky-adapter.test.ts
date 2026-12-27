@@ -438,10 +438,10 @@ describe('Bluesky messages', () => {
 
   it('reads a conversation without its deleted and system messages', async () => {
     const message = (id: string, did: string, over: object = {}) => ({ $type: 'chat.bsky.convo.defs#messageView', id, text: 'Ciao', sender: { did }, sentAt: '2026-12-26T10:00:00Z', ...over })
-    const { adapter } = bluesky([json({ messages: [message('m3', me), { $type: 'chat.bsky.convo.defs#deletedMessageView', id: 'm2', sender: { did: anna }, sentAt: '2026-12-26T09:59:00Z' },
+    const { adapter } = bluesky([json({ messages: [message('m3', me, { reactions: [['👍', anna], ['❤️', anna], ['😂', me]].map(([value, did]) => ({ value, sender: { did }, createdAt: '2026-12-26T10:01:00Z' })) }), { $type: 'chat.bsky.convo.defs#deletedMessageView', id: 'm2', sender: { did: anna }, sentAt: '2026-12-26T09:59:00Z' },
       { $type: 'chat.bsky.convo.defs#systemMessageView', id: 's', sentAt: '2026-12-26T09:58:00Z' }, message('m1', anna, { text: '', embed: { $type: 'app.bsky.embed.record#view' }, replyTo: message('m0', me) })] })])
     expect(await adapter.conversationMessages(app, { channel, token, conversationExternalId: 'c1' })).toMatchObject([
-      { externalId: 'm3', fromChannel: true, attachments: [] }, { externalId: 'm1', fromChannel: false, attachments: [{ type: 'share' }], replyToExternalId: 'm0' }])
+      { externalId: 'm3', fromChannel: true, attachments: [], personReaction: '❤️' }, { externalId: 'm1', fromChannel: false, personReaction: null, attachments: [{ type: 'share' }], replyToExternalId: 'm0' }])
   })
 
   it('sends one message to the person\'s conversation, and says who cannot be reached', async () => {

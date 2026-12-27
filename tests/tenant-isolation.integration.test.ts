@@ -117,6 +117,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     expect(await call('GET /v1/tenants/:org/channels', tenantB('/channels'))).toEqual({ status: 200, body: { channels: [] } })
     expect(await call('GET /v1/tenants/:org/browser-accounts', tenantB('/browser-accounts'))).toEqual({ status: 200, body: { accounts: [] } })
     expect(await call('GET /v1/jobs', `/v1/jobs?organizationId=${b}&postId=${ids.postId}`)).toEqual({ status: 200, body: { jobs: [] } })
+    expect(await call('GET /v1/jobs/attempts', `/v1/jobs/attempts?organizationId=${b}&jobIds=${ids.job}`)).toEqual({ status: 200, body: { jobs: [] } })
     expect(await call('GET /v1/tenants/:org/metrics', tenantB(`/metrics?jobIds=${ids.job}`))).toEqual({ status: 200, body: { metrics: [] } })
     expect(await call('GET /v1/tenants/:org/metrics/history', tenantB(`/metrics/history?jobIds=${ids.job}`))).toEqual({ status: 200, body: { history: [] } })
     expect(await call('GET /v1/tenants/:org/metrics/days', tenantB(`/metrics/days?jobIds=${ids.job}`))).toEqual({ status: 200, body: { days: [] } })
@@ -147,6 +148,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     }
     await notFound('POST /v1/connect/start', '/v1/connect/start', { body: { organizationId: b, providerAppId: 'tenant-a-app' } })
     await notFound('GET /v1/tenants/:org/channels/:channel/place', tenantB(`/channels/${ids.channel}/place`))
+    await notFound('GET /v1/tenants/:org/channels/:channel/audio', tenantB(`/channels/${ids.channel}/audio?q=x`))
     await notFound('POST /v1/tenants/:org/channels/:channel/disable', tenantB(`/channels/${ids.channel}/disable`))
     await notFound('GET /v1/tenants/:org/media/:media', tenantB(`/media/${ids.media}`))
     await notFound('POST /v1/tenants/:org/browser-accounts/:account/login', tenantB(`/browser-accounts/${ids.browserAccount}/login`))
@@ -259,6 +261,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
       'POST /v1/connect/finish': 'a state is spent only by its own tenant: tests/engine.integration.test.ts "uses each state once, only for its tenant"',
       'POST /v1/tenants/:org/media': 'stores a new file for the calling tenant only',
       'POST /v1/meta/notifications': 'IDs only; the engine reads the channels again, nothing from the body is trusted',
+      'POST /v1/meta/signature': 'answers yes or no about a body the caller holds; names no tenant',
       'POST /v1/whatsapp/notifications': 'stored only for channels whose own app signed the body: tests/whatsapp.integration.test.ts',
       'PUT /v1/tenants/:org/answering': 'settings keyed by the organization ID; B writing its own is not a probe of A',
       'GET /v1/drafts/outbox': 'the control plane pulls every tenant\'s drafts; each carries its organizationId',

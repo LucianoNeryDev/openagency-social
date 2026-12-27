@@ -6,6 +6,7 @@ import { defaultInstagramScopes } from './platforms/instagram/adapter.js'
 import { defaultLinkedInScopes } from './platforms/linkedin/adapter.js'
 import { defaultMetaScopes } from './platforms/meta/adapter.js'
 import { defaultThreadsScopes } from './platforms/threads/adapter.js'
+import { defaultTikTokScopes } from './platforms/tiktok/adapter.js'
 import { defaultWhatsAppScopes } from './platforms/whatsapp/adapter.js'
 import { defaultYoutubeScopes, youtubeReplyScope } from './platforms/youtube/adapter.js'
 
@@ -14,7 +15,7 @@ const googleScopePrefix = 'https://www.googleapis.com/auth/'
 /** What each OAuth platform asks for when a provider app pins no scopes. */
 export const defaultScopes: Partial<Record<Platform, readonly string[]>> = {
   meta: defaultMetaScopes, instagram: defaultInstagramScopes, youtube: defaultYoutubeScopes, whatsapp: defaultWhatsAppScopes,
-  threads: defaultThreadsScopes, linkedin: defaultLinkedInScopes,
+  threads: defaultThreadsScopes, linkedin: defaultLinkedInScopes, tiktok: defaultTikTokScopes,
 }
 
 /**

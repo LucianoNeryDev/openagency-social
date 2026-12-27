@@ -88,7 +88,9 @@ The control plane receives Meta's webhooks and forwards them.
 
 - **Pages and Instagram** (`POST /v1/meta/notifications`): IDs only. The
   engine treats them as a hint and reads the channels again through the
-  API; nothing in the body is trusted.
+  API; nothing in the body is trusted. `POST /v1/meta/signature` only says
+  whether an Instagram login app registered here signed a body, in constant
+  time, and stores nothing.
 - **WhatsApp** (`POST /v1/whatsapp/notifications`): WhatsApp has no read
   API, so the notification is the message. The engine checks Meta's
   `X-Hub-Signature-256` (HMAC-SHA256 of the raw body) against the app

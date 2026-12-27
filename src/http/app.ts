@@ -7,6 +7,7 @@ import {
   createApp, createRouter, defineEventHandler, getQuery, getRequestHeader, getRouterParam, readRawBody,
   setResponseHeader, setResponseHeaders, setResponseStatus, type EventHandlerRequest, type H3Event,
 } from 'h3'
+import { channelAudio } from '../audio.js'
 import { z, ZodError } from 'zod'
 import { bodies, organizationId, queries, requestKey, submitSchema } from './schemas.js'
 import { disableChannel, finishConnect, listChannels, readPublishing, setPublishing, startConnect } from '../channels.js'
@@ -14,7 +15,7 @@ import type { EngineContext } from '../context.js'
 import { databaseTimeoutOf, EngineError, invalid } from '../errors.js'
 import { eraseTenant } from '../erasure.js'
 import { retryFollowUp, retryFollowUpSchema } from '../jobs/follow-ups.js'
-import { cancelJobs, listJobs, reconcileJob, resolveJob, resolveJobSchema, restoreJobs, retryJob, retryJobSchema, submitJobs } from '../jobs/service.js'
+import { cancelJobs, listJobAttempts, listJobs, reconcileJob, resolveJob, resolveJobSchema, restoreJobs, retryJob, retryJobSchema, submitJobs } from '../jobs/service.js'
 import { answeringHealth, publishingHealth } from '../jobs/health.js'
 import type { WorkerHealth } from '../jobs/worker.js'
 import { errorFields, log } from '../log.js'
@@ -30,6 +31,7 @@ import { deletePost, deletePostSchema, listDeletedPosts } from '../post-deletion
 import { readPostComments, readPostCommentsSchema, setPostComments, setPostCommentsSchema } from '../post-comments.js'
 import { editPost, editPostSchema } from '../post-editing.js'
 import { deleteMessageSchema, deleteSentMessage } from '../message-changes.js'
+import { signedByInstagramApp } from '../meta-signature.js'
 import { likeCommentSchema, messageReactionSchema, setCommentLiked, setMessageReaction } from '../reactions.js'
 import { channelPlace } from '../places.js'
 import { deleteReplySchema, deleteSentReply, hideCommentSchema, setCommentHidden } from '../moderation.js'
@@ -38,6 +40,7 @@ import { engagementCommentSchema, sendEngagementComment } from '../engagement.js
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
 import { cancelMessage, listOutgoingMessages, messageSubmissionSchema, resolveMessage, submitMessage } from '../messages.js'
 import { blueskyConnectSchema, connectBlueskyAccount } from '../bluesky.js'
+import { pairingStartSchema } from '../whatsapp-links.js'
 import { connectWhatsAppNumber, readAttachment, receiveWhatsAppNotification, whatsappConnectSchema } from '../whatsapp.js'
 import { answeringPutSchema, getAnswering, putAnswering } from '../answering/settings.js'
 import { ackDraftOutbox, listDraftOutbox } from '../answering/drafts.js'
@@ -92,6 +95,10 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
   router.get('/v1/tenants/:org/channels/:channel/place', authed(async event => channelPlace(context,
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
+  router.get('/v1/tenants/:org/channels/:channel/audio', authed(async (event) => {
+    const organization = organizationId.parse(getRouterParam(event, 'org'))
+    return channelAudio(context, organization, z.uuid().parse(getRouterParam(event, 'channel')), queries.audio.parse(getQuery(event)))
+  }))
   router.get('/v1/tenants/:org/publishing', authed(async event => readPublishing(context.db, organizationId.parse(getRouterParam(event, 'org')))))
   router.put('/v1/tenants/:org/publishing', authed(async event => {
     const body = bodies.publishing.parse(await readJson(event))
@@ -156,6 +163,11 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.get('/v1/jobs', authed(async event => {
     const query = queries.jobs.parse(getQuery(event))
     return listJobs(context, query.organizationId, query.postId)
+  }))
+  // The delivery timeline of up to 20 jobs: each attempt with its outcome and error, oldest first (docs/api.md, jobs).
+  router.get('/v1/jobs/attempts', authed(async event => {
+    const query = queries.jobAttempts.parse(getQuery(event))
+    return listJobAttempts(context, query.organizationId, query.jobIds)
   }))
   // Prometheus gauges for the queue, channels, replies, messages, webhook deliveries and model calls
   // (docs/api.md#engine-metrics). Engine-wide: no tenant scope, and no name, ID or content in a label.
@@ -266,6 +278,12 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     const body = bodies.metaNotifications.parse(await readJson(event))
     return notifyMeta(context, body.objects)
   }))
+  // From the same receiver: whether an Instagram login app registered here signed a notification its own app secret did not (docs/api.md, "Reading").
+  router.post('/v1/meta/signature', authed(async event => {
+    if (!String(getRequestHeader(event, 'content-type') ?? '').startsWith('application/json')) throw new EngineError(415, 'unsupported_media_type', 'Expected application/json')
+    const body = await readBody(event, maxNotificationBytes)
+    return { signed: await signedByInstagramApp(context, body, getRequestHeader(event, 'x-hub-signature-256')) }
+  }))
   // From the dashboard's Meta webhook receiver: a WhatsApp notification as Meta sent it, with Meta's signature, which the engine
   // checks with the app of each number it names before storing anything (ADR 0006). Not tenant-scoped.
   router.post('/v1/whatsapp/notifications', authed(async event => {
@@ -285,13 +303,15 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     setResponseStatus(event, 201)
     return result
   }))
-  // A WhatsApp account linked by QR code, as WhatsApp Web is (ADR 0007): start, watch until scanned, or give up.
+  // A WhatsApp account linked by QR code or by a code typed on its phone, as WhatsApp Web is (ADR 0007): start, watch until linked, or give up.
   const links = () => {
     if (!context.whatsappLinks) throw new EngineError(503, 'platform_unavailable', 'WhatsApp linking is not available')
     return context.whatsappLinks
   }
   router.post('/v1/tenants/:org/whatsapp/links', authed(async event => {
-    const link = await links().startPairing(organizationId.parse(getRouterParam(event, 'org')))
+    // Without a body, or an empty one: by QR code.
+    const input = getRequestHeader(event, 'content-type') ? pairingStartSchema.parse(await readJson(event)) : {}
+    const link = await links().startPairing(organizationId.parse(getRouterParam(event, 'org')), input)
     setResponseStatus(event, 201)
     return { link }
   }))

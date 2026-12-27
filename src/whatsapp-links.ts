@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { and, eq, ne, sql } from 'drizzle-orm'
+import { z } from 'zod'
 import { recordAccess } from './access.js'
 import { clock, recordEvent, type EngineContext } from './context.js'
 import { queueControlEvent } from './control-events.js'
@@ -9,16 +10,16 @@ import { channels, conversations, directMessages, whatsappLinkKeys } from './db/
 import { EngineError, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import {
-  linkedMessageId, linkedRecipientPattern, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedSocket,
+  linkedMessageId, linkedRecipientPattern, NumberRefusedError, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedReaction, type LinkedSocket,
   type LinkedStatus, type LinkedTransport, type LinkedUpload,
 } from './platforms/whatsapp/linked.js'
 import { byteLimit, exactLength } from './platforms/meta/media.js'
-import { applyChanges } from './message-changes.js'
+import { applyChanges, applyPersonReactions } from './message-changes.js'
 import type { DeleteMessageInput, DeleteMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
 import { applyStatuses, findConversation, storeChange } from './whatsapp.js'
 
-// WhatsApp accounts linked by QR code (ADR 0007): the pairing a person
+// WhatsApp accounts linked by QR code or phone number (ADR 0007): the pairing a person
 // watches, one live connection per linked channel, and what arrives on it.
 // The engine runs once per database, so each session connects once.
 
@@ -29,6 +30,11 @@ const defaultPairingMs = 3 * 60_000
 /** A finished pairing can still be asked about for this long. */
 const pairingMemoryMs = 10 * 60_000
 const maxPendingPairings = 10
+/** WhatsApp notifies the number a code is asked for: a tenant cannot have it done without end. */
+const maxCodesPerHour = 10
+const hourMs = 60 * 60_000
+/** WhatsApp answers a request for a code within this long. */
+const codeTimeoutMs = 20_000
 const sendTimeoutMs = 30_000
 const uploadTimeoutMs = 60_000
 const downloadTimeoutMs = 5 * 60_000
@@ -52,15 +58,21 @@ async function inTime<T>(work: Promise<T>, ms: number) {
   }
 }
 
-export type PairingState = 'starting' | 'qr' | 'connected' | 'failed' | 'expired'
+export type PairingState = 'starting' | 'qr' | 'code' | 'connected' | 'failed' | 'expired'
+const waiting = (state: PairingState) => state === 'starting' || state === 'qr' || state === 'code'
+
+/** With `phoneNumber` the owner types a code on that phone in place of scanning one: digits with the country code. */
+export const pairingStartSchema = z.strictObject({ phoneNumber: z.string().regex(/^\+?[1-9]\d{7,14}$/).optional() })
 
 export interface PairingView {
   id: string
   state: PairingState
   /** The text to draw as a QR code, while `state` is `qr`. It changes every few seconds. */
   qr: string | null
+  /** The eight characters to type on the phone, while `state` is `code`. */
+  code: string | null
   channelId: string | null
-  error: 'number_linked_elsewhere' | 'connection_failed' | null
+  error: 'number_linked_elsewhere' | 'number_refused' | 'connection_failed' | null
   expiresAt: string
 }
 
@@ -154,6 +166,9 @@ interface Connection {
 
 interface Pairing extends Omit<PairingView, 'expiresAt'> {
   organizationId: string
+  /** The number a code is asked for, in digits; null with a QR code. */
+  phone: string | null
+  codeRequested: boolean
   expiresAt: Date
   connection: Connection
   timer: NodeJS.Timeout
@@ -162,6 +177,8 @@ interface Pairing extends Omit<PairingView, 'expiresAt'> {
 export class WhatsAppLinks {
   private readonly pairings = new Map<string, Pairing>()
   private readonly connections = new Map<string, Connection>()
+  /** When each tenant asked for a code, in the last hour. */
+  private readonly codeRequests = new Map<string, number[]>()
   private stopped = false
 
   constructor(private readonly context: EngineContext, private readonly transport: LinkedTransport, private readonly options: { pairingMs?: number } = {}) {}
@@ -190,18 +207,20 @@ export class WhatsAppLinks {
     }))
   }
 
-  /** Starts a new pairing, replacing the tenant's pending one. */
-  async startPairing(organizationId: string): Promise<PairingView> {
+  /** Starts a new pairing, replacing the tenant's pending one: by QR code, or by a code typed on the phone with that number. */
+  async startPairing(organizationId: string, input: z.infer<typeof pairingStartSchema> = {}): Promise<PairingView> {
+    const phone = input.phoneNumber?.replace('+', '') ?? null
+    if (phone) this.countCode(organizationId)
     for (const pairing of this.pairings.values()) {
-      if (pairing.organizationId === organizationId && (pairing.state === 'starting' || pairing.state === 'qr')) await this.end(pairing, 'expired', null)
+      if (pairing.organizationId === organizationId && waiting(pairing.state)) await this.end(pairing, 'expired', null)
     }
-    if ([...this.pairings.values()].filter(pairing => pairing.state === 'starting' || pairing.state === 'qr').length >= maxPendingPairings) {
+    if ([...this.pairings.values()].filter(pairing => waiting(pairing.state)).length >= maxPendingPairings) {
       throw new EngineError(429, 'rate_limited', 'Too many WhatsApp links are waiting to be scanned; try again in a few minutes')
     }
     const lifetime = this.options.pairingMs ?? defaultPairingMs
     const connection = this.connection(new SessionStore(this.context), null)
     const pairing: Pairing = {
-      id: randomUUID(), organizationId, state: 'starting', qr: null, channelId: null, error: null,
+      id: randomUUID(), organizationId, phone, codeRequested: false, state: 'starting', qr: null, code: null, channelId: null, error: null,
       expiresAt: new Date(clock(this.context).getTime() + lifetime), connection,
       timer: setTimeout(() => void this.end(pairing, 'expired', null), lifetime),
     }
@@ -217,7 +236,7 @@ export class WhatsAppLinks {
 
   async cancelPairing(organizationId: string, id: string) {
     const pairing = this.find(organizationId, id)
-    if (pairing.state === 'starting' || pairing.state === 'qr') await this.end(pairing, 'expired', null)
+    if (waiting(pairing.state)) await this.end(pairing, 'expired', null)
     return { cancelled: true }
   }
 
@@ -365,13 +384,16 @@ export class WhatsAppLinks {
     try {
       const socket = await this.transport(connection.store, {
         qr: code => {
-          if (current() && pairing && !connection.channelId) Object.assign(pairing, { state: 'qr', qr: code })
+          if (!current() || !pairing || connection.channelId) return
+          if (pairing.phone) then(() => this.askCode(connection, pairing, pairing.phone!))
+          else Object.assign(pairing, { state: 'qr', qr: code })
         },
         open: account => then(() => this.opened(connection, pairing, account)),
         closed: reason => then(() => this.closed(connection, pairing, reason)),
         messages: found => then(() => this.received(connection, found)),
         statuses: found => then(() => this.reported(connection, found)),
         changes: found => then(() => this.changed(connection, found)),
+        reactions: found => then(() => this.reacted(connection, found)),
       })
       if (!current()) {
         await socket.close().catch(() => undefined)
@@ -383,6 +405,33 @@ export class WhatsAppLinks {
       if (connection.channelId) this.retry(connection, null, backoff(connection))
       else if (pairing) await this.end(pairing, 'failed', 'connection_failed')
     }
+  }
+
+  private countCode(organizationId: string) {
+    const now = clock(this.context).getTime()
+    for (const [id, times] of this.codeRequests) if (now - times.at(-1)! >= hourMs) this.codeRequests.delete(id)
+    const recent = (this.codeRequests.get(organizationId) ?? []).filter(time => now - time < hourMs)
+    if (recent.length >= maxCodesPerHour) throw new EngineError(429, 'rate_limited', 'Too many WhatsApp codes were asked for; try again in an hour')
+    this.codeRequests.set(organizationId, [...recent, now])
+  }
+
+  /**
+   * WhatsApp is ready to link once it gives a first QR code: the code to type
+   * is asked for in its place, once. When its QR codes run out WhatsApp
+   * closes the connection, which ends this pairing too.
+   */
+  private async askCode(connection: Connection, pairing: Pairing, phone: string) {
+    if (pairing.codeRequested || !connection.socket) return
+    pairing.codeRequested = true
+    let code
+    try {
+      code = await inTime(connection.socket.requestCode(phone), codeTimeoutMs)
+    } catch (error) {
+      log('warn', 'whatsapp gave no code', errorFields(error))
+      await this.end(pairing, 'failed', error instanceof NumberRefusedError ? 'number_refused' : 'connection_failed')
+      return
+    }
+    if (pairing.state === 'starting') Object.assign(pairing, { state: 'code', code })
   }
 
   private retry(connection: Connection, pairing: Pairing | null, delayMs: number) {
@@ -400,8 +449,9 @@ export class WhatsAppLinks {
       return
     }
     if (!connection.channelId) {
-      // The QR codes ran out, or WhatsApp refused the attempt.
-      if (pairing) await this.end(pairing, pairing.state === 'qr' ? 'expired' : 'failed', pairing.state === 'qr' ? null : 'connection_failed')
+      // The QR codes or the time to type one ran out, or WhatsApp refused the attempt.
+      const shown = pairing?.state === 'qr' || pairing?.state === 'code'
+      if (pairing) await this.end(pairing, shown ? 'expired' : 'failed', shown ? null : 'connection_failed')
       return
     }
     const channelId = connection.channelId
@@ -443,7 +493,7 @@ export class WhatsAppLinks {
     connection.open = true
     this.connections.set(channelId, connection)
     clearTimeout(pairing.timer)
-    Object.assign(pairing, { state: 'connected', qr: null, channelId })
+    Object.assign(pairing, { state: 'connected', qr: null, code: null, channelId })
     setTimeout(() => this.pairings.delete(pairing.id), pairingMemoryMs).unref()
     log('info', 'whatsapp linked', { channelId })
   }
@@ -528,6 +578,11 @@ export class WhatsAppLinks {
     if (channel) await applyChanges(this.context, channel, found)
   }
 
+  private async reacted(connection: Connection, found: LinkedReaction[]) {
+    const channel = await this.channelOf(connection)
+    if (channel) await applyPersonReactions(this.context, channel, found)
+  }
+
   private async drop(connection: Connection) {
     connection.stopped = true
     connection.open = false
@@ -538,9 +593,9 @@ export class WhatsAppLinks {
   }
 
   private async end(pairing: Pairing, state: 'failed' | 'expired', error: PairingView['error']) {
-    if (pairing.state !== 'starting' && pairing.state !== 'qr') return
+    if (!waiting(pairing.state)) return
     clearTimeout(pairing.timer)
-    Object.assign(pairing, { state, qr: null, error })
+    Object.assign(pairing, { state, qr: null, code: null, error })
     setTimeout(() => this.pairings.delete(pairing.id), pairingMemoryMs).unref()
     await this.drop(pairing.connection)
   }
@@ -551,5 +606,5 @@ function backoff(connection: Connection) {
 }
 
 function view(pairing: Pairing): PairingView {
-  return { id: pairing.id, state: pairing.state, qr: pairing.qr, channelId: pairing.channelId, error: pairing.error, expiresAt: pairing.expiresAt.toISOString() }
+  return { id: pairing.id, state: pairing.state, qr: pairing.qr, code: pairing.code, channelId: pairing.channelId, error: pairing.error, expiresAt: pairing.expiresAt.toISOString() }
 }

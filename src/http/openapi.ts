@@ -16,6 +16,7 @@ import { likeCommentSchema, messageReactionSchema } from '../reactions.js'
 import { deleteReplySchema, hideCommentSchema } from '../moderation.js'
 import { webhookCreateSchema, webhookUpdateSchema } from '../webhooks.js'
 import { whatsappConnectSchema } from '../whatsapp.js'
+import { pairingStartSchema } from '../whatsapp-links.js'
 import { blueskyConnectSchema } from '../bluesky.js'
 import { bodies, organizationId, queries, requestKey, submitSchema } from './schemas.js'
 
@@ -54,10 +55,11 @@ export const operations: Operation[] = [
   { method: 'get', path: '/v1/tenants/:org/channels', tag: 'Channels', summary: 'List the tenant\'s channels' },
   { method: 'post', path: '/v1/tenants/:org/channels/:channel/disable', tag: 'Channels', summary: 'Disable a channel and delete its credential and third-party data' },
   { method: 'get', path: '/v1/tenants/:org/channels/:channel/place', tag: 'Channels', summary: 'Read the account\'s own place, for a post to say it is at' },
+  { method: 'get', path: '/v1/tenants/:org/channels/:channel/audio', tag: 'Channels', summary: 'Find a track of the platform\'s library, for a reel to play', query: queries.audio },
   { method: 'get', path: '/v1/tenants/:org/publishing', tag: 'Publishing', summary: 'Read pause, daily limit and time zone' },
   { method: 'put', path: '/v1/tenants/:org/publishing', tag: 'Publishing', summary: 'Set pause, daily limit and time zone', body: bodies.publishing },
   { method: 'post', path: '/v1/tenants/:org/media', tag: 'Media', summary: 'Upload a media file', query: queries.mediaUpload, status: 201,
-    rawBody: { contentType: 'application/octet-stream', description: 'The file\'s bytes, with its own Content-Type (image/jpeg, image/png, video/mp4…)' } },
+    rawBody: { contentType: 'application/octet-stream', description: 'The file\'s bytes, with its own Content-Type (image/jpeg, image/png, video/mp4, video/quicktime)' } },
   { method: 'get', path: '/v1/tenants/:org/media/:media', tag: 'Media', summary: 'Read a media file\'s bytes', produces: 'application/octet-stream' },
   { method: 'get', path: '/v1/browser-runner', tag: 'Browser runner (experimental)', summary: 'The runner\'s public key and takeover address' },
   { method: 'get', path: '/v1/tenants/:org/browser-accounts', tag: 'Browser runner (experimental)', summary: 'List browser accounts, without secrets' },
@@ -71,6 +73,7 @@ export const operations: Operation[] = [
   { method: 'post', path: '/v1/jobs/cancel', tag: 'Jobs', summary: 'Cancel a revision\'s queued jobs', body: bodies.revision },
   { method: 'post', path: '/v1/jobs/restore', tag: 'Jobs', summary: 'Bring back jobs a pause cancelled', body: bodies.revision },
   { method: 'get', path: '/v1/jobs', tag: 'Jobs', summary: 'List a post\'s jobs', query: queries.jobs },
+  { method: 'get', path: '/v1/jobs/attempts', tag: 'Jobs', summary: 'Delivery timeline: the attempts of up to 20 jobs, with outcomes and errors', query: queries.jobAttempts },
   { method: 'get', path: '/v1/engine/metrics', tag: 'Health', summary: 'Prometheus gauges for the queue, channels, replies, messages and webhooks', produces: 'text/plain' },
   { method: 'get', path: '/v1/tenants/:org/deleted-posts', tag: 'Jobs', summary: 'Posts deleted since a time, by a person or on the platform', query: queries.deletedPosts },
   { method: 'get', path: '/v1/tenants/:org/metrics', tag: 'Analytics', summary: 'Latest numbers of published jobs', query: queries.metrics },
@@ -93,13 +96,15 @@ export const operations: Operation[] = [
   { method: 'get', path: '/v1/tenants/:org/conversations/:conversation', tag: 'Direct messages', summary: 'Read one conversation' },
   { method: 'get', path: '/v1/tenants/:org/conversations/:conversation/messages', tag: 'Direct messages', summary: 'A conversation\'s messages, newest first',
     query: queries.conversationMessages },
-  { method: 'post', path: '/v1/meta/notifications', tag: 'Notifications', summary: 'Pages and Instagram accounts Meta says have new messages, or posts of theirs with a new comment (IDs only)', body: bodies.metaNotifications },
+  { method: 'post', path: '/v1/meta/notifications', tag: 'Notifications', summary: 'Pages and Instagram accounts Meta says have new messages or reactions, or posts of theirs with a new comment (IDs only)', body: bodies.metaNotifications },
+  { method: 'post', path: '/v1/meta/signature', tag: 'Notifications', summary: 'Whether an Instagram login app registered here signed a notification, by its X-Hub-Signature-256',
+    rawBody: { contentType: 'application/json', description: 'The raw body Meta signed, at most 1.1 MB' } },
   { method: 'post', path: '/v1/whatsapp/notifications', tag: 'Notifications', summary: 'A WhatsApp notification as Meta sent it, with its X-Hub-Signature-256',
     rawBody: { contentType: 'application/json', description: 'The raw body Meta signed, at most 1.1 MB' } },
   { method: 'post', path: '/v1/tenants/:org/whatsapp/numbers', tag: 'Direct messages', summary: 'Connect a WhatsApp business number with an operator token',
     body: whatsappConnectSchema, status: 201 },
-  { method: 'post', path: '/v1/tenants/:org/whatsapp/links', tag: 'Direct messages', summary: 'Start linking a WhatsApp account by QR code (unofficial)', status: 201 },
-  { method: 'get', path: '/v1/tenants/:org/whatsapp/links/:link', tag: 'Direct messages', summary: 'A pairing\'s state and QR code' },
+  { method: 'post', path: '/v1/tenants/:org/whatsapp/links', tag: 'Direct messages', summary: 'Start linking a WhatsApp account by QR code, or by a code for a phone number (unofficial)', body: pairingStartSchema, status: 201 },
+  { method: 'get', path: '/v1/tenants/:org/whatsapp/links/:link', tag: 'Direct messages', summary: 'A pairing\'s state and its QR code or code' },
   { method: 'delete', path: '/v1/tenants/:org/whatsapp/links/:link', tag: 'Direct messages', summary: 'Give up a pairing' },
   { method: 'put', path: '/v1/tenants/:org/conversations/:conversation/messages/:message/reaction', tag: 'Direct messages',
     summary: 'React to a message the person sent, or take the reaction away', body: messageReactionSchema },

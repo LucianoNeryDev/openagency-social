@@ -447,6 +447,37 @@ describe('Meta metrics', () => {
     })
   })
 
+  it('keeps what a Page post does let it read when Graph refuses the set for one of its fields', async () => {
+    const { adapter, calls } = fakeGraph([
+      graphError(400, 10),
+      json({ id: '1_2', reactions: { data: [], summary: { total_count: 12 } } }), graphError(400, 10), json({ id: '1_2', shares: { count: 2 } }),
+      json({ data: [{ name: 'post_media_view', values: [{ value: 340 }] }, { name: 'post_total_media_view_unique', values: [{ value: 210 }] }] }),
+    ])
+    expect(await adapter.metrics(app, metricsInput('facebook_page', '1_2'))).toEqual({
+      values: { likes: 12, shares: 2, views: 340, reach: 210 }, unavailable: ['comments'],
+    })
+    expect(calls.slice(1, 4).map(call => call.url.searchParams.get('fields'))).toEqual(['reactions.summary(total_count).limit(0)', 'comments.summary(total_count).limit(0)', 'shares'])
+  })
+
+  it('reads the views of a Page post whose reactions it may not see, and fails when it may see nothing', async () => {
+    const viewed = fakeGraph([graphError(400, 10), graphError(400, 10), graphError(400, 10), graphError(400, 10), json({ data: [{ name: 'post_media_view', values: [{ value: 340 }] }] })])
+    expect(await viewed.adapter.metrics(app, metricsInput('facebook_page', '1_2'))).toEqual({ values: { views: 340 }, unavailable: ['likes', 'comments', 'shares', 'reach'] })
+    const nothing = fakeGraph(Array.from({ length: 7 }, () => graphError(400, 10)))
+    await expect(nothing.adapter.metrics(app, metricsInput('facebook_page', '1_2'))).rejects.toMatchObject({ name: 'GraphError', failure: { code: 10 } })
+    // Any other failure is not asked again field by field.
+    const broken = fakeGraph([graphError(400, 100)])
+    await expect(broken.adapter.metrics(app, metricsInput('facebook_page', '1_2'))).rejects.toMatchObject({ failure: { code: 100 } })
+    expect(broken.calls).toHaveLength(1)
+  })
+
+  it('reads a Page video\'s reactions when its comments are refused', async () => {
+    const { adapter } = fakeGraph([
+      graphError(403, 200), json({ id: '9', reactions: { data: [], summary: { total_count: 4 } } }), graphError(403, 200),
+      json({ data: [{ name: 'total_video_views', values: [{ value: 50 }] }] }),
+    ])
+    expect(await adapter.metrics(app, { ...metricsInput('facebook_page', '9'), format: 'video' })).toEqual({ values: { likes: 4, views: 50 }, unavailable: ['comments', 'reach', 'shares'] })
+  })
+
   it('reads an Instagram post and keeps the metrics Meta does support for it', async () => {
     const { adapter, calls } = fakeGraph([
       json({ like_count: 41, comments_count: 5, id: '1801' }),
@@ -798,19 +829,23 @@ describe('Meta access expiry and publishing quota', () => {
     expect(calls[1]!.headers.Authorization).toBe(`Bearer 111|${app.secret}`)
   })
 
-  it('adds comments to what a Page connected earlier is subscribed to, once', async () => {
+  it('adds comments and reactions to what a Page connected earlier is subscribed to, once', async () => {
     const grant = json({ data: { is_valid: true, expires_at: 0 } })
-    const subscriptions = async (fields: string[] | null) => {
+    const subscriptions = async (fields: string[] | null, answers = [json({ success: true })]) => {
       const { adapter, calls } = fakeGraph([json({ id: page.externalId }), json({ data: [{ id: '999', subscribed_fields: ['feed'] }, ...(fields ? [{ id: app.externalAppId, subscribed_fields: fields }] : [])] }),
-        ...(fields && !fields.includes('feed') ? [json({ success: true })] : []), grant])
+        ...answers, grant])
       let spent = 0
       expect(await adapter.checkCredential(app, { channel: page, token: 'page-token-abc', spendCall: () => { spent++ } })).toMatchObject({ expiresAt: null })
       expect(spent).toBe(calls.length - 1)
       return calls.filter(call => call.method === 'POST').map(call => (call.body as URLSearchParams).get('subscribed_fields'))
     }
-    expect(await subscriptions(['messages', 'message_echoes'])).toEqual(['messages,message_echoes,feed'])
-    expect(await subscriptions(['messages', 'feed'])).toEqual([])
-    expect(await subscriptions(null)).toEqual([])
+    expect(await subscriptions(['messages', 'message_echoes'])).toEqual(['messages,message_echoes,feed,message_reactions'])
+    expect(await subscriptions(['messages', 'feed'])).toEqual(['messages,feed,message_reactions'])
+    expect(await subscriptions(['feed'], [])).toEqual([])
+    expect(await subscriptions(['messages', 'feed', 'message_reactions'], [])).toEqual([])
+    expect(await subscriptions(null, [])).toEqual([])
+    // Refused together, each is asked for alone.
+    expect(await subscriptions(['messages'], [graphError(403, 200), graphError(403, 200), json({ success: true })])).toEqual(['messages,feed,message_reactions', 'messages,feed', 'messages,message_reactions'])
   })
 
   it('still passes the check when debug_token does not answer', async () => {

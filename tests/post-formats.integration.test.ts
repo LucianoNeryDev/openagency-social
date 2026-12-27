@@ -11,9 +11,10 @@ import { reconcileJob, resolveJob, submitJobs, type SubmitInput } from '../src/j
 import { claimNext, executeClaimed } from '../src/jobs/worker.js'
 import { storeMedia } from '../src/media.js'
 import { collectDueMetrics, metricsWindowMs } from '../src/metrics.js'
+import { channelAudio } from '../src/audio.js'
 import { channelPlace } from '../src/places.js'
 import type {
-  ConnectedAccount, FirstCommentInput, MetricsInput, MetricsResult, Place, PlaceInput, PlatformAdapter, PublishOutcome, ReconcileOutcome, ReplyOutcome,
+  AudioInput, AudioTrack, ConnectedAccount, FirstCommentInput, MetricsInput, MetricsResult, Place, PlaceInput, PlatformAdapter, PublishOutcome, ReconcileOutcome, ReplyOutcome,
 } from '../src/platforms/types.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
@@ -116,6 +117,26 @@ describe.skipIf(!required)('post formats on PostgreSQL 17', () => {
     await db.update(channels).set({ status: 'needs_reauth' }).where(eq(channels.id, channel.id))
     await expect(channelPlace(context, org, channel.id)).rejects.toMatchObject({ status: 409, code: 'channel_inactive' })
     expect(asked).toHaveLength(3)
+  })
+
+  it('searches the platform\'s tracks for its own tenant, and stores nothing', async () => {
+    const channel = await connect()
+    const search = (organizationId = org) => channelAudio(context, organizationId, channel.id, { q: 'estate', kind: 'music' })
+    await expect(search()).rejects.toMatchObject({ status: 409, code: 'not_supported' })
+    const track = { id: '7', title: 'Estate', artist: 'Anna', durationMs: 1000, previewUrl: null, url: null }
+    const asked: AudioInput[] = []
+    let answer = async (): Promise<AudioTrack[]> => [track]
+    Object.assign(adapter, { limits: () => ({ maxLength: 100, maxMedia: 2, takesMusic: true as const, takesTrial: true as const, labels: ['aiGenerated'] }),
+      audio: async (_app: unknown, input: AudioInput) => { asked.push(input); return answer() } })
+    expect((await listChannels(context, org))[0]).toMatchObject({ takesMusic: true, takesTrial: true, labels: ['aiGenerated'] })
+    expect(await search()).toEqual({ tracks: [track] })
+    expect(asked[0]).toMatchObject({ token: 'token-secret', kind: 'music', query: 'estate' })
+    answer = async () => { throw new Error('boom') }
+    await expect(search()).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    await expect(search('org-other')).rejects.toMatchObject({ status: 404 })
+    await db.update(channels).set({ status: 'needs_reauth' }).where(eq(channels.id, channel.id))
+    await expect(search()).rejects.toMatchObject({ status: 409, code: 'channel_inactive' })
+    expect(asked).toHaveLength(2)
   })
 
   it('posts the first comment once, after the post, and never again', async () => {

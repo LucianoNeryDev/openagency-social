@@ -1,17 +1,18 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { eq } from 'drizzle-orm'
 import { toNodeListener } from 'h3'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest'
 import { disableChannel, finishConnect, listChannels, setPublishing, startConnect } from '../src/channels.js'
 import type { EngineContext } from '../src/context.js'
+import { enableControlEvents } from '../src/control-events.js'
 import {
   collectDueConversations, listConversationMessages, listConversations, notifyMeta, requestConversationSync,
 } from '../src/conversations.js'
 import type { Database } from '../src/db/client.js'
 import {
-  channels, conversationChecks, conversations, directMessages, events, media, outgoingMessageCancellations, outgoingMessages, providerApps, webhookDeliveries,
+  channels, controlEvents, conversationChecks, conversations, directMessages, events, media, outgoingMessageCancellations, outgoingMessages, providerApps, webhookDeliveries,
 } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
 import {
@@ -24,6 +25,7 @@ import {
   RateLimited, type ConnectedAccount, type ConversationMessagesInput, type ConversationsResult, type FindMessageInput, type MediaDownloadInput, type MessageReactionInput, type MessageReactionOutcome, type PlatformAdapter,
   type PlatformConversation, type PlatformMessage, type SendMessageInput, type SendMessageOutcome,
 } from '../src/platforms/types.js'
+import { signedByInstagramApp } from '../src/meta-signature.js'
 import { setMessageReaction } from '../src/reactions.js'
 import { applyRetention } from '../src/retention.js'
 import { createWebhook } from '../src/webhooks.js'
@@ -256,6 +258,52 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     // The fallback cadence is 30 minutes.
     const [check] = await db.select().from(conversationChecks)
     expect(check!.nextCheckAt.getTime() - now.getTime()).toBe(30 * minute)
+  })
+
+  it('follows the person\'s reaction to a stored message, reading its conversation again when Meta names it', async () => {
+    const { channel, conversation } = await conversationWithInbound()
+    const [stored] = meta.threads[0]!.messages
+    const read = async () => (await listConversationMessages(context, org, conversation.id, { limit: 10 })).messages[0]!
+    const sync = async (reactedTo: string[]) => {
+      advance(minute)
+      expect(await notifyMeta(context, [{ object: 'page', id: channel.externalId, ...(reactedTo.length ? { reactedTo } : {}) }])).toEqual({ channelIds: [channel.id], jobIds: [] })
+      await collectDueConversations(context)
+      return (await read()).personReaction
+    }
+    enableControlEvents(true)
+    onTestFinished(() => enableControlEvents(false))
+    const told = async () => (await db.select().from(controlEvents)).filter(event => event.type === 'messages.changed').map(event => event.generation)
+    stored!.personReaction = '❤️'
+    // The conversation did not move, and nothing says to read it.
+    expect(await sync([])).toBeUndefined()
+    expect(await told()).toEqual([])
+    expect(await sync([stored!.externalId])).toBe('❤️')
+    expect(await told()).toEqual([1])
+    // Read again and unchanged: nobody is told.
+    expect(await sync([stored!.externalId])).toBe('❤️')
+    expect(await told()).toEqual([1])
+    expect((await listConversations(context, org, { limit: 10 })).conversations[0]!.lastMessage).toMatchObject({ personReaction: '❤️' })
+    // A message by an ID that is not stored: the newest conversation is read.
+    stored!.personReaction = '👍'
+    expect(await sync(['m_unknown'])).toBe('👍')
+    // What the platform does not say changes nothing, and none takes it away.
+    delete stored!.personReaction
+    expect(await sync([stored!.externalId])).toBe('👍')
+    stored!.personReaction = null
+    expect(await sync([stored!.externalId])).toBeUndefined()
+    expect((await db.select().from(directMessages))).toHaveLength(1)
+  })
+
+  it('says whether an Instagram login app registered here signed a notification', async () => {
+    await db.insert(providerApps).values({ id: 'instagram-own', platform: 'instagram', externalAppId: '222', ownerKind: 'agency', secretRef: 'instagram-own' }).onConflictDoNothing()
+    const signing: EngineContext = { ...context, providerSecrets: new Map([['meta-agency', 'agency-secret'], ['instagram-own', 'instagram-secret']]) }
+    const body = Buffer.from('{"object":"instagram","entry":[]}')
+    const sign = (secret: string) => `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`
+    expect(await signedByInstagramApp(signing, body, sign('instagram-secret'))).toBe(true)
+    for (const signature of [sign('agency-secret'), sign('x'), 'sha256=', undefined]) expect(await signedByInstagramApp(signing, body, signature)).toBe(false)
+    // Registered, but its secret is not on this engine.
+    expect(await signedByInstagramApp(context, body, sign(''))).toBe(false)
+    await db.delete(providerApps).where(eq(providerApps.id, 'instagram-own'))
   })
 
   it('backs a rate-limited channel off 15 minutes, doubling, and holds the backoff against requests', async () => {

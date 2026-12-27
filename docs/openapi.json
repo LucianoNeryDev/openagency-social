@@ -826,6 +826,132 @@
         }
       }
     },
+    "/v1/tenants/{org}/channels/{channel}/audio": {
+      "get": {
+        "operationId": "getV1TenantsOrgChannelsChannelAudio",
+        "tags": [
+          "Channels"
+        ],
+        "summary": "Find a track of the platform's library, for a reel to play",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^[A-Za-z0-9._:-]+$"
+            }
+          },
+          {
+            "name": "channel",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": "music",
+              "type": "string",
+              "enum": [
+                "music",
+                "original_sound"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK; docs/api.md describes the body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/tenants/{org}/publishing": {
       "get": {
         "operationId": "getV1TenantsOrgPublishing",
@@ -1084,7 +1210,7 @@
         ],
         "requestBody": {
           "required": true,
-          "description": "The file's bytes, with its own Content-Type (image/jpeg, image/png, video/mp4…)",
+          "description": "The file's bytes, with its own Content-Type (image/jpeg, image/png, video/mp4, video/quicktime)",
           "content": {
             "application/octet-stream": {
               "schema": {
@@ -2433,6 +2559,109 @@
             }
           }
         },
+        "responses": {
+          "200": {
+            "description": "OK; docs/api.md describes the body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/attempts": {
+      "get": {
+        "operationId": "getV1JobsAttempts",
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "Delivery timeline: the attempts of up to 20 jobs, with outcomes and errors",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^[A-Za-z0-9._:-]+$"
+            }
+          },
+          {
+            "name": "jobIds",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 740
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK; docs/api.md describes the body",
@@ -5053,7 +5282,7 @@
         "tags": [
           "Notifications"
         ],
-        "summary": "Pages and Instagram accounts Meta says have new messages, or posts of theirs with a new comment (IDs only)",
+        "summary": "Pages and Instagram accounts Meta says have new messages or reactions, or posts of theirs with a new comment (IDs only)",
         "requestBody": {
           "required": true,
           "content": {
@@ -5087,6 +5316,15 @@
                             "type": "string",
                             "pattern": "^\\d{1,30}(_\\d{1,30})?$"
                           }
+                        },
+                        "reactedTo": {
+                          "minItems": 1,
+                          "maxItems": 100,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9_.=:+/-]{1,400}$"
+                          }
                         }
                       },
                       "required": [
@@ -5101,6 +5339,99 @@
                   "objects"
                 ],
                 "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK; docs/api.md describes the body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/meta/signature": {
+      "post": {
+        "operationId": "postV1MetaSignature",
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "Whether an Instagram login app registered here signed a notification, by its X-Hub-Signature-256",
+        "requestBody": {
+          "required": true,
+          "description": "The raw body Meta signed, at most 1.1 MB",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
               }
             }
           }
@@ -5408,7 +5739,7 @@
         "tags": [
           "Direct messages"
         ],
-        "summary": "Start linking a WhatsApp account by QR code (unofficial)",
+        "summary": "Start linking a WhatsApp account by QR code, or by a code for a phone number (unofficial)",
         "parameters": [
           {
             "name": "org",
@@ -5422,6 +5753,23 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "phoneNumber": {
+                    "type": "string",
+                    "pattern": "^\\+?[1-9]\\d{7,14}$"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
             "description": "OK; docs/api.md describes the body",
@@ -5502,7 +5850,7 @@
         "tags": [
           "Direct messages"
         ],
-        "summary": "A pairing's state and QR code",
+        "summary": "A pairing's state and its QR code or code",
         "parameters": [
           {
             "name": "org",

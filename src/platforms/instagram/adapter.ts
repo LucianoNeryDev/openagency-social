@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { ChannelKind } from '../../db/schema.js'
 import { invalid } from '../../errors.js'
-import { GraphClient, GraphError, spendAfterFirst, type GraphOptions } from '../meta/graph.js'
+import { GraphClient, GraphError, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
 import { instagramActivity } from '../meta/activity.js'
 import { InstagramPublisher, maxCarouselItems, maxCollaborators, maxUserTags, validateInstagram, type ContainerPoll } from '../meta/instagram.js'
 import { formatsOf } from '../formats.js'
@@ -33,6 +33,12 @@ const meSchema = z.object({ user_id: z.union([z.string(), z.number()]).transform
 /** Direct messages with Instagram's own login: at most 1,000 UTF-8 bytes of text. */
 const instagramMessageRules: MessageRules = { platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes',
   photo: metaMessagePhoto, video: metaMessageVideo, reactions: true, quotes: true, privateReplyDays }
+
+const messagesScope = 'instagram_business_manage_messages'
+const commentsScope = 'instagram_business_manage_comments'
+/** What the app hears of an account, with the permission each needs. */
+const webhookFields = [['messages', messagesScope], ['message_echoes', messagesScope], ['message_reactions', messagesScope], ['messaging_postbacks', messagesScope],
+  ['comments', commentsScope]] as const
 
 /** Long-lived tokens last 60 days; renew them with plenty of margin. */
 const refreshBeforeMs = 10 * 86_400_000
@@ -83,6 +89,7 @@ export class InstagramLoginAdapter implements PlatformAdapter {
       query: { grant_type: 'ig_exchange_token', client_secret: app.secret, access_token: short.access_token },
     }))
     const me = meSchema.parse(await this.graph.request('GET', '/me', { token: long.access_token, query: { fields: 'user_id,username' } }))
+    await this.subscribe(me.user_id, { token: long.access_token }, short.permissions)
     return [{ kind: 'instagram_account', externalId: me.user_id, name: me.username ? `@${me.username}` : 'Instagram',
       token: long.access_token, tokenExpiresAt: new Date(Date.now() + long.expires_in * 1000), ...(short.permissions ? { grantedScopes: short.permissions } : {}),
       // The 60-day token is renewed by the engine itself (keepAlive), and Instagram's login has no data access period.
@@ -103,7 +110,7 @@ export class InstagramLoginAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, describesPhotos: true, ...formatsOf('instagram_account') }
+    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, takesTrial: true, labels: ['aiGenerated'], describesPhotos: true, ...formatsOf('instagram_account') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[]) {
@@ -116,7 +123,33 @@ export class InstagramLoginAdapter implements PlatformAdapter {
   }
 
   async checkCredential(_app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string, spendCall?: () => void }) {
-    await guardRateLimit(() => this.graph.request('GET', '/me', { token: input.token, query: { fields: 'id' }, ...spendAfterFirst(input.spendCall) }))
+    const call = { token: input.token, ...spendAfterFirst(input.spendCall) }
+    await guardRateLimit(() => this.graph.request('GET', '/me', { ...call, query: { fields: 'id' } }))
+    // Every day: accounts connected before this get it too, and Meta drops an account whose notifications were not taken for a while.
+    await this.subscribe(input.channel.externalId, call)
+  }
+
+  /**
+   * Instagram sends an account's webhooks (messages, comments) only once the
+   * account subscribes the app
+   * (https://developers.facebook.com/documentation/instagram-platform/webhooks/setup).
+   * The same request again changes nothing. Best effort: a refusal leaves the
+   * account connected, and the scheduled reads still find messages and comments.
+   */
+  private async subscribe(accountId: string, call: Pick<GraphCall, 'token' | 'onRequest'>, scopes?: string[]) {
+    const granted = webhookFields.filter(([, scope]) => !scopes || scopes.includes(scope)).map(([field]) => field as string)
+    // One field the app or the account may not have refuses them all: then the ones that matter, then either alone.
+    const tries = [granted, ...[['messages', 'comments'], ['messages'], ['comments']].map(fields => fields.filter(field => granted.includes(field)))]
+      .filter((fields, index, all) => fields.length && all.findIndex(other => other.join() === fields.join()) === index)
+    for (const fields of tries) {
+      try {
+        await this.graph.request('POST', `/${accountId}/subscribed_apps`, { ...call, form: { subscribed_fields: fields.join(',') } })
+        return
+      } catch (error) {
+        const failure = error instanceof GraphError && error.failure.kind === 'http' ? error.failure : null
+        if (!failure || failure.transient || failure.code === 190) return
+      }
+    }
   }
 
   async publishingQuota(_app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string }) {
