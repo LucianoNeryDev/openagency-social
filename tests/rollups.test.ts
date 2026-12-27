@@ -95,6 +95,31 @@ describe('X snapshots, sample gaps and date windows (E191 second review)', () =>
     ])
   })
 
+  it('keeps the day row at a timestamp tie so growing quote counts are counted', () => {
+    const xChannel = '00000000-0000-4000-8000-000000000003'
+    const rollups = computeBrandDayRollups({
+      dayRows: [
+        { ...base, jobId: 'job-x', channelId: xChannel, day: '2026-12-01', platform: 'x', collectedAt: new Date('2026-12-01T20:00:00Z'),
+          values: { impressions: 100, likes: 10, replies: 2, reposts: 1, quotes: 1, bookmarks: 1 } },
+        { ...base, jobId: 'job-x', channelId: xChannel, day: '2026-12-02', platform: 'x', collectedAt: new Date('2026-12-02T20:00:00Z'),
+          values: { impressions: 100, likes: 10, replies: 2, reposts: 1, quotes: 4, bookmarks: 1 } },
+      ],
+      samples: [
+        // Written in the same read, at the exact same timestamp; the sample has no quotes count.
+        { ...base, jobId: 'job-x', channelId: xChannel, platform: 'x', collectedAt: new Date('2026-12-01T20:00:00Z'),
+          values: { views: 100, likes: 10, comments: 2, shares: 1, saves: 1 } },
+        { ...base, jobId: 'job-x', channelId: xChannel, platform: 'x', collectedAt: new Date('2026-12-02T20:00:00Z'),
+          values: { views: 100, likes: 10, comments: 2, shares: 1, saves: 1 } },
+      ],
+      followerSamples: [],
+    })
+    expect(rollups).toEqual([
+      { ...base, channelId: xChannel, day: '2026-12-01', views: null, engagements: null, followers: null },
+      // Only the quotes grew (1 -> 4): the day row's 18 minus 15 engagements.
+      { ...base, channelId: xChannel, day: '2026-12-02', views: 0, engagements: 3, followers: null },
+    ])
+  })
+
   it('does not carry sample growth across a missing calendar day', () => {
     const rollups = computeBrandDayRollups({
       dayRows: [

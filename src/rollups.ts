@@ -214,13 +214,15 @@ export function computeBrandDayRollupsDetailed(input: { dayRows: RollupDayRow[],
     if (!byDay) { byDay = new Map(); snapshotJobs.set(jobId, byDay) }
     const existing = byDay.get(observation.day)
     if (!existing) { byDay.set(observation.day, { ...observation }); return }
-    if (observation.at >= existing.at) {
+    if (observation.at > existing.at) {
       if (observation.views !== undefined) existing.views = observation.views
       if (observation.engagements !== undefined) existing.engagements = observation.engagements
       existing.organizationId = observation.organizationId
       existing.channelId = observation.channelId
       existing.at = observation.at
     } else {
+      // A tie keeps the day row's numbers: it counts quotes, which the post samples do not.
+      // An older or equally recent reading only fills fields the kept observation is missing.
       if (existing.views === undefined && observation.views !== undefined) existing.views = observation.views
       if (existing.engagements === undefined && observation.engagements !== undefined) existing.engagements = observation.engagements
     }
