@@ -11,6 +11,11 @@
   and Google lets the project into its API
   ([access](docs/platform-access.md#google-business-profile)). Migration
   `0060_google_business`. Not yet tried on a real account.
+- **An answer to a review or a mention can be drafted on request**: `POST
+  /v1/tenants/:org/drafts/revise` takes `kind: "mention"` with `mentionId`, in the
+  brand's voice and within the platform's limit, with rules of its own for reviews
+  ([docs](docs/api.md#revising-a-draft)). Only when a person asks, and only they
+  can send it. No migration.
 - **Who tags the brand**: posts of others that tag an Instagram account (through
   its Page) or a Facebook Page, or that mention or quote a Bluesky account, are
   read once an hour and listed at `GET /v1/tenants/:org/mentions`

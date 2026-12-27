@@ -115,6 +115,7 @@ describe('engine API', () => {
       expect((await post('/v1/drafts/outbox/ack', body)).status).toBe(400)
     }
     for (const body of [{ kind: 'message', current: null, instruction: 'x' }, { kind: 'comment', conversationId: crypto.randomUUID(), current: null, instruction: 'x' },
+      { kind: 'mention', responseId: crypto.randomUUID(), current: null, instruction: 'x' }, { kind: 'mention', mentionId: crypto.randomUUID(), responseId: crypto.randomUUID(), current: null, instruction: 'x' },
       { kind: 'message', conversationId: crypto.randomUUID(), current: null, instruction: '' }]) {
       expect((await post('/v1/tenants/org/drafts/revise', body)).status).toBe(400)
     }
