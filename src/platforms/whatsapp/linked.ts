@@ -43,6 +43,9 @@ export type LinkedMessage = WhatsAppInbound & { fromMe: boolean, media?: LinkedM
 /** An edit (`text`) or a deletion (`text` null) of an earlier message, by whoever wrote it. */
 export type LinkedChange = Pick<LinkedMessage, 'customer' | 'fromMe' | 'externalId'> & { text: string | null }
 
+/** The emoji the person put on a message of the chat, whoever wrote it; null when they took it away. */
+export type LinkedReaction = Pick<LinkedMessage, 'customer' | 'externalId'> & { emoji: string | null }
+
 export interface LinkedStatus {
   externalId: string
   status: DeliveryStatus
@@ -64,6 +67,7 @@ export interface LinkedEvents {
   messages(messages: LinkedMessage[]): void
   statuses(statuses: LinkedStatus[]): void
   changes(changes: LinkedChange[]): void
+  reactions(reactions: LinkedReaction[]): void
 }
 
 /** An uploaded photo or video, ready to go out once. */

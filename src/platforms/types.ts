@@ -739,6 +739,15 @@ export interface PlatformMessage {
   untimed?: boolean
   /** The platform's ID of the earlier message it answers. */
   replyToExternalId?: string
+  /** The emoji the person put on it; null for none, absent when the platform did not say. */
+  personReaction?: string | null
+}
+
+/** The longest emoji kept: a family or a flag is several characters. */
+const maxReactionLength = 64
+/** An emoji, as a platform gives one a person reacted with; null for anything else. */
+export function emojiOf(value: unknown): string | null {
+  return typeof value === 'string' && value.length <= maxReactionLength && /^[\p{Emoji}\p{Emoji_Component}\p{Extended_Pictographic}]+$/u.test(value) && !/^[\d#*]+$/.test(value) ? value : null
 }
 
 /** An earlier message of the conversation, as a text quotes it. */

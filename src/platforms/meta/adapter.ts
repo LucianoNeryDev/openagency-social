@@ -217,15 +217,21 @@ export class MetaAdapter implements PlatformAdapter {
   }
 
   /**
-   * A Page connected before comments were asked for subscribes to messages
-   * only: they are added to what it has, with the daily token check. A Page
-   * that subscribes to nothing is left so.
+   * A Page connected before comments, or reactions to messages, were asked for
+   * gets them added to what it has, with the daily token check. A Page that
+   * subscribes to nothing is left so, and one without messages gets no reactions.
    */
-  private async subscribeToComments(app: ResolvedProviderApp, pageId: string, call: Pick<GraphCall, 'token' | 'appSecret' | 'onRequest'>) {
+  private async subscribeToMore(app: ResolvedProviderApp, pageId: string, call: Pick<GraphCall, 'token' | 'appSecret' | 'onRequest'>) {
     const { data } = subscribedAppsSchema.parse(await this.graph.request('GET', `/${pageId}/subscribed_apps`, { ...call, query: { fields: 'id,subscribed_fields' } }))
     const fields = data.find(entry => entry.id === app.externalAppId)?.subscribed_fields
-    if (!fields?.length || fields.includes(commentField)) return
-    await this.graph.request('POST', `/${pageId}/subscribed_apps`, { ...call, form: { subscribed_fields: [...fields, commentField].join(',') } })
+    if (!fields?.length) return
+    const missing = [commentField, ...(fields.includes('messages') ? [reactionField] : [])].filter(field => !fields.includes(field))
+    const ask = (more: string[]) => this.graph.request('POST', `/${pageId}/subscribed_apps`, { ...call, form: { subscribed_fields: [...fields, ...more].join(',') } })
+    // Refused together, one of them may still be allowed.
+    if (missing.length) await ask(missing).catch(async (error: unknown) => {
+      if (missing.length === 1) throw error
+      await ask([commentField]).catch(() => ask([reactionField]))
+    })
   }
 
   limits(kind: ChannelKind): ChannelLimits {
@@ -433,7 +439,7 @@ export class MetaAdapter implements PlatformAdapter {
     const spend = spendAfterFirst(input.spendCall)
     await guardRateLimit(() => this.graph.request('GET', `/${input.channel.externalId}`, { token: input.token, appSecret: app.secret,
       query: { fields: 'id' }, ...spend }))
-    if (input.channel.kind === 'facebook_page') await this.subscribeToComments(app, input.channel.externalId, { token: input.token, appSecret: app.secret, ...spend }).catch(() => undefined)
+    if (input.channel.kind === 'facebook_page') await this.subscribeToMore(app, input.channel.externalId, { token: input.token, appSecret: app.secret, ...spend }).catch(() => undefined)
     return readTokenExpiry(this.graph, app, input.token, spend)
   }
 
@@ -716,7 +722,8 @@ function messagingNode(channel: { kind: ChannelKind, externalId: string }) {
  * not documented.
  */
 const messagingScopes = new Set(['pages_messaging', 'instagram_manage_messages'])
-const messagingFields = ['messages', 'message_echoes', 'messaging_postbacks']
+const reactionField = 'message_reactions'
+const messagingFields = ['messages', 'message_echoes', 'messaging_postbacks', reactionField]
 /** What reading comments needs, on a Page and on its Instagram account. */
 const commentScopes = new Set(['pages_read_engagement', 'pages_read_user_content', 'instagram_manage_comments'])
 /** A Page's posts, their comments included. */

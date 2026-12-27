@@ -31,6 +31,7 @@ import { deletePost, deletePostSchema, listDeletedPosts } from '../post-deletion
 import { readPostComments, readPostCommentsSchema, setPostComments, setPostCommentsSchema } from '../post-comments.js'
 import { editPost, editPostSchema } from '../post-editing.js'
 import { deleteMessageSchema, deleteSentMessage } from '../message-changes.js'
+import { signedByInstagramApp } from '../meta-signature.js'
 import { likeCommentSchema, messageReactionSchema, setCommentLiked, setMessageReaction } from '../reactions.js'
 import { channelPlace } from '../places.js'
 import { deleteReplySchema, deleteSentReply, hideCommentSchema, setCommentHidden } from '../moderation.js'
@@ -276,6 +277,12 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.post('/v1/meta/notifications', authed(async event => {
     const body = bodies.metaNotifications.parse(await readJson(event))
     return notifyMeta(context, body.objects)
+  }))
+  // From the same receiver: whether an Instagram login app registered here signed a notification its own app secret did not (docs/api.md, "Reading").
+  router.post('/v1/meta/signature', authed(async event => {
+    if (!String(getRequestHeader(event, 'content-type') ?? '').startsWith('application/json')) throw new EngineError(415, 'unsupported_media_type', 'Expected application/json')
+    const body = await readBody(event, maxNotificationBytes)
+    return { signed: await signedByInstagramApp(context, body, getRequestHeader(event, 'x-hub-signature-256')) }
   }))
   // From the dashboard's Meta webhook receiver: a WhatsApp notification as Meta sent it, with Meta's signature, which the engine
   // checks with the app of each number it names before storing anything (ADR 0006). Not tenant-scoped.

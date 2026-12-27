@@ -10,11 +10,11 @@ import { channels, conversations, directMessages, whatsappLinkKeys } from './db/
 import { EngineError, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import {
-  linkedMessageId, linkedRecipientPattern, NumberRefusedError, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedSocket,
+  linkedMessageId, linkedRecipientPattern, NumberRefusedError, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedReaction, type LinkedSocket,
   type LinkedStatus, type LinkedTransport, type LinkedUpload,
 } from './platforms/whatsapp/linked.js'
 import { byteLimit, exactLength } from './platforms/meta/media.js'
-import { applyChanges } from './message-changes.js'
+import { applyChanges, applyPersonReactions } from './message-changes.js'
 import type { DeleteMessageInput, DeleteMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
 import { applyStatuses, findConversation, storeChange } from './whatsapp.js'
@@ -393,6 +393,7 @@ export class WhatsAppLinks {
         messages: found => then(() => this.received(connection, found)),
         statuses: found => then(() => this.reported(connection, found)),
         changes: found => then(() => this.changed(connection, found)),
+        reactions: found => then(() => this.reacted(connection, found)),
       })
       if (!current()) {
         await socket.close().catch(() => undefined)
@@ -575,6 +576,11 @@ export class WhatsAppLinks {
   private async changed(connection: Connection, found: LinkedChange[]) {
     const channel = await this.channelOf(connection)
     if (channel) await applyChanges(this.context, channel, found)
+  }
+
+  private async reacted(connection: Connection, found: LinkedReaction[]) {
+    const channel = await this.channelOf(connection)
+    if (channel) await applyPersonReactions(this.context, channel, found)
   }
 
   private async drop(connection: Connection) {
