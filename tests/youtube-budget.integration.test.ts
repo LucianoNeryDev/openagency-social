@@ -17,7 +17,7 @@ import { submitJobs } from '../src/jobs/service.js'
 import { claimNext, executeClaimed, lastStartMs } from '../src/jobs/worker.js'
 import { storeMedia } from '../src/media.js'
 import { RateLimited } from '../src/platforms/types.js'
-import { YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
+import { defaultYoutubeScopes, YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
 import { GoogleError, type Stopwatch } from '../src/platforms/youtube/google.js'
 import { mediaFile } from './fixtures/media.js'
 import { mp4 } from './fixtures/mp4.js'
@@ -524,7 +524,7 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
         sent.push(`${init?.method ?? 'GET'} ${url.pathname}`)
         if (url.hostname === 'oauth2.googleapis.com') {
           await options.onToken?.()
-          return Response.json({ access_token: 'ya29.connect', expires_in: 3599, refresh_token: '1//connect', scope: 'https://www.googleapis.com/auth/youtube.readonly' })
+          return Response.json({ access_token: 'ya29.connect', expires_in: 3599, refresh_token: '1//connect', scope: defaultYoutubeScopes.join(' ') })
         }
         return options.lookupReply?.() ?? Response.json({ items: [{ id: `UC${randomUUID().replaceAll('-', '').slice(0, 22)}`, snippet: { title: 'Canale' } }] })
       }) as typeof fetch
