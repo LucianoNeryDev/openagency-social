@@ -26,12 +26,22 @@ function tiktok(answers: Answer[], options: { redirectUri?: string } = { redirec
     const answer = answers.shift()
     if (!answer) throw new Error(`Unexpected request ${init?.method} ${url}`)
     if (answer instanceof Error) throw answer
-    return answer()
+    const response = answer()
+    // TikTok's user/info answers carry only the fields the request asked for.
+    if (url.pathname === '/v2/user/info/' && response.ok) {
+      const body = await response.clone().json() as { data?: { user?: Record<string, unknown> } }
+      const asked = new Set((url.searchParams.get('fields') ?? '').split(',').filter(Boolean))
+      if (body.data?.user) {
+        body.data.user = Object.fromEntries(Object.entries(body.data.user).filter(([key]) => asked.has(key)))
+        return new Response(JSON.stringify(body), { status: response.status, headers: response.headers })
+      }
+    }
+    return response
   }) as typeof fetch
   return { calls, adapter: new TikTokAdapter({ fetch: fetcher, ...options }) }
 }
 
-const tokenAnswer = { access_token: token, expires_in: 86_400, open_id: openId, refresh_token: 'refresh-1', refresh_expires_in: 31_536_000,
+const tokenAnswer = { access_token: token, expires_in: 7_200, open_id: openId, refresh_token: 'refresh-1', refresh_expires_in: 15_552_000,
   scope: 'user.info.basic,user.info.stats,video.list', token_type: 'Bearer' }
 
 describe('TikTok login', () => {
@@ -48,7 +58,7 @@ describe('TikTok login', () => {
     // `username` needs user.info.profile, which is not requested: the display name is used and username is never asked for.
     expect(account).toMatchObject({ kind: 'tiktok_display', externalId: openId, name: 'OrbVora', token, refreshToken: 'refresh-1',
       grantedScopes: ['user.info.basic', 'user.info.stats', 'video.list'] })
-    expect(account!.tokenExpiresAt!.getTime()).toBeGreaterThan(Date.now() + 23 * 3_600_000)
+    expect(account!.tokenExpiresAt!.getTime()).toBeGreaterThan(Date.now() + 1.9 * 3_600_000)
     expect(account!.access).toEqual({ expiresAt: account!.tokenExpiresAt, dataAccessExpiresAt: null })
     expect(calls.map(call => `${call.request.split('?')[0]}`)).toEqual(['POST open.tiktokapis.com/v2/oauth/token/',
       'GET open.tiktokapis.com/v2/user/info/'])
@@ -58,8 +68,10 @@ describe('TikTok login', () => {
     expect(calls[1]!.headers.Authorization).toBe(`Bearer ${token}`)
   })
 
-  it('refuses a spent code as an invalid state', async () => {
+  it('refuses a spent code as an invalid state, in an error status or in a 200 answer', async () => {
     await expect(tiktok([json({ error: 'invalid_grant', error_description: 'Code expired' }, 400)]).adapter.finishConnect(app, 'old'))
+      .rejects.toMatchObject({ code: 'invalid_state' })
+    await expect(tiktok([json({ error: 'invalid_grant', error_description: 'Code expired' })]).adapter.finishConnect(app, 'old'))
       .rejects.toMatchObject({ code: 'invalid_state' })
   })
 })
@@ -67,11 +79,11 @@ describe('TikTok login', () => {
 describe('TikTok tokens', () => {
   const credential = { accessToken: token, refreshToken: 'refresh-1', expiresAt: new Date(Date.now() + 1000) }
 
-  it('renews the day-long access token with the refresh token', async () => {
+  it('renews the 2-hour access token with the refresh token', async () => {
     const { adapter, calls } = tiktok([json({ ...tokenAnswer, access_token: 'tt-token-2', refresh_token: 'refresh-2' })])
     const renewed = await adapter.refreshCredential(app, credential)
     expect(renewed).toMatchObject({ accessToken: 'tt-token-2', refreshToken: 'refresh-2' })
-    expect(renewed.expiresAt!.getTime()).toBeGreaterThan(Date.now() + 23 * 3_600_000)
+    expect(renewed.expiresAt!.getTime()).toBeGreaterThan(Date.now() + 1.9 * 3_600_000)
     expect(calls[0]!.body).toMatchObject({ grant_type: 'refresh_token', refresh_token: 'refresh-1', client_key: 'client-key-1', client_secret: 'tt-secret' })
   })
 
@@ -105,7 +117,7 @@ describe('TikTok numbers', () => {
     const result = await adapter.accountMetrics(app, { channel, token })
     expect(result.values).toEqual({ followers: 1200, following: 15, posts: 42 })
     expect(result.unavailable).toEqual(expect.arrayContaining(['views', 'reach', 'profileViews', 'totalViews']))
-    expect(calls[0]!.url.searchParams.get('fields')).toBe('follower_count,following_count,video_count')
+    expect(calls[0]!.url.searchParams.get('fields')).toBe('open_id,follower_count,following_count,video_count')
   })
 
   it('reads one video\'s views, likes, comments and shares', async () => {
@@ -149,6 +161,7 @@ describe('TikTok with the browser channel', () => {
   it('keeps the browser channel for publishing and the Display API for numbers', async () => {
     expect(hybrid.limits('tiktok_account').maxLength).toBe(2200)
     expect(hybrid.limits('tiktok_display').maxLength).toBe(2200)
+    expect(hybrid.limits('tiktok_display').maxMedia).toBe(0)
     const published = await hybrid.publish(null, { attemptId: 'a1', channel: { id: 'c2', kind: 'tiktok_display', externalId: openId }, token: '',
       content: 'ciao', media: [], settings: {} })
     expect(published).toMatchObject({ kind: 'failed', retryable: false, code: 'unsupported_channel' })

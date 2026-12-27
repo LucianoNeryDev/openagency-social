@@ -138,8 +138,8 @@ stays with the browser `tiktok_account`), so video numbers need
 `OUTSIDE_POSTS=true` (off by default) before the account's videos are listed
 and measured.
 
-The access token lasts 24 hours (`expires_in` 86400) and the refresh token a
-year (`refresh_expires_in` 31536000); the engine renews the access token
+The access token lasts 2 hours (`expires_in` 7200) and the refresh token 180
+days (`refresh_expires_in` 15552000); the engine renews the access token
 itself and asks for a new login only when TikTok answers `invalid_grant`
 (<https://developers.tiktok.com/docs/en/display-api-get-started>, read
 2026-12-27). The app needs TikTok's **App Review** to serve accounts outside

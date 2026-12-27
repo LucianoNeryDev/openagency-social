@@ -16,7 +16,8 @@ export const defaultTikTokScopes = ['user.info.basic', 'user.info.stats', 'video
 export const tiktokDisplayKind: ChannelKind = 'tiktok_display'
 
 const maxLength = 2_200
-const maxMedia = 35
+// Read-only channel: it publishes nothing, so a post queued to it may carry no media.
+const maxMedia = 0
 const maxVideoPages = 25
 /** TikTok's Display API returns at most 20 videos a page. */
 export const videosPerPage = 20
@@ -87,8 +88,16 @@ export class TikTokAdapter implements PlatformAdapter {
   async finishConnect(app: ResolvedProviderApp, code: string): Promise<ConnectedAccount[]> {
     let token: z.infer<typeof tokenSchema>
     try {
-      token = tokenSchema.parse(await this.client.request('POST', '/v2/oauth/token/', { form: {
-        client_key: app.externalAppId, client_secret: app.secret, code, grant_type: 'authorization_code', redirect_uri: this.redirectUri() } }))
+      const payload: unknown = await this.client.request('POST', '/v2/oauth/token/', { form: {
+        client_key: app.externalAppId, client_secret: app.secret, code, grant_type: 'authorization_code', redirect_uri: this.redirectUri() } })
+      const parsed = tokenSchema.safeParse(payload)
+      if (!parsed.success) {
+        // A login refusal carried in a 200 answer (`{ error: 'invalid_grant' }`) is still an invalid state.
+        const said = oauthError(payload)
+        if (said) throw invalid('invalid_state', 'TikTok refused the authorization code')
+        throw new Error('TikTok answered the login with no token')
+      }
+      token = parsed.data
     } catch (error) {
       if (error instanceof TikTokError && error.failure.kind === 'http' && error.failure.status < 500) {
         throw invalid('invalid_state', 'TikTok refused the authorization code')
@@ -106,8 +115,8 @@ export class TikTokAdapter implements PlatformAdapter {
   }
 
   /**
-   * TikTok's token answer has `expires_in` 86400 (a day) and `refresh_expires_in`
-   * 31536000 (a year): https://developers.tiktok.com/docs/en/display-api-get-started
+   * TikTok's token grant lasts 2 hours (`expires_in` 7200) and its refresh
+   * token 180 days (`refresh_expires_in` 15552000): https://developers.tiktok.com/docs/en/display-api-get-started
    * (read 2026-12-27). Only `invalid_grant` means the grant died and needs a new
    * login; a wrong secret or a TikTok outage must keep the account connected.
    */
@@ -149,7 +158,7 @@ export class TikTokAdapter implements PlatformAdapter {
   }
 
   async accountMetrics(_app: ResolvedProviderApp | null, input: AccountMetricsInput): Promise<AccountMetricsResult> {
-    const user = await this.readUser(input.token, 'follower_count,following_count,video_count').catch((error: unknown) => mapError(error))
+    const user = await this.readUser(input.token, 'open_id,follower_count,following_count,video_count').catch((error: unknown) => mapError(error))
     const values: Partial<Record<ChannelMetricName, number>> = {}
     if (user.follower_count != null) values.followers = user.follower_count
     if (user.following_count != null) values.following = user.following_count
