@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { computeBrandDayRollups, mergeBrandDayRollup, rollupDaysWindow } from '../src/rollups.js'
+import { computeBrandDayRollups, computeBrandDayRollupsDetailed, mergeBrandDayRollup, rollupDaysWindow } from '../src/rollups.js'
 
 const channel = '00000000-0000-4000-8000-000000000001'
 const otherChannel = '00000000-0000-4000-8000-000000000002'
@@ -133,5 +133,57 @@ describe('X snapshots, sample gaps and date windows (E191 second review)', () =>
     expect(rollupDaysWindow(new Date('2026-03-10T07:30:00Z'), 7)).toEqual({ today: '2026-03-10', since: '2026-03-04' })
     expect(rollupDaysWindow(new Date('2026-11-02T07:30:00Z'), 7)).toEqual({ today: '2026-11-01', since: '2026-10-26' })
     expect(rollupDaysWindow(new Date('2026-03-10T07:30:00Z'), 1)).toEqual({ today: '2026-03-10', since: '2026-03-10' })
+  })
+})
+
+describe('X snapshot dates, first observations and the retention boundary (E191 second review)', () => {
+  it('dates X snapshots by the Pacific day they were read and takes the latest reading of that day', () => {
+    const xChannel = '00000000-0000-4000-8000-000000000005'
+    const result = computeBrandDayRollupsDetailed({
+      dayRows: [
+        // Legacy writer: UTC-keyed day rows read at 02:00 UTC belong to the Pacific day before.
+        { ...base, jobId: 'job-x', channelId: xChannel, day: '2026-05-02', platform: 'x', collectedAt: new Date('2026-05-02T02:00:00Z'), values: { impressions: 100 } },
+        { ...base, jobId: 'job-x', channelId: xChannel, day: '2026-05-03', platform: 'x', collectedAt: new Date('2026-05-03T02:00:00Z'), values: { impressions: 110 } },
+        // A later reading of Pacific 2 May (Pacific-keyed, the new writer) supersedes the earlier one.
+        { ...base, jobId: 'job-x', channelId: xChannel, day: '2026-05-02', platform: 'x', collectedAt: new Date('2026-05-03T05:00:00Z'), values: { impressions: 115 } },
+      ],
+      samples: [],
+      followerSamples: [],
+    })
+    expect(result.rows).toEqual([
+      { ...base, channelId: xChannel, day: '2026-05-01', views: null, engagements: null, followers: null },
+      { ...base, channelId: xChannel, day: '2026-05-02', views: 15, engagements: null, followers: null },
+    ])
+  })
+
+  it('keeps the day complete for a first observation or an ordinary gap inside the retained window', () => {
+    const samples = [
+      { ...base, jobId: 'job-a', channelId: channel, platform: 'youtube', collectedAt: new Date('2026-05-02T10:00:00Z'), values: { views: 100 } },
+      { ...base, jobId: 'job-a', channelId: channel, platform: 'youtube', collectedAt: new Date('2026-05-03T10:00:00Z'), values: { views: 130 } },
+    ]
+    // Post B's first observation adds nothing and must not stop A's growth updating the day.
+    const withNewPost = computeBrandDayRollupsDetailed({ dayRows: [], samples: [...samples,
+      { ...base, jobId: 'job-b', channelId: channel, platform: 'youtube', collectedAt: new Date('2026-05-03T12:00:00Z'), values: { views: 40 } }],
+    followerSamples: [], retainedSinceDay: '2026-01-03' })
+    expect(withNewPost.rows.find(row => row.day === '2026-05-03')).toMatchObject({ views: 30 })
+    expect(withNewPost.complete.get(`${channel}|2026-05-03`)).toEqual({ views: true, engagements: true })
+
+    // An ordinary gap (samples 1 and 3 May, none on 2 May) is complete too: nothing was lost.
+    const gapSamples = [
+      { ...base, jobId: 'job-a', channelId: channel, platform: 'youtube', collectedAt: new Date('2026-05-01T10:00:00Z'), values: { views: 100 } },
+      { ...base, jobId: 'job-a', channelId: channel, platform: 'youtube', collectedAt: new Date('2026-05-03T10:00:00Z'), values: { views: 130 } },
+    ]
+    expect(computeBrandDayRollupsDetailed({ dayRows: [], samples: gapSamples, followerSamples: [], retainedSinceDay: '2026-01-03' })
+      .complete.get(`${channel}|2026-05-03`)).toEqual({ views: true, engagements: true })
+  })
+
+  it('marks a day with a missing baseline at the retention boundary incomplete, so its stored total stays', () => {
+    const samples = [
+      { ...base, jobId: 'job-a', channelId: channel, platform: 'youtube', collectedAt: new Date('2026-05-01T10:00:00Z'), values: { views: 100 } },
+      { ...base, jobId: 'job-a', channelId: channel, platform: 'youtube', collectedAt: new Date('2026-05-03T10:00:00Z'), values: { views: 130 } },
+    ]
+    // The cutoff day is 2 May: a baseline on that day may already have been deleted by retention.
+    const boundary = computeBrandDayRollupsDetailed({ dayRows: [], samples, followerSamples: [], retainedSinceDay: '2026-05-02' })
+    expect(boundary.complete.get(`${channel}|2026-05-03`)).toEqual({ views: false, engagements: true })
   })
 })

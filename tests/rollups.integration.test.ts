@@ -5,6 +5,7 @@ import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
 import { brandDayRollups, channelMetricSamples, channels, jobs, postMetricDays, postMetricSamples, providerApps } from '../src/db/schema.js'
 import { rollUpBrandDays } from '../src/rollups.js'
+import { applyRetention } from '../src/retention.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
 const required = process.env.REQUIRE_DATABASE_TESTS === 'true'
@@ -66,7 +67,7 @@ describe.skipIf(!required)('brand day rollup reruns across expiry on PostgreSQL 
     expect(after[0]).toMatchObject({ views: 30, engagements: 2, followers: 50 })
   })
 
-  it('keeps a mixed-source total when one source\'s samples expire and the remaining day row is only partial', async () => {
+  it('keeps a mixed-source total when retention expires the sample source on the cutoff day itself', async () => {
     const org = `rollup-mixed-${randomUUID()}`
     const channel = await seedChannel(org, 'youtube')
     const dayJob = await seedJob(org, channel.id, `day-${randomUUID()}`)
@@ -84,19 +85,87 @@ describe.skipIf(!required)('brand day rollup reruns across expiry on PostgreSQL 
       .where(and(eq(brandDayRollups.channelId, channel.id), eq(brandDayRollups.day, '2026-05-03')))
     expect(before[0]).toMatchObject({ views: 100 })
 
-    // The sample job's baseline expires: the recomputed day row alone (50) must not overwrite 100.
-    await db.delete(postMetricSamples).where(and(eq(postMetricSamples.jobId, sampleJob.id), eq(postMetricSamples.collectedAt, new Date('2026-05-02T10:00:00Z'))))
+    // now - 120 days is 2026-05-04T02:00Z, which is still 3 May in the Pacific: retention expires
+    // both samples while the cutoff enters 3 May itself. The day row alone (50) must not overwrite 100.
+    now.value = new Date('2026-09-01T02:00:00Z')
+    expect((await applyRetention(context)).postMetricSamples).toBeGreaterThanOrEqual(2)
+    expect(await db.select().from(postMetricSamples).where(eq(postMetricSamples.jobId, sampleJob.id))).toHaveLength(0)
+    expect(await db.select().from(brandDayRollups).where(and(eq(brandDayRollups.channelId, channel.id), eq(brandDayRollups.day, '2026-05-03'))))
+      .toHaveLength(1)
     await rollUpBrandDays(context)
-    const afterBaselineGone = await db.select().from(brandDayRollups)
+    const afterCutoff = await db.select().from(brandDayRollups)
       .where(and(eq(brandDayRollups.channelId, channel.id), eq(brandDayRollups.day, '2026-05-03')))
-    expect(afterBaselineGone[0]).toMatchObject({ views: 100 })
+    expect(afterCutoff[0]).toMatchObject({ views: 100 })
 
-    // And once the whole day is past the sample retention window, the finalized total stays even with no sample left.
-    await db.delete(postMetricSamples).where(eq(postMetricSamples.jobId, sampleJob.id))
+    // Later still, the finalized total stays even with no sample left.
     now.value = new Date('2026-09-15T12:00:00Z')
     await rollUpBrandDays(context)
     const afterAllGone = await db.select().from(brandDayRollups)
       .where(and(eq(brandDayRollups.channelId, channel.id), eq(brandDayRollups.day, '2026-05-03')))
     expect(afterAllGone[0]).toMatchObject({ views: 100 })
+  })
+
+  it('keeps a known post\'s growth updating when a new post has only its first observation', async () => {
+    const org = `rollup-first-${randomUUID()}`
+    const channel = await seedChannel(org, 'youtube')
+    const jobA = await seedJob(org, channel.id, `a-${randomUUID()}`)
+    const jobB = await seedJob(org, channel.id, `b-${randomUUID()}`)
+    const now = { value: new Date('2026-05-04T12:00:00Z') }
+    const context = contextAt(now)
+    const aMay2 = { jobId: jobA.id, organizationId: org, channelId: channel.id, collectedAt: new Date('2026-05-02T10:00:00Z'), values: { views: 100 } }
+    const aMay3 = { jobId: jobA.id, organizationId: org, channelId: channel.id, collectedAt: new Date('2026-05-03T10:00:00Z'), values: { views: 110 } }
+    await db.insert(postMetricSamples).values([aMay2, aMay3])
+    await rollUpBrandDays(context)
+    const first = await db.select().from(brandDayRollups)
+      .where(and(eq(brandDayRollups.channelId, channel.id), eq(brandDayRollups.day, '2026-05-03')))
+    expect(first[0]).toMatchObject({ views: 10 })
+
+    // Post B is seen for the first time on 3 May (a first observation adds nothing), while A reaches 130.
+    await db.insert(postMetricSamples).values({ jobId: jobB.id, organizationId: org, channelId: channel.id,
+      collectedAt: new Date('2026-05-03T18:00:00Z'), values: { views: 40 } })
+    await db.update(postMetricSamples).set({ values: { views: 130 } })
+      .where(and(eq(postMetricSamples.jobId, jobA.id), eq(postMetricSamples.collectedAt, new Date('2026-05-03T10:00:00Z'))))
+    await rollUpBrandDays(context)
+    const second = await db.select().from(brandDayRollups)
+      .where(and(eq(brandDayRollups.channelId, channel.id), eq(brandDayRollups.day, '2026-05-03')))
+    expect(second[0]).toMatchObject({ views: 30 })
+  })
+
+  it('reads legacy UTC-keyed X snapshot pairs on the Pacific day they were read and follows the new writer', async () => {
+    const org = `rollup-x-legacy-${randomUUID()}`
+    const channel = await seedChannel(org, 'x')
+    const job = await seedJob(org, channel.id, `x-${randomUUID()}`)
+    // Legacy writer pairs: day row keyed by the UTC date (2 and 3 May) read at 02:00 UTC, which is
+    // 19:00 the Pacific day before (1 and 2 May), with its matching sample at the same instant.
+    await db.insert(postMetricDays).values([
+      { jobId: job.id, organizationId: org, channelId: channel.id, day: '2026-05-02', values: { impressions: 100 }, collectedAt: new Date('2026-05-02T02:00:00Z') },
+      { jobId: job.id, organizationId: org, channelId: channel.id, day: '2026-05-03', values: { impressions: 110 }, collectedAt: new Date('2026-05-03T02:00:00Z') },
+    ])
+    await db.insert(postMetricSamples).values([
+      { jobId: job.id, organizationId: org, channelId: channel.id, collectedAt: new Date('2026-05-02T02:00:00Z'), values: { views: 100 } },
+      { jobId: job.id, organizationId: org, channelId: channel.id, collectedAt: new Date('2026-05-03T02:00:00Z'), values: { views: 110 } },
+    ])
+    const now = { value: new Date('2026-05-04T12:00:00Z') }
+    const context = contextAt(now)
+    await rollUpBrandDays(context)
+    const rows = async () => (await db.select().from(brandDayRollups).where(eq(brandDayRollups.channelId, channel.id)))
+      .sort((left, right) => left.day.localeCompare(right.day))
+    const legacy = await rows()
+    expect(legacy.filter(row => row.day >= '2026-05-01')).toEqual([
+      expect.objectContaining({ day: '2026-05-01', views: null }),
+      expect.objectContaining({ day: '2026-05-02', views: 10 }),
+    ])
+
+    // The new writer reads on the same Pacific day (3 May 19:00 Pacific is 4 May 02:00 UTC) and
+    // upserts its day row keyed by that Pacific date (replacing the legacy row stored under the
+    // same key from the UTC reading): growth lands on 3 May from the 110 sample of 2 May to 130.
+    await db.update(postMetricDays).set({ values: { impressions: 130 }, collectedAt: new Date('2026-05-04T02:00:00Z') })
+      .where(and(eq(postMetricDays.jobId, job.id), eq(postMetricDays.day, '2026-05-03')))
+    await db.insert(postMetricSamples).values({ jobId: job.id, organizationId: org, channelId: channel.id,
+      collectedAt: new Date('2026-05-04T02:00:00Z'), values: { views: 130 } })
+    await rollUpBrandDays(context)
+    const transitioned = await rows()
+    expect(transitioned.find(row => row.day === '2026-05-02')).toMatchObject({ views: 10 })
+    expect(transitioned.find(row => row.day === '2026-05-03')).toMatchObject({ views: 20 })
   })
 })
