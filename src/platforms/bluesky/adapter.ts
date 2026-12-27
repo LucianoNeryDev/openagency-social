@@ -13,7 +13,7 @@ import {
   type ChannelCredential, type ChannelLimits, type ChannelTarget, type ConnectedAccount, type ConversationMessagesInput, type ConversationsInput,
   type ConversationsResult, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindMessageInput,
   type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentOutcome, type LikeCommentInput, type LikeCommentOutcome, type MediaFile,
-  type MediaInfo, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformMessage, type PlatformPostType,
+  type MediaInfo, type MentionsResult, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformMessage, type PlatformPostType,
   type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyAudience, type ReplyInput, type ReplyOutcome,
   type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome,
 } from '../types.js'
@@ -73,6 +73,9 @@ const postsSchema = z.object({ posts: z.array(postViewSchema).max(25) })
 const feedSchema = z.object({ feed: z.array(z.object({ post: postViewSchema, reason: z.unknown().optional() })).max(100) })
 /** A thread's nodes are read one at a time: one that is gone or blocked has no `post`. */
 const nodeSchema = z.object({ post: postViewSchema.optional().catch(undefined), replies: z.array(z.unknown()).optional() })
+/** Newest first; what the account itself did is not among them. */
+const notificationsSchema = z.object({ notifications: z.array(postViewSchema.extend({ reason: z.string(), record: z.unknown() })).max(100) })
+const mentionReasons = ['mention', 'quote'] as const
 const profileSchema = z.object({ handle: z.string(), displayName: optionalText, description: optionalText, website: optionalText, avatar: optionalText,
   followersCount: count, followsCount: count, postsCount: count })
 const blobSchema = z.looseObject({ $type: z.literal('blob') })
@@ -455,6 +458,19 @@ export class BlueskyAdapter implements PlatformAdapter {
           type: postTypes[post.embed?.$type ?? ''] ?? (post.embed ? 'other' : 'text'), text: clipText(post.record.text), url: postUrl(post.uri) ?? null, publishedAt: madeAt(post) })),
       }
     })
+  }
+
+  /** From the account's own notifications; asking does not mark them as seen. */
+  async mentions(_app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token'>): Promise<MentionsResult> {
+    const { notifications } = notificationsSchema.parse(await guardRead(() => this.client.query('app.bsky.notification.listNotifications', { token: input.token,
+      query: { reasons: [...mentionReasons], limit: '50' } })))
+    return { kind: 'ok', mentions: notifications.flatMap((entry) => {
+      const kind = mentionReasons.find(reason => reason === entry.reason)
+      const record = recordSchema.safeParse(entry.record)
+      const publishedAt = record.success ? madeAt({ ...entry, record: record.data }) : null
+      return kind && record.success && publishedAt && entry.author.did !== input.channel.externalId ? [{ externalId: entry.uri, kind, authorName: clip(entry.author.displayName, 200),
+        authorHandle: entry.author.handle ?? null, text: clip(record.data.text, 5_000) ?? '', url: postUrl(entry.uri) ?? null, publishedAt }] : []
+    }) }
   }
 
   async responses(_app: ResolvedProviderApp | null, input: ResponsesInput): Promise<ResponsesResult> {

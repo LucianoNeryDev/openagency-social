@@ -15,6 +15,7 @@ import { retryAfterSeconds } from './pause.js'
 import { RateLimited, type ChannelTarget, type ConnectedAccount, type PostLabel, type ReplyAudience } from './platforms/types.js'
 import { messageAvailability, privateReplyAvailability, replyAvailability, type MessageAvailability, type PrivateReplyRules, type ReplyAvailability } from './reply-availability.js'
 import type { LengthUnit } from './text-length.js'
+import { forgetChannelMentions } from './mentions.js'
 import { forgetChannelConversations, forgetChannelResponses } from './retention.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
 
@@ -316,6 +317,7 @@ export async function disableChannel(context: EngineContext, organizationId: str
     // Comments and direct messages are third-party personal data; they go with the channel.
     await forgetChannelResponses(transaction, channelId)
     await forgetChannelConversations(transaction, channelId)
+    await forgetChannelMentions(transaction, channelId)
     await changeChannelStatus(transaction, channelId, 'disabled', 'disabled', clock(context))
     await recordEvent(transaction, { organizationId, kind: 'channel.disabled', channelId })
     return { disabled: true, linked: channel.kind === 'whatsapp_linked' }

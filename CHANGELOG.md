@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Who tags the brand**: posts of others that tag an Instagram account (through
+  its Page) or a Facebook Page, or that mention or quote a Bluesky account, are
+  read once an hour and listed at `GET /v1/tenants/:org/mentions`
+  ([docs](docs/api.md#mentions)), with no new permission to ask for. Read only.
+  Migration `0059_mentions`. Not yet seen on a live account.
 - **Messages and comments of an account connected with Instagram's own login
   arrive at once**: Instagram sends an app nothing about an account until the
   account subscribes the app, which the engine never did, so they waited for the

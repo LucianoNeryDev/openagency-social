@@ -1,6 +1,6 @@
 import type { LengthUnit } from '../text-length.js'
 import type {
-  AttemptUpload, ChannelKind, ChannelMetricName, ChannelMetricValues, DayMetricValues, MessageAttachment, MessagingPlatform, MetricName, MetricValues, Platform, ProviderAppSettings,
+  AttemptUpload, ChannelKind, ChannelMetricName, ChannelMetricValues, DayMetricValues, MentionKind, MessageAttachment, MessagingPlatform, MetricName, MetricValues, Platform, ProviderAppSettings,
 } from '../db/schema.js'
 
 /** A provider app with its secret resolved from the environment. */
@@ -266,6 +266,19 @@ export interface AccountMetricsResult {
   /** Metrics the grant may not read, that the platform hides, or that it no longer reports. */
   unavailable: ChannelMetricName[]
 }
+
+/** A post of somebody else that tags, mentions or quotes the account: untrusted text. */
+export interface PlatformMention {
+  externalId: string
+  kind: MentionKind
+  authorName: string | null
+  authorHandle: string | null
+  /** Empty when the post has no words. */
+  text: string
+  url: string | null
+  publishedAt: Date
+}
+export type MentionsResult = { kind: 'ok', mentions: PlatformMention[] } | { kind: 'unavailable', reason: string }
 
 export interface AccountActivityInput {
   channel: ChannelTarget
@@ -859,6 +872,8 @@ export interface PlatformAdapter {
   accountMetrics?(app: ResolvedProviderApp | null, input: AccountMetricsInput): Promise<AccountMetricsResult>
   /** The account's profile and newest posts, read while a webhook watches them. */
   accountActivity?(app: ResolvedProviderApp | null, input: AccountActivityInput): Promise<AccountActivityResult>
+  /** Posts of others that tag, mention or quote the account, in one request. Absent where the platform does not say. */
+  mentions?(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token' | 'slowDown'>): Promise<MentionsResult>
   /** Reads the newest comments and replies on a published post. Absent where they are not read. */
   responses?(app: ResolvedProviderApp | null, input: ResponsesInput): Promise<ResponsesResult>
   /** What replying needs on this channel kind; null when the kind cannot reply. Absent where nothing can. */
