@@ -14,6 +14,12 @@
   through a Facebook Page ([docs](docs/api.md#mentions)). `POST /v1/meta/notifications`
   takes `mentionedIn`. Needs the `mentions` field in the Meta app's webhooks and a
   control plane that passes it on. No migration. Not yet tried on a live account.
+- **Who follows or watches a channel**, by age, gender, country and city, never
+  one by one: `GET /v1/tenants/:org/channels/:channel/audience` for Instagram
+  (its followers, from 100 up) and YouTube (who watched in the last 90 days).
+  Read when it is asked and never stored; channels that have it say
+  `showsAudience: true` ([docs](docs/api.md#who-follows-or-watches-a-channel)). No
+  new permission, no migration. Not yet tried on a live account.
 - **A mention can be answered**: `POST /v1/tenants/:org/mentions/:mention/answer`
   sends what a person wrote under a Bluesky post that mentions or quotes the
   account, at most once, and each mention says whether it can be answered and

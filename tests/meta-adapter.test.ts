@@ -616,6 +616,27 @@ describe('Meta account metrics', () => {
       since: String(Date.parse('2030-01-01T00:00:00Z') / 1000), until: String(Date.parse('2030-01-02T00:00:00Z') / 1000) })
   })
 
+  it('reads who follows an Instagram account, one breakdown at a time', async () => {
+    const groups = (key: string, results: Array<[string, number]>) => json({ data: [{ name: 'follower_demographics', total_value: { breakdowns: [
+      { dimension_keys: ['timeframe', key], results: results.map(([value, people]) => ({ dimension_values: ['LAST_90_DAYS', value], value: people })) }] } }] })
+    const { adapter, calls } = fakeGraph([groups('age', [['65+', 4], ['18-24', 30], ['25-34', 90]]), groups('gender', [['M', 40], ['F', 80], ['U', 4]]),
+      groups('country', [['CH', 5], ['IT', 119]]), json({ data: [] })])
+    expect(await adapter.audience(app, { channel: account, token: 'page-token-abc' })).toEqual({ of: 'followers', days: null,
+      ages: { unit: 'people', groups: [{ key: '18-24', value: 30 }, { key: '25-34', value: 90 }, { key: '65+', value: 4 }] },
+      genders: { unit: 'people', groups: [{ key: 'female', value: 80 }, { key: 'male', value: 40 }, { key: 'other', value: 4 }] },
+      countries: { unit: 'people', groups: [{ key: 'IT', value: 119 }, { key: 'CH', value: 5 }] }, cities: null })
+    expect(calls.map(call => call.url.searchParams.get('breakdown'))).toEqual(['age', 'gender', 'country', 'city'])
+    expect(Object.fromEntries(calls[0]!.url.searchParams)).toMatchObject({ metric: 'follower_demographics', period: 'lifetime', metric_type: 'total_value' })
+    // One the account does not have hides only itself; a missing permission is all of them.
+    const partial = fakeGraph([groups('age', [['18-24', 1]]), graphError(400, 100), graphError(400, 100), graphError(400, 100)])
+    expect(await partial.adapter.audience(app, { channel: account, token: 'page-token-abc' })).toMatchObject({ ages: { groups: [{ key: '18-24', value: 1 }] }, genders: null })
+    const refused = fakeGraph(Array.from({ length: 4 }, () => graphError(403, 10)))
+    expect(await refused.adapter.audience(app, { channel: account, token: 'page-token-abc' })).toEqual({ refused: 'instagram_manage_insights' })
+    // Meta retired a Page's.
+    expect(await adapter.audience(app, { channel: page, token: 'page-token-abc' })).toEqual({ refused: null })
+    expect(adapter.limits('facebook_page')).not.toHaveProperty('showsAudience')
+  })
+
   it('spends one budget call for each request after the first, refused insights included', async () => {
     const refusedInsights = fakeGraph([json({ fan_count: 88 }), graphError(403, 10), graphError(403, 10), graphError(403, 10), graphError(403, 10)])
     let spent = 0

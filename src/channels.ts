@@ -44,6 +44,8 @@ export interface ChannelView {
   takesLocation?: true
   /** A reel can play a track of the platform's library (`settings.music`, src/audio.ts); absent where not. */
   takesMusic?: true
+  /** The platform says who follows or watches it (src/audience.ts); absent where not. */
+  showsAudience?: true
   /** A reel can be tried on people who do not follow the account first (`settings.trial`); absent where not. */
   takesTrial?: true
   /** The labels a post can carry (`settings.aiGenerated`, `settings.paidPartnership`); absent where none. */

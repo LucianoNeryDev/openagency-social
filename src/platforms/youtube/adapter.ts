@@ -5,7 +5,7 @@ import { checkFormat, formatOf, formatsOf } from '../formats.js'
 import { mediaFileBytes } from '../../media.js'
 import {
   AttemptClosedError, PostGone, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
-  type PlatformPost, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
+  type AudienceGroup, type AudiencePart, type PlatformAudience, type PlatformPost, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
   type CommentInput, type CommentOutcome, type DeletePostInput, type DeletePostOutcome, type PostChangeRules, type EditPostInput, type EditPostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindReplyInput, type FindReplyOutcome, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
   type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp,
   type ResponsesInput, type ResponsesResult,
@@ -137,6 +137,9 @@ const analyticsMetrics: Record<string, { metric: DayMetricName, seconds?: number
   estimatedMinutesWatched: { metric: 'watchTimeSeconds', seconds: 60 }, averageViewDuration: { metric: 'avgViewDurationSeconds' },
 }
 
+/** How far back who watched the channel is read. */
+const audienceDays = 90
+
 /** Refuses a video YouTube would not make a Short: wider than tall, or longer than three minutes. What the file does not say is let through. */
 function checkShort(video: MediaInfo) {
   if (video.width && video.height && video.width > video.height) throw invalid('aspect_ratio', 'A YouTube Short is vertical or square')
@@ -218,7 +221,7 @@ export class YoutubeAdapter implements PlatformAdapter {
 
   limits(): ChannelLimits {
     // The description, in UTF-8 bytes as the Data API counts it; a thumbnail may follow the video.
-    return { maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100, ...formatsOf('youtube_channel') }
+    return { maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100, showsAudience: true, ...formatsOf('youtube_channel') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {
@@ -415,6 +418,41 @@ export class YoutubeAdapter implements PlatformAdapter {
       else values[name] = value
     }
     return { values, unavailable }
+  }
+
+  /**
+   * Who watched the channel's videos in the last 90 days, from YouTube
+   * Analytics (https://developers.google.com/youtube/analytics/channel_reports,
+   * read 2026-12-27): `viewerPercentage` by age and by gender, each asked alone
+   * so that no percentages are added up here, and views by country. Its city
+   * report is left out: the page does not say whether a city is a name or an
+   * ID. No row is an empty report, so a null part.
+   */
+  async audience(app: ResolvedProviderApp | null, input: { channel: ChannelTarget, token: string }): Promise<PlatformAudience | { refused: string | null }> {
+    const endDate = pacificDay(new Date())
+    const startDate = new Date(Date.parse(endDate) - audienceDays * 86_400_000).toISOString().slice(0, 10)
+    const read = async (dimensions: string, metrics: string, unit: AudiencePart['unit'], keyOf: (value: string) => string): Promise<AudiencePart | null> => {
+      const { columnHeaders, rows } = analyticsSchema.parse((await guardQuota(() => this.google.request('GET', analyticsApi, { app, token: input.token,
+        query: { ids: 'channel==MINE', startDate, endDate, dimensions, metrics } }))).payload)
+      const columns = columnHeaders.map(header => header.name)
+      const groups = rows.flatMap((row): AudienceGroup[] => {
+        const key = row[columns.indexOf(dimensions)], value = row[columns.indexOf(metrics)]
+        return typeof key === 'string' && key && typeof value === 'number' && value > 0 ? [{ key: keyOf(key).slice(0, 200), value }] : []
+      })
+      return groups.length ? { unit, groups: groups.sort((a, b) => dimensions === 'ageGroup' ? Number.parseInt(a.key, 10) - Number.parseInt(b.key, 10) : b.value - a.value) } : null
+    }
+    try {
+      const [ages, genders, countries] = await Promise.all([
+        read('ageGroup', 'viewerPercentage', 'percent', value => value.replace(/^age/, '').replace(/-$/, '+')),
+        read('gender', 'viewerPercentage', 'percent', value => value === 'female' || value === 'male' ? value : 'other'),
+        read('country', 'views', 'views', value => value),
+      ])
+      return { of: 'viewers', days: audienceDays, ages, genders, countries, cities: null }
+    } catch (error) {
+      if (!(error instanceof GoogleError) || error.failure.kind !== 'http' || error.failure.status !== 403) throw error
+      // Another 403 is the project's: the YouTube Analytics API is not enabled in it.
+      return { refused: error.failure.reason === 'insufficientPermissions' ? 'https://www.googleapis.com/auth/youtube.readonly' : null }
+    }
   }
 
   /**
