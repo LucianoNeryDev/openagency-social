@@ -26,7 +26,7 @@ import {
 } from '../src/platforms/types.js'
 import { CallBudget, maxShareDeferrals, pacificDay, shareRetryDelayMs } from '../src/budget.js'
 import { collectDueChannelMetrics, readChannelMetrics } from '../src/channel-metrics.js'
-import { createEngineApp } from '../src/http/app.js'
+import { createEngineApp, submitSchema } from '../src/http/app.js'
 import { collectDueResponses, readResponses, watchResponses } from '../src/responses.js'
 import { notifyMeta } from '../src/conversations.js'
 import { checkDueTokens } from '../src/token-check.js'
@@ -360,6 +360,26 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       await expect(submitJobs(context, { ...input, channels: input.channels.slice(0, 1) })).rejects.toMatchObject({ code: 'revision_conflict' })
     })
 
+    it('hands each photo over with its description, which the check hash covers', async () => {
+      const [channel] = await connect(['A'])
+      const photo = await storeMedia(context, org, 'a.png', 'image/png', png)
+      const input = submission([channel!.id], { mediaIds: [photo.id], mediaDescriptions: { [photo.id]: 'Il banco del pane' } })
+      const { jobs: [job] } = await submitJobs(context, input)
+      const [row] = await context.db.select().from(jobs).where(eq(jobs.id, job!.id))
+      expect(row!.payload.mediaDescriptions).toEqual({ [photo.id]: 'Il banco del pane' })
+      expect((await submitJobs(context, input)).created).toBe(false)
+      await expect(submitJobs(context, { ...input, mediaDescriptions: { [photo.id]: 'Altro' } })).rejects.toMatchObject({ code: 'revision_conflict' })
+      advance(60 * 60_000)
+      await runDue()
+      expect(adapter.published[0]!.media[0]!.description).toBe('Il banco del pane')
+      // None is the same as before descriptions were there.
+      const plain = submission([channel!.id], { postId: 'plain', mediaIds: [photo.id] })
+      await submitJobs(context, plain)
+      expect((await submitJobs(context, { ...plain, mediaDescriptions: {} })).created).toBe(false)
+      expect(submitSchema.safeParse(input).success).toBe(true)
+      expect(submitSchema.safeParse({ ...input, mediaDescriptions: { [randomUUID()]: 'Altro' } }).success).toBe(false)
+    })
+
     it('publishes the content a channel was given instead of the post content', async () => {
       const [a, b] = (await connect(['A', 'B'])).map(channel => channel.id)
       const input = submission([a!, b!], { channels: [{ channelId: a!, settings: {} }, { channelId: b!, settings: {}, content: 'Solo per B' }] })
@@ -574,6 +594,39 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect((await mediaFileBytes(file)).equals(whole)).toBe(true)
       const [row] = await db.select({ data: media.data, sha256: media.sha256 }).from(media).where(eq(media.id, stored.id))
       expect(row).toEqual({ data: null, sha256: createHash('sha256').update(whole).digest('hex') })
+    })
+
+    it('serves the part of a video a player asks for, across stored chunks too', async () => {
+      const whole = Buffer.concat([mp4Head, randomBytes(mediaChunkBytes + 1_000)])
+      const video = await storeMedia(context, org, 'long.mp4', 'video/mp4', pieces(whole))
+      // Rows of before chunks hold the bytes themselves.
+      const [old] = await db.insert(media).values({ organizationId: org, name: 'old.png', mimeType: 'image/png', sizeBytes: 10, sha256: 'x', data: Buffer.from('0123456789') }).returning({ id: media.id })
+      const token = 'engine-token'
+      const server = createServer(toNodeListener(createEngineApp(context, token)))
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+      try {
+        const read = async (id: string, range?: string) => {
+          const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/tenants/${org}/media/${id}`,
+            { headers: { authorization: `Bearer ${token}`, ...(range ? { range } : {}) } })
+          return { status: response.status, range: response.headers.get('content-range'), length: response.headers.get('content-length'), accept: response.headers.get('accept-ranges'), body: Buffer.from(await response.arrayBuffer()) }
+        }
+        const size = whole.length
+        for (const [start, end] of [[0, 1], [mediaChunkBytes - 3, mediaChunkBytes + 4], [mediaChunkBytes, mediaChunkBytes], [size - 20, size - 1]] as const) {
+          const part = await read(video.id, `bytes=${start}-${end}`)
+          expect(part).toMatchObject({ status: 206, range: `bytes ${start}-${end}/${size}`, length: String(end - start + 1), accept: 'bytes' })
+          expect(part.body.equals(whole.subarray(start, end + 1))).toBe(true)
+        }
+        const rest = await read(video.id, 'bytes=100-')
+        expect(rest).toMatchObject({ status: 206, range: `bytes 100-${size - 1}/${size}` })
+        expect(rest.body.equals(whole.subarray(100))).toBe(true)
+        expect(await read(video.id, `bytes=${size}-`)).toMatchObject({ status: 416, range: `bytes */${size}`, body: Buffer.alloc(0) })
+        const full = await read(video.id)
+        expect(full).toMatchObject({ status: 200, range: null, length: String(size), accept: 'bytes' })
+        expect(full.body.equals(whole)).toBe(true)
+        expect(await read(old!.id, 'bytes=3-5')).toMatchObject({ status: 206, range: 'bytes 3-5/10', body: Buffer.from('345') })
+      } finally {
+        await new Promise(resolve => server.close(resolve))
+      }
     })
 
     it('reads a video\'s length and codecs at upload, even with moov after a chunk of media data, and hands them to submit checks', async () => {
@@ -1591,8 +1644,8 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       await finishConnect(context, org, (await startConnect(context, org, 'threads-agency')).state, 'code')
 
       const listed = Object.fromEntries((await listChannels(context, org)).map(channel => [channel.kind, channel]))
-      expect(listed.threads_profile).toMatchObject({ name: '@bottega', status: 'active', formats: ['post'], replies: { available: true, maxLength: 500 },
-        hidesComments: true, deletesReplies: true, deletesPosts: ['post'], messages: { available: false, reason: 'not_supported' } })
+      expect(listed.threads_profile).toMatchObject({ name: '@bottega', status: 'active', formats: ['post', 'thread'], replies: { available: true, maxLength: 500 },
+        hidesComments: true, deletesReplies: true, deletesPosts: ['post', 'thread'], messages: { available: false, reason: 'not_supported' } })
       expect(listed.threads_account).toMatchObject({ name: '@forno', status: 'active', formats: ['post', 'thread'], replies: { available: true }, hidesComments: false, deletesReplies: false,
         deletesPosts: [], messages: { available: true } })
 
@@ -1968,7 +2021,41 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       const quiet = await readResponses(context, org, { after: appended.cursor!, limit: 50 })
       expect(quiet).toMatchObject({ responses: [], cursor: appended.cursor })
       expect((await readResponses(context, org, { limit: 1 })).responses.map(item => item.externalId)).toEqual(['c3'])
-      expect(await readResponses(context, 'other-org', { limit: 50, jobIds: [job!.id] })).toEqual({ responses: [], status: [], cursor: null })
+      expect(await readResponses(context, 'other-org', { limit: 50, jobIds: [job!.id] })).toEqual({ responses: [], status: [], cursor: null, next: null })
+    })
+
+    it('reads back through the comments a page at a time, of one channel when asked', async () => {
+      const { channels: [channel, other], jobs: created } = await published(['Bottega', 'Altra'])
+      const job = created.find(value => value.channelId === channel!.id)!, second = created.find(value => value.channelId === other!.id)!
+      const at = (seconds: number) => new Date(now.getTime() + seconds * 1000)
+      // Two seen in the same second: neither is skipped nor read twice.
+      const seen: Array<[typeof job, string, number]> = [[job, 'a1', 0], [job, 'a2', 1], [job, 'a3', 1], [second, 'b1', 2], [second, 'b2', 3], [job, 'a4', 4]]
+      await db.insert(postResponses).values(seen.map(([of, externalId, seconds]) => ({ organizationId: org, channelId: of.channelId, jobId: of.id, externalId, text: externalId,
+        publishedAt: at(seconds), firstSeenAt: at(seconds), updatedAt: at(seconds) })))
+      const pages = async (options: { channelId?: string, jobIds?: string[] }) => {
+        const read: string[][] = []
+        let before: string | undefined
+        for (let page = 0; page < 5; page++) {
+          const result = await readResponses(context, org, { ...options, before, limit: 2 })
+          read.push(result.responses.map(item => item.externalId))
+          if (!result.next) break
+          before = result.next
+        }
+        return read
+      }
+      const all = await pages({})
+      expect([all[0], all[1]!.slice(0, 1), all.flat().sort()]).toEqual([['a4', 'b2'], ['b1'], ['a1', 'a2', 'a3', 'a4', 'b1', 'b2']])
+      expect(await pages({ channelId: other!.id })).toEqual([['b2', 'b1'], []])
+      const mine = await pages({ channelId: channel!.id })
+      expect([mine[0]![0], mine.flat().sort()]).toEqual(['a4', ['a1', 'a2', 'a3', 'a4']])
+      expect((await readResponses(context, org, { channelId: other!.id, limit: 50 })).status.map(row => row.jobId)).toEqual([second.id])
+
+      // Going on from the newest is unchanged, and says nothing of what is older.
+      const newest = await readResponses(context, org, { channelId: channel!.id, limit: 1 })
+      expect(await readResponses(context, org, { channelId: channel!.id, after: newest.cursor!, limit: 50 })).toMatchObject({ responses: [], cursor: newest.cursor, next: null })
+      await db.insert(postResponses).values({ organizationId: org, channelId: other!.id, jobId: second.id, externalId: 'b3', text: 'b3', publishedAt: at(9), firstSeenAt: at(9), updatedAt: at(9) })
+      expect((await readResponses(context, org, { channelId: channel!.id, after: newest.cursor!, limit: 50 })).responses).toEqual([])
+      expect((await readResponses(context, 'other-org', { channelId: channel!.id, limit: 50 }))).toEqual({ responses: [], status: [], cursor: null, next: null })
     })
 
     it('checks one post per channel at a time, by age cadence and within the call budget', async () => {
@@ -2275,7 +2362,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
           days: [{ day: pacificDay(new Date(job!.publishAt)), values: { views: 30, watchTimeSeconds: 60 }, collectedAt: now.toISOString() }] }] } })
         const responses = await call(`/v1/tenants/${org}/responses?jobIds=${job!.id}&limit=10`)
         expect(responses.status).toBe(200)
-        expect(Object.keys(responses.body).sort()).toEqual(['cursor', 'responses', 'status'])
+        expect(Object.keys(responses.body).sort()).toEqual(['cursor', 'next', 'responses', 'status'])
         expect(responses.body.responses).toMatchObject([{ externalId: 'c1', jobId: job!.id, author: { name: 'Mario Rossi', handle: null } }])
         expect(await call(`/v1/tenants/${org}/responses/watch`, { method: 'POST', body: JSON.stringify({ jobIds: [job!.id] }) }))
           .toEqual({ status: 200, body: { watchUntil: new Date(now.getTime() + 5 * minute).toISOString() } })
@@ -2283,7 +2370,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
         expect(await call(`/v1/tenants/other-org/channel-metrics?channelIds=${channel!.id}`)).toEqual({ status: 200, body: { channels: [] } })
         expect(await call(`/v1/tenants/other-org/metrics/history?jobIds=${job!.id}`)).toEqual({ status: 200, body: { history: [] } })
         expect(await call(`/v1/tenants/other-org/metrics/days?jobIds=${job!.id}`)).toEqual({ status: 200, body: { days: [] } })
-        expect(await call(`/v1/tenants/other-org/responses`)).toEqual({ status: 200, body: { responses: [], status: [], cursor: null } })
+        expect(await call(`/v1/tenants/other-org/responses`)).toEqual({ status: 200, body: { responses: [], status: [], cursor: null, next: null } })
         // Restore answers per job; another tenant's post is not found.
         expect(await call('/v1/jobs/restore', { method: 'POST', body: JSON.stringify({ organizationId: org, postId: job!.postId, revision: 1 }) }))
           .toEqual({ status: 200, body: { jobs: [{ jobId: job!.id, channelId: channel!.id, state: 'published', result: 'not_cancelled_by_pause' }] } })

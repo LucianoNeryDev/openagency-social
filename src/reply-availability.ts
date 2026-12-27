@@ -1,6 +1,6 @@
 import type { EngineContext } from './context.js'
 import type { channels } from './db/schema.js'
-import { messageReactions, type MessageReaction, type PhotoRules } from './platforms/types.js'
+import { messageReactions, type MessageReaction, type MessageRules, type MessageVideoRules, type PhotoRules } from './platforms/types.js'
 
 type Channel = typeof channels.$inferSelect
 type AvailabilityChannel = Pick<Channel, 'platform' | 'kind' | 'status' | 'providerAppId' | 'browserAccountId' | 'grantedScopes' | 'refusedScopes'>
@@ -13,8 +13,8 @@ export type ReplyAvailability =
   | { available: true, maxLength: number }
   | { available: false, reason: 'not_supported' | 'channel_inactive' | 'missing_permission', permission?: string }
 
-/** Whether people can send direct messages on a channel; Instagram's `maxLength` counts UTF-8 bytes. `photo`: what a photo may be, where one can be sent; `reactions`: what a message can be answered with in one tap; `deletes`: a sent message can be deleted for everyone. */
-export type MessageAvailability = Extract<ReplyAvailability, { available: false }> | (Extract<ReplyAvailability, { available: true }> & { photo?: PhotoRules, reactions?: readonly MessageReaction[], deletes?: true })
+/** Whether people can send direct messages on a channel; Instagram's `maxLength` counts UTF-8 bytes. `photo` and `video`: what one may be, where it can be sent; `reactions`: what a message can be answered with in one tap; `deletes`: a sent message can be deleted for everyone; `quotes`: a text can quote one message. */
+export type MessageAvailability = Extract<ReplyAvailability, { available: false }> | (Extract<ReplyAvailability, { available: true }> & { photo?: PhotoRules, video?: MessageVideoRules, reactions?: readonly MessageReaction[], deletes?: true, quotes?: true })
 
 /**
  * Shared by replies and messages: the channel is active, no send was refused
@@ -39,6 +39,18 @@ export function replyAvailability(context: EngineContext, channel: AvailabilityC
   return availability(channel, rules, adapter?.messageRules?.(channel.kind)?.permission)
 }
 
+/** The one direct message that can answer a comment: its longest text, how that counts, and for how many days after the comment it can be sent. */
+export interface PrivateReplyRules { maxLength: number, unit: MessageRules['unit'], withinDays: number }
+
+/** Whether a comment on a channel can be answered in private: where the platform has it, while direct messages can be sent. */
+export function privateReplyAvailability(context: EngineContext, channel: AvailabilityChannel): PrivateReplyRules & { available: true } | Extract<ReplyAvailability, { available: false }> {
+  const adapter = context.adapters.get(channel.platform)
+  const rules = adapter?.messageRules?.(channel.kind)
+  if (!rules?.privateReplyDays || !adapter?.replyPrivately) return { available: false, reason: 'not_supported' }
+  const messaging = messageAvailability(context, channel)
+  return messaging.available ? { available: true, maxLength: rules.maxLength, unit: rules.unit, withinDays: rules.privateReplyDays } : messaging
+}
+
 /** Whether direct messages can be sent on a channel. */
 export function messageAvailability(context: EngineContext, channel: AvailabilityChannel): MessageAvailability {
   const adapter = context.adapters.get(channel.platform)
@@ -46,8 +58,9 @@ export function messageAvailability(context: EngineContext, channel: Availabilit
   const connected = channel.providerAppId || channel.browserAccountId || channel.kind === 'whatsapp_linked'
   const rules = connected && adapter?.sendMessage ? adapter.messageRules?.(channel.kind) ?? null : null
   const result = availability(channel, rules, adapter?.replyRules?.(channel.kind)?.permission)
-  // Where the platform fetches a photo from its public link, there is none to send without one.
+  // Where the platform fetches a file from its public link, there is none to send without one.
   if (!result.available) return result
-  return { ...result, ...(rules?.photo && (rules.photoBytes || context.publicMedia) ? { photo: rules.photo } : {}), ...(rules?.reactions && adapter?.reactToMessage ? { reactions: messageReactions } : {}),
-    ...(rules?.deletes && adapter?.deleteMessage ? { deletes: true as const } : {}) }
+  const sendsFiles = rules?.fileBytes || context.publicMedia
+  return { ...result, ...(rules?.photo && sendsFiles ? { photo: rules.photo } : {}), ...(rules?.video && sendsFiles ? { video: rules.video } : {}), ...(rules?.reactions && adapter?.reactToMessage ? { reactions: messageReactions } : {}),
+    ...(rules?.deletes && adapter?.deleteMessage ? { deletes: true as const } : {}), ...(rules?.quotes ? { quotes: true as const } : {}) }
 }

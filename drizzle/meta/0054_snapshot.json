@@ -1,5 +1,5 @@
 {
-  "id": "a635fe0f-0bfe-4330-8127-fee030897c44",
+  "id": "9cb8aa8a-fafe-448f-8bb4-a34b47708b5c",
   "prevId": "87329ffc-b9e4-4230-a9fd-78dab254c27f",
   "version": "7",
   "dialect": "postgresql",
@@ -409,7 +409,7 @@
       "checkConstraints": {
         "browser_pacing_problem": {
           "name": "browser_pacing_problem",
-          "value": "problem in ('challenge', 'signed_out', 'rate_limited', 'layout_changed', 'runner_outdated', 'browser_failed')"
+          "value": "problem in ('challenge', 'signed_out', 'rate_limited', 'layout_changed', 'runner_outdated')"
         },
         "browser_pacing_counts": {
           "name": "browser_pacing_counts",
@@ -1015,11 +1015,11 @@
       "checkConstraints": {
         "channels_platform": {
           "name": "channels_platform",
-          "value": "platform in ('meta', 'tiktok', 'youtube', 'instagram', 'x', 'linkedin', 'threads', 'pinterest', 'reddit', 'whatsapp')"
+          "value": "platform in ('meta', 'tiktok', 'youtube', 'instagram', 'x', 'linkedin', 'threads', 'pinterest', 'reddit', 'whatsapp', 'bluesky')"
         },
         "channels_kind": {
           "name": "channels_kind",
-          "value": "kind in ('facebook_page', 'instagram_account', 'tiktok_account', 'youtube_channel', 'x_account', 'linkedin_profile', 'linkedin_page', 'threads_account', 'pinterest_account', 'reddit_account', 'whatsapp_number', 'whatsapp_linked', 'threads_profile', 'linkedin_member')"
+          "value": "kind in ('facebook_page', 'instagram_account', 'tiktok_account', 'youtube_channel', 'x_account', 'linkedin_profile', 'linkedin_page', 'threads_account', 'pinterest_account', 'reddit_account', 'whatsapp_number', 'whatsapp_linked', 'threads_profile', 'linkedin_member', 'bluesky_account')"
         },
         "channels_status": {
           "name": "channels_status",
@@ -1427,7 +1427,7 @@
       "checkConstraints": {
         "conversations_platform": {
           "name": "conversations_platform",
-          "value": "platform in ('messenger', 'instagram', 'whatsapp', 'tiktok', 'linkedin', 'threads', 'pinterest', 'reddit')"
+          "value": "platform in ('messenger', 'instagram', 'whatsapp', 'tiktok', 'linkedin', 'threads', 'pinterest', 'reddit', 'bluesky')"
         }
       },
       "isRLSEnabled": false
@@ -4242,7 +4242,7 @@
       "checkConstraints": {
         "provider_apps_platform": {
           "name": "provider_apps_platform",
-          "value": "platform in ('meta', 'tiktok', 'youtube', 'instagram', 'x', 'linkedin', 'threads', 'pinterest', 'reddit', 'whatsapp')"
+          "value": "platform in ('meta', 'tiktok', 'youtube', 'instagram', 'x', 'linkedin', 'threads', 'pinterest', 'reddit', 'whatsapp', 'bluesky')"
         },
         "provider_apps_owner_kind": {
           "name": "provider_apps_owner_kind",

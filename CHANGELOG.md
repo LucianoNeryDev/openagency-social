@@ -7,7 +7,111 @@
   a site that changed its page. Its reads and answers wait six hours at a
   time, and a post is tried again rather than failing at once. Works with the
   runner already installed. The list also gives each account's posts waiting
-  to go out (`scheduled`). Migration `0054_browser_failed`.
+  to go out (`scheduled`). Migration `0057_browser_failed`.
+- **Reading back through the comments**: `GET …/responses` takes `before`, with
+  `next` in its answer as the cursor, and `channelId` for one channel's alone.
+  Until now only the newest 200 of the whole organization could be read
+  ([docs](docs/api.md#responses)).
+- **Trying a first comment or a thread again** when it failed for sure (a login
+  that expired, a limit, a day gone by): `POST /v1/jobs/:id/follow-up/retry`,
+  offered by jobs that say `followUpRetry`; one that may be out is never sent
+  again ([docs](docs/api.md#trying-a-follow-up-again)).
+- **Threads of several posts through Threads' own API** (`format: thread` on a
+  `threads_profile`), until now only for accounts connected in the browser. The
+  job publishes the first post, the worker writes the others under it one at a
+  time, each at most once; `receipt.thread` says how far it got
+  ([docs](docs/api.md#threads-written-one-post-at-a-time)). Not yet tried on a
+  live account.
+- **Who can reply, and a post's topic** (`settings.replyAudience`,
+  `settings.topic`): a post on Threads' own API or on Bluesky can leave its
+  replies to who it mentions, who the account follows or its followers, on
+  Bluesky to nobody; a Threads post can carry a topic. Channels that take them
+  say `replyAudiences` and `topicMaxLength`
+  ([docs](docs/api.md#who-can-reply)). Not yet tried on a live account.
+- **Turning the comments of an Instagram post off and on** after it is out:
+  `GET` and `PUT /v1/jobs/:id/comments`, on channels that say
+  `switchesComments` ([docs](docs/api.md#comments-on-or-off)). Not yet tried on a
+  live account.
+- **The place of an Instagram post** (`settings.location`): photos, carousels
+  and reels of an account linked to a Facebook Page can say they are at that
+  Page's address, as "Aggiungi luogo" in the app. `GET …/channels/:id/place` names
+  it, and channels that take it say `takesLocation`
+  ([docs](docs/api.md#the-place-of-an-instagram-post)). Not yet tried on a live
+  account.
+- **Answering a comment in private** (`private: true` on a reply): one direct
+  message to whoever wrote a comment on a Facebook Page's or Instagram
+  account's post, within a week, as "Invia messaggio" in the apps. Channels that
+  take it say `privateReplies`
+  ([docs](docs/api.md#answering-a-comment-in-private)). Not yet tried on a live
+  account. Migration `0056_private_replies`.
+- **Videos are read in parts** (`Range` on `GET …/media/:id`): iPhones and
+  Safari play no video without it, and no browser could skip ahead. The
+  dashboard has to pass the header on.
+- Videos and voice messages received on a **linked WhatsApp number** say how long
+  they are, so they can be read in parts too. Only those received from now on.
+- **Tagging people in an Instagram photo, reel or story** (`settings.userTags`),
+  on a photo at the point they are. Channels that take it say `maxUserTags`
+  ([docs](docs/api.md#people-tagged-on-instagram)). Not yet tried on a live
+  account.
+- **Inviting collaborators to an Instagram post**: up to three accounts on a
+  post, carousel or reel (`settings.collaborators`), as from the app. Channels
+  that take it say `maxCollaborators`
+  ([docs](docs/api.md#collaborators-on-instagram)). Not yet tried on a live
+  account.
+- **A photo or video of one chat no longer holds up the others**: texts are sent
+  apart from files, which Meta reads whole before it answers. In the same chat a
+  text still waits for the file approved before it.
+- **Answering one message of a chat**: a text can quote an earlier message on
+  Messenger, Instagram, WhatsApp and Bluesky, and a message says which one it
+  answers. Channels that can say `messages.quotes`
+  ([docs](docs/api.md#answering-one-message)). Not yet tried on a live account.
+- **Videos in chats**: a message can be one MP4 in place of text, on Messenger
+  and Instagram (up to 25 MB) and on WhatsApp numbers and linked accounts (up to
+  16 MB). Channels that take them say `messages.video`
+  ([docs](docs/api.md#photos-and-videos)). Not yet tried on a live account.
+- **Reactions on Bluesky messages**: the same six as on Messenger, Instagram
+  and WhatsApp, one at a time
+  ([docs](docs/api.md#reacting-to-a-message)). Not yet tried on a live account.
+- **The story or post an Instagram message is about**: a message that answers a
+  story, names the account in one or shares a post says so, and opens it while
+  Instagram still has it. Before, "Quanto costa?" came without what it asked about and a mention as
+  an empty message. Meta refusing these fields never stops messages from being
+  read ([docs](docs/api.md#received-attachments)). Not yet tried on a live account.
+- **Photos, videos and other files received on Messenger and
+  Instagram can be opened**, as WhatsApp's can: the engine asks Meta for the
+  file when a person opens it and stores nothing. For messages read from now
+  on, among a conversation's 20 newest
+  ([docs](docs/api.md#received-attachments)). Not yet tried on a live account.
+- With `OUTSIDE_POSTS`, a Facebook Page's own videos are read too, when their
+  link names the video, so that none the engine published is taken twice
+  ([docs](docs/api.md#posts-made-elsewhere)). `channel.post.created` says which
+  job a Page's video came from.
+- With `OUTSIDE_POSTS`, the rest of a thread and the first comment the engine
+  wrote through an API are recognised as its own by their text, as those
+  written through the browser are.
+- Channels say how long a first comment they take (`firstCommentMaxLength`):
+  Threads (500 characters) and Bluesky (300) through their own APIs. Without
+  it Portal could not offer one there.
+- **Link cards on Bluesky and LinkedIn** (`linkedin_member`): the first link of
+  a post without photos or video, and of each post of a Bluesky thread, shows
+  the page's title, description and picture, as from the app; both platforms'
+  APIs would show a bare address. Bluesky's own card service reads the page
+  for the first, the engine for the second, public addresses only
+  ([docs](docs/security.md#outbound-the-page-a-post-links-to)). Without an
+  answer the post goes out with no card.
+- **Photo descriptions** (alternative text): `mediaDescriptions` on a submitted
+  revision says what each photo shows, and Facebook, Instagram, Threads,
+  LinkedIn and Bluesky get it with the photo. Channels say whether they take
+  them (`describesPhotos`). Not through the browser yet
+  ([docs](docs/api.md#jobs)).
+- **Bluesky through its own API** (`bluesky_account`): posts with text, up to
+  four images or one video, links, hashtags and mentions marked, threads
+  (`format: thread`) written whole or not at all, a first comment, comments read and answered at every depth, liked and deleted, posts
+  deleted, direct messages, and account and post numbers (Bluesky counts no
+  views). Free, with no app to register and no review: an account is connected
+  with an app password (`POST /v1/tenants/:org/bluesky/accounts`), which is
+  used once and never stored. Accounts on Bluesky's own servers only. Not yet
+  tried with a real account's writes. Migration `0054_bluesky`.
 - **LinkedIn profiles through LinkedIn's own API** (`linkedin_member`), beside
   the browser: posts with text, up to 20 images or one video, edited and
   deleted afterwards. Free with any LinkedIn app, no approval needed
@@ -40,7 +144,7 @@
   account can be opened, as on business numbers. Migration `0050_linked_media`
   ([docs/api.md](docs/api.md#whatsapp)).
 - Photos in messages from linked WhatsApp accounts, JPEG or PNG up to 5 MB
-  ([docs/api.md](docs/api.md#photos)).
+  ([docs/api.md](docs/api.md#photos-and-videos)).
 - Liking a comment on a Facebook Page's post
   (`PUT …/responses/:response/liked`, channels say `likesComments`), and
   reacting to a message on Messenger, Instagram and WhatsApp, linked accounts
@@ -59,7 +163,7 @@
   in place of text on Messenger, Instagram and WhatsApp business numbers;
   channels say so in `messages.photo`. Sent once like any message; one whose
   answer was lost waits for a person when the conversation shows a photo.
-  Migration `0048_message_photos` ([docs/api.md](docs/api.md#photos)).
+  Migration `0048_message_photos` ([docs/api.md](docs/api.md#photos-and-videos)).
 - Editing a post: `POST /v1/jobs/:id/edit` replaces the text of a post
   published from here on a Facebook Page, or a YouTube video's title and
   description (there with hidden comments, 10 a day per Google project). The

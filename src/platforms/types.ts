@@ -108,6 +108,11 @@ export interface MediaFile {
   name: string
   mimeType: string
   sizeBytes: number
+  /** An image's or video's size in pixels, when the file says. */
+  width?: number | null
+  height?: number | null
+  /** What a photo shows, for who cannot see it, where the platform takes it (`ChannelLimits.describesPhotos`). */
+  description?: string
   /** The bytes in order. Chunks after the last are not read until asked for. */
   chunks: () => AsyncIterable<Buffer>
   /** Signed, short-lived URL the platform can fetch the file from, when public media is configured. */
@@ -295,6 +300,8 @@ export interface PlatformPost {
   publishedAt: Date | null
   /** YouTube's privacy status (an upload starts private until published). */
   privacy?: 'public' | 'unlisted' | 'private'
+  /** The video of a Facebook Page's post, when its link names one: the ID the engine keeps for a video it published. */
+  videoId?: string
 }
 
 export interface AccountActivityResult {
@@ -347,8 +354,38 @@ export interface ChannelLimits {
   lengthUnit?: LengthUnit
   /** The longest `title` setting, in characters, where the channel kind takes one. */
   titleMaxLength?: number
+  /** The longest `firstComment` setting, counted in `lengthUnit`; left out on Facebook and Instagram, whose limit callers already know. */
+  firstCommentMaxLength?: number
+  /** How many accounts a post can invite as co-authors (`settings.collaborators`); absent where none. */
+  maxCollaborators?: number
+  /** How many people a single photo, a reel or a story can tag (`settings.userTags`); absent where none. */
+  maxUserTags?: number
+  /** A post can say the place it is at (`settings.location`), which `place` names; absent where not. */
+  takesLocation?: true
+  /** Who a post can leave its replies to (`settings.replyAudience`), beside everyone; absent where it cannot say. */
+  replyAudiences?: readonly ReplyAudience[]
+  /** The longest topic a post can carry (`settings.topic`), in characters; absent where none. */
+  topicMaxLength?: number
   /** The post formats the kind publishes (`settings.format`), src/platforms/formats.ts. */
   formats?: string[]
+  /** Whether a photo's description (alternative text) goes with it; absent: it is left out. */
+  describesPhotos?: boolean
+}
+
+/** Who can reply to a post: who it mentions, who the account follows, its followers, or nobody. */
+export const replyAudiences = ['mentioned', 'following', 'followers', 'nobody'] as const
+export type ReplyAudience = typeof replyAudiences[number]
+
+export interface PlaceInput {
+  channel: ChannelTarget
+  token: string
+}
+
+/** A place a post can say it is at: the platform's ID, and what a person recognises it by. */
+export interface Place {
+  id: string
+  name: string
+  address: string | null
 }
 
 /** What a reply on a channel kind needs: the permission the grant must hold, and the longest text. */
@@ -387,6 +424,16 @@ export interface ReplyInput {
   attemptId?: string
   /** Called while a browser send waits for the runner, so the sweeper leaves it alone. */
   heartbeat?: () => Promise<void>
+}
+
+/** A direct message to whoever wrote a comment on the channel's own post, addressed by that comment. */
+export interface PrivateReplyInput {
+  channel: ChannelTarget
+  token: string
+  commentExternalId: string
+  text: string
+  /** As a reply's. */
+  deadlineInMs: () => number
 }
 
 /**
@@ -471,6 +518,14 @@ export interface FirstCommentInput {
   text: string
 }
 
+export interface ThreadPostInput {
+  channel: ChannelTarget
+  token: string
+  /** The post of the thread this one follows: the first from the job receipt, then the last one written. */
+  afterExternalId: string
+  text: string
+}
+
 export interface HideCommentInput {
   channel: ChannelTarget
   token: string
@@ -492,7 +547,11 @@ export interface LikeCommentInput {
 }
 export type LikeCommentOutcome = HideCommentOutcome
 
-/** What a message can be answered with in one tap: the reactions Messenger, Instagram and WhatsApp all offer first. */
+/** Whether people can comment on a post now; `post_gone`: the platform does not find it. */
+export type CommentsOpenOutcome = { kind: 'ok', open: boolean } | Extract<HideCommentOutcome, { kind: 'failed' }>
+export interface SetCommentsOpenInput extends DeletePostInput { open: boolean }
+
+/** What a message can be answered with in one tap: the reactions Messenger, Instagram and WhatsApp all offer first; Bluesky takes any emoji. */
 export const messageReactions = ['❤️', '👍', '😂', '😮', '😢', '🙏'] as const
 export type MessageReaction = typeof messageReactions[number]
 
@@ -532,6 +591,8 @@ export interface DeletePostInput {
   token: string
   /** The post, which this engine published on the channel: the ID from the job receipt. */
   postExternalId: string
+  /** The posts that follow it in a thread written one at a time, in order; they are deleted before it. */
+  threadExternalIds?: readonly string[]
 }
 /** `done` also when the platform shows that the post is no longer there; `post_gone`: it does not find it, and nothing shows why. */
 export type DeletePostOutcome = HideCommentOutcome
@@ -570,17 +631,29 @@ export interface MessageRules {
   window?: false
   /** The photos a message may be, one each; none without it. */
   photo?: PhotoRules
-  /** The photo is handed over as its bytes (`SendMessageInput.photo`), not as a public link the platform fetches. */
-  photoBytes?: true
+  /** The videos a message may be, one each; none without it. */
+  video?: MessageVideoRules
+  /** A photo or video is handed over as its bytes (`SendMessageInput.file`), not as a public link the platform fetches. */
+  fileBytes?: true
   /** The channel can react to a message (`reactToMessage`). */
   reactions?: true
   /** The channel can delete a message it sent, for everyone (`deleteMessage`). */
   deletes?: true
+  /** A text can quote one message of the conversation (`SendMessageInput.quoted`). */
+  quotes?: true
+  /** One message can answer a comment in private (`replyPrivately`), for this many days after it was written. */
+  privateReplyDays?: number
 }
 
 export interface PhotoRules {
   mimeTypes: readonly string[]
   maxBytes: number
+}
+
+export interface MessageVideoRules extends PhotoRules {
+  /** The MP4 sample entries taken, where the platform says; anything else is refused before it is sent. */
+  videoCodecs?: readonly string[]
+  audioCodecs?: readonly string[]
 }
 
 export interface ConversationsInput {
@@ -630,9 +703,22 @@ export interface PlatformMessage {
   sentAt: Date
   /** The site showed no time: `sentAt` is when it was read. */
   untimed?: boolean
+  /** The platform's ID of the earlier message it answers. */
+  replyToExternalId?: string
 }
 
-export interface MessagePhoto {
+/** An earlier message of the conversation, as a text quotes it. */
+export interface QuotedMessage {
+  externalId: string
+  /** Written by the channel's own account. */
+  fromChannel: boolean
+  text: string
+  /** The kind of its file, when it has one. */
+  attachmentType: string | null
+}
+
+/** A photo or video sent in a message, whole. */
+export interface MessageFile {
   bytes: Buffer
   mimeType: string
   width: number | null
@@ -644,12 +730,15 @@ export interface SendMessageInput {
   token: string
   /** The participant's PSID or IGSID; on WhatsApp their phone number (wa_id) or business-scoped user ID. */
   recipientExternalId: string
-  /** Empty when the message is a photo. */
+  /** Empty when the message is a photo or a video. */
   text: string
-  /** A photo in place of text: a signed, short-lived link the platform fetches. */
+  /** A photo or a video in place of text: a signed, short-lived link the platform fetches. */
   photoUrl?: string
-  /** The same photo as its bytes, where the rules say `photoBytes`. */
-  photo?: MessagePhoto
+  videoUrl?: string
+  /** The same as its bytes, where the rules say `fileBytes`. */
+  file?: MessageFile
+  /** The message a text answers, where the rules say `quotes`. */
+  quoted?: QuotedMessage
   /** The engine's outgoing message, for platforms that echo a tag in their status reports (WhatsApp's `biz_opaque_callback_data`). */
   outgoingId?: string
   /** The person's newest stored message, which a platform with read receipts marks as read once the answer is accepted. */
@@ -675,8 +764,8 @@ export interface FindMessageInput {
   attemptId?: string
   conversationExternalId: string
   text: string
-  /** The message was a photo: look for the account's messages with an image and no text. */
-  photo?: true
+  /** The message was a photo or a video: look for the account's messages with one and no text. */
+  file?: true
   /** Only messages created at or after this instant. */
   since: Date
   /** Message IDs other outgoing messages of the channel already hold. */
@@ -688,6 +777,8 @@ export interface MediaDownloadInput {
   token: string
   /** The platform's media ID from a stored attachment. */
   mediaId: string
+  /** Its place among the message's attachments, from 0. */
+  index?: number
   /** The message it came with, and a linked account's sealed reference to the file. */
   messageExternalId?: string
   linkedMedia?: string
@@ -737,6 +828,11 @@ export interface PlatformAdapter {
    */
   firstComment?(app: ResolvedProviderApp | null, input: FirstCommentInput): Promise<ReplyOutcome>
   /**
+   * Writes the next post of the channel's own thread, on a platform that takes
+   * them one at a time (`oneByOneThreads`): a single visible request.
+   */
+  threadPost?(app: ResolvedProviderApp | null, input: ThreadPostInput): Promise<ReplyOutcome>
+  /**
    * Comments on someone else's video as the account, once a person approved
    * the exact text (src/engagement.ts): one read of the video's age, then a
    * single write. Same permission and length as `replyRules`. Absent where
@@ -755,6 +851,12 @@ export interface PlatformAdapter {
   likesComments?(kind: ChannelKind): boolean
   /** Likes a comment as the account, or takes the like back; the permission is the one replies need. */
   likeComment?(app: ResolvedProviderApp | null, input: LikeCommentInput): Promise<LikeCommentOutcome>
+  /** Whether people can comment on a post of the channel's; the permission is the one replies need. Absent, with `setCommentsOpen`, where the engine cannot switch them. */
+  commentsOpen?(app: ResolvedProviderApp | null, input: DeletePostInput): Promise<CommentsOpenOutcome>
+  /** Lets people comment on a post, or not; the comments that are there stay. */
+  setCommentsOpen?(app: ResolvedProviderApp | null, input: SetCommentsOpenInput): Promise<HideCommentOutcome>
+  /** Whether `setCommentsOpen` works on this kind, on a platform whose kinds differ; absent: on every kind. */
+  switchesComments?(kind: ChannelKind): boolean
   /**
    * Deletes a reply the channel itself wrote; nothing brings it back. Same
    * permission as `replyRules`. Absent where the engine cannot.
@@ -768,6 +870,14 @@ export interface PlatformAdapter {
   checkPostEdit?(kind: ChannelKind, text: { content: string, title?: string }): void
   /** Replaces the text of a post the engine published on the channel; its media stay. Absent where the engine cannot. */
   editPost?(app: ResolvedProviderApp | null, input: EditPostInput): Promise<EditPostOutcome>
+  /**
+   * Sends the one direct message a comment can be answered with (where
+   * `MessageRules.privateReplyDays`): a single platform request, whose
+   * `externalId` is the message's. Absent where the platform has no such thing.
+   */
+  replyPrivately?(app: ResolvedProviderApp | null, input: PrivateReplyInput): Promise<ReplyOutcome>
+  /** The account's own place (where `ChannelLimits.takesLocation`), or null when it has none. Reads only; throws as `metrics` does. */
+  place?(app: ResolvedProviderApp | null, input: PlaceInput): Promise<Place | null>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
   findReply?(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome>
   /** Reads up a deep thread to its top-level comment (where `ReplyRules.deepThreads`). Reads only. */
@@ -778,7 +888,7 @@ export interface PlatformAdapter {
   conversations?(app: ResolvedProviderApp | null, input: ConversationsInput): Promise<ConversationsResult>
   /** The newest messages of one conversation (20 at most), newest first. Reads only. */
   conversationMessages?(app: ResolvedProviderApp | null, input: ConversationMessagesInput): Promise<PlatformMessage[]>
-  /** Sends one text message, or one photo, to the participant: a single platform request. */
+  /** Sends one text message, one photo or one video to the participant: a single platform request. */
   sendMessage?(app: ResolvedProviderApp | null, input: SendMessageInput): Promise<SendMessageOutcome>
   /** Reacts to a message the person sent, replacing the account's earlier reaction, or takes it away. */
   reactToMessage?(app: ResolvedProviderApp | null, input: MessageReactionInput): Promise<MessageReactionOutcome>
@@ -786,7 +896,7 @@ export interface PlatformAdapter {
   deleteMessage?(app: ResolvedProviderApp | null, input: DeleteMessageInput): Promise<DeleteMessageOutcome>
   /** Looks in the conversation for a message the channel's own account sent with this text, for an uncertain send. */
   findMessage?(app: ResolvedProviderApp | null, input: FindMessageInput): Promise<FindReplyOutcome>
-  /** Reads a received attachment's bytes by its media ID, where attachments keep one (WhatsApp). Reads only. */
+  /** Reads a received attachment's bytes, where attachments keep a media ID (WhatsApp, Messenger, Instagram). Reads only. */
   downloadMedia?(app: ResolvedProviderApp | null, input: MediaDownloadInput): Promise<MediaDownloadResult>
   /**
    * Renews an expiring grant. Throws `ReauthRequired` when the platform

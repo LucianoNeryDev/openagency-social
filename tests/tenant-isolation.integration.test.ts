@@ -127,7 +127,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     expect(await call('GET /v1/tenants/:org/deleted-posts', `/v1/tenants/${a}/deleted-posts?${since}`)).toMatchObject({ body: { posts: [{ jobId: ids.job }] } })
     await db.update(jobs).set({ deletedAt: null }).where(eq(jobs.id, ids.job!))
     expect(await call('GET /v1/tenants/:org/responses', tenantB(`/responses?jobIds=${ids.job}`)))
-      .toEqual({ status: 200, body: { responses: [], status: [], cursor: null } })
+      .toEqual({ status: 200, body: { responses: [], status: [], cursor: null, next: null } })
     expect(await call('GET /v1/tenants/:org/outside-posts', tenantB('/outside-posts'))).toEqual({ status: 200, body: { posts: [] } })
     expect(await call('GET /v1/tenants/:org/outside-posts', `/v1/tenants/${a}/outside-posts`)).toMatchObject({ body: { posts: [{ externalId: 'outside-a' }] } })
     expect(await call('GET /v1/tenants/:org/replies', tenantB(`/replies?requestKeys=${ids.replyKey}`))).toEqual({ status: 200, body: { replies: [] } })
@@ -146,6 +146,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
       expect({ route, status: result.status, error: result.body?.error }).toEqual({ route, status: 404, error: 'not_found' })
     }
     await notFound('POST /v1/connect/start', '/v1/connect/start', { body: { organizationId: b, providerAppId: 'tenant-a-app' } })
+    await notFound('GET /v1/tenants/:org/channels/:channel/place', tenantB(`/channels/${ids.channel}/place`))
     await notFound('POST /v1/tenants/:org/channels/:channel/disable', tenantB(`/channels/${ids.channel}/disable`))
     await notFound('GET /v1/tenants/:org/media/:media', tenantB(`/media/${ids.media}`))
     await notFound('POST /v1/tenants/:org/browser-accounts/:account/login', tenantB(`/browser-accounts/${ids.browserAccount}/login`))
@@ -158,6 +159,9 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     await notFound('POST /v1/jobs/:id/reconcile', `/v1/jobs/${ids.job}/reconcile`, { body: { organizationId: b } })
     await notFound('POST /v1/jobs/:id/delete', `/v1/jobs/${ids.job}/delete`, { body: { organizationId: b, byUserId: 'user-b' } })
     await notFound('POST /v1/jobs/:id/edit', `/v1/jobs/${ids.job}/edit`, { body: { organizationId: b, byUserId: 'user-b', content: 'Hijacked' } })
+    await notFound('GET /v1/jobs/:id/comments', `/v1/jobs/${ids.job}/comments?organizationId=${b}`)
+    await notFound('PUT /v1/jobs/:id/comments', `/v1/jobs/${ids.job}/comments`, { body: { organizationId: b, byUserId: 'user-b', open: false } })
+    await notFound('POST /v1/jobs/:id/follow-up/retry', `/v1/jobs/${ids.job}/follow-up/retry`, { body: { organizationId: b, approvedByUserId: 'user-b', approvedAt: now.toISOString() } })
     await notFound('POST /v1/jobs/:id/retry', `/v1/jobs/${ids.job}/retry`, { body: { organizationId: b, approvedByUserId: 'user-b', approvedAt: now.toISOString() } })
     const replyText = 'Hijacked'
     const replyDigestB = replyDigest({ jobId: ids.job, parentExternalId: 'c-1', text: replyText })
@@ -260,6 +264,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
       'GET /v1/drafts/outbox': 'the control plane pulls every tenant\'s drafts; each carries its organizationId',
       'POST /v1/drafts/outbox/ack': 'acknowledges outbox IDs the control plane was given',
       'POST /v1/tenants/:org/drafts/revise': 'needs a drafting model; its lookup filters by organization: src/answering/revise.ts',
+      'POST /v1/tenants/:org/bluesky/accounts': 'connects an account to the calling tenant only, and names no row: tests/bluesky.integration.test.ts',
       'POST /v1/tenants/:org/whatsapp/links': 'starts a pairing for the calling tenant only',
       'GET /v1/tenants/:org/whatsapp/links/:link': 'in-memory pairing checked by organization: tests/whatsapp-linked.integration.test.ts',
       'DELETE /v1/tenants/:org/whatsapp/links/:link': 'same lookup as the GET',

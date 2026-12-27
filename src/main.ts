@@ -8,11 +8,13 @@ import { createDatabase } from './db/client.js'
 import { acquireEngineLock } from './db/engine-lock.js'
 import { createEngineApp } from './http/app.js'
 import { Worker } from './jobs/worker.js'
+import { createLinkPreviewReader } from './link-preview.js'
 import { checkPublicMediaUrl, mediaUploadTimeoutMs, publicMediaKey } from './media.js'
 import { errorFields, log, registerLogSecrets } from './log.js'
 import { RunnerClient } from './platforms/browser/runner-client.js'
 import { BrowserAdapter } from './platforms/browser/adapter.js'
 import { browserRules } from './platforms/browser/rules.js'
+import { BlueskyAdapter } from './platforms/bluesky/adapter.js'
 import { InstagramLoginAdapter } from './platforms/instagram/adapter.js'
 import { LinkedInAdapter, withBrowser as linkedInWithBrowser } from './platforms/linkedin/adapter.js'
 import { ThreadsAdapter, withBrowser as threadsWithBrowser } from './platforms/threads/adapter.js'
@@ -45,7 +47,7 @@ const { db, pool } = createDatabase(config.databaseUrl, config.database)
 const youtubeShare = new YoutubeReadShare(db)
 const runner = config.runner ? new RunnerClient(config.runner) : undefined
 const threads = new ThreadsAdapter(config.threads.redirectUri ? { redirectUri: config.threads.redirectUri } : {})
-const linkedin = new LinkedInAdapter({ version: config.linkedin.version, ...(config.linkedin.redirectUri ? { redirectUri: config.linkedin.redirectUri } : {}) })
+const linkedin = new LinkedInAdapter({ version: config.linkedin.version, linkPreview: createLinkPreviewReader(), ...(config.linkedin.redirectUri ? { redirectUri: config.linkedin.redirectUri } : {}) })
 const context: EngineContext = {
   db,
   ...(runner ? { runner } : {}),
@@ -63,6 +65,7 @@ const context: EngineContext = {
       sendLinked: input => whatsappLinks.send(input), reactLinked: input => whatsappLinks.react(input), deleteLinked: input => whatsappLinks.revoke(input),
       downloadLinked: input => whatsappLinks.download(input) })],
     ['youtube', new YoutubeAdapter({ ...(config.google.redirectUri ? { redirectUri: config.google.redirectUri } : {}), reserve: youtubeShare.reserver() })],
+    ['bluesky', new BlueskyAdapter()],
     ['threads', threads],
     ['linkedin', linkedin],
     ...(runner ? Object.values(browserRules).map(rules => {

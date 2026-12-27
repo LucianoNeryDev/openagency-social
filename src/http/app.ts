@@ -13,11 +13,12 @@ import { disableChannel, finishConnect, listChannels, readPublishing, setPublish
 import type { EngineContext } from '../context.js'
 import { databaseTimeoutOf, EngineError, invalid } from '../errors.js'
 import { eraseTenant } from '../erasure.js'
+import { retryFollowUp, retryFollowUpSchema } from '../jobs/follow-ups.js'
 import { cancelJobs, listJobs, reconcileJob, resolveJob, resolveJobSchema, restoreJobs, retryJob, retryJobSchema, submitJobs } from '../jobs/service.js'
 import { answeringHealth, publishingHealth } from '../jobs/health.js'
 import type { WorkerHealth } from '../jobs/worker.js'
 import { errorFields, log } from '../log.js'
-import { maxMediaBytes, readMedia, storeMedia } from '../media.js'
+import { byteRange, maxMediaBytes, readMedia, storeMedia } from '../media.js'
 import { RateLimited } from '../platforms/types.js'
 import { retryAfterSeconds } from '../pause.js'
 import { readChannelMetrics } from '../channel-metrics.js'
@@ -26,14 +27,17 @@ import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
 import { listOutsidePosts } from '../outside-posts.js'
 import { readResponses, watchResponses } from '../responses.js'
 import { deletePost, deletePostSchema, listDeletedPosts } from '../post-deletion.js'
+import { readPostComments, readPostCommentsSchema, setPostComments, setPostCommentsSchema } from '../post-comments.js'
 import { editPost, editPostSchema } from '../post-editing.js'
 import { deleteMessageSchema, deleteSentMessage } from '../message-changes.js'
 import { likeCommentSchema, messageReactionSchema, setCommentLiked, setMessageReaction } from '../reactions.js'
+import { channelPlace } from '../places.js'
 import { deleteReplySchema, deleteSentReply, hideCommentSchema, setCommentHidden } from '../moderation.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
 import { cancelMessage, listOutgoingMessages, messageSubmissionSchema, resolveMessage, submitMessage } from '../messages.js'
+import { blueskyConnectSchema, connectBlueskyAccount } from '../bluesky.js'
 import { connectWhatsAppNumber, readAttachment, receiveWhatsAppNotification, whatsappConnectSchema } from '../whatsapp.js'
 import { answeringPutSchema, getAnswering, putAnswering } from '../answering/settings.js'
 import { ackDraftOutbox, listDraftOutbox } from '../answering/drafts.js'
@@ -86,6 +90,8 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.get('/v1/tenants/:org/channels', authed(async event => ({ channels: await listChannels(context, organizationId.parse(getRouterParam(event, 'org'))) })))
   router.post('/v1/tenants/:org/channels/:channel/disable', authed(async event => disableChannel(context,
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
+  router.get('/v1/tenants/:org/channels/:channel/place', authed(async event => channelPlace(context,
+    organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
   router.get('/v1/tenants/:org/publishing', authed(async event => readPublishing(context.db, organizationId.parse(getRouterParam(event, 'org')))))
   router.put('/v1/tenants/:org/publishing', authed(async event => {
     const body = bodies.publishing.parse(await readJson(event))
@@ -98,12 +104,20 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     setResponseStatus(event, 201)
     return storeMedia(context, org, name, String(getRequestHeader(event, 'content-type') ?? '').split(';')[0]!.trim(), event.node.req)
   }))
-  // Bytes for the dashboard's signed public media route.
+  // Bytes for the dashboard's previews and its signed public media route, whole or the part a video player asks for.
   router.get('/v1/tenants/:org/media/:media', authed(async event => {
     const file = await readMedia(context.db, organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'media')))
-    setResponseHeaders(event, { 'content-type': file.mimeType, 'content-length': file.sizeBytes, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+    const range = byteRange(getRequestHeader(event, 'range'), file.sizeBytes)
+    setResponseHeaders(event, { 'content-type': file.mimeType, 'accept-ranges': 'bytes', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+    if (range === 'unsatisfiable') {
+      setResponseStatus(event, 416)
+      setResponseHeaders(event, { 'content-range': `bytes */${file.sizeBytes}` })
+      return ''
+    }
+    if (range) setResponseStatus(event, 206)
+    setResponseHeaders(event, { 'content-length': range ? range.end - range.start + 1 : file.sizeBytes, ...(range ? { 'content-range': `bytes ${range.start}-${range.end}/${file.sizeBytes}` } : {}) })
     // A failure part way through closes the connection, so the reader sees a short file.
-    await pipeline(Readable.from(file.chunks()), event.node.res).catch(() => undefined)
+    await pipeline(Readable.from(range ? file.part(range) : file.chunks()), event.node.res).catch(() => undefined)
   }))
 
   // Browser accounts: adding one and signing it in. A login arrives sealed to the runner's key, never in the clear.
@@ -179,7 +193,7 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.get('/v1/tenants/:org/responses', authed(async event => {
     const query = queries.responses.parse(getQuery(event))
     return readResponses(context, organizationId.parse(getRouterParam(event, 'org')),
-      { jobIds: query.jobIds ? [...new Set(query.jobIds)] : undefined, after: query.after, limit: query.limit })
+      { jobIds: query.jobIds ? [...new Set(query.jobIds)] : undefined, channelId: query.channelId, after: query.after, before: query.before, limit: query.limit })
   }))
   // Posts made outside the engine whose comments it reads.
   router.get('/v1/tenants/:org/outside-posts', authed(async event => listOutsidePosts(context, organizationId.parse(getRouterParam(event, 'org')))))
@@ -265,6 +279,12 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     setResponseStatus(event, 201)
     return result
   }))
+  // A Bluesky account, with an app password its owner made: used once, never stored.
+  router.post('/v1/tenants/:org/bluesky/accounts', authed(async event => {
+    const result = await connectBlueskyAccount(context, organizationId.parse(getRouterParam(event, 'org')), blueskyConnectSchema.parse(await readJson(event)))
+    setResponseStatus(event, 201)
+    return result
+  }))
   // A WhatsApp account linked by QR code, as WhatsApp Web is (ADR 0007): start, watch until scanned, or give up.
   const links = () => {
     if (!context.whatsappLinks) throw new EngineError(503, 'platform_unavailable', 'WhatsApp linking is not available')
@@ -293,7 +313,7 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     return deleteSentMessage(context, org, z.uuid().parse(getRouterParam(event, 'conversation')), z.uuid().parse(getRouterParam(event, 'message')),
       deleteMessageSchema.parse(await readJson(event)))
   }))
-  // A received attachment's bytes, read from the platform on request (WhatsApp keeps media IDs, never URLs).
+  // A received attachment's bytes, read from the platform on request: a media ID is kept, never a URL.
   router.get('/v1/tenants/:org/conversations/:conversation/messages/:message/attachments/:index', authed(async event => {
     const file = await readAttachment(context, organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'conversation')),
       z.uuid().parse(getRouterParam(event, 'message')), z.coerce.number().int().min(0).max(19).parse(getRouterParam(event, 'index')))
@@ -376,6 +396,13 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   // Replaces the text of a post this engine published, on the platform. Repeating it changes nothing.
   router.post('/v1/jobs/:id/edit', authed(async event => editPost(context, z.uuid().parse(getRouterParam(event, 'id')),
     editPostSchema.parse(await readJson(event)))))
+  // Whether people can comment on a post this engine published: read from the platform, and switched there.
+  router.get('/v1/jobs/:id/comments', authed(async event => readPostComments(context, z.uuid().parse(getRouterParam(event, 'id')),
+    readPostCommentsSchema.parse(getQuery(event)))))
+  router.put('/v1/jobs/:id/comments', authed(async event => setPostComments(context, z.uuid().parse(getRouterParam(event, 'id')),
+    setPostCommentsSchema.parse(await readJson(event)))))
+  router.post('/v1/jobs/:id/follow-up/retry', authed(async event => retryFollowUp(context, z.uuid().parse(getRouterParam(event, 'id')),
+    retryFollowUpSchema.parse(await readJson(event)))))
   router.post('/v1/jobs/:id/retry', authed(async event => retryJob(context, z.uuid().parse(getRouterParam(event, 'id')),
     retryJobSchema.parse(await readJson(event)))))
   router.post('/v1/jobs/:id/reconcile', authed(async event => {

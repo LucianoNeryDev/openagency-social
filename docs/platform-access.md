@@ -71,6 +71,20 @@ The engine renews the 60-day token itself. Threads says the permissions last
 90 days and are extended with the token only for a public profile: a private
 one has to connect again.
 
+## Bluesky
+
+Bluesky's own API, for a `bluesky_account` channel. There is no app to
+register, no review and no price: the owner makes an **app password** in
+Bluesky under Settings > Privacy and security > App passwords, with *Allow
+access to your direct messages* on for messages to work, and can revoke it
+there at any time. The engine signs in with it once, keeps the session and
+renews it; the password itself is never stored, and the account's own password
+is refused. Bluesky allows ten sign-ins a day per account, so connect again
+only when asked to.
+
+Only accounts on Bluesky's own servers (`bsky.social`, whatever their handle)
+can be connected: the engine sends an account's token to no other host.
+
 ## LinkedIn
 
 LinkedIn's own API, for a `linkedin_member` channel. Its self-serve products

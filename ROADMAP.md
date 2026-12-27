@@ -210,7 +210,8 @@ Updated 2026-12-24.
   and media so a conversation can be reopened after 24 hours.
 - Media kept outside PostgreSQL, in object storage, so backups and restores
   stay small.
-- Official APIs for Google Business Profile and Bluesky.
+- An official API for Google Business Profile.
+- Bluesky: a post proven on a real account, and editing a post.
 - Release 0.2.0, with tagged releases from then on.
 - Google Business Profile reviews: new reviews read, answered through the
   same decision, drafts, risk gate and approval as comments, and their
@@ -222,7 +223,7 @@ Updated 2026-12-24.
   - Statistics for posts made outside OpenAgency on Facebook Pages,
     Instagram and YouTube, so an account is analysed whole. The engine reads
     their numbers and comments with `OUTSIDE_POSTS` (2026-12-24), off until
-    Portal shows them; a Page's videos are still left out.
+    the operator turns it on.
   - Reads at fixed ages after publishing (one and two days, one and four
     weeks), so posts are compared at the same age.
   - More numbers where a platform's API gives them: watch time on videos

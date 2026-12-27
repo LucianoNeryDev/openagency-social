@@ -9,12 +9,14 @@ import { channelDriver } from './driver.js'
 import { attempts, channels, jobs, type JobLane, type JobPayload } from '../db/schema.js'
 import { conflict, invalid, notFound } from '../errors.js'
 import { loadMediaInfo } from '../media.js'
+import { refusal } from '../moderation.js'
+import { replyAvailability } from '../reply-availability.js'
 import type { Executor } from '../db/client.js'
 import { lastStartMs } from './worker.js'
 import { textLength } from '../text-length.js'
-import { formatOf, textRule } from '../platforms/formats.js'
+import { formatOf, oneByOneThreads, textRule } from '../platforms/formats.js'
 import { checkInstagramLimit } from './publishing-limit.js'
-import { firstCommentOnPublish } from './first-comment.js'
+import { followUpsOnPublish, retryableFollowUp } from './follow-ups.js'
 
 /** Facebook formats that publish an MP4 by URL. */
 const facebookVideoFormats = new Set(['video', 'reel', 'story'])
@@ -32,6 +34,7 @@ export interface SubmitInput {
   publishAt: string
   content: string
   mediaIds: string[]
+  mediaDescriptions?: Record<string, string> | undefined
   /** `content` replaces the post's content on that channel only. */
   channels: Array<{ channelId: string, settings: Record<string, unknown>, content?: string | undefined }>
 }
@@ -47,11 +50,16 @@ export function jobView(job: JobRow) {
   return { id: job.id, postId: job.postId, revision: job.revision, channelId: job.channelId, state: job.state,
     publishAt: job.publishAt.toISOString(), attemptCount: job.attemptCount, receipt: job.receipt,
     lastError: job.lastError, failureCode: job.failureCode, failedAt: job.failedAt ? job.failedAt.toISOString() : null,
-    deletedAt: job.deletedAt?.toISOString() ?? null, editedAt: job.edit?.at ?? null,
+    followUpRetry: retryableFollowUp(job) !== null, deletedAt: job.deletedAt?.toISOString() ?? null, editedAt: job.edit?.at ?? null,
     updatedAt: job.updatedAt.toISOString() }
 }
 
-export function payloadHash(value: { content: string, mediaIds: string[], publishAt: string, settings: Record<string, unknown> }) {
+/** The descriptions as a payload and its hash hold them: left out when there are none, as in every job from before them. */
+function described(input: Pick<SubmitInput, 'mediaDescriptions'>) {
+  return Object.keys(input.mediaDescriptions ?? {}).length ? { mediaDescriptions: input.mediaDescriptions! } : {}
+}
+
+export function payloadHash(value: { content: string, mediaIds: string[], mediaDescriptions?: Record<string, string>, publishAt: string, settings: Record<string, unknown> }) {
   return createHash('sha256').update(canonicalJson({ ...value, publishAt: new Date(value.publishAt).toISOString() })).digest('hex')
 }
 
@@ -60,7 +68,7 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
   if (new Set(channelIds).size !== channelIds.length) throw invalid('duplicate_channel', 'Each channel may appear once')
   return context.db.transaction(async transaction => {
     await lockControls(transaction, input.organizationId)
-    const hashes = new Map(input.channels.map(channel => [channel.channelId, payloadHash({ content: channelContent(input, channel), mediaIds: input.mediaIds, publishAt: input.publishAt, settings: channel.settings })]))
+    const hashes = new Map(input.channels.map(channel => [channel.channelId, payloadHash({ content: channelContent(input, channel), mediaIds: input.mediaIds, ...described(input), publishAt: input.publishAt, settings: channel.settings })]))
     const existing = await transaction.select().from(jobs)
       .where(and(eq(jobs.organizationId, input.organizationId), eq(jobs.postId, input.postId), eq(jobs.revision, input.revision)))
     if (existing.length) {
@@ -92,6 +100,11 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
         throw invalid('public_media_unavailable', `${channel.name} needs PUBLIC_MEDIA_URL to post media`)
       }
       const adapter = adapterFor(context, channel.platform)
+      // A thread written one post at a time answers itself: without that permission only its first post would come out.
+      if (formatOf(target.settings) === 'thread' && oneByOneThreads.has(channel.kind)) {
+        const replying = replyAvailability(context, channel)
+        if (!replying.available) throw refusal(replying.reason, replying.permission)
+      }
       const content = channelContent(input, target)
       adapter.validateSettings(channel.kind, target.settings, mediaInfo, content)
       const limits = adapter.limits(channel.kind)
@@ -117,7 +130,7 @@ export async function submitJobs(context: EngineContext, input: SubmitInput) {
     const video = mediaInfo.some(file => file.mimeType.startsWith('video/'))
     const created = await transaction.insert(jobs).values(input.channels.map(target => {
       const channel = rows.find(row => row.id === target.channelId)!
-      const payload: JobPayload = { content: channelContent(input, target), mediaIds: input.mediaIds, settings: target.settings,
+      const payload: JobPayload = { content: channelContent(input, target), mediaIds: input.mediaIds, ...described(input), settings: target.settings,
         approvedByUserId: input.approvedByUserId, approvedAt: input.approvedAt }
       return { organizationId: input.organizationId, postId: input.postId, revision: input.revision, channelId: target.channelId,
         lane: jobLane(channel, video), payload, payloadHash: hashes.get(target.channelId)!, publishAt, notBefore: publishAt }
@@ -236,10 +249,10 @@ export async function reconcileJob(context: EngineContext, organizationId: strin
     return { job: jobView(job), result: 'too_early', detail: 'Try again after the propagation window' }
   }
   return context.db.transaction(async transaction => {
-    const firstComment = await firstCommentOnPublish(transaction, job, now)
+    const followUps = await followUpsOnPublish(transaction, job, now)
     const values = outcome.kind === 'published'
       ? { state: 'published' as const, receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'reconcile' as const,
-        ...(firstComment ? { firstComment } : {}) }, lastError: null, failureCode: null, failedAt: null }
+        ...followUps }, lastError: null, failureCode: null, failedAt: null }
       : { state: 'failed' as const, lastError: 'not_found_on_platform', failureCode: 'not_found_on_platform', failedAt: now }
     const [updated] = await transaction.update(jobs).set({ ...values, updatedAt: now })
       .where(and(eq(jobs.id, job.id), eq(jobs.state, 'uncertain'))).returning()
@@ -275,10 +288,10 @@ export async function resolveJob(context: EngineContext, jobId: string, input: z
         .where(and(eq(jobs.channelId, job.channelId), eq(jobs.state, 'published'), ne(jobs.id, job.id), sql`${jobs.receipt}->>'externalId' = ${input.externalId}`)).limit(1)
       if (taken) throw conflict('receipt_taken', 'Another post of this channel already has that platform ID')
     }
-    const firstComment = await firstCommentOnPublish(transaction, job, now)
+    const followUps = await followUpsOnPublish(transaction, job, now)
     const values = input.outcome === 'published'
       ? { state: 'published' as const, receipt: { externalId: input.externalId, ...(input.url ? { url: input.url } : {}), settledBy: 'operator' as const,
-        ...(firstComment ? { firstComment } : {}) }, lastError: null, failureCode: null, failedAt: null }
+        ...followUps }, lastError: null, failureCode: null, failedAt: null }
       : { state: 'failed' as const, lastError: 'resolved_not_published', failureCode: 'resolved_not_published', failedAt: now }
     const [updated] = await transaction.update(jobs).set({ ...values, updatedAt: now }).where(eq(jobs.id, job.id)).returning()
     await recordEvent(transaction, { organizationId: input.organizationId, kind: 'job.resolved', jobId: job.id, channelId: job.channelId,

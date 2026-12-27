@@ -5,7 +5,7 @@ import { messageDigest, messageFits, messageRequestKey, messageSubmissionSchema,
 import { InstagramLoginAdapter } from '../src/platforms/instagram/adapter.js'
 import { MetaAdapter } from '../src/platforms/meta/adapter.js'
 import { attachmentOf } from '../src/platforms/meta/messages.js'
-import { RateLimited, type FindMessageInput, type ResolvedProviderApp, type SendMessageInput } from '../src/platforms/types.js'
+import { RateLimited, type FindMessageInput, type ResolvedProviderApp, type MediaDownloadInput, type SendMessageInput } from '../src/platforms/types.js'
 
 // Every platform call goes to a recorded fake; nothing here reaches a real platform.
 interface Call { method: string, url: URL, body: unknown }
@@ -59,6 +59,8 @@ describe('direct message keys, window and length', () => {
     const conversationId = '0d9c8b7a-6f5e-4d3c-8b2a-1f0e9d8c7b6a'
     const mediaId = '7c1f0c55-0d6e-4b7a-9a51-0b6f1f4f2b11'
     const digest = messageDigest({ conversationId, text: '', mediaId })
+    expect(messageDigest({ conversationId, text: 'Sì', replyToId: mediaId }))
+      .toBe(createHash('sha256').update(`["social-message-quote-v1","${conversationId}","${mediaId}","Sì"]`).digest('hex'))
     expect(digest).toBe(createHash('sha256').update(`["social-message-photo-v1","${conversationId}","${mediaId}"]`).digest('hex'))
     const base = { requestKey: 'a'.repeat(64), messageId: 'msg-1', revision: 1, digest, conversationId, approvedByUserId: 'u', approvedAt: '2030-01-01T10:00:00Z',
       sendAt: '2030-01-01T10:01:00Z' }
@@ -111,10 +113,12 @@ describe('direct message keys, window and length', () => {
     expect([1, 2, 3, 4, 5, 9].map(conversationBackoffMs).map(ms => ms / 60_000)).toEqual([15, 30, 60, 120, 240, 240])
   })
 
-  it('keeps an attachment\'s kind and name, never its URL', () => {
-    expect(attachmentOf({ mime_type: 'image/jpeg', name: 'foto.jpg', image_data: { url: 'https://cdn.example/x' } })).toEqual({ type: 'image', name: 'foto.jpg' })
-    expect(attachmentOf({ video_data: { url: 'https://cdn.example/v' } })).toEqual({ type: 'video' })
-    expect(attachmentOf({ mime_type: 'application/pdf', name: 'menu.pdf', file_url: 'https://cdn.example/f' })).toEqual({ type: 'file', name: 'menu.pdf' })
+  it('keeps an attachment\'s kind and name, never its URL, and whether its file can be asked for', () => {
+    expect(attachmentOf({ mime_type: 'image/jpeg', name: 'foto.jpg', image_data: { url: 'https://cdn.example/x' } })).toEqual({ type: 'image', name: 'foto.jpg', mediaId: 'message' })
+    expect(attachmentOf({ video_data: { url: 'https://cdn.example/v' } })).toEqual({ type: 'video', mediaId: 'message' })
+    expect(attachmentOf({ mime_type: 'application/pdf', name: 'menu.pdf', file_url: 'https://cdn.example/f' })).toEqual({ type: 'file', name: 'menu.pdf', mediaId: 'message' })
+    // Without an address there is nothing to ask for.
+    expect(attachmentOf({ mime_type: 'audio/mp4', image_data: {}, file_url: 'http://cdn.example/f' })).toEqual({ type: 'image' })
     expect(attachmentOf({})).toEqual({ type: 'other' })
   })
 })
@@ -123,10 +127,11 @@ describe('Meta direct messages', () => {
   it('names what each kind needs', () => {
     const { adapter } = meta([])
     const photo = { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 8 * 1024 * 1024 }
-    expect(adapter.messageRules('facebook_page')).toEqual({ platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo, reactions: true })
-    expect(adapter.messageRules('instagram_account')).toEqual({ platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo, reactions: true })
+    const video = { mimeTypes: ['video/mp4'], maxBytes: 25 * 1024 * 1024 }
+    expect(adapter.messageRules('facebook_page')).toEqual({ platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo, video, reactions: true, quotes: true, privateReplyDays: 7 })
+    expect(adapter.messageRules('instagram_account')).toEqual({ platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo, video, reactions: true, quotes: true, privateReplyDays: 7 })
     expect(instagramLogin([]).adapter.messageRules('instagram_account'))
-      .toEqual({ platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes', photo, reactions: true })
+      .toEqual({ platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes', photo, video, reactions: true, quotes: true, privateReplyDays: 7 })
   })
 
   it('lists a Page\'s Messenger conversations with the other participant', async () => {
@@ -172,7 +177,7 @@ describe('Meta direct messages', () => {
     const messages = await adapter.conversationMessages(metaApp, { channel: page, token: 'token-abc', conversationExternalId: 't_100' })
     expect(messages).toEqual([
       { externalId: 'm_2', fromChannel: true, text: 'Ciao Mario!', attachments: [], sentAt: new Date('2030-01-01T10:05:00Z') },
-      { externalId: 'm_1', fromChannel: false, text: 'Siete aperti?', attachments: [{ type: 'image', name: 'menu.png' }], sentAt: new Date('2030-01-01T10:04:00Z') },
+      { externalId: 'm_1', fromChannel: false, text: 'Siete aperti?', attachments: [{ type: 'image', name: 'menu.png', mediaId: 'message' }], sentAt: new Date('2030-01-01T10:04:00Z') },
     ])
     expect(JSON.stringify(messages)).not.toContain('scontent')
     expect(calls[0]!.url.pathname).toBe('/v26.0/t_100')
@@ -212,13 +217,39 @@ describe('Meta direct messages', () => {
     expect(JSON.parse((login.calls[0]!.body as URLSearchParams).get('message')!)).toMatchObject({ attachment: { type: 'image' } })
   })
 
-  it('looks only at the brand\'s photos for an uncertain photo', async () => {
+  it('names the message a text answers', async () => {
+    const quoted = { externalId: 'm_3', fromChannel: false, text: 'Siete aperti?', attachmentType: null }
+    const { adapter, calls } = meta([json({ message_id: 'm_9' }), json({ message_id: 'm_10' })])
+    expect(await adapter.sendMessage(metaApp, { ...sendInput(page), quoted })).toEqual({ kind: 'sent', externalId: 'm_9' })
+    const body = calls[0]!.body as URLSearchParams
+    expect(JSON.parse(body.get('reply_to')!)).toEqual({ mid: 'm_3' })
+    expect(JSON.parse(body.get('message')!)).toEqual({ text: 'Ciao Mario!' })
+    await adapter.sendMessage(metaApp, sendInput(page))
+    expect((calls[1]!.body as URLSearchParams).has('reply_to')).toBe(false)
+    const login = instagramLogin([json({ message_id: 'aWdf9' })])
+    await login.adapter.sendMessage(instagramApp, { ...sendInput(igAccount), quoted })
+    expect(JSON.parse((login.calls[0]!.body as URLSearchParams).get('reply_to')!)).toEqual({ mid: 'm_3' })
+  })
+
+  it('sends a video by its link', async () => {
+    const video = (channel: SendMessageInput['channel']) => ({ ...sendInput(channel), text: '', videoUrl: 'https://dash-api.example.com/m/2?signature=x' })
+    const { adapter, calls } = meta([json({ message_id: 'm_9' }), graphError(400, 100, { error_subcode: 2018008 })])
+    expect(await adapter.sendMessage(metaApp, video(page))).toEqual({ kind: 'sent', externalId: 'm_9' })
+    expect(JSON.parse((calls[0]!.body as URLSearchParams).get('message')!)).toEqual({ attachment: { type: 'video', payload: { url: 'https://dash-api.example.com/m/2?signature=x' } } })
+    expect(await adapter.sendMessage(metaApp, video(page))).toMatchObject({ kind: 'failed', retryable: false, code: 'video_refused' })
+    const login = instagramLogin([json({ message_id: 'aWdf9' })])
+    expect(await login.adapter.sendMessage(instagramApp, video(igAccount))).toEqual({ kind: 'sent', externalId: 'aWdf9' })
+    expect(JSON.parse((login.calls[0]!.body as URLSearchParams).get('message')!)).toMatchObject({ attachment: { type: 'video' } })
+  })
+
+  it('looks only at the brand\'s photos and videos for an uncertain one', async () => {
     const thread = (data: unknown[]) => json({ messages: { data } })
     const mine = { id: 'm_9', created_time: '2030-01-01T10:01:00+0000', from: { id: page.externalId }, message: '' }
     const image = { attachments: { data: [{ mime_type: 'image/jpeg', image_data: { url: 'https://x.test' } }] } }
-    const look = (data: unknown[]) => meta([thread(data)]).adapter.findMessage(metaApp, findInput(page, { text: '', photo: true }))
+    const look = (data: unknown[]) => meta([thread(data)]).adapter.findMessage(metaApp, findInput(page, { text: '', file: true }))
     expect(await look([mine, { ...mine, id: 'm_8', attachments: { data: [{ mime_type: 'audio/mp4' }] } }])).toEqual({ kind: 'not_found' })
     expect(await look([{ ...mine, ...image }, { ...mine, ...image, id: 'm_8', from: { id: '2400' } }])).toEqual({ kind: 'found', externalId: 'm_9' })
+    expect(await look([{ ...mine, attachments: { data: [{ mime_type: 'video/mp4', video_data: { url: 'https://x.test' } }] } }])).toEqual({ kind: 'found', externalId: 'm_9' })
   })
 
   it('is uncertain only when the message may exist, and tells the window, permissions and rate limits apart', async () => {
@@ -295,5 +326,113 @@ describe('Instagram login direct messages', () => {
     for (const [answer, expected] of cases) {
       expect(await meta([answer]).adapter.reactToMessage(metaApp, { ...react, channel: page, reaction: '❤️' })).toMatchObject({ kind: 'failed', ...expected })
     }
+  })
+})
+
+describe('opening a received attachment', () => {
+  const input = (channel: SendMessageInput['channel'], over: Partial<MediaDownloadInput> = {}): MediaDownloadInput =>
+    ({ channel, token: 'token-abc', mediaId: 'message', messageExternalId: 'm_1', index: 1, maxBytes: 100, ...over })
+  const files = json({ attachments: { data: [{ mime_type: 'image/png', image_data: { url: 'https://scontent.xx.fbcdn.net/first.png' } },
+    { mime_type: 'image/jpeg', image_data: { url: 'https://scontent.xx.fbcdn.net/second.jpg?oh=1&oe=2' } }] } })
+  const bytes = (body: string, headers: Record<string, string> = {}, status = 200) => () => new Response(body, { status, headers: { 'content-type': 'image/jpeg', ...headers } })
+  const redirect = (location: string) => () => new Response(null, { status: 302, headers: { location } })
+
+  it('asks for the message again and hands over the file in its place, without the token at the media host', async () => {
+    const { adapter, calls } = meta([files, bytes('jpeg-bytes', { 'content-length': '10' })])
+    const result = await adapter.downloadMedia(metaApp, input(page))
+    expect(result).toMatchObject({ kind: 'ok', mimeType: 'image/jpeg', sizeBytes: 10 })
+    expect(await new Response((result as { body: ReadableStream }).body).text()).toBe('jpeg-bytes')
+    expect(calls[0]!.url.pathname).toBe('/v26.0/m_1')
+    expect(calls[0]!.url.searchParams.get('fields')).toBe('attachments')
+    expect(calls[1]!.url.href).toBe('https://scontent.xx.fbcdn.net/second.jpg?oh=1&oe=2')
+    expect(JSON.stringify(calls[1])).not.toContain('token-abc')
+  })
+
+  it('does the same for an account with Instagram\'s own login, following Meta\'s hosts only', async () => {
+    const { adapter, calls } = instagramLogin([files, redirect('https://scontent.cdninstagram.com/x.jpg'), bytes('ok')])
+    expect(await adapter.downloadMedia(instagramApp, input(igAccount))).toMatchObject({ kind: 'ok', mimeType: 'image/jpeg' })
+    expect(calls.map(call => call.url.hostname)).toEqual(['graph.instagram.com', 'scontent.xx.fbcdn.net', 'scontent.cdninstagram.com'])
+    for (const elsewhere of ['https://example.com/x', 'http://scontent.xx.fbcdn.net/x', 'https://notfbcdn.net/x', 'https://127.0.0.1/x']) {
+      const refusedHost = instagramLogin([files, redirect(elsewhere)])
+      await expect(refusedHost.adapter.downloadMedia(instagramApp, input(igAccount)), elsewhere).rejects.toThrow('Unexpected media host')
+      expect(refusedHost.calls).toHaveLength(2)
+    }
+    const loop = redirect('https://scontent.xx.fbcdn.net/again')
+    await expect(instagramLogin([files, loop, loop, loop, loop]).adapter.downloadMedia(instagramApp, input(igAccount))).rejects.toThrow('redirected too often')
+  })
+
+  it('says why there is no file', async () => {
+    const result = (replies: Reply[], over: Partial<MediaDownloadInput> = {}) => meta(replies).adapter.downloadMedia(metaApp, input(page, over))
+    const gone = { kind: 'unavailable', reason: 'gone' }
+    expect(await result([graphError(400, 100)])).toEqual(gone)
+    expect(await result([graphError(403, 200)])).toEqual({ kind: 'unavailable', reason: 'refused' })
+    expect(await result([files], { index: 5 })).toEqual(gone)
+    expect(await result([files, bytes('', {}, 403)])).toEqual(gone)
+    expect(await result([files, bytes('x', { 'content-length': '101' })])).toEqual({ kind: 'unavailable', reason: 'too_large' })
+    // Nothing is asked for what is not a message's file.
+    expect(await result([], { mediaId: '1003383421387256' })).toEqual(gone)
+    expect(await result([], { messageExternalId: '../me' })).toEqual(gone)
+    await expect(result([files, bytes('', {}, 500)])).rejects.toThrow('Media download returned 500')
+  })
+
+  it('stops a file longer than it said', async () => {
+    const result = await meta([files, bytes('x'.repeat(200))]).adapter.downloadMedia(metaApp, input(page))
+    await expect(new Response((result as { body: ReadableStream }).body).text()).rejects.toThrow('Media larger than allowed')
+  })
+})
+
+describe('what an Instagram message is about', () => {
+  const read = { channel: igAccount, token: 'token-abc', conversationExternalId: 'aWdfZAG06' }
+  const messages = (...values: object[]) => json({ messages: { data: values.map((value, index) => ({ id: `m_${index}`, created_time: '2030-01-01T10:05:00+0000', from: { id: '24' }, ...value })) } })
+  const link = 'https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1&signature=x'
+
+  it('a story is kept as an attachment after the message\'s own, without its address', async () => {
+    const { adapter, calls } = instagramLogin([messages({ message: 'Quanto costa?', story: { reply_to: { link, id: '17' } } }, { message: '', story: { mention: { link, id: '18' } } },
+      { message: 'Bella', story: { link, id: '19' } }, { message: 'E questa?', story: { data: [{ link, id: '21' }] } }, { message: 'E lei?', story: [{ link, id: '22' }] }, { message: 'Vista ieri', story: { id: '20' } }, { message: 'Ciao', attachments: { data: [{ mime_type: 'image/png' }] }, story: { reply_to: { link } } }, { message: 'Ok' }, { message: 'Ok', story: {} })])
+    const result = await adapter.conversationMessages(instagramApp, read)
+    const story = { type: 'story', mediaId: 'story' }
+    expect(result.map(message => message.attachments)).toEqual([[story], [story], [story], [story], [story], [{ type: 'story' }], [{ type: 'image' }, story], [], []])
+    expect(JSON.stringify(result)).not.toContain('lookaside')
+    expect(calls[0]!.url.searchParams.get('fields')).toBe('messages.limit(20){id,created_time,from,to,message,attachments,story,shares{link,name}}')
+  })
+
+  it('a post shared in the chat is named, and opens when Meta gives its file rather than its page', async () => {
+    const { adapter } = instagramLogin([messages({ shares: { data: [{ link, name: 'Panettone', id: '1' }] } }, { shares: { data: [{ link: 'https://www.instagram.com/p/x/' }] } },
+      { attachments: { data: [{ mime_type: 'image/png' }] }, shares: { data: [{ link }] } }, { shares: { data: [] } })])
+    expect((await adapter.conversationMessages(instagramApp, read)).map(message => message.attachments)).toEqual([[{ type: 'share', name: 'Panettone', mediaId: 'share' }], [{ type: 'share' }], [{ type: 'image' }], []])
+    const file = instagramLogin([json({ shares: { data: [{ link }] } }), () => new Response('jpeg', { headers: { 'content-type': 'image/jpeg' } })])
+    expect(await file.adapter.downloadMedia(instagramApp, { channel: igAccount, token: 't', mediaId: 'share', messageExternalId: 'm_1', index: 0, maxBytes: 100 })).toMatchObject({ kind: 'ok' })
+    expect(file.calls[0]!.url.searchParams.get('fields')).toBe('shares{link,name}')
+    expect(file.calls[1]!.url.href).toBe(link)
+  })
+
+  it('never keeps messages from being read: a refusal is asked again without it, and it is not asked for after that', async () => {
+    const { adapter, calls } = instagramLogin([graphError(400, 100), graphError(400, 100), messages({ message: 'Ciao' }), messages({ message: 'Ciao' })])
+    for (let time = 0; time < 2; time++) expect(await adapter.conversationMessages(instagramApp, read)).toMatchObject([{ text: 'Ciao', attachments: [] }])
+    const asked = (call: Call) => ['story', 'shares'].filter(field => call.url.searchParams.get('fields')!.includes(field))
+    expect(calls.map(asked)).toEqual([['story', 'shares'], ['story'], [], []])
+    // Only what is refused is left out.
+    const noShares = instagramLogin([graphError(400, 100), messages({ message: 'Ciao', story: { link, id: '1' } }), messages({ message: 'Ciao' })])
+    expect((await noShares.adapter.conversationMessages(instagramApp, read))[0]!.attachments).toHaveLength(1)
+    await noShares.adapter.conversationMessages(instagramApp, read)
+    expect(noShares.calls.map(asked)).toEqual([['story', 'shares'], ['story'], ['story']])
+    // A conversation that cannot be read either way says so, and says nothing about the field.
+    const gone = instagramLogin([graphError(400, 100), graphError(400, 100), graphError(400, 100), messages({ message: 'Ciao' })])
+    await expect(gone.adapter.conversationMessages(instagramApp, read)).rejects.toThrow()
+    await gone.adapter.conversationMessages(instagramApp, read)
+    expect(asked(gone.calls[3]!)).toEqual(['story', 'shares'])
+    // Another refusal is not about the field.
+    const refusedRead = instagramLogin([graphError(403, 10)])
+    await expect(refusedRead.adapter.conversationMessages(instagramApp, read)).rejects.toThrow()
+    expect(refusedRead.calls).toHaveLength(1)
+  })
+
+  it('a story opens like a received file', async () => {
+    const input: MediaDownloadInput = { channel: igAccount, token: 'token-abc', mediaId: 'story', messageExternalId: 'm_1', index: 1, maxBytes: 100 }
+    const { adapter, calls } = instagramLogin([json({ story: { reply_to: { link, id: '17' } } }), () => new Response('mp4', { headers: { 'content-type': 'video/mp4' } })])
+    expect(await adapter.downloadMedia(instagramApp, input)).toMatchObject({ kind: 'ok', mimeType: 'video/mp4' })
+    expect(calls[0]!.url.searchParams.get('fields')).toBe('story')
+    expect(calls[1]!.url.href).toBe(link)
+    expect(await instagramLogin([json({ story: { id: '17' } })]).adapter.downloadMedia(instagramApp, input)).toEqual({ kind: 'unavailable', reason: 'gone' })
   })
 })

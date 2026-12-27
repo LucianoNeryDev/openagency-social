@@ -44,6 +44,8 @@ const messageSchema = z.object({
   from_user_id: z.string().max(200).optional(),
   timestamp: z.union([z.string().max(20), z.number()]),
   type: z.string().max(50),
+  // Only what names an earlier message; on a forwarded one, or a question about a product, it says other things.
+  context: z.object({ id: z.string().max(1_000).optional().catch(undefined) }).loose().optional().catch(undefined),
   text: z.object({ body: text }).loose().optional(),
   image: mediaSchema.optional(),
   video: mediaSchema.optional(),
@@ -109,6 +111,8 @@ export interface WhatsAppInbound {
   attachments: MessageAttachment[]
   /** A linked account's sealed media reference, stored beside the message. */
   linkedMedia?: string
+  /** The earlier message it answers. */
+  replyToExternalId?: string
 }
 
 export interface WhatsAppStatus {
@@ -254,7 +258,8 @@ export function parseWhatsAppNotification(payload: unknown): WhatsAppChange[] {
         const sentAt = date(message.data.timestamp)
         const customer = customerOf(contacts, message.data)
         if (!sentAt || !customer) return []
-        return [{ externalId: message.data.id, customer, sentAt, ...inboundContent(message.data) }]
+        const quoted = message.data.context?.id
+        return [{ externalId: message.data.id, customer, sentAt, ...inboundContent(message.data), ...(quoted && wamidPattern.test(quoted) ? { replyToExternalId: quoted } : {}) }]
       })
       const statuses = (value.data.statuses ?? []).flatMap((raw): WhatsAppStatus[] => {
         const status = statusSchema.safeParse(raw)

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
-import type { DeletePostInput, DeletePostOutcome, DeleteReplyInput, EditPostInput, EditPostOutcome, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome, ReplyInput, ReplyOutcome, ReplyTargetInput, ReplyTargetOutcome } from '../types.js'
+import type { CommentsOpenOutcome, DeletePostInput, DeletePostOutcome, DeleteReplyInput, EditPostInput, EditPostOutcome, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome, ReplyInput, ReplyOutcome, ReplyTargetInput, ReplyTargetOutcome, SetCommentsOpenInput } from '../types.js'
 import { rateLimited } from './classify.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
 
@@ -127,6 +127,31 @@ export async function hideComment(graph: GraphClient, call: GraphCall, input: Hi
   return switched(permission, () => graph.request('POST', `/${input.commentExternalId}`, { ...call,
     form: { [input.channel.kind === 'instagram_account' ? 'hide' : 'is_hidden']: String(input.hidden) } }))
 }
+
+const commentsEnabledSchema = z.object({ is_comment_enabled: z.boolean() })
+
+/**
+ * Whether people can comment on an Instagram post: `is_comment_enabled`
+ * (https://developers.facebook.com/docs/instagram-platform/reference/instagram-media,
+ * read 2026-12-26). Same permission as a reply.
+ */
+export async function instagramCommentsOpen(graph: GraphClient, call: GraphCall, input: DeletePostInput, permission: string): Promise<CommentsOpenOutcome> {
+  let open = false
+  const outcome = await switched(permission, async () => {
+    open = commentsEnabledSchema.parse(await graph.request('GET', `/${input.postExternalId}`, { ...call, query: { fields: 'is_comment_enabled' } })).is_comment_enabled
+    return { success: true }
+  })
+  return outcome.kind === 'done' ? { kind: 'ok', open } : ofPost(outcome)
+}
+
+/** Lets people comment on an Instagram post or not: `POST /{ig-media-id}` with `comment_enabled` (same reference). */
+export async function setInstagramCommentsOpen(graph: GraphClient, call: GraphCall, input: SetCommentsOpenInput, permission: string): Promise<HideCommentOutcome> {
+  const outcome = await switched(permission, () => graph.request('POST', `/${input.postExternalId}`, { ...call, form: { comment_enabled: String(input.open) } }))
+  return outcome.kind === 'done' ? outcome : ofPost(outcome)
+}
+
+/** What was not found is the post, not a comment. */
+const ofPost = (outcome: Extract<HideCommentOutcome, { kind: 'failed' }>) => outcome.code === 'comment_gone' ? { ...outcome, code: 'post_gone' } : outcome
 
 /**
  * Likes a comment on a Page's post as the Page, or takes the like back:
