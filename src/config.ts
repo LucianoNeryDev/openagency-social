@@ -67,6 +67,7 @@ const environmentSchema = z.object({
   // OAuth callbacks on the dashboard API. Without them those platforms take
   // imported channels only (`pnpm channel import`).
   GOOGLE_REDIRECT_URI: z.preprocess(value => value === '' ? undefined : value, z.url().refine(value => new URL(value).protocol === 'https:', 'redirect URI must be HTTPS').optional()),
+  GOOGLE_BUSINESS_REDIRECT_URI: z.preprocess(value => value === '' ? undefined : value, z.url().refine(value => new URL(value).protocol === 'https:', 'redirect URI must be HTTPS').optional()),
   INSTAGRAM_REDIRECT_URI: z.preprocess(value => value === '' ? undefined : value, z.url().refine(value => new URL(value).protocol === 'https:', 'redirect URI must be HTTPS').optional()),
   THREADS_REDIRECT_URI: z.preprocess(value => value === '' ? undefined : value, z.url().refine(value => new URL(value).protocol === 'https:', 'redirect URI must be HTTPS').optional()),
   LINKEDIN_REDIRECT_URI: z.preprocess(value => value === '' ? undefined : value, z.url().refine(value => new URL(value).protocol === 'https:', 'redirect URI must be HTTPS').optional()),
@@ -128,6 +129,7 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env) {
     providerSecrets: new Map(Object.entries(value.PROVIDER_APP_SECRETS)),
     meta: { redirectUri: value.META_REDIRECT_URI, graphVersion: value.META_GRAPH_VERSION },
     google: { redirectUri: value.GOOGLE_REDIRECT_URI },
+    googleBusiness: { redirectUri: value.GOOGLE_BUSINESS_REDIRECT_URI },
     instagram: { redirectUri: value.INSTAGRAM_REDIRECT_URI },
     threads: { redirectUri: value.THREADS_REDIRECT_URI },
     linkedin: { redirectUri: value.LINKEDIN_REDIRECT_URI, version: value.LINKEDIN_API_VERSION },

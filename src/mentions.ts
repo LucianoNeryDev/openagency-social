@@ -17,8 +17,8 @@ import { mentionAnswerAvailability } from './reply-availability.js'
 import { decodeCursor, encodeCursor } from './responses.js'
 import { markNeedsReauth } from './token-check.js'
 
-// Posts of others that tag, mention or quote the account (docs/api.md,
-// "Mentions"). The content is untrusted and is stored as text, and nothing here
+// Posts of others that tag, mention or quote the account, and reviews of a
+// business (docs/api.md, "Mentions"). The content is untrusted and is stored as text, and nothing here
 // writes to a platform: answers are in mention-answers.ts.
 
 const dayMs = 86_400_000
@@ -32,6 +32,8 @@ export const mentionReadIntervalMs = 60 * 60_000
 export const unavailableMentionRetryMs = dayMs
 /** Third-party personal data, kept as long as comments: 180 days after the post came out. */
 export const mentionsRetentionMs = 180 * dayMs
+/** Google lets a review be kept 30 days from when it was read: one no longer among those read every hour goes a day before. */
+export const reviewsUnreadMs = 29 * dayMs
 
 /** Stores one read; what is stored already takes the newest text and address. Returns how many are new. */
 export async function storeMentions(executor: Executor, channel: { id: string, organizationId: string }, found: PlatformMention[], now: Date) {
@@ -43,7 +45,8 @@ export async function storeMentions(executor: Executor, channel: { id: string, o
     .onConflictDoUpdate({ target: [mentions.channelId, mentions.externalId], set: {
       // A post can both tag the account and name it: it stays the one that can be answered, with the link only the other read gives.
       kind: sql`case when ${mentions.kind} = 'mention' then ${mentions.kind} else excluded.kind end`, authorName: sql`coalesce(excluded.author_name, ${mentions.authorName})`,
-      authorHandle: sql`coalesce(excluded.author_handle, ${mentions.authorHandle})`, text: sql`excluded.text`, url: sql`coalesce(excluded.url, ${mentions.url})`, updatedAt: now,
+      authorHandle: sql`coalesce(excluded.author_handle, ${mentions.authorHandle})`, text: sql`excluded.text`, url: sql`coalesce(excluded.url, ${mentions.url})`,
+      rating: sql`excluded.rating`, answeredAt: sql`excluded.answered_at`, updatedAt: now,
     } }).returning({ firstSeenAt: mentions.firstSeenAt })
   return rows.filter(row => row.firstSeenAt.getTime() === now.getTime()).length
 }
@@ -190,6 +193,7 @@ export async function listMentions(context: EngineContext, organizationId: strin
   return {
     mentions: rows.map(({ mention, channel }) => ({ id: mention.id, channelId: mention.channelId, platform: channel.platform, kind: mention.kind, externalId: mention.externalId,
       author: { name: mention.authorName, handle: mention.authorHandle }, text: mention.text, url: mention.url,
+      rating: mention.rating, answeredAt: mention.answeredAt?.toISOString() ?? null,
       publishedAt: mention.publishedAt.toISOString(), firstSeenAt: mention.firstSeenAt.toISOString(),
       answers: mentionAnswerAvailability(context, channel, mention.kind), answer: answers.get(mention.id) ?? null })),
     channels: checks.map(({ check }) => ({ channelId: check.channelId, state: check.state, reason: check.reason, checkedAt: check.checkedAt?.toISOString() ?? null })),
@@ -197,12 +201,13 @@ export async function listMentions(context: EngineContext, organizationId: strin
   }
 }
 
-/** Mentions past retention, and those of disabled channels. */
+/** Mentions past retention, reviews not read again for too long, and those of disabled channels. */
 export async function expireMentions(executor: Executor, now: number) {
   const disabled = executor.select({ id: channels.id }).from(channels).where(eq(channels.status, 'disabled'))
   const old = await executor.delete(mentions).where(lt(mentions.publishedAt, new Date(now - mentionsRetentionMs))).returning({ id: mentions.id })
+  const unread = await executor.delete(mentions).where(and(eq(mentions.kind, 'review'), lt(mentions.updatedAt, new Date(now - reviewsUnreadMs)))).returning({ id: mentions.id })
   const left = await executor.delete(mentions).where(inArray(mentions.channelId, disabled)).returning({ id: mentions.id })
-  return old.length + left.length
+  return old.length + unread.length + left.length
 }
 
 /** Mentions of one channel and how reading them went, removed when it is disabled. */

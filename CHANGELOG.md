@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Google Business Profile** (`google_location`): updates with a photo and a
+  button, edited and deleted from here, and the reviews of a place, read once an
+  hour with the mentions and answered once by a person, never over an answer that
+  is there ([docs](docs/api.md#google-business-profile)). A login that manages
+  several places connects only those picked. Off until
+  `GOOGLE_BUSINESS_REDIRECT_URI` and a `google_business` provider app are set,
+  and Google lets the project into its API
+  ([access](docs/platform-access.md#google-business-profile)). Migration
+  `0061_google_business`. Not yet tried on a real account.
 - **Who tags the brand**: posts of others that tag an Instagram account (through
   its Page) or a Facebook Page, or that mention or quote a Bluesky account, are
   read once an hour and listed at `GET /v1/tenants/:org/mentions`

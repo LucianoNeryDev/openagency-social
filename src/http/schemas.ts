@@ -36,7 +36,8 @@ const requestKeyList = (max: number) => z.string().max(max * 65).transform(value
 export const cursor = z.string().min(1).max(500).regex(/^[A-Za-z0-9_-]+$/)
 
 export const bodies = {
-  connectStart: z.strictObject({ organizationId, providerAppId: identifier }),
+  connectStart: z.strictObject({ organizationId, providerAppId: identifier, accountIds: z.array(z.string().min(1).max(300)).min(1).max(50).optional() }),
+  connectChoice: z.strictObject({ organizationId, state: z.string().min(1).max(500) }),
   connectFinish: z.strictObject({ organizationId, state: z.string().min(1).max(500), code: z.string().min(1).max(4_000) }),
   eraseTenant: z.strictObject({ confirm: organizationId }),
   publishing: z.strictObject({ paused: z.boolean(), pausedChannelIds: z.array(z.uuid()).max(1_000),
