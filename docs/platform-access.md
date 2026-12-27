@@ -106,6 +106,7 @@ does not ask for them. LinkedIn names 150 requests a day for each member and
 | --- | --- |
 | `youtube.upload` | Uploading videos |
 | `youtube.readonly` | The channel, its uploads and numbers |
+| `yt-analytics.readonly` | Daily numbers of a video and who watched the channel (YouTube Analytics; asked for with `youtube.readonly`, which `reports.query` also needs). A channel connected before this scope was asked for keeps working and shows its day rows after it is connected again |
 | `youtube.force-ssl` | Replying to comments, deleting such a reply or a video published from here, and hiding a comment (only when replies are on) |
 
 A Google Cloud project whose OAuth consent screen is in **Testing** limits

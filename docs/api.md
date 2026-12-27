@@ -1023,7 +1023,9 @@ YouTube Analytics gives one row per published job and complete day (the
 Pacific day, `YYYY-MM-DD`): `views`, `likes`, `comments`, `shares`,
 `watchTimeSeconds` (estimated minutes watched x 60) and
 `avgViewDurationSeconds` (seconds, not rounded). The engine reads them with
-the same `youtube.readonly` grant as the post numbers (Google adds a row
+the `yt-analytics.readonly` grant beside `youtube.readonly`; a channel
+connected before that scope was asked for returns no day rows until it is
+connected again (Google adds a row
 only for a day with activity, and today's partial row is read once the day
 is over). A refused Analytics call leaves the existing numbers and the day
 rows untouched, and the next read retries. Day rows are kept 400 days.
@@ -1121,7 +1123,7 @@ null where the platform gives none.
 | `ages`, `genders` | `people` | `percent` of the viewers YouTube could tell |
 | `countries` | `people` | `views` |
 | `cities` | `people` | null |
-| Permission | `instagram_manage_insights`, or `instagram_business_manage_insights` with Instagram's own login | `youtube.readonly`, and the YouTube Analytics API enabled in the Google project |
+| Permission | `instagram_manage_insights`, or `instagram_business_manage_insights` with Instagram's own login | `youtube.readonly` and `yt-analytics.readonly`, and the YouTube Analytics API enabled in the Google project |
 
 A key is an age range (`18-24`, `65+`), `female`, `male` or `other`, a country's
 two-letter ISO code (YouTube's `ZZ` is unknown), or a city as the platform writes
