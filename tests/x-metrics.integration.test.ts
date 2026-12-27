@@ -87,7 +87,7 @@ describe.skipIf(!required)('X daily owned reads on PostgreSQL 17', () => {
     }) as typeof fetch
   }
 
-  it('writes one day row per own post per UTC day, replaces a same-day rerun and adds a new day row', async () => {
+  it('writes one day row per own post per Pacific day (even before Pacific midnight), replaces a same-day rerun and adds a new day row', async () => {
     const { channel, first, second, orphan } = await seed('org-x')
     const calls: Array<{ url: string, auth: string }> = []
     const result = await collectXDayMetrics(context, { fetcher: fakeFetch(calls) })
@@ -96,7 +96,7 @@ describe.skipIf(!required)('X daily owned reads on PostgreSQL 17', () => {
 
     const rows = await db.select().from(postMetricDays).where(eq(postMetricDays.channelId, channel.id))
     expect(rows).toHaveLength(2)
-    expect(rows.find(row => row.jobId === first.id)).toMatchObject({ day: '2030-01-02',
+    expect(rows.find(row => row.jobId === first.id)).toMatchObject({ day: '2030-01-01',
       values: { impressions: 1000, likes: 12, replies: 1, reposts: 4, quotes: 1, bookmarks: 2, urlClicks: 5 } })
     expect(rows.find(row => row.jobId === second.id)?.values).toMatchObject({ impressions: 300, likes: 3, urlClicks: 1 })
     expect(rows.some(row => row.jobId === orphan.id)).toBe(false)
@@ -110,10 +110,10 @@ describe.skipIf(!required)('X daily owned reads on PostgreSQL 17', () => {
     expect(await db.select().from(postMetricDays).where(eq(postMetricDays.channelId, channel.id))).toHaveLength(2)
     expect(await db.select().from(postMetricSamples).where(eq(postMetricSamples.channelId, channel.id))).toHaveLength(2)
 
-    // The next UTC day keeps the old rows and adds today's snapshot.
+    // The next Pacific day keeps the old rows and adds today's snapshot.
     now = new Date('2030-01-03T03:00:00Z')
     await collectXDayMetrics(context, { fetcher: fakeFetch([]) })
-    expect(await db.select().from(postMetricDays).where(and(eq(postMetricDays.channelId, channel.id), eq(postMetricDays.day, '2030-01-03')))).toHaveLength(2)
+    expect(await db.select().from(postMetricDays).where(and(eq(postMetricDays.channelId, channel.id), eq(postMetricDays.day, '2030-01-02')))).toHaveLength(2)
     expect(await db.select().from(postMetricSamples).where(eq(postMetricSamples.channelId, channel.id))).toHaveLength(4)
 
     const latest = await db.select().from(channelMetrics).where(eq(channelMetrics.channelId, channel.id))
