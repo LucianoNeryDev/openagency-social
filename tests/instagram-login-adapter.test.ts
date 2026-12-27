@@ -54,6 +54,7 @@ describe('Instagram login connect', () => {
       json({ access_token: 'short', user_id: 17841400000000010 }),
       json({ access_token: 'IGAA-long', token_type: 'bearer', expires_in: 5_183_944 }),
       json({ user_id: '17841400000000010', username: 'arcadegames' }),
+      json({ success: true }),
     ])
     const [account] = await adapter.finishConnect(app, 'oauth-code')
     expect(account).toMatchObject({ kind: 'instagram_account', externalId: '17841400000000010', name: '@arcadegames', token: 'IGAA-long' })
@@ -62,6 +63,9 @@ describe('Instagram login connect', () => {
     expect(calls[1]!.url.href.startsWith('https://graph.instagram.com/access_token?')).toBe(true)
     expect(calls[1]!.url.searchParams.get('grant_type')).toBe('ig_exchange_token')
     expect(calls[2]!.url.pathname).toBe('/v26.0/me')
+    expect(`${calls[3]!.method} ${calls[3]!.url.href}`).toBe('POST https://graph.instagram.com/v26.0/17841400000000010/subscribed_apps')
+    expect(calls[3]!.headers.Authorization).toBe('Bearer IGAA-long')
+    expect(subscribed(calls)).toEqual(['messages,message_echoes,message_reactions,messaging_postbacks,comments'])
     // The engine renews the 60-day token itself: no end to warn about.
     expect(account!.access).toEqual({ expiresAt: null, dataAccessExpiresAt: null })
   })
@@ -71,6 +75,43 @@ describe('Instagram login connect', () => {
     expect(await adapter.publishingQuota(app, { channel: { id: 'c1', kind: 'instagram_account', externalId: '17841400000000010' }, token: 'IGAA-token' }))
       .toEqual({ used: 100, total: 100, windowSeconds: 86_400, code: 'instagram_publishing_limit' })
     expect(calls[0]!.url.href.startsWith('https://graph.instagram.com/v26.0/17841400000000010/content_publishing_limit?')).toBe(true)
+  })
+})
+
+const subscribed = (calls: Call[]) => calls.filter(call => call.url.pathname.endsWith('/subscribed_apps')).map(call => (call.body as URLSearchParams).get('subscribed_fields'))
+
+describe('Instagram login notifications', () => {
+  const connect = async (permissions: string[], answers: Reply[]) => {
+    const { adapter, calls } = instagram([json({ access_token: 'short', permissions }), json({ access_token: 'long', expires_in: 5_184_000 }), json({ user_id: '17' }), ...answers])
+    expect(await adapter.finishConnect(app, 'code')).toMatchObject([{ externalId: '17' }])
+    return subscribed(calls)
+  }
+
+  it('asks for what the grant allows, and for less when Instagram refuses it, without failing the connect', async () => {
+    const messages = 'instagram_business_manage_messages'
+    const comments = 'instagram_business_manage_comments'
+    expect(await connect(['instagram_business_basic', comments], [json({ success: true })])).toEqual(['comments'])
+    expect(await connect(['instagram_business_basic'], [])).toEqual([])
+    const refusal = graphError(400, 100)
+    expect(await connect([messages, comments], [refusal, refusal, refusal, refusal])).toEqual(['messages,message_echoes,message_reactions,messaging_postbacks,comments', 'messages,comments', 'messages', 'comments'])
+    expect(await connect([messages], [refusal, json({ success: true })])).toEqual(['messages,message_echoes,message_reactions,messaging_postbacks', 'messages'])
+    // Nothing smaller helps against an outage.
+    expect(await connect([messages], [graphError(500, 2)])).toHaveLength(1)
+    expect(await connect([messages], [() => { throw new TypeError('fetch failed') }])).toHaveLength(1)
+  })
+
+  it('asks again with the daily check, spending a call, and never fails it', async () => {
+    const channel = { id: 'c1', kind: 'instagram_account' as const, externalId: '17' }
+    let spent = 0
+    const { adapter, calls } = instagram([json({ id: '17' }), json({ success: true })])
+    await adapter.checkCredential(app, { channel, token: 't', spendCall: () => { spent++ } })
+    expect(subscribed(calls)).toHaveLength(1)
+    expect(spent).toBe(1)
+    await instagram([json({ id: '17' }), graphError(400, 190)]).adapter.checkCredential(app, { channel, token: 't' })
+    // A token that is refused is not asked for anything more.
+    const refused = instagram([graphError(400, 190)])
+    await expect(refused.adapter.checkCredential(app, { channel, token: 't' })).rejects.toThrow()
+    expect(refused.calls).toHaveLength(1)
   })
 })
 

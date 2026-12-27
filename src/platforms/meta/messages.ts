@@ -4,6 +4,7 @@ import { pickOwnReply } from '../reply-match.js'
 import type {
   ChannelTarget, ConversationsResult, FindMessageInput, FindReplyOutcome, MediaDownloadInput, MediaDownloadResult, MessageParticipant, MessageReactionInput, MessageReactionOutcome, MessageVideoRules, PhotoRules, PlatformMessage, PrivateReplyInput, ReplyOutcome, SendMessageOutcome,
 } from '../types.js'
+import { emojiOf } from '../types.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
 import { downloadSigned, isMessageMedia } from './media.js'
 import { classifyReply } from './replies.js'
@@ -53,6 +54,7 @@ const messagesSchema = z.object({
       attachments: z.object({ data: z.array(attachmentSchema).max(100) }).optional(),
       shares: z.unknown().optional(),
       story: z.unknown().optional(),
+      reactions: z.unknown().optional(),
     })).max(100),
     paging,
   }).optional(),
@@ -203,11 +205,31 @@ export async function readConversations(graph: GraphClient, call: GraphCall, inp
   }) }
 }
 
+/** Meta names some reactions by a word in its webhooks, and shows the emoji in what is read. */
+const reactionWords: Record<string, string> = { love: '❤️', smile: '😆', wow: '😮', sad: '😢', angry: '😠', like: '👍', dislike: '👎' }
+const listOf = (value: unknown): unknown[] => Array.isArray(value) ? value : isObject(value) && Array.isArray(value.data) ? value.data : value === undefined ? [] : [value]
+const textOf = (value: unknown) => typeof value === 'string' ? value : undefined
+
+/**
+ * The emoji the person put on a message; null for none. Meta's reference lists
+ * the reactions under `data` and shows them without it: both are read. One
+ * that does not say whose it is counts for nobody.
+ */
+export function personReaction(value: unknown, channel: ChannelTarget): string | null {
+  for (const item of listOf(value).slice(0, maxAttachments)) {
+    if (!isObject(item)) continue
+    const person = listOf(item.users).some(user => isObject(user) && (user.id !== undefined || user.username !== undefined) && !ownAccount({ id: textOf(user.id), username: textOf(user.username) }, channel))
+    const emoji = person ? emojiOf(item.emoji) ?? emojiOf(item.reaction) ?? reactionWords[textOf(item.reaction) ?? ''] : null
+    if (emoji) return emoji
+  }
+  return null
+}
+
 const sharesField = 'shares{link,name}'
-/** What an Instagram message is about, asked for beside the message itself: everything first, then less. */
-const aboutFields = [`,story,${sharesField}`, ',story', '']
+/** What is asked for beside the message itself: everything first, then less. Only Instagram's messages can be about a story. */
+const extraFields = { instagram: [`,reactions,story,${sharesField}`, `,story,${sharesField}`, ',story', ''], page: [',reactions', ''] }
 /** How far down that list Meta gave an answer after refusing what comes before. */
-const aboutLevel = new WeakMap<GraphClient, number>()
+const extraLevel = new WeakMap<GraphClient, { instagram: number, page: number }>()
 
 /** The newest 20 messages of a conversation, newest first. Instagram answers for those only; older ones read as deleted. */
 export async function readConversationMessages(graph: GraphClient, call: GraphCall, input: { conversationExternalId: string, channel: ChannelTarget }):
@@ -216,24 +238,27 @@ Promise<PlatformMessage[]> {
   const read = async (fields: string) => messagesSchema.parse(await graph.request('GET', `/${input.conversationExternalId}`, { ...call, query: {
     fields: `messages.limit(${conversationMessagesLimit}){${fields}}`,
   } }))
-  let level = input.channel.kind === 'instagram_account' ? aboutLevel.get(graph) ?? 0 : aboutFields.length - 1
+  const kind = input.channel.kind === 'instagram_account' ? 'instagram' : 'page'
+  const extra = extraFields[kind]
+  let level = extraLevel.get(graph)?.[kind] ?? 0
   let result: z.infer<typeof messagesSchema> | undefined
   while (!result) {
     try {
-      result = await read(`id,created_time,from,to,message,attachments${aboutFields[level]}`)
+      result = await read(`id,created_time,from,to,message,attachments${extra[level]}`)
     } catch (error) {
-      if (level === aboutFields.length - 1 || !(error instanceof GraphError) || error.failure.kind !== 'http' || error.failure.code !== 100) throw error
+      if (level === extra.length - 1 || !(error instanceof GraphError) || error.failure.kind !== 'http' || error.failure.code !== 100) throw error
       // These fields are extra: messages are read without them rather than not at all.
       level++
     }
   }
   // What was refused is not asked for again until the engine starts anew.
-  if (input.channel.kind === 'instagram_account') aboutLevel.set(graph, level)
+  extraLevel.set(graph, { instagram: 0, page: 0, ...extraLevel.get(graph), [kind]: level })
+  const asked = extra[level]!.includes('reactions')
   return (result.messages?.data ?? []).flatMap(message => {
     const sentAt = date(message.created_time)
     if (!sentAt) return []
     return [{ externalId: message.id, fromChannel: ownAccount(message.from, input.channel), text: clip(message.message, maxTextLength) ?? '',
-      attachments: attachmentsOf(message), sentAt }]
+      attachments: attachmentsOf(message), sentAt, ...(asked ? { personReaction: personReaction(message.reactions, input.channel) } : {}) }]
   })
 }
 

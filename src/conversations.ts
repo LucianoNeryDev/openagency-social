@@ -3,6 +3,7 @@ import { accessUsable } from './access.js'
 import { withinBudget, type CallBudget } from './budget.js'
 import { channelTarget } from './channels.js'
 import { clock, type EngineContext } from './context.js'
+import { queueControlEvent } from './control-events.js'
 import type { Executor } from './db/client.js'
 import {
   channelKinds, channels, conversationChecks, conversations, directMessages, outgoingMessages, type MessagingPlatform,
@@ -101,16 +102,34 @@ export async function requestConversationSync(context: EngineContext, organizati
  * Meta's webhook told the dashboard that something changed on these Pages
  * or Instagram accounts; the dashboard forwards only their IDs. Nothing in
  * the notification is trusted: the matching channels are read again, or, for
- * an object that names `posts`, the comments of those posts.
+ * an object that names `posts`, the comments of those posts. `reactedTo`
+ * names messages somebody reacted to: Meta does not say that a reaction moves
+ * a conversation's `updated_time`, so theirs are read whatever it says.
  */
-export async function notifyMeta(context: EngineContext, objects: Array<{ object: 'page' | 'instagram', id: string, posts?: string[] }>) {
+export async function notifyMeta(context: EngineContext, objects: Array<{ object: 'page' | 'instagram', id: string, posts?: string[] | undefined, reactedTo?: string[] | undefined }>) {
   const jobIds: string[] = []
   for (const { posts, ...object } of objects) if (posts) jobIds.push(...await notifyComments(context, metaChannels([object])!, posts))
   const matching = metaChannels(objects.filter(value => !value.posts))
   if (!matching) return { channelIds: [], jobIds }
   await ensureChecks(context, matching)
+  for (const { reactedTo, ...object } of objects) if (reactedTo?.length) await readAgain(context, metaChannels([object])!, reactedTo)
   const ids = context.db.select({ id: channels.id }).from(channels).where(matching)
   return { channelIds: await makeDue(context.db, inArray(conversationChecks.channelId, ids), clock(context)), jobIds }
+}
+
+/**
+ * Has the next sync read the conversations of these messages, or the channel's
+ * newest one when none of them is stored under the ID Meta gave.
+ */
+async function readAgain(context: EngineContext, channel: SQL, messageIds: string[]) {
+  const rows = await context.db.select({ id: channels.id }).from(channels).where(channel)
+  for (const { id } of rows) {
+    const named = await context.db.selectDistinct({ id: directMessages.conversationId }).from(directMessages)
+      .where(and(eq(directMessages.channelId, id), inArray(directMessages.externalId, messageIds)))
+    const found = named.length ? named : await context.db.select({ id: conversations.id }).from(conversations)
+      .where(eq(conversations.channelId, id)).orderBy(desc(conversations.lastMessageAt)).limit(1)
+    if (found.length) await context.db.update(conversations).set({ updatedTime: new Date(0) }).where(inArray(conversations.id, found.map(row => row.id)))
+  }
 }
 
 /** The channels Meta's objects are; undefined for none. */
@@ -127,8 +146,9 @@ type Channel = typeof channels.$inferSelect
 const latest = (dates: Date[]) => dates.length ? new Date(Math.max(...dates.map(value => value.getTime()))) : null
 
 /**
- * Stores one conversation and its messages in one transaction. Messages are
- * never updated: a message stored once stays as it was. Webhooks hear of each
+ * Stores one conversation and its messages in one transaction. A message
+ * stored once stays as it was, but for the emoji the person has put on it
+ * since. Webhooks hear of each
  * inbound message the first time it is stored, oldest first, when it was sent
  * after `announceSince`: a channel's history, read on its first syncs, is not
  * announced, so an auto-responder only sees new messages.
@@ -159,14 +179,27 @@ export async function storeConversation(context: EngineContext, channel: Channel
     // Only the rows stored for the first time come back.
     const inserted = await transaction.insert(directMessages).values(unique.map(message => ({ organizationId: channel.organizationId, channelId: channel.id,
       conversationId: stored!.id, externalId: message.externalId, direction: message.fromChannel ? 'out' as const : 'in' as const, text: message.text,
-      attachments: message.attachments, replyToExternalId: message.replyToExternalId ?? null, sentAt: message.sentAt, firstSeenAt: now })))
+      attachments: message.attachments, replyToExternalId: message.replyToExternalId ?? null, personReaction: message.personReaction ?? null,
+      sentAt: message.sentAt, firstSeenAt: now })))
       .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning()
+    await updateReactions(transaction, channel, unique, new Set(inserted.map(row => row.externalId)), now)
     const received = inserted.filter(row => row.direction === 'in' && row.sentAt >= announceSince).sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime())
     await emitWebhookEvents(transaction, { organizationId: channel.organizationId, type: 'message.received', channelId: channel.id, occurredAt: now,
       items: received.map(message => ({ channelId: channel.id, conversationId: stored!.id, messageId: message.id, platform,
         participant: { name: stored!.participantName, username: stored!.participantUsername }, text: message.text, attachments: message.attachments,
         sentAt: message.sentAt.toISOString() })) })
   })
+}
+
+/** Brings the person's reactions on messages already stored up to date, where the platform said what they are. */
+async function updateReactions(transaction: Executor, channel: Channel, messages: PlatformMessage[], isNew: Set<string>, now: Date) {
+  const said = new Map(messages.filter(message => message.personReaction !== undefined && !isNew.has(message.externalId)).map(message => [message.externalId, message.personReaction ?? null]))
+  if (!said.size) return
+  const known = await transaction.select({ id: directMessages.id, externalId: directMessages.externalId, reaction: directMessages.personReaction }).from(directMessages)
+    .where(and(eq(directMessages.channelId, channel.id), inArray(directMessages.externalId, [...said.keys()]), isNull(directMessages.deletedAt)))
+  const moved = known.filter(row => row.reaction !== said.get(row.externalId))
+  for (const row of moved) await transaction.update(directMessages).set({ personReaction: said.get(row.externalId)! }).where(eq(directMessages.id, row.id))
+  if (moved.length) await queueControlEvent(transaction, 'messages.changed', channel.organizationId, now)
 }
 
 type SyncResult = { kind: 'ok', pending: boolean } | { kind: 'unavailable', reason: string }
@@ -296,7 +329,7 @@ export async function listConversations(context: EngineContext, organizationId: 
     .orderBy(desc(conversations.lastMessageAt), desc(conversations.id)).limit(options.limit)
   const newest = rows.length ? await context.db.selectDistinctOn([directMessages.conversationId], {
     conversationId: directMessages.conversationId, direction: directMessages.direction, text: directMessages.text, sentAt: directMessages.sentAt,
-    deletedAt: directMessages.deletedAt,
+    deletedAt: directMessages.deletedAt, personReaction: directMessages.personReaction,
   }).from(directMessages).where(inArray(directMessages.conversationId, rows.map(row => row.id)))
     .orderBy(directMessages.conversationId, desc(directMessages.sentAt), desc(directMessages.id)) : []
   const last = new Map(newest.map(row => [row.conversationId, row]))
@@ -312,7 +345,8 @@ export async function getConversation(context: EngineContext, organizationId: st
   const [row] = await context.db.select().from(conversations)
     .where(and(eq(conversations.organizationId, organizationId), eq(conversations.id, conversationId))).limit(1)
   if (!row) throw notFound('Conversation')
-  const [message] = await context.db.select({ direction: directMessages.direction, text: directMessages.text, sentAt: directMessages.sentAt, deletedAt: directMessages.deletedAt }).from(directMessages)
+  const [message] = await context.db.select({ direction: directMessages.direction, text: directMessages.text, sentAt: directMessages.sentAt, deletedAt: directMessages.deletedAt,
+    personReaction: directMessages.personReaction }).from(directMessages)
     .where(eq(directMessages.conversationId, row.id)).orderBy(desc(directMessages.sentAt), desc(directMessages.id)).limit(1)
   return { conversation: conversationView(row, message ?? null) }
 }
@@ -322,7 +356,7 @@ export function participantPhone(row: Pick<typeof conversations.$inferSelect, 'p
   return row.platform === 'whatsapp' && row.participantExternalId && /^\d{5,20}$/.test(row.participantExternalId) ? `+${row.participantExternalId}` : null
 }
 
-function conversationView(row: typeof conversations.$inferSelect, message: { direction: 'in' | 'out', text: string, sentAt: Date, deletedAt: Date | null } | null) {
+function conversationView(row: typeof conversations.$inferSelect, message: Pick<typeof directMessages.$inferSelect, 'direction' | 'text' | 'sentAt' | 'deletedAt' | 'personReaction'> | null) {
   const phone = participantPhone(row)
   // Sites reached through a browser have no 24-hour answering window.
   const window = ['messenger', 'instagram', 'whatsapp'].includes(row.platform)
@@ -333,7 +367,7 @@ function conversationView(row: typeof conversations.$inferSelect, message: { dir
     // Known only by a display name (the site gives nothing that identifies the person): read, never answered.
     ...(isSyntheticId(row.externalId) ? { sendable: false as const } : {}),
     lastMessage: message ? { direction: message.direction, text: message.text, sentAt: message.sentAt.toISOString(),
-      ...(message.deletedAt ? { deletedAt: message.deletedAt.toISOString() } : {}) } : null }
+      ...(message.personReaction ? { personReaction: message.personReaction } : {}), ...(message.deletedAt ? { deletedAt: message.deletedAt.toISOString() } : {}) } : null }
 }
 
 /** The message another one quotes, short; null for one that is not stored (any more). */
@@ -363,7 +397,7 @@ export async function listConversationMessages(context: EngineContext, organizat
   const end = rows.at(-1)
   return {
     messages: rows.map(({ message, outgoingKey, quotedId }) => ({ id: message.id, direction: message.direction, text: message.text, attachments: message.attachments,
-      sentAt: message.sentAt.toISOString(), ...(outgoingKey ? { outgoingKey } : {}), ...(message.reaction ? { reaction: message.reaction } : {}),
+      sentAt: message.sentAt.toISOString(), ...(outgoingKey ? { outgoingKey } : {}), ...(message.reaction ? { reaction: message.reaction } : {}), ...(message.personReaction ? { personReaction: message.personReaction } : {}),
       ...(message.editedAt ? { editedAt: message.editedAt.toISOString() } : {}), ...(message.deletedAt ? { deletedAt: message.deletedAt.toISOString() } : {}),
       ...(quotedId ? { replyTo: quotedView(quoted.get(quotedId)) } : {}) })),
     next: end && rows.length === options.limit ? encodeCursor(end.message.sentAt, end.message.id) : null,

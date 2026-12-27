@@ -1447,11 +1447,21 @@ messages; for browser channels see
 
 A connect that grants a Page `pages_messaging`, or its linked Instagram
 account `instagram_manage_messages`, also subscribes the Page to the app
-(`messages`, `message_echoes`, `messaging_postbacks`), and one that lets the
+(`messages`, `message_echoes`, `messaging_postbacks`, `message_reactions`), and one that lets the
 engine read comments subscribes it to its posts (`feed`), so Meta's webhooks
 reach the dashboard. A refusal does not fail the connect; the scheduled reads
-still find messages and comments. A Page connected before `feed` was asked for
-gets it with the daily token check, if it is subscribed to the app at all.
+still find messages and comments. A Page connected before `feed` or
+`message_reactions` was asked for gets it with the daily token check, if it is
+subscribed to the app at all.
+
+An account connected with Instagram's own login is no Page's: it is
+[subscribed by itself](https://developers.facebook.com/documentation/instagram-platform/webhooks/setup)
+(`POST /{account}/subscribed_apps` on graph.instagram.com) to its messages, the
+reactions to them and its comments, as the grant allows, at the connect and again
+with each daily token check. The fields must also be chosen in the app's
+dashboard, under *Instagram*. Such an app has two secrets, and Meta does not say
+which one signs its notifications: a dashboard whose own secret did not sign one
+can ask `POST /v1/meta/signature`.
 
 Meta also needs, on its side: the messaging permissions in the app's login
 configuration (with `pages_read_engagement` and `pages_manage_metadata`, or
@@ -1471,7 +1481,7 @@ since it was stored. Reads spend from the call budget of the channel's app. A ra
 holds the channel back 15 minutes, doubling to 4 hours; a refused read (a
 missing permission) is tried again a day later.
 
-Messages are stored once and never changed, but for the account's own reaction. A received attachment keeps its
+Messages are stored once and never changed, but for the reactions to them. A received attachment keeps its
 type (`image`, `video`, `audio`, `file` or `other`) and file name, never its
 URL. An Instagram message that answers a story, or names the account in one,
 has one more of type `story`; one that shares a post has a `share`, with the
@@ -1486,13 +1496,14 @@ channel is disabled.
 | --- | --- |
 | `GET /v1/tenants/:org/conversations?channelId=&after=&limit=25` | Newest first by last message: `{conversations, next}`. `next` is the cursor for the following page, or null. |
 | `GET /v1/tenants/:org/conversations/:id` | `{conversation}`, the same item as in the list. |
-| `GET /v1/tenants/:org/conversations/:id/messages?before=&limit=20` | Newest first: `{messages: [{id, direction, text, attachments, sentAt, outgoingKey?, reaction?, editedAt?, deletedAt?, replyTo?}], next}`. `outgoingKey` is the request key of the engine's send that became this message; `reaction` the account's own, [put from here](#reacting-to-a-message). `editedAt` and `deletedAt`: [changed since](#deleting-a-message); a deleted one has no text and no attachments. `replyTo`: the message it [answers](#answering-one-message). |
+| `GET /v1/tenants/:org/conversations/:id/messages?before=&limit=20` | Newest first: `{messages: [{id, direction, text, attachments, sentAt, outgoingKey?, reaction?, personReaction?, editedAt?, deletedAt?, replyTo?}], next}`. `outgoingKey` is the request key of the engine's send that became this message; `reaction` the account's own, [put from here](#reacting-to-a-message); `personReaction` [the person's](#what-the-person-reacted-with). `editedAt` and `deletedAt`: [changed since](#deleting-a-message); a deleted one has no text and no attachments. `replyTo`: the message it [answers](#answering-one-message). |
 | `POST /v1/tenants/:org/conversations/sync` | `{channelId?}` → `{channelIds}`, the channels made due. |
-| `POST /v1/meta/notifications` | `{objects: [{object: 'page' \| 'instagram', id, posts?}]}` (1-100), from the dashboard's verified Meta webhook receiver, not tenant-scoped → `{channelIds, jobIds}`. Only the IDs are read: the matching channels' conversations are read again or, for an object with `posts` (1-100 post or media IDs that have a new comment), the comments of those posts, now and half a minute later. Posts not published by the engine are ignored. |
+| `POST /v1/meta/notifications` | `{objects: [{object: 'page' \| 'instagram', id, posts? \| reactedTo?}]}` (1-100), from the dashboard's verified Meta webhook receiver, not tenant-scoped → `{channelIds, jobIds}`. Only the IDs are read: the matching channels' conversations are read again or, for an object with `posts` (1-100 post or media IDs that have a new comment), the comments of those posts, now and half a minute later. Posts not published by the engine are ignored. `reactedTo` (1-100 message IDs) names messages somebody [reacted to](#what-the-person-reacted-with). |
+| `POST /v1/meta/signature` | The body of a Meta webhook request, unchanged (`application/json`, at most 1.1 MB), with its `X-Hub-Signature-256` header, not tenant-scoped → `{signed}`: whether an Instagram login app registered here signed it. |
 
 A conversation: `{id, channelId, platform, participant: {name, username,
 phone?}, lastMessageAt, lastInboundAt, windowOpenUntil, window?, lastMessage:
-{direction, text, sentAt, deletedAt?} | null}`. `platform` is `messenger`, `instagram`,
+{direction, text, sentAt, personReaction?, deletedAt?} | null}`. `platform` is `messenger`, `instagram`,
 `whatsapp`, `tiktok`, `linkedin`, `threads`, `pinterest`, `reddit` or `bluesky`
 (the last six with `window: false`); Messenger gives a name, Instagram a username, WhatsApp the
 profile name, a username when the person has one, and `phone` (`+<digits>`)
@@ -1635,6 +1646,24 @@ person's last message, as for a message), `paused`, `recipient_unknown`,
 `reaction` on a stored message is what was last done here, never one put in
 the platform's app. The event log records `message.reacted` and
 `message.unreacted` with IDs only.
+
+#### What the person reacted with
+
+`personReaction` on a message, and on a conversation's `lastMessage`, is the emoji
+the person put on it in their app, whoever wrote the message; absent for none. It
+follows what they change until the message is past the newest 20 that are read.
+
+- **Messenger and Instagram**: read with the messages (`reactions`), and left out
+  when Meta refuses the field. Meta does not say that a reaction moves a
+  conversation's `updated_time`, so its webhook is what makes it show soon
+  (`message_reactions`): the dashboard passes on the message's ID in `reactedTo`,
+  and the engine reads that conversation again.
+- **Bluesky**: read with the messages; of several, the one put last.
+- **Linked WhatsApp accounts**: as it happens. On WhatsApp business numbers a
+  reaction arrives as a message of its own, with a `reaction` attachment.
+
+A reaction is no message: it opens no 24-hour window, drafts no answer and is told
+to no webhook. Browser accounts' are not read.
 
 ### Deleting a message
 
