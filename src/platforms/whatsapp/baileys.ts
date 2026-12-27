@@ -56,7 +56,7 @@ async function authState(store: LinkAuthStore) {
 
 const clip = (value: string, length: number) => Array.from(value).slice(0, length).join('').trim()
 
-interface MediaFields { directPath?: string | null, mediaKey?: Uint8Array | null, mimetype?: string | null }
+interface MediaFields { directPath?: string | null, mediaKey?: Uint8Array | null, mimetype?: string | null, fileLength?: Parameters<typeof toNumber>[0] }
 
 /** Where a file is and the key that opens it, as the sender's phone wrote them; null for one that cannot be read. */
 function mediaReference(type: LinkedMedia['type'], fields: MediaFields): LinkedMedia | null {
@@ -64,7 +64,8 @@ function mediaReference(type: LinkedMedia['type'], fields: MediaFields): LinkedM
   // Written by the sender: plain ASCII without what JSON escapes, so the sealed reference always fits its column.
   if (!directPath || !/^\/[!#-[\]-~]{1,1999}$/.test(directPath) || mediaKey?.length !== 32) return null
   const mimeType = /^[\w.+-]{1,100}\/[\w.+-]{1,100}(?=;|$)/.exec(fields.mimetype ?? '')?.[0] ?? 'application/octet-stream'
-  return { type, directPath, mediaKey: Buffer.from(mediaKey).toString('base64'), mimeType }
+  const sizeBytes = (type === 'video' || type === 'audio') && fields.fileLength ? toNumber(fields.fileLength) : 0
+  return { type, directPath, mediaKey: Buffer.from(mediaKey).toString('base64'), mimeType, ...(Number.isSafeInteger(sizeBytes) && sizeBytes > 0 ? { sizeBytes } : {}) }
 }
 
 /** Whether the sender let it be opened once: only their kind is shown, as WhatsApp's own linked devices do. */

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { MessageAttachment, MessagingPlatform } from '../../db/schema.js'
 import { pickOwnReply } from '../reply-match.js'
 import type {
-  ChannelTarget, ConversationsResult, FindMessageInput, FindReplyOutcome, MediaDownloadInput, MediaDownloadResult, MessageParticipant, MessageReactionInput, MessageReactionOutcome, MessageVideoRules, PhotoRules, PlatformMessage, SendMessageOutcome,
+  ChannelTarget, ConversationsResult, FindMessageInput, FindReplyOutcome, MediaDownloadInput, MediaDownloadResult, MessageParticipant, MessageReactionInput, MessageReactionOutcome, MessageVideoRules, PhotoRules, PlatformMessage, PrivateReplyInput, ReplyOutcome, SendMessageOutcome,
 } from '../types.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
 import { downloadSigned, isMessageMedia } from './media.js'
@@ -281,6 +281,31 @@ export async function sendDirectMessage(graph: GraphClient, call: GraphCall, inp
     return url && outcome.kind === 'failed' && outcome.code === 'rejected' ? { ...outcome, code: input.videoUrl ? 'video_refused' : 'photo_refused' } : outcome
   }
   return { kind: 'sent', externalId: sent.message_id }
+}
+
+/** Both platforms take one message per comment, within a week of it. */
+export const privateReplyDays = 7
+
+/**
+ * Answers a comment with a direct message to whoever wrote it: the same call
+ * as a message, addressed by the comment
+ * (https://developers.facebook.com/docs/messenger-platform/discovery/private-replies,
+ * https://developers.facebook.com/docs/messenger-platform/instagram/features/private-replies).
+ * The person's window opens only once they answer.
+ */
+export async function sendPrivateReply(graph: GraphClient, call: GraphCall, input: PrivateReplyInput & { path: string, permission: string }): Promise<ReplyOutcome> {
+  try {
+    const sent = sentSchema.parse(await graph.request('POST', input.path, { ...call, deadlineInMs: input.deadlineInMs, form: {
+      recipient: JSON.stringify({ comment_id: input.commentExternalId }), message: JSON.stringify({ text: input.text }),
+    } }))
+    return { kind: 'sent', externalId: sent.message_id }
+  } catch (error) {
+    // 10900: "Activity already replied to", from here or from the platform's own inbox.
+    if (error instanceof GraphError && error.failure.kind === 'http' && error.failure.code === 10900) {
+      return { kind: 'failed', retryable: false, code: 'already_replied_privately', detail: error.message }
+    }
+    return classifyMessage(error, input.permission)
+  }
 }
 
 const reactedSchema = z.object({ recipient_id: z.string().max(200) })

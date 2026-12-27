@@ -231,6 +231,31 @@ describe('publishing on Bluesky', () => {
     expect(outcome).toEqual({ kind: 'published', externalId: uri(first.rkey), url: url(first.rkey) })
   })
 
+  it('says who can reply in the same request as the post', async () => {
+    const send = async (settings: Record<string, unknown>, content = 'Ciao') => {
+      const { adapter, calls } = bluesky([json({ results: [] })])
+      const outcome = await adapter.publish(app, post({ settings, content }))
+      expect(calls.map(call => call.name)).toEqual(['applyWrites'])
+      return { outcome, writes: calls[0]!.body.writes }
+    }
+    const { outcome, writes } = await send({ replyAudience: 'mentioned' })
+    const [{ rkey, value }, gate] = writes
+    expect(value).toMatchObject({ $type: 'app.bsky.feed.post', text: 'Ciao' })
+    expect(gate).toEqual({ $type: 'com.atproto.repo.applyWrites#create', collection: 'app.bsky.feed.threadgate', rkey,
+      value: { $type: 'app.bsky.feed.threadgate', post: uri(rkey), allow: [{ $type: 'app.bsky.feed.threadgate#mentionRule' }], createdAt: value.createdAt } })
+    expect(outcome).toEqual({ kind: 'published', externalId: uri(rkey), url: url(rkey) })
+    const allow = async (replyAudience: string) => (await send({ replyAudience })).writes[1].value.allow
+    expect(await allow('followers')).toEqual([{ $type: 'app.bsky.feed.threadgate#followerRule' }])
+    expect(await allow('following')).toEqual([{ $type: 'app.bsky.feed.threadgate#followingRule' }])
+    expect(await allow('nobody')).toEqual([])
+    // A thread's is its first post's.
+    const whole = (await send({ ...thread.settings, replyAudience: 'nobody' }, thread.content)).writes
+    expect(whole).toHaveLength(4)
+    expect(whole[3]).toMatchObject({ rkey: whole[0].rkey, value: { post: uri(whole[0].rkey) } })
+    expect(bluesky([]).adapter.limits().replyAudiences).toEqual(['mentioned', 'following', 'followers', 'nobody'])
+    expect(() => bluesky([]).adapter.validateSettings('bluesky_account', { replyAudience: 'friends' }, [], 'Ciao')).toThrow('replyAudience')
+  })
+
   it('is in doubt about a whole thread, never a part, and finds it by its first post', async () => {
     expect(await bluesky([new Error('reset')]).adapter.publish(app, post(thread))).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
     const { adapter } = bluesky([json({ records: [{ uri: uri('p'), cid: 'p', value: { text: 'Uno', createdAt: '2026-12-26T10:00:05.000Z' } }] })])

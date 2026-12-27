@@ -9,12 +9,12 @@ import { pickPost } from '../post-match.js'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import {
-  messageReactions, PostGone, ReauthRequired, type AccessExpiry, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult,
+  messageReactions, PostGone, ReauthRequired, replyAudiences, type AccessExpiry, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult,
   type ChannelCredential, type ChannelLimits, type ChannelTarget, type ConnectedAccount, type ConversationMessagesInput, type ConversationsInput,
   type ConversationsResult, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindMessageInput,
   type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentOutcome, type LikeCommentInput, type LikeCommentOutcome, type MediaFile,
   type MediaInfo, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformMessage, type PlatformPostType,
-  type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome,
+  type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyAudience, type ReplyInput, type ReplyOutcome,
   type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome,
 } from '../types.js'
 import { linkCard } from './card.js'
@@ -40,6 +40,10 @@ const maxImageBytes = 2_000_000
 const videoRules: VideoRules = { platform: 'Bluesky', maxBytes: 300_000_000, maxMs: 10 * 60_000, videoCodecs: new Set([...h264, ...hevc]) }
 const postCollection = 'app.bsky.feed.post'
 const likeCollection = 'app.bsky.feed.like'
+/** Who can reply to a post is a record of its own, under the post's own key. */
+const gateCollection = 'app.bsky.feed.threadgate'
+/** Its rules; an empty list lets nobody reply but the account itself. */
+const gateRules: Record<ReplyAudience, readonly string[]> = { mentioned: ['mentionRule'], following: ['followingRule'], followers: ['followerRule'], nobody: [] }
 
 /** Access tokens last about two hours; the session behind them ends after some weeks without a renewal. */
 const refreshBeforeMs = 15 * 60_000
@@ -49,7 +53,7 @@ const findPages = 5
 const messagesPerRead = 20
 const conversationsPerRead = 25
 
-const settingsSchema = z.strictObject({ format: z.enum(['post', 'thread']).optional(), firstComment: firstCommentSchema })
+const settingsSchema = z.strictObject({ format: z.enum(['post', 'thread']).optional(), firstComment: firstCommentSchema, replyAudience: z.enum(replyAudiences).optional() })
 const did = z.string().max(2_048).regex(/^did:[a-z]+:[\w.:%-]+$/)
 const optionalText = z.string().optional().nullable()
 const count = z.number().int().nonnegative().optional()
@@ -196,14 +200,14 @@ export class BlueskyAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: blueskyMaxLength, maxMedia: maxImages, firstCommentMaxLength: blueskyMaxLength, describesPhotos: true, ...formatsOf('bluesky_account') }
+    return { maxLength: blueskyMaxLength, maxMedia: maxImages, firstCommentMaxLength: blueskyMaxLength, describesPhotos: true, replyAudiences, ...formatsOf('bluesky_account') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {
     if (kind !== 'bluesky_account') throw invalid('unsupported_channel', 'Not a Bluesky account')
     checkFormat(kind, settings)
     const parsed = settingsSchema.safeParse(settings)
-    if (!parsed.success) throw invalid('invalid_settings', 'Bluesky takes no channel settings but format and firstComment')
+    if (!parsed.success) throw invalid('invalid_settings', `Bluesky takes no channel settings but format, firstComment and replyAudience (${replyAudiences.join(', ')})`)
     const thread = parsed.data.format === 'thread'
     if (thread && parsed.data.firstComment) throw invalid('invalid_settings', 'A thread takes no first comment')
     const parts = thread && content !== undefined ? splitThread(content) : null
@@ -229,6 +233,7 @@ export class BlueskyAdapter implements PlatformAdapter {
 
   async publish(_app: ResolvedProviderApp | null, input: PublishInput): Promise<PublishOutcome> {
     const thread = formatOf(input.settings) === 'thread'
+    const { replyAudience } = input.settings as z.infer<typeof settingsSchema>
     const records: Array<Record<string, unknown>> = []
     try {
       const uploaded = await this.embed(input)
@@ -245,7 +250,7 @@ export class BlueskyAdapter implements PlatformAdapter {
     }
     await input.beforeVisible?.()
     try {
-      const uri = thread ? await this.createThread(input.token, input.channel, records) : (await this.create(input.token, input.channel, postCollection, records[0]!)).uri
+      const uri = thread || replyAudience ? await this.createTogether(input.token, input.channel, records, replyAudience) : (await this.create(input.token, input.channel, postCollection, records[0]!)).uri
       return { kind: 'published', externalId: uri, url: postUrl(uri)! }
     } catch (error) {
       return classify(error, true)
@@ -255,18 +260,23 @@ export class BlueskyAdapter implements PlatformAdapter {
   /**
    * A thread's posts, written in one request that Bluesky takes whole or not
    * at all, so a thread is never left half published. Each names the first
-   * and the one before it by address and content, worked out here.
+   * and the one before it by address and content, worked out here. Who can
+   * reply goes in the same request, so a post is never open to all meanwhile.
    */
-  private async createThread(token: string, channel: ChannelTarget, records: Array<Record<string, unknown>>) {
+  private async createTogether(token: string, channel: ChannelTarget, records: Array<Record<string, unknown>>, audience?: ReplyAudience) {
     const keys = recordKeys(records.length)
     let root: z.infer<typeof strongRef> | undefined
     let parent: z.infer<typeof strongRef> | undefined
-    const writes = records.map((record, index) => {
+    const writes: Array<Record<string, unknown>> = records.map((record, index) => {
       const value = root && parent ? { ...record, reply: { root, parent } } : record
       parent = { uri: `at://${channel.externalId}/${postCollection}/${keys[index]}`, cid: contentId(value) }
       root ??= parent
       return { $type: 'com.atproto.repo.applyWrites#create', collection: postCollection, rkey: keys[index], value }
     })
+    if (audience) {
+      writes.push({ $type: 'com.atproto.repo.applyWrites#create', collection: gateCollection, rkey: keys[0],
+        value: { $type: gateCollection, post: root!.uri, allow: gateRules[audience].map(rule => ({ $type: `${gateCollection}#${rule}` })), createdAt: records[0]!.createdAt } })
+    }
     await this.client.procedure('com.atproto.repo.applyWrites', { token, json: { repo: channel.externalId, writes } })
     return root!.uri
   }

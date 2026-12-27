@@ -263,6 +263,23 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     await expect(read()).rejects.toMatchObject({ status: 410 })
   })
 
+  it('says how long a received video is, and hands over no other length', async () => {
+    const { socket } = await link()
+    const media: LinkedMedia = { type: 'video', directPath: '/v/t62/clip', mediaKey: Buffer.alloc(32, 7).toString('base64'), mimeType: 'video/mp4', sizeBytes: 8 }
+    await deliver(socket, message('', { attachments: [{ type: 'video', mediaId: 'linked', mimeType: 'video/mp4' }], media }))
+    const [stored] = await db.select().from(directMessages)
+    const read = async () => {
+      const file = await readAttachment(context, org, stored!.conversationId, stored!.id, 0)
+      return { sizeBytes: file.sizeBytes, text: await new Response(file.body).text() }
+    }
+    socket.file = Buffer.from('ftypmp42')
+    expect(await read()).toEqual({ sizeBytes: 8, text: 'ftypmp42' })
+    for (const wrong of ['ftypmp4', 'ftypmp42!']) {
+      socket.file = Buffer.from(wrong)
+      await expect(read()).rejects.toThrow('than announced')
+    }
+  })
+
   it('never sends twice a message whose fate is unknown', async () => {
     const { socket } = await link()
     await deliver(socket, message('Ciao'))

@@ -356,10 +356,36 @@ export interface ChannelLimits {
   titleMaxLength?: number
   /** The longest `firstComment` setting, counted in `lengthUnit`; left out on Facebook and Instagram, whose limit callers already know. */
   firstCommentMaxLength?: number
+  /** How many accounts a post can invite as co-authors (`settings.collaborators`); absent where none. */
+  maxCollaborators?: number
+  /** How many people a single photo, a reel or a story can tag (`settings.userTags`); absent where none. */
+  maxUserTags?: number
+  /** A post can say the place it is at (`settings.location`), which `place` names; absent where not. */
+  takesLocation?: true
+  /** Who a post can leave its replies to (`settings.replyAudience`), beside everyone; absent where it cannot say. */
+  replyAudiences?: readonly ReplyAudience[]
+  /** The longest topic a post can carry (`settings.topic`), in characters; absent where none. */
+  topicMaxLength?: number
   /** The post formats the kind publishes (`settings.format`), src/platforms/formats.ts. */
   formats?: string[]
   /** Whether a photo's description (alternative text) goes with it; absent: it is left out. */
   describesPhotos?: boolean
+}
+
+/** Who can reply to a post: who it mentions, who the account follows, its followers, or nobody. */
+export const replyAudiences = ['mentioned', 'following', 'followers', 'nobody'] as const
+export type ReplyAudience = typeof replyAudiences[number]
+
+export interface PlaceInput {
+  channel: ChannelTarget
+  token: string
+}
+
+/** A place a post can say it is at: the platform's ID, and what a person recognises it by. */
+export interface Place {
+  id: string
+  name: string
+  address: string | null
 }
 
 /** What a reply on a channel kind needs: the permission the grant must hold, and the longest text. */
@@ -398,6 +424,16 @@ export interface ReplyInput {
   attemptId?: string
   /** Called while a browser send waits for the runner, so the sweeper leaves it alone. */
   heartbeat?: () => Promise<void>
+}
+
+/** A direct message to whoever wrote a comment on the channel's own post, addressed by that comment. */
+export interface PrivateReplyInput {
+  channel: ChannelTarget
+  token: string
+  commentExternalId: string
+  text: string
+  /** As a reply's. */
+  deadlineInMs: () => number
 }
 
 /**
@@ -482,6 +518,14 @@ export interface FirstCommentInput {
   text: string
 }
 
+export interface ThreadPostInput {
+  channel: ChannelTarget
+  token: string
+  /** The post of the thread this one follows: the first from the job receipt, then the last one written. */
+  afterExternalId: string
+  text: string
+}
+
 export interface HideCommentInput {
   channel: ChannelTarget
   token: string
@@ -502,6 +546,10 @@ export interface LikeCommentInput {
   liked: boolean
 }
 export type LikeCommentOutcome = HideCommentOutcome
+
+/** Whether people can comment on a post now; `post_gone`: the platform does not find it. */
+export type CommentsOpenOutcome = { kind: 'ok', open: boolean } | Extract<HideCommentOutcome, { kind: 'failed' }>
+export interface SetCommentsOpenInput extends DeletePostInput { open: boolean }
 
 /** What a message can be answered with in one tap: the reactions Messenger, Instagram and WhatsApp all offer first; Bluesky takes any emoji. */
 export const messageReactions = ['❤️', '👍', '😂', '😮', '😢', '🙏'] as const
@@ -543,6 +591,8 @@ export interface DeletePostInput {
   token: string
   /** The post, which this engine published on the channel: the ID from the job receipt. */
   postExternalId: string
+  /** The posts that follow it in a thread written one at a time, in order; they are deleted before it. */
+  threadExternalIds?: readonly string[]
 }
 /** `done` also when the platform shows that the post is no longer there; `post_gone`: it does not find it, and nothing shows why. */
 export type DeletePostOutcome = HideCommentOutcome
@@ -591,6 +641,8 @@ export interface MessageRules {
   deletes?: true
   /** A text can quote one message of the conversation (`SendMessageInput.quoted`). */
   quotes?: true
+  /** One message can answer a comment in private (`replyPrivately`), for this many days after it was written. */
+  privateReplyDays?: number
 }
 
 export interface PhotoRules {
@@ -776,6 +828,11 @@ export interface PlatformAdapter {
    */
   firstComment?(app: ResolvedProviderApp | null, input: FirstCommentInput): Promise<ReplyOutcome>
   /**
+   * Writes the next post of the channel's own thread, on a platform that takes
+   * them one at a time (`oneByOneThreads`): a single visible request.
+   */
+  threadPost?(app: ResolvedProviderApp | null, input: ThreadPostInput): Promise<ReplyOutcome>
+  /**
    * Comments on someone else's video as the account, once a person approved
    * the exact text (src/engagement.ts): one read of the video's age, then a
    * single write. Same permission and length as `replyRules`. Absent where
@@ -794,6 +851,12 @@ export interface PlatformAdapter {
   likesComments?(kind: ChannelKind): boolean
   /** Likes a comment as the account, or takes the like back; the permission is the one replies need. */
   likeComment?(app: ResolvedProviderApp | null, input: LikeCommentInput): Promise<LikeCommentOutcome>
+  /** Whether people can comment on a post of the channel's; the permission is the one replies need. Absent, with `setCommentsOpen`, where the engine cannot switch them. */
+  commentsOpen?(app: ResolvedProviderApp | null, input: DeletePostInput): Promise<CommentsOpenOutcome>
+  /** Lets people comment on a post, or not; the comments that are there stay. */
+  setCommentsOpen?(app: ResolvedProviderApp | null, input: SetCommentsOpenInput): Promise<HideCommentOutcome>
+  /** Whether `setCommentsOpen` works on this kind, on a platform whose kinds differ; absent: on every kind. */
+  switchesComments?(kind: ChannelKind): boolean
   /**
    * Deletes a reply the channel itself wrote; nothing brings it back. Same
    * permission as `replyRules`. Absent where the engine cannot.
@@ -807,6 +870,14 @@ export interface PlatformAdapter {
   checkPostEdit?(kind: ChannelKind, text: { content: string, title?: string }): void
   /** Replaces the text of a post the engine published on the channel; its media stay. Absent where the engine cannot. */
   editPost?(app: ResolvedProviderApp | null, input: EditPostInput): Promise<EditPostOutcome>
+  /**
+   * Sends the one direct message a comment can be answered with (where
+   * `MessageRules.privateReplyDays`): a single platform request, whose
+   * `externalId` is the message's. Absent where the platform has no such thing.
+   */
+  replyPrivately?(app: ResolvedProviderApp | null, input: PrivateReplyInput): Promise<ReplyOutcome>
+  /** The account's own place (where `ChannelLimits.takesLocation`), or null when it has none. Reads only; throws as `metrics` does. */
+  place?(app: ResolvedProviderApp | null, input: PlaceInput): Promise<Place | null>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
   findReply?(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome>
   /** Reads up a deep thread to its top-level comment (where `ReplyRules.deepThreads`). Reads only. */

@@ -12,6 +12,21 @@ export function byteLimit(max: number) {
   })
 }
 
+/** Exactly as many bytes as announced: more or fewer fail the read, so a wrong length never passes for a whole file. */
+export function exactLength(size: number) {
+  let seen = 0
+  return new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      seen += chunk.byteLength
+      if (seen > size) controller.error(new Error('Media longer than announced'))
+      else controller.enqueue(chunk)
+    },
+    flush(controller) {
+      if (seen < size) controller.error(new Error('Media shorter than announced'))
+    },
+  })
+}
+
 /** Meta's own media hosts; an address elsewhere is never opened. */
 const messageMediaHosts = /(^|\.)(fbcdn\.net|fbsbx\.com|cdninstagram\.com)$/
 const maxRedirects = 3
