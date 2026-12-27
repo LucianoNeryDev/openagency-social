@@ -256,7 +256,7 @@ export async function emitReplyOutcome(executor: Executor, id: string, now: Date
   return emitWebhookEvents(executor, { organizationId: reply.organizationId, type: reply.state === 'sent' ? 'reply.sent' : 'reply.failed',
     channelId: reply.channelId, occurredAt: now, items: [{ replyId: reply.replyId, revision: reply.revision, requestKey: reply.requestKey, jobId: reply.jobId,
       postId: job?.postId ?? null, channelId: reply.channelId, parentExternalId: reply.parentExternalId, platformReplyId: reply.platformReplyId, url: reply.url,
-      errorCode: reply.errorCode, settledBy: reply.settledBy }] })
+      ...(reply.private ? { private: true } : {}), errorCode: reply.errorCode, settledBy: reply.settledBy }] })
 }
 
 /**

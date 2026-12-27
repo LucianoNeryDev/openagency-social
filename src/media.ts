@@ -2,6 +2,7 @@ import { errorFields, log } from './log.js'
 import { createHash, createHmac, hkdfSync } from 'node:crypto'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { recordEvent, type EngineContext } from './context.js'
+import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import type { Executor } from './db/client.js'
 import { media, mediaChunks } from './db/schema.js'
 import { EngineError, invalid, notFound } from './errors.js'
@@ -138,6 +139,44 @@ export async function loadMediaInfo(executor: Executor, organizationId: string, 
   })
 }
 
+/** A part of a file, its first and last byte included. */
+export interface ByteRange { start: number, end: number }
+
+/**
+ * The part a `Range` header asks for, as a video player does to start in the
+ * middle or to read the index at the end: iPhones and Safari play no video
+ * from a server that has no ranges. Null for the whole file: without the
+ * header, with one that is not understood and with several ranges, as
+ * RFC 9110 allows. `unsatisfiable` when the file ends before it.
+ */
+export function byteRange(header: string | undefined, size: number): ByteRange | 'unsatisfiable' | null {
+  const asked = /^bytes=(\d{1,15})?-(\d{1,15})?$/.exec(header?.trim() ?? '')
+  if (!asked || (asked[1] === undefined && asked[2] === undefined)) return null
+  const last = asked[2] === undefined ? size - 1 : Number(asked[2])
+  if (asked[1] === undefined) return last === 0 ? 'unsatisfiable' : { start: Math.max(0, size - last), end: size - 1 }
+  const start = Number(asked[1])
+  if (last < start && asked[2] !== undefined) return null
+  return start >= size ? 'unsatisfiable' : { start, end: Math.min(last, size - 1) }
+}
+
+/** A part's bytes: only what it covers leaves the database. Every stored chunk but the last is `mediaChunkBytes` long. */
+async function* mediaPart(executor: Executor, id: string, { start, end }: ByteRange) {
+  const slice = (data: AnyPgColumn, from: number, length: number) => sql<Buffer>`substring(${data} from ${from + 1}::int for ${length}::int)`.mapWith(data)
+  const [row] = await executor.select({ data: slice(media.data, start, end - start + 1) }).from(media).where(eq(media.id, id)).limit(1)
+  if (row?.data) {
+    yield row.data
+    return
+  }
+  for (let position = Math.floor(start / mediaChunkBytes); position * mediaChunkBytes <= end; position++) {
+    const first = Math.max(0, start - position * mediaChunkBytes)
+    const last = Math.min(mediaChunkBytes - 1, end - position * mediaChunkBytes)
+    const [chunk] = await executor.select({ data: slice(mediaChunks.data, first, last - first + 1) }).from(mediaChunks)
+      .where(and(eq(mediaChunks.mediaId, id), eq(mediaChunks.position, position))).limit(1)
+    if (!chunk) return
+    yield chunk.data
+  }
+}
+
 /** One file's bytes in order, read from the database as they are consumed. */
 async function* mediaBytes(executor: Executor, id: string) {
   const [row] = await executor.select({ data: media.data }).from(media).where(eq(media.id, id)).limit(1)
@@ -165,7 +204,7 @@ export async function loadMedia(executor: Executor, organizationId: string, ids:
 
 export async function readMedia(executor: Executor, organizationId: string, id: string) {
   const [row] = await loadMedia(executor, organizationId, [id])
-  return row!
+  return { ...row!, part: (range: ByteRange) => mediaPart(executor, id, range) }
 }
 
 /** The whole file in memory, for what a platform takes in one piece: images, and the short videos of a message. */

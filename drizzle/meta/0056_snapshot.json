@@ -1,5 +1,5 @@
 {
-  "id": "98b1c8f4-a7fc-4197-b04d-235ff637a88e",
+  "id": "1cd77bf3-bc6e-4ae5-bdc4-dd8ba9bf9770",
   "prevId": "4f2cbf06-3a6a-4887-96fb-b4e285a77a0e",
   "version": "7",
   "dialect": "postgresql",
@@ -4414,6 +4414,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "private": {
+          "name": "private",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "approved_by_user_id": {
           "name": "approved_by_user_id",
           "type": "text",
@@ -4777,6 +4784,10 @@
         "replies_approved_via": {
           "name": "replies_approved_via",
           "value": "approved_via in ('person', 'automation') and (approved_via = 'automation') = (draft_id is not null)"
+        },
+        "replies_private": {
+          "name": "replies_private",
+          "value": "not private or approved_via = 'person'"
         }
       },
       "isRLSEnabled": false
@@ -5531,105 +5542,6 @@
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.brand_day_rollups": {
-      "name": "brand_day_rollups",
-      "schema": "",
-      "columns": {
-        "organization_id": {
-          "name": "organization_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "channel_id": {
-          "name": "channel_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "day": {
-          "name": "day",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "views": {
-          "name": "views",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "engagements": {
-          "name": "engagements",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "followers": {
-          "name": "followers",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "collected_at": {
-          "name": "collected_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "brand_day_rollups_organization": {
-          "name": "brand_day_rollups_organization",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "day",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "brand_day_rollups_channel_id_channels_id_fk": {
-          "name": "brand_day_rollups_channel_id_channels_id_fk",
-          "tableFrom": "brand_day_rollups",
-          "tableTo": "channels",
-          "columnsFrom": [
-            "channel_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "brand_day_rollups_channel_id_day_pk": {
-          "name": "brand_day_rollups_channel_id_day_pk",
-          "columns": [
-            "channel_id",
-            "day"
-          ]
-        }
-      },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},

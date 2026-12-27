@@ -128,10 +128,10 @@ describe('Meta direct messages', () => {
     const { adapter } = meta([])
     const photo = { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 8 * 1024 * 1024 }
     const video = { mimeTypes: ['video/mp4'], maxBytes: 25 * 1024 * 1024 }
-    expect(adapter.messageRules('facebook_page')).toEqual({ platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo, video, reactions: true, quotes: true })
-    expect(adapter.messageRules('instagram_account')).toEqual({ platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo, video, reactions: true, quotes: true })
+    expect(adapter.messageRules('facebook_page')).toEqual({ platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo, video, reactions: true, quotes: true, privateReplyDays: 7 })
+    expect(adapter.messageRules('instagram_account')).toEqual({ platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo, video, reactions: true, quotes: true, privateReplyDays: 7 })
     expect(instagramLogin([]).adapter.messageRules('instagram_account'))
-      .toEqual({ platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes', photo, video, reactions: true, quotes: true })
+      .toEqual({ platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes', photo, video, reactions: true, quotes: true, privateReplyDays: 7 })
   })
 
   it('lists a Page\'s Messenger conversations with the other participant', async () => {

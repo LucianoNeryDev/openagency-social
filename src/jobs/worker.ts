@@ -26,7 +26,9 @@ import { AttemptClosedError, type PublishOutcome } from '../platforms/types.js'
 import { pausedUntil } from '../pause.js'
 import { changeChannelStatus, deliverDueWebhooks, emitJobOutcome, webhooksIntervalMs } from '../webhooks.js'
 import { autoReconcileIntervalMs, autoReconcileJobs } from './auto-reconcile.js'
-import { firstCommentIntervalMs, firstCommentOnPublish, postFirstComments } from './first-comment.js'
+import { firstCommentIntervalMs, postFirstComments } from './first-comment.js'
+import { followUpsOnPublish } from './follow-ups.js'
+import { postThreads, threadIntervalMs } from './thread-posts.js'
 
 export const maxAttempts = 5
 /** A job later than this after publishAt is not started any more. */
@@ -254,8 +256,7 @@ export async function settleAttempt(context: EngineContext, claimed: ClaimedJob,
     }
     let values: Partial<typeof jobs.$inferInsert>
     if (outcome.kind === 'published') {
-      const firstComment = await firstCommentOnPublish(transaction, job, now)
-      values = { state: 'published', receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'worker', ...(firstComment ? { firstComment } : {}) },
+      values = { state: 'published', receipt: { externalId: outcome.externalId, url: outcome.url, settledBy: 'worker', ...await followUpsOnPublish(transaction, job, now) },
         lastError: null, failureCode: null, failedAt: null }
     } else if (outcome.kind === 'uncertain') {
       values = { state: 'uncertain', lastError: outcome.code }
@@ -341,12 +342,14 @@ export class Worker {
   private lastReplies = 0
   private lastConversations = 0
   private lastMessages = 0
+  private lastMessageFiles = 0
   private lastRetention = 0
   private lastWebhooks = 0
   private lastAnswering = 0
   private lastTokenCheck = 0
   private lastReconcile = 0
   private lastFirstComments = 0
+  private lastThreads = 0
   private lastBrowser = 0
   private lastBrowserSends = 0
   // Collectors run beside publishing, never in its way: one pass of each at a time, outside the job slots.
@@ -357,6 +360,8 @@ export class Worker {
   // Direct messages: conversations are read by one pass, and sent by another that never reads them.
   private conversations: Promise<void> | undefined
   private messages: Promise<void> | undefined
+  // Their photos and videos apart: Meta reads a whole video before it answers, and no other chat waits for that.
+  private messageFiles: Promise<void> | undefined
   private retention: Promise<void> | undefined
   private rollups: Promise<void> | undefined
   private lastRollups = 0
@@ -371,6 +376,8 @@ export class Worker {
   private reconcile: Promise<void> | undefined
   // First comments on published posts: one after another, outside the job slots.
   private firstComments: Promise<void> | undefined
+  // The rest of the threads a platform takes one post at a time: one after another, outside the job slots.
+  private threads: Promise<void> | undefined
   /** Browser sends and reads, one after another: the runner does one thing at a time. */
   private browser: Promise<void> | undefined
   // Post, account and comment reads take about 60 platform calls a minute of each provider app; each request spends one.
@@ -414,8 +421,8 @@ export class Worker {
   async stop(graceMs = 25_000) {
     this.stopping = true
     clearInterval(this.timer)
-    const background = [this.metrics, this.xMetrics, this.responses, this.replies, this.conversations, this.messages, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile,
-      this.firstComments, this.browser]
+    const background = [this.metrics, this.xMetrics, this.responses, this.replies, this.conversations, this.messages, this.messageFiles, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile,
+      this.firstComments, this.threads, this.browser]
     const settled = (ms: number) => Promise.race([
       Promise.allSettled([...this.running.keys(), ...background]).then(() => true),
       new Promise<false>(resolve => setTimeout(() => resolve(false), ms).unref()),
@@ -499,10 +506,17 @@ export class Worker {
       }
       if (!this.messages && Date.now() - this.lastMessages >= messagesIntervalMs) {
         this.lastMessages = Date.now()
-        this.messages = runMessages(this.context, this.budget)
+        this.messages = runMessages(this.context, this.budget, 'texts')
           .then(result => { if (result.sent || result.reconciled.checked) log('info', 'messages processed', result) })
           .catch(error => log('error', 'messages pass failed', errorFields(error)))
           .finally(() => { this.messages = undefined })
+      }
+      if (!this.messageFiles && Date.now() - this.lastMessageFiles >= messagesIntervalMs) {
+        this.lastMessageFiles = Date.now()
+        this.messageFiles = runMessages(this.context, this.budget, 'files')
+          .then(result => { if (result.sent || result.reconciled.checked) log('info', 'message files processed', result) })
+          .catch(error => log('error', 'message files pass failed', errorFields(error)))
+          .finally(() => { this.messageFiles = undefined })
       }
       if (!this.browser && Date.now() - this.lastBrowser >= browserReadsIntervalMs) {
         this.lastBrowser = Date.now()
@@ -551,6 +565,12 @@ export class Worker {
           .catch(error => log('error', 'first comments pass failed', errorFields(error)))
           .finally(() => { this.firstComments = undefined })
       }
+      if (!this.threads && Date.now() - this.lastThreads >= threadIntervalMs) {
+        this.lastThreads = Date.now()
+        this.threads = postThreads(this.context, () => this.stopping)
+          .then(result => { if (result.posted || result.failed || result.retried) log('info', 'threads processed', result) })
+          .catch(error => log('error', 'threads pass failed', errorFields(error)))
+          .finally(() => { this.threads = undefined })
       if (!this.rollups && Date.now() - this.lastRollups >= rollupsIntervalMs) {
         this.lastRollups = Date.now()
         this.rollups = rollUpBrandDays(this.context)

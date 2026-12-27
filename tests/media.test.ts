@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { imageSize, mediaSignature, publicMediaKey, publicMediaUrl } from '../src/media.js'
+import { byteRange, imageSize, mediaSignature, publicMediaKey, publicMediaUrl } from '../src/media.js'
 
 function png(width: number, height: number) {
   const data = Buffer.alloc(33)
@@ -29,6 +29,22 @@ describe('image size', () => {
     expect(imageSize(Buffer.from([0xff, 0xd8, 0xff, 0]), 'image/jpeg')).toBeNull()
     expect(imageSize(png(0, 10), 'image/png')).toBeNull()
     expect(imageSize(Buffer.from([0xff, 0xd8, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0]), 'image/jpeg')).toBeNull()
+  })
+})
+
+describe('the part of a file a player asks for', () => {
+  it('is what the header names, cut at the end of the file', () => {
+    expect(byteRange('bytes=0-1', 1000)).toEqual({ start: 0, end: 1 })
+    expect(byteRange('bytes=200-', 1000)).toEqual({ start: 200, end: 999 })
+    expect(byteRange('bytes=200-5000', 1000)).toEqual({ start: 200, end: 999 })
+    expect(byteRange('bytes=-100', 1000)).toEqual({ start: 900, end: 999 })
+    expect(byteRange('bytes=-5000', 1000)).toEqual({ start: 0, end: 999 })
+  })
+
+  it('is refused past the end, and the whole file for a header not understood', () => {
+    expect(byteRange('bytes=1000-', 1000)).toBe('unsatisfiable')
+    expect(byteRange('bytes=-0', 1000)).toBe('unsatisfiable')
+    for (const header of [undefined, '', 'bytes=-', 'bytes=5-3', 'bytes=0-1,5-6', 'items=0-1', 'bytes=a-b', `bytes=0-${'9'.repeat(16)}`]) expect(byteRange(header, 1000)).toBeNull()
   })
 })
 
