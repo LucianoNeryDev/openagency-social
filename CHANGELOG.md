@@ -178,6 +178,16 @@
   with an app password (`POST /v1/tenants/:org/bluesky/accounts`), which is
   used once and never stored. Accounts on Bluesky's own servers only. Not yet
   tried with a real account's writes. Migration `0054_bluesky`.
+- **Stored daily rollups per channel** (`brand_day_rollups`, migration
+  `0060_brand_day_rollups`): the worker recomputes each hour every channel's
+  day views, engagements and latest follower count from `post_metric_days`
+  and metric samples, filling up to 400 days of history on the first run, so
+  the portal can show 7/28-day totals and compare them with the previous
+  period without rescanning posts. Job and day with platform day rows are
+  never counted twice from samples; platforms without day rows use the
+  growth between the daily latest samples, and the first day seen adds
+  nothing. Missing values stay null, never zero. Kept with the 400-day metric
+  history. `GET /v1/tenants/:org/metrics/rollups`.
 - **LinkedIn profiles through LinkedIn's own API** (`linkedin_member`), beside
   the browser: posts with text, up to 20 images or one video, edited and
   deleted afterwards. Free with any LinkedIn app, no approval needed

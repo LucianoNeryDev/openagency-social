@@ -82,6 +82,7 @@ export const operations: Operation[] = [
   { method: 'get', path: '/v1/tenants/:org/metrics/history', tag: 'Analytics', summary: 'Metric samples of published jobs, oldest first', query: queries.metricsHistory },
   { method: 'get', path: '/v1/tenants/:org/metrics/days', tag: 'Analytics', summary: 'Daily numbers of published jobs, oldest first', query: queries.metricsDays },
   { method: 'get', path: '/v1/tenants/:org/channel-metrics', tag: 'Analytics', summary: 'Account numbers and their history', query: queries.channelMetrics },
+  { method: 'get', path: '/v1/tenants/:org/metrics/rollups', tag: 'Analytics', summary: 'Stored per-channel daily rollups', query: queries.metricsRollups },
   { method: 'get', path: '/v1/tenants/:org/outside-posts', tag: 'Comments', summary: 'Posts made outside the engine whose comments it reads' },
   { method: 'get', path: '/v1/tenants/:org/mentions', tag: 'Comments', summary: 'Posts of others that tag, mention or quote the accounts, newest first', query: queries.mentions },
   { method: 'post', path: '/v1/tenants/:org/mentions/:mention/answer', tag: 'Comments', summary: 'Answer a mention as the account', body: mentionAnswerSchema, status: 201, repeat: 200 },
