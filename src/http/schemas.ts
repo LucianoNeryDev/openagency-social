@@ -58,6 +58,7 @@ export const queries = {
   mediaUpload: z.object({ name: z.string().min(1).max(255).regex(/^[^/\\\r\n]+$/) }),
   audio: z.object({ q: z.string().trim().max(200).optional(), kind: z.enum(audioKinds).default('music') }),
   jobs: z.object({ organizationId, postId: identifier }),
+  jobAttempts: z.object({ organizationId, jobIds: uuidList(20) }),
   metrics: z.object({ jobIds: z.string().max(4_000) }),
   deletedPosts: z.object({ since: z.iso.datetime() }),
   metricsHistory: z.object({ jobIds: uuidList(20) }),

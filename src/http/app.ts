@@ -15,7 +15,7 @@ import type { EngineContext } from '../context.js'
 import { databaseTimeoutOf, EngineError, invalid } from '../errors.js'
 import { eraseTenant } from '../erasure.js'
 import { retryFollowUp, retryFollowUpSchema } from '../jobs/follow-ups.js'
-import { cancelJobs, listJobs, reconcileJob, resolveJob, resolveJobSchema, restoreJobs, retryJob, retryJobSchema, submitJobs } from '../jobs/service.js'
+import { cancelJobs, listJobAttempts, listJobs, reconcileJob, resolveJob, resolveJobSchema, restoreJobs, retryJob, retryJobSchema, submitJobs } from '../jobs/service.js'
 import { answeringHealth, publishingHealth } from '../jobs/health.js'
 import type { WorkerHealth } from '../jobs/worker.js'
 import { errorFields, log } from '../log.js'
@@ -162,6 +162,11 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.get('/v1/jobs', authed(async event => {
     const query = queries.jobs.parse(getQuery(event))
     return listJobs(context, query.organizationId, query.postId)
+  }))
+  // The delivery timeline of up to 20 jobs: each attempt with its outcome and error, oldest first (docs/api.md, jobs).
+  router.get('/v1/jobs/attempts', authed(async event => {
+    const query = queries.jobAttempts.parse(getQuery(event))
+    return listJobAttempts(context, query.organizationId, query.jobIds)
   }))
   // Prometheus gauges for the queue, channels, replies, messages, webhook deliveries and model calls
   // (docs/api.md#engine-metrics). Engine-wide: no tenant scope, and no name, ID or content in a label.

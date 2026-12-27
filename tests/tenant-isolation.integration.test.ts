@@ -117,6 +117,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     expect(await call('GET /v1/tenants/:org/channels', tenantB('/channels'))).toEqual({ status: 200, body: { channels: [] } })
     expect(await call('GET /v1/tenants/:org/browser-accounts', tenantB('/browser-accounts'))).toEqual({ status: 200, body: { accounts: [] } })
     expect(await call('GET /v1/jobs', `/v1/jobs?organizationId=${b}&postId=${ids.postId}`)).toEqual({ status: 200, body: { jobs: [] } })
+    expect(await call('GET /v1/jobs/attempts', `/v1/jobs/attempts?organizationId=${b}&jobIds=${ids.job}`)).toEqual({ status: 200, body: { jobs: [] } })
     expect(await call('GET /v1/tenants/:org/metrics', tenantB(`/metrics?jobIds=${ids.job}`))).toEqual({ status: 200, body: { metrics: [] } })
     expect(await call('GET /v1/tenants/:org/metrics/history', tenantB(`/metrics/history?jobIds=${ids.job}`))).toEqual({ status: 200, body: { history: [] } })
     expect(await call('GET /v1/tenants/:org/metrics/days', tenantB(`/metrics/days?jobIds=${ids.job}`))).toEqual({ status: 200, body: { days: [] } })

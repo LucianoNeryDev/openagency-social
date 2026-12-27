@@ -10,6 +10,12 @@
   for a post **made with AI** or **paid for by a brand** (`aiGenerated`,
   `paidPartnership`), as the Instagram app has them
   ([docs](docs/api.md#music-under-a-reel)). Not yet tried on a live account.
+- **One-command Docker Compose quickstart**: `docker compose up -d --wait`
+  starts the engine with PostgreSQL 17, creates the roles and runs the
+  migrations with throwaway demo values (`docker-compose.yml`,
+  `deploy/compose/init.sql`, the README's "Try it in one command").
+- **README and brand cleanup**: the Open Source Alternative badge is on the
+  default branch, and the status line points at the tagged releases.
 - **Videos as an iPhone records them**: `POST …/media` takes a MOV and stores it
   as an MP4, without encoding it again ([docs](docs/api.md#media)). One in ProRes
   or with uncompressed sound is refused with `unsupported_video`.
