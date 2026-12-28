@@ -1214,7 +1214,7 @@ or username, counts, times and the comment's link are stored.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/tenants/:org/responses?jobIds=a,b&channelId=&after=<cursor>&before=<cursor>&limit=50` | `jobIds` (at most 50) and `channelId` optional, `limit` 1-200. Without a cursor, the newest responses, newest first; `after` one, those first seen since, oldest first; `before` one, those first seen earlier, newest first. Pass `cursor` as `after` to go on from the newest, `next` as `before` to go back from the oldest: `null` when there is nothing older. `{responses: [{id, jobId, channelId, platform, externalId, parentExternalId, author: {name, handle}, text, likeCount, replyCount, publishedAt, firstSeenAt, updatedAt, url, fromChannel, replyId, hidden, liked}], status: [{jobId, state, reason, checkedAt, nextCheckAt}], cursor, next}`. `fromChannel`: written by the channel's own account. `fromChannel` is `null` until a read says. `replyId`: the dashboard reply it came from, once a sent reply is read back. `hidden`: see [Hiding a comment](#hiding-a-comment); `liked`: see [Liking a comment](#liking-a-comment). `status` covers the requested jobs; without `jobIds`, the newest 500 posts (of the channel, with `channelId`) by publish time with stored responses or checked in the last 90 days, newest first. |
+| `GET /v1/tenants/:org/responses?jobIds=a,b&channelId=&search=&after=<cursor>&before=<cursor>&limit=50` | `jobIds` (at most 50), `channelId` and [`search`](#searching) optional, `limit` 1-200. Without a cursor, the newest responses, newest first; `after` one, those first seen since, oldest first; `before` one, those first seen earlier, newest first. Pass `cursor` as `after` to go on from the newest, `next` as `before` to go back from the oldest: `null` when there is nothing older. `{responses: [{id, jobId, channelId, platform, externalId, parentExternalId, author: {name, handle}, text, likeCount, replyCount, publishedAt, firstSeenAt, updatedAt, url, fromChannel, replyId, hidden, liked}], status: [{jobId, state, reason, checkedAt, nextCheckAt}], cursor, next}`. `fromChannel`: written by the channel's own account. `fromChannel` is `null` until a read says. `replyId`: the dashboard reply it came from, once a sent reply is read back. `hidden`: see [Hiding a comment](#hiding-a-comment); `liked`: see [Liking a comment](#liking-a-comment). `status` covers the requested jobs; without `jobIds`, the newest 500 posts (of the channel, with `channelId`) by publish time with stored responses or checked in the last 90 days, newest first. |
 | `PUT /v1/tenants/:org/responses/:response/hidden` | `{hidden, byUserId}` → `{response: {id, hidden}}`. See [Hiding a comment](#hiding-a-comment). |
 | `PUT /v1/tenants/:org/responses/:response/liked` | `{liked, byUserId}` → `{response: {id, liked}}`. See [Liking a comment](#liking-a-comment). |
 | `POST /v1/tenants/:org/responses/watch` | `{jobIds}` (1-20) → `{watchUntil}`. Watches those published posts for five minutes. |
@@ -1748,7 +1748,7 @@ channel is disabled.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/tenants/:org/conversations?channelId=&after=&limit=25` | Newest first by last message: `{conversations, next}`. `next` is the cursor for the following page, or null. |
+| `GET /v1/tenants/:org/conversations?channelId=&search=&after=&limit=25` | Newest first by last message: `{conversations, next}`. `next` is the cursor for the following page, or null. `search` keeps [those with the words](#searching). |
 | `GET /v1/tenants/:org/conversations/:id` | `{conversation}`, the same item as in the list. |
 | `GET /v1/tenants/:org/conversations/:id/messages?before=&limit=20` | Newest first: `{messages: [{id, direction, text, attachments, sentAt, outgoingKey?, reaction?, personReaction?, editedAt?, deletedAt?, replyTo?}], next}`. `outgoingKey` is the request key of the engine's send that became this message; `reaction` the account's own, [put from here](#reacting-to-a-message); `personReaction` [the person's](#what-the-person-reacted-with). `editedAt` and `deletedAt`: [changed since](#deleting-a-message); a deleted one has no text and no attachments. `replyTo`: the message it [answers](#answering-one-message). |
 | `POST /v1/tenants/:org/conversations/sync` | `{channelId?}` → `{channelIds}`, the channels made due. |
@@ -1763,6 +1763,23 @@ phone?}, lastMessageAt, lastInboundAt, windowOpenUntil, window?, lastMessage:
 profile name, a username when the person has one, and `phone` (`+<digits>`)
 when Meta gives the number. `windowOpenUntil` is `lastInboundAt` plus 24
 hours, or null when the person never wrote.
+
+### Searching
+
+`search` (1 to 100 characters) on the conversations and on the
+[comments](#responses) keeps what contains those words, as typed and whatever
+their case; accents count, and `%` and `_` are ordinary characters. It looks
+only at what the engine has stored, so nothing is asked of the platforms.
+
+- **Conversations:** the person's name or username (with or without `@`), a
+  WhatsApp phone number (4 digits or more, however they are spaced), or the text
+  of a message that was not deleted. Each conversation then also has `match:
+  {id, direction, text, sentAt} | null`, the newest message with the words; null
+  when only the person has them.
+- **Comments:** the text, or the author's name or handle.
+
+The answer repeats `search`. An engine from before this ignores the parameter
+and lists everything, so a client checks that it is there.
 
 ### Received attachments
 
