@@ -10,7 +10,7 @@ import { log } from './log.js'
 import { windowOpenAt } from './messages.js'
 import { driverFor, failure, recordRefusal, refusal } from './moderation.js'
 import { messageReactions } from './platforms/types.js'
-import { messageAvailability, replyAvailability } from './reply-availability.js'
+import { likeAvailability, messageAvailability } from './reply-availability.js'
 
 // Liking a comment (docs/api.md#liking-a-comment) and reacting to a message
 // (docs/api.md#reacting-to-a-message): one tap of a person's, carried out at
@@ -33,9 +33,9 @@ export async function setCommentLiked(context: EngineContext, organizationId: st
   if (!row) throw notFound('Comment')
   const { response, channel } = row
   const adapter = adapterFor(context, channel.platform)
-  if (!adapter.likeComment || !adapter.likesComments?.(channel.kind)) throw conflict('not_supported', 'Comments cannot be liked on this platform')
+  const availability = likeAvailability(context, channel)
+  if (!adapter.likeComment || (!availability.available && availability.reason === 'not_supported')) throw conflict('not_supported', 'Comments cannot be liked on this platform')
   if (response.fromChannel) throw conflict('own_comment', 'This is the account\'s own comment')
-  const availability = replyAvailability(context, channel)
   if (!availability.available) throw refusal(availability.reason, availability.permission)
   if (input.liked) await refuseWhilePaused(context, organizationId, channel.id)
 

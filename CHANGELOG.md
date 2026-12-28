@@ -2,8 +2,30 @@
 
 ## Unreleased
 
+- **YouTube tags are counted as YouTube counts them**: one with a space costs two characters more.
+  Tags over 500 only by that count passed here and failed at YouTube.
+- **Facebook reels and YouTube videos can say they were made with AI**, and YouTube videos
+  that a brand paid for them ([docs](docs/api.md#ai-and-paid-partnership-labels)): the same
+  `aiGenerated` and `paidPartnership` as on Instagram, named in the channel's `labels`. No
+  new permission, no migration. Not yet tried on a live account.
+- **A Threads text with more than 5 links is refused before it is approved**
+  (`too_many_links`): Threads fails such a post
+  ([docs](docs/api.md#text-length)). In a thread it would have stopped halfway.
+- **Comments can be liked on Instagram**, by an account linked to a Facebook Page
+  ([docs](docs/api.md#liking-a-comment)). It takes a new Meta permission,
+  `instagram_manage_engagement`, which the operator adds
+  ([how](docs/platform-access.md#liking-comments-on-instagram)); without it nothing
+  changes. A refusal of it never stops replies or messages. No migration. Not yet tried on
+  a live account.
+- **Polls on Instagram**: `settings.poll`, 2 to 4 answers under a photo, a carousel or a
+  reel, with the caption as the question
+  ([docs](docs/api.md#polls-on-threads-and-instagram)). Only for an account linked to a
+  Facebook Page, which now says `poll` with the limits. No new permission, no migration.
+  Not yet tried on a live account.
+- **A link in a first comment or a reply on Bluesky shows its preview card**, as one in a
+  post does. A card's picture has 30 seconds to upload, then the card goes without it.
 - **Polls on Threads**: `settings.poll`, 2 to 4 answers under a text post of a
-  `threads_profile` ([docs](docs/api.md#polls-on-threads)); such a channel says `poll` with
+  `threads_profile` ([docs](docs/api.md#polls-on-threads-and-instagram)); such a channel says `poll` with
   the limits. The same channels take the **AI label** (`settings.aiGenerated`), on every
   post of a thread too. No new permission, no migration. Not yet tried on a live account.
 - **A reply on Bluesky can be hidden for everyone**, and shown again, as a comment on

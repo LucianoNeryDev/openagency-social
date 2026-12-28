@@ -23,7 +23,7 @@ request cannot succeed later: it also answers `detail.restart: true`, and
 | `POST /v1/connect/start` | `{organizationId, providerAppId, accountIds?}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. `accountIds` is for [Google Business Profile](#google-business-profile) alone (`400 not_supported` elsewhere). |
 | `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `400 missing_permission` when the person did not approve, on Google's page, what a YouTube channel cannot do without: publishing videos and reading itself; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
 | `POST /v1/connect/choice` | `{organizationId, state}` → `{providerAppId, accounts}`: what a login that answered `409 choose_account` [offers to pick from](#google-business-profile). |
-| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, maxCollaborators?, maxUserTags?, takesLocation?, takesMusic?, takesTrial?, showsAudience?, labels?, replyAudiences?, topicMaxLength?, poll?, formats?, describesPhotos, replies, privateReplies, hidesComments, likesComments, switchesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `maxCollaborators`: how many accounts a post can [invite as co-authors](#collaborators-on-instagram); absent where none. `maxUserTags`: how many [people](#people-tagged-on-instagram) a photo, reel or story can tag; absent where none. `takesLocation`: a post can say the [place](#the-place-of-an-instagram-post) it is at. `takesMusic`: a reel can play a [track](#music-under-a-reel) of the platform's library; `takesTrial`: a reel can be [tried](#trial-reels) on people who do not follow the account first; `labels`: what a post can [declare](#ai-and-paid-partnership-labels), `aiGenerated` or `paidPartnership`; each absent where not. `showsAudience`: the platform says [who follows or watches](#who-follows-or-watches-a-channel) it; absent where not. `replyAudiences`: who a post can leave its [replies](#who-can-reply) to; `topicMaxLength`: the longest [topic](#the-topic-of-a-threads-post) it can carry; `poll`: `{minOptions, maxOptions, optionMaxLength}` of the [poll](#polls-on-threads) a text post can carry; each absent where it takes none. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
+| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, maxCollaborators?, maxUserTags?, takesLocation?, takesMusic?, takesTrial?, showsAudience?, labels?, replyAudiences?, topicMaxLength?, poll?, formats?, describesPhotos, replies, privateReplies, hidesComments, likesComments, switchesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `maxCollaborators`: how many accounts a post can [invite as co-authors](#collaborators-on-instagram); absent where none. `maxUserTags`: how many [people](#people-tagged-on-instagram) a photo, reel or story can tag; absent where none. `takesLocation`: a post can say the [place](#the-place-of-an-instagram-post) it is at. `takesMusic`: a reel can play a [track](#music-under-a-reel) of the platform's library; `takesTrial`: a reel can be [tried](#trial-reels) on people who do not follow the account first; `labels`: what a post can [declare](#ai-and-paid-partnership-labels), `aiGenerated` or `paidPartnership`; each absent where not. `showsAudience`: the platform says [who follows or watches](#who-follows-or-watches-a-channel) it; absent where not. `replyAudiences`: who a post can leave its [replies](#who-can-reply) to; `topicMaxLength`: the longest [topic](#the-topic-of-a-threads-post) it can carry; `poll`: `{minOptions, maxOptions, optionMaxLength}` of the [poll](#polls-on-threads-and-instagram) a post can carry; each absent where it takes none. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
 | `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?, timeZone?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in the organization's `timeZone`: an IANA name such as `America/New_York`, written exactly as the database lists it, `Europe/Rome` until one is set. A `PUT` without `maxPostsPerChannelPerDay` or `timeZone` keeps the stored one; `GET` and `PUT` answer both. Any other name, a UTC offset included, is refused (`invalid_time_zone`). The zone cannot change while any job of the tenant is `queued`, `running` or `uncertain` (`409 time_zone_has_queued_jobs`, nothing in the request is stored); a `PUT` that omits or repeats the stored zone still works. |
@@ -177,7 +177,7 @@ channels for that revision is `409 revision_conflict`. Other refusals:
 (`detail`: `channelId`, `length`, `maxLength`, `lengthUnit`),
 `too_many_media`, `invalid_settings`, `daily_limit`,
 `instagram_publishing_limit` (below), `unsupported_format` (`detail.formats`
-lists the kind's), `content_required`, `invalid_thread`,
+lists the kind's), `content_required`, `invalid_thread`, `too_many_links`,
 `media_required`, `unsupported_media`, `aspect_ratio`, `not_found`, and for
 videos `video_too_large`, `video_too_short`, `video_too_long` and
 `unsupported_codec`. Videos stored before their length and codecs were read
@@ -249,7 +249,7 @@ again when the job runs. The channel list gives each kind's `formats`.
 | | (none) | 1 to 10 JPEG images (several make a carousel), or a reel | the caption |
 | `facebook_page` | `post` (the default) | text, a `link`, or up to 10 JPEG or PNG photos; `unpublished` | the message |
 | | `video` | exactly one MP4; optional `title` (up to 255 characters) | the description |
-| | `reel` | exactly one vertical MP4, 3 to 90 seconds | the description |
+| | `reel` | exactly one vertical MP4, 3 to 90 seconds; `aiGenerated` | the description |
 | | `story` | exactly one JPEG or PNG photo (up to 10 MB), or one MP4 of 3 to 60 seconds | none |
 | `youtube_channel` | `video` (the default), `short` | one MP4 (and a thumbnail); a `short` is vertical or square and at most 3 minutes | the description |
 | `x_account`, `threads_account` | `post` (the default), `thread` | as for a post; with a thread, they go with its first post | a thread: see below |
@@ -447,7 +447,14 @@ without naming the brand. The page does not name stories, so they take neither.
 The second needs an account linked to a Facebook Page. A `threads_profile` takes the
 first, on a `post` and on every post of a `thread` (`is_made_with_ai`,
 [Publishing](https://developers.facebook.com/docs/threads/reference/publishing), read
-2026-12-28). A channel lists those it takes in `labels`.
+2026-12-28), and so does a Facebook `reel` (`is_ai_generated`,
+[Reels publishing](https://developers.facebook.com/docs/video-api/guides/reels-publishing),
+same day); the pages of a Page's other posts do not name it when a post is made. A
+YouTube video takes both: `aiGenerated` is its `status.containsSyntheticMedia`, for
+realistic content that was altered or made (the setting of that name still works), and
+`paidPartnership` its `paidProductPlacementDetails.hasPaidProductPlacement`
+([Videos](https://developers.google.com/youtube/v3/docs/videos), same day). Nothing is
+declared when a label is left out. A channel lists those it takes in `labels`.
 
 ### Who can reply
 
@@ -481,7 +488,7 @@ takes one says `topicMaxLength`. Without it Threads makes a topic of the first
 `#hashtag` in the text, as it always did; the reference does not say what it does
 with both.
 
-### Polls on Threads
+### Polls on Threads and Instagram
 
 `settings.poll` on a `threads_profile` `post` is a list of 2 to 4 different answers of 1 to
 25 characters, in order, trimmed: people vote on them under the text, which cannot be
@@ -491,6 +498,16 @@ empty (`poll_attachment`,
 takes one says `poll`. How long it stays open is Threads' to say, and the page names no
 way to choose; nor does it say how an answer is counted, so an emoji counts as its UTF-8
 bytes, as in a post. The votes are not read. Not yet tried on a live account.
+
+An `instagram_account` linked to a Facebook Page takes the same `settings.poll` on a
+`feed`, a `carousel` or a `reel`: the caption is the question and cannot be empty
+(`poll_attachment`,
+[IG User Media](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media),
+read 2026-12-28). The answers written together as JSON are at most 200 characters, which
+only answers full of quotation marks reach. A story takes none, nor does an account
+connected with Instagram's own login. It stays open for three days. Instagram's
+changelog does not name the parameter yet, so some accounts may not have it: a refusal
+fails the job before anything is visible. Not yet tried on a live account.
 
 ### First comment
 
@@ -622,9 +639,13 @@ A Threads profile connected with Threads' own login (`threads_profile`, on a
 characters (Threads counts an emoji as its UTF-8 bytes, so a text full of them
 is refused as `content_too_long` sooner), and up to 10 JPEG or PNG images (8 MB)
 and MP4 videos (H.264 or HEVC, 5 minutes, 1 GB), several making a carousel.
+A text has at most 5 different links, bare addresses included, or Threads fails it
+([Posts](https://developers.facebook.com/docs/threads/posts), read 2026-12-28): more are
+refused as `too_many_links` (`detail`: `links`, `maxLinks`, and `part` in a thread),
+in a first comment and in each post of a thread too.
 Settings: `format` (`post` or `thread`), `firstComment` (500 characters, on a post),
 [`replyAudience`](#who-can-reply), [`topic`](#the-topic-of-a-threads-post),
-[`poll`](#polls-on-threads) and [`aiGenerated`](#ai-and-paid-partnership-labels). Its replies
+[`poll`](#polls-on-threads-and-instagram) and [`aiGenerated`](#ai-and-paid-partnership-labels). Its replies
 are read at every depth and answered, hidden and deleted like comments, and
 its posts can be deleted, but not edited. A thread is written
 [one post at a time](#threads-written-one-post-at-a-time). Threads' API has no
@@ -643,7 +664,8 @@ with up to 4 JPEG or PNG images (2 MB each) or one MP4 video (H.264 or HEVC,
 300 MB); links, `#hashtags` and `@handles` in the text are made tappable.
 A post without images or video shows the preview card of its first link, and so
 does each post of a thread; Bluesky's own service (`cardyb.bsky.app`) reads the
-page, and without its answer the post goes out with no card.
+page, and without its answer the post goes out with no card. A first comment and
+a reply show one too, unless less than a minute is left to send them.
 Settings: `format` (`post` or `thread`), `firstComment` (300 characters, on a post) and
 [`replyAudience`](#who-can-reply). Its comments
 are read at every depth (as many as Bluesky lists for a thread, the newest 300
@@ -696,8 +718,8 @@ Instagram's own login (`instagram`), take the formats above; without one,
 either an image post or a reel. An
 image post is 1 to 10 JPEG images of at most 8 MB each, with an aspect ratio
 between 4:5 and 1.91:1 (several become a carousel), and no settings but
-`format`, `firstComment`, `collaborators`, `location`, `aiGenerated` and
-`paidPartnership`, and `userTags` on a single photo. A reel is
+`format`, `firstComment`, `collaborators`, `location`, `aiGenerated`,
+`paidPartnership` and `poll`, and `userTags` on a single photo. A reel is
 one MP4 video, optionally followed by one JPEG cover, with the settings
 `{"shareToFeed": true, "thumbOffsetMs": 15000}` besides (both optional; the offset
 picks the cover frame when no cover image is attached), and `music` and `trial`. The caption is limited
@@ -714,13 +736,14 @@ bytes. Settings:
 
 ```json
 { "title": "…", "privacy": "public", "madeForKids": false, "tags": ["…"],
-  "categoryId": "20", "containsSyntheticMedia": false, "format": "short" }
+  "categoryId": "20", "aiGenerated": false, "paidPartnership": false, "format": "short" }
 ```
 
 `title` (1 to 100 characters) is required; the rest are optional, with
 `privacy` `public`, `unlisted` or `private` (default `public`) and
 `madeForKids` defaulting to false. Titles and descriptions may not contain `<`
-or `>`. The video may use any common codec (H.264, HEVC, AV1, VP9, VP8,
+or `>`. Up to 30 `tags` of up to 100 characters, 500 together as YouTube counts
+them: a comma between two, and two more for one with a space. The video may use any common codec (H.264, HEVC, AV1, VP9, VP8,
 MPEG-4 Part 2, ProRes) and last up to 12 hours; a channel YouTube has not
 verified is held to 15 minutes, which only the upload reveals. A square or
 vertical video up to three minutes long becomes a Short; a longer one is an
@@ -935,7 +958,10 @@ read 2026-12-24); a story is not asked for them. A post published without a
 `reel` reports reactions and comments from the video, and views and reach from `video_insights`
 (`total_video_views` and `total_video_impressions_unique`; a reel's
 `blue_reels_play_count` and `post_impressions_unique`, with `read_insights`);
-shares are unavailable. A Facebook `story` reports nothing (all
+shares are unavailable. Meta's changelog says the two reach metrics ended with v26.0 (July
+2026) and names nothing in their place for a video, while its reference still lists them
+(read 2026-12-28): when Meta refuses one, the reach is unavailable and the views are still
+read. A Facebook `story` reports nothing (all
 unavailable). Stories are not read for comments.
 
 ### YouTube's daily read share
@@ -1243,8 +1269,15 @@ platform's own app is not noticed. The event log records `comment.hidden` and
 someone's comment as the account, or takes the like back, at once: `POST` or
 `DELETE /{comment-id}/likes` on a Facebook Page's posts, a like of the account's
 own on Bluesky, with the permission
-replies need. Instagram, YouTube and Threads have no such call; a channel says in
-`likesComments` whether it can, the others answer `409 not_supported`.
+replies need. An Instagram account linked to a Facebook Page does it with
+`POST` or `DELETE /{ig-user-id}/likes`
+([User likes](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/user-likes),
+read 2026-12-28), which takes a permission of its own,
+`instagram_manage_engagement`: a channel whose login did not grant it, or whose
+grant is not known, answers `409 missing_permission`
+([how to add it](platform-access.md#liking-comments-on-instagram)). Not yet tried on a
+live account. Instagram's own login, YouTube and Threads have no such call. A channel
+says in `likesComments` whether it can now; the others answer `409 not_supported`.
 
 It is a switch, like hiding: no request key, and `503 platform_unavailable`
 can be asked again. Meta refuses a like that is already there, so a refusal is

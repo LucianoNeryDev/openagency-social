@@ -171,9 +171,23 @@ describe('Meta replies', () => {
     // A lost answer or a missing permission asks nothing more.
     expect(await like(meta([timeout]).adapter)).toMatchObject({ retryable: true, code: 'platform_error' })
     expect(await like(meta([graphError(403, 200, { message: 'Requires pages_manage_engagement permission' })]).adapter)).toMatchObject({ code: 'missing_permission' })
-    // Instagram has no such call.
-    expect(adapter.likesComments('instagram_account')).toBe(false)
-    expect(await like(meta([]).adapter, true, igAccount)).toMatchObject({ code: 'not_supported' })
+    expect(adapter.likePermission('facebook_page')).toBeNull()
+  })
+
+  it('likes a comment as an Instagram account, with a permission of its own', async () => {
+    const like = (adapter: ReturnType<typeof meta>['adapter'], liked = true) => adapter.likeComment(metaApp, { channel: igAccount, token: 'token-abc', commentExternalId: '17900', liked })
+    const { calls, adapter } = meta([json({ success: true }), json({ success: true })])
+    expect([adapter.likesComments('instagram_account'), adapter.likePermission('instagram_account')]).toEqual([true, 'instagram_manage_engagement'])
+    expect(await like(adapter)).toEqual({ kind: 'done' })
+    expect(await like(adapter, false)).toEqual({ kind: 'done' })
+    expect(calls.map(call => [call.method, call.url.pathname, call.url.searchParams.get('comment_id')])).toEqual([
+      ['POST', `/v26.0/${igAccount.externalId}/likes`, '17900'], ['DELETE', `/v26.0/${igAccount.externalId}/likes`, '17900']])
+    // A refusal is one: Instagram has nothing to check it against.
+    const refused = meta([graphError(403, 200, { message: 'Requires instagram_manage_engagement permission' })])
+    expect(await like(refused.adapter)).toMatchObject({ code: 'missing_permission', permission: 'instagram_manage_engagement' })
+    expect(await like(meta([timeout]).adapter)).toMatchObject({ retryable: true, code: 'platform_error' })
+    // Meta refuses the whole login of an app without it, so it is never asked for by itself.
+    expect(defaultMetaScopes).not.toContain('instagram_manage_engagement')
   })
 
   it('turns the comments of an Instagram post off and on, and reads which it is', async () => {

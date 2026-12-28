@@ -3,7 +3,8 @@ import type { ChannelKind } from '../src/db/schema.js'
 import { BrowserAdapter } from '../src/platforms/browser/adapter.js'
 import { browserRules } from '../src/platforms/browser/rules.js'
 import type { RunnerClient } from '../src/platforms/browser/runner-client.js'
-import { ThreadsAdapter, threadsLength, withBrowser } from '../src/platforms/threads/adapter.js'
+import { ThreadsAdapter, withBrowser } from '../src/platforms/threads/adapter.js'
+import { threadsLength } from '../src/platforms/threads/length.js'
 import { PostGone, RateLimited, ReauthRequired, type FindReplyInput, type MediaInfo, type PublishInput, type ReplyInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { mediaFile } from './fixtures/media.js'
 
@@ -104,6 +105,18 @@ describe('Threads posts', () => {
     expect(check({ poll: ['a', 'b'], format: 'thread' }, [], 'Uno\n---\nDue')).toThrow('no poll')
     expect(check({ poll: ['a', 'b'] }, [], ' ')).toThrow('needs the text')
     expect(adapter.limits()).toMatchObject({ poll: { minOptions: 2, maxOptions: 4, optionMaxLength: 25 }, labels: ['aiGenerated'] })
+  })
+
+  it('refuses more than five different links before the post is made', () => {
+    const { adapter } = threads([])
+    const check = (content: string, settings: Record<string, unknown> = {}) => () => adapter.validateSettings('threads_profile', settings, [], content)
+    const five = 'a.it https://b.it www.c.it d.it/menu e.it'
+    // The same address again is one link, with or without its ending slash.
+    for (const text of [five, `${five} a.it https://b.it/`]) expect(check(text)).not.toThrow()
+    expect(check(`${five} f.it`)).toThrow('The text has 6 links; Threads takes 5')
+    expect(check('Ciao', { firstComment: `${five} f.it` })).toThrow('The first comment has 6 links')
+    expect(check(`Uno a.it\n---\n${five} f.it`, { format: 'thread' })).toThrow('Post 2 of the thread has 6 links')
+    expect(check(`${five}\n---\nf.it g.it`, { format: 'thread' })).not.toThrow()
   })
 
   it('labels what was made with AI: a carousel once, a thread on every post', async () => {
