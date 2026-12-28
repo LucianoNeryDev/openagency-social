@@ -1117,23 +1117,26 @@ genders, countries, cities}}`, for channels that say `showsAudience: true`. Each
 part is `{unit, groups: [{key, value}]}`, the largest group first (ages go up), or
 null where the platform gives none.
 
-| | Instagram (either login) | YouTube |
+| | Instagram (either login), Threads (its own login) | YouTube |
 | --- | --- | --- |
 | `of`, `days` | `followers`, null: who follows it now | `viewers`, 90: who watched in the last 90 days |
 | `ages`, `genders` | `people` | `percent` of the viewers YouTube could tell |
 | `countries` | `people` | `views` |
 | `cities` | `people` | null |
-| Permission | `instagram_manage_insights`, or `instagram_business_manage_insights` with Instagram's own login | `youtube.readonly` and `yt-analytics.readonly`, and the YouTube Analytics API enabled in the Google project |
+| Permission | `instagram_manage_insights`, or `instagram_business_manage_insights` with Instagram's own login; `threads_manage_insights` on Threads | `youtube.readonly` and `yt-analytics.readonly`, and the YouTube Analytics API enabled in the Google project |
 
 A key is an age range (`18-24`, `65+`), `female`, `male` or `other`, a country's
 two-letter ISO code (YouTube's `ZZ` is unknown), or a city as the platform writes
 it. Instagram gives none under 100 followers, at most 45 groups of each, and up to
-48 hours late
+48 hours late. Threads gives none under 100 followers either; its page names
+neither a number of groups nor a delay, and shows no answer, so an answer unlike
+Instagram's is `503` rather than guessed at
 ([Insights](https://developers.facebook.com/docs/instagram-platform/api-reference/instagram-user/insights),
 [Channel reports](https://developers.google.com/youtube/analytics/channel_reports),
-read 2026-12-27).
+read 2026-12-27; [Threads insights](https://developers.facebook.com/docs/threads/insights),
+read 2026-12-28).
 
-It is read when it is asked, four requests on Instagram and three on YouTube, and
+It is read when it is asked, four requests on Instagram and Threads and three on YouTube, and
 never stored. `409 not_supported` on other channels, `409 missing_permission` with
 `detail.permission`, `409 platform_refused` when the platform does not allow it
 (YouTube Analytics not enabled), `409 channel_inactive`, and `503
