@@ -1630,6 +1630,11 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     await set(true)
     const logged = (await db.select().from(events)).filter(event => event.kind.startsWith('job.comments_'))
     expect(logged.map(event => [event.kind, event.detail])).toEqual([['job.comments_closed', { postId: job.postId, byUserId: 'user-1' }], ['job.comments_opened', { postId: job.postId, byUserId: 'user-1' }]])
+    // Whom it was published for goes along.
+    await db.update(jobs).set({ payload: { ...job.payload, settings: { replyAudience: 'followers' } } }).where(eq(jobs.id, job.id))
+    await set(true)
+    expect(meta.switchCalls.at(-1)).toMatchObject({ open: true, replyAudience: 'followers' })
+    await db.update(jobs).set({ payload: job.payload }).where(eq(jobs.id, job.id))
 
     await expect(set(false, 'other-org')).rejects.toMatchObject({ status: 404 })
     meta.switchWith = async () => ({ kind: 'failed', retryable: true, code: 'platform_error', detail: 'no' })

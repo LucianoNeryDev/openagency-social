@@ -418,6 +418,38 @@ describe('Bluesky comments', () => {
     })
   })
 
+  describe('replies to a post, on or off', () => {
+    const own = json({ uri: uri('post'), cid: 'c', value: { text: 'Buongiorno' } })
+    const gate = (value: object = {}) => json({ uri: `at://${me}/app.bsky.feed.threadgate/post`, cid: 'g1', value: { $type: 'app.bsky.feed.threadgate', post: uri('post'), createdAt: '2026-12-26T10:00:00.000Z', ...value } })
+    const rule = (name: string) => ({ $type: `app.bsky.feed.threadgate#${name}` })
+    const input = { channel, token, postExternalId: uri('post') }
+
+    it('says whether anybody can reply', async () => {
+      for (const [answer, open] of [[refused('RecordNotFound'), true], [gate(), true], [gate({ allow: [rule('followerRule')] }), true], [gate({ allow: [] }), false]] as const) {
+        expect(await bluesky([own, answer]).adapter.commentsOpen(app, input)).toEqual({ kind: 'ok', open })
+      }
+      expect(await bluesky([refused('RecordNotFound')]).adapter.commentsOpen(app, input)).toMatchObject({ kind: 'failed', code: 'post_gone' })
+    })
+
+    it('closes them, and opens them again to whom the post was for', async () => {
+      const hiddenReplies = [uri('comment', anna)]
+      const change = async (there: Answer, over: { open: boolean, replyAudience?: 'followers' | 'nobody' }) => {
+        const { adapter, calls } = bluesky([own, there, json({})])
+        expect(await adapter.setCommentsOpen(app, { ...input, ...over })).toEqual({ kind: 'done' })
+        return calls[2]?.body.record
+      }
+      expect(await change(refused('RecordNotFound'), { open: false })).toMatchObject({ post: uri('post'), allow: [] })
+      expect(await change(gate({ hiddenReplies, allow: [rule('mentionRule')] }), { open: false })).toMatchObject({ hiddenReplies, allow: [] })
+      expect(await change(gate({ hiddenReplies, allow: [] }), { open: true, replyAudience: 'followers' })).toMatchObject({ hiddenReplies, allow: [rule('followerRule')] })
+      const everybody = await change(gate({ hiddenReplies, allow: [] }), { open: true, replyAudience: 'nobody' })
+      expect(everybody).toMatchObject({ hiddenReplies })
+      expect(everybody).not.toHaveProperty('allow')
+      // So already: rules set in Bluesky's own app stay.
+      expect(await change(gate({ allow: [rule('followingRule')] }), { open: true })).toBeUndefined()
+      expect(await change(gate({ allow: [] }), { open: false })).toBeUndefined()
+    })
+  })
+
   it('deletes only the account\'s own posts and replies', async () => {
     const { adapter, calls } = bluesky([json({}), json({})])
     expect(await adapter.deletePost(app, { channel, token, postExternalId: uri('post') })).toEqual({ kind: 'done' })

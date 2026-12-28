@@ -7,6 +7,9 @@
   ([docs](docs/api.md#hiding-a-comment)): `hidesComments` is now true for
   `bluesky_account`. Who can reply to the post stays as it was. No new permission, no
   migration. Not yet tried on a live account.
+- **Replies to a Bluesky post can be turned off and on after it is out**, as an Instagram
+  post's comments ([docs](docs/api.md#comments-on-or-off)): `switchesComments` is now
+  true for `bluesky_account`. Not yet tried on a live account.
 - The API guide says which platforms delete and edit posts, like comments and delete
   replies: Bluesky, Threads, LinkedIn and Google were missing.
 - **Who names a Threads profile** (connected with Threads' own login) is read once

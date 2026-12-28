@@ -642,7 +642,11 @@ export type LikeCommentOutcome = HideCommentOutcome
 
 /** Whether people can comment on a post now; `post_gone`: the platform does not find it. */
 export type CommentsOpenOutcome = { kind: 'ok', open: boolean } | Extract<HideCommentOutcome, { kind: 'failed' }>
-export interface SetCommentsOpenInput extends DeletePostInput { open: boolean }
+export interface SetCommentsOpenInput extends DeletePostInput {
+  open: boolean
+  /** Whom the post was published for (`replyAudience`): opening it again goes back to them. Absent: everybody. */
+  replyAudience?: ReplyAudience
+}
 
 /** What a message can be answered with in one tap: the reactions Messenger, Instagram and WhatsApp all offer first; Bluesky takes any emoji. */
 export const messageReactions = ['❤️', '👍', '😂', '😮', '😢', '🙏'] as const

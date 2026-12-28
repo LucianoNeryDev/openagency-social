@@ -851,13 +851,14 @@ still edit. The event log records `job.edited` with IDs only.
 
 ### Comments on or off
 
-`PUT /v1/jobs/:id/comments` lets people comment on an Instagram post this engine
-published, or stops them, at once, as "Disattiva i commenti" does in the app
+`PUT /v1/jobs/:id/comments` lets people comment on an Instagram or Bluesky post this
+engine published, or stops them, at once, as "Disattiva i commenti" does in the app
 (`POST /{ig-media-id}` with `comment_enabled`; the same permission as a reply,
 [reference](https://developers.facebook.com/docs/instagram-platform/reference/instagram-media),
-read 2026-12-26). The comments that are there stay. A channel that takes it says
-`switchesComments`. `GET` reads the answer from Instagram (`is_comment_enabled`)
-each time: it can be changed in the app too, so nothing is stored.
+read 2026-12-26). On Bluesky the record of [who can reply](#who-can-reply) is
+changed: closed, only the account itself can; opened again, whoever the post was
+published for, or everybody. The comments that are there stay. A channel that takes it says
+`switchesComments`. `GET` reads the answer from the platform each time: it can be changed in the app too, so nothing is stored.
 
 A story, whose answers are messages, and every other kind of channel answer
 `409 not_supported`: Meta documents no such switch for a Page's posts. The other
