@@ -18,7 +18,7 @@ import { EngineError } from '../src/errors.js'
 import { publishingHealth } from '../src/jobs/health.js'
 import { AttemptClosedError, PostGone } from '../src/platforms/types.js'
 import { checkVideo } from '../src/platforms/video.js'
-import { keepMedia, maxAudioBytes, maxDocumentBytes, maxImageBytes, mediaChunkBytes, mediaFileBytes, mediaSignature, publicMediaKey, readMedia, sniffMedia, storeMedia } from '../src/media.js'
+import { keepMedia, listMedia, maxAudioBytes, maxDocumentBytes, maxImageBytes, mediaChunkBytes, mediaFileBytes, mediaSignature, publicMediaKey, readMedia, sniffMedia, storeMedia } from '../src/media.js'
 import { collectDueMetrics, nextDay, readMetricDays, readMetricHistory, readMetrics } from '../src/metrics.js'
 import { listDeletedPosts } from '../src/post-deletion.js'
 import {
@@ -565,7 +565,10 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       await keepMedia(context, org, [draft], later(1))
       expect(await keepMedia(context, 'another-org', [forgotten], later(7))).toEqual({ missing: [forgotten] })
       for (const until of [now, later(32)]) await expect(keepMedia(context, org, [draft], until)).rejects.toMatchObject({ status: 400, code: 'invalid_until' })
+      expect((await listMedia(db, org, [forgotten, gone, draft])).media.map(file => file.id)).toEqual([forgotten, draft])
+      expect(await listMedia(db, 'another-org', [draft])).toEqual({ media: [] })
       expect(await applyRetention({ ...context, now: () => later(6) })).toMatchObject({ media: 1 })
+      expect(await listMedia(db, org, [forgotten, draft])).toEqual({ media: [{ id: draft, name: 'a.png', mimeType: 'image/png', sizeBytes: png.length, width: null, height: null, durationMs: null }] })
       expect((await db.select({ id: media.id }).from(media)).map(row => row.id)).toEqual([draft])
       expect(await applyRetention({ ...context, now: () => later(8) })).toMatchObject({ media: 1 })
       expect(await db.select().from(media)).toEqual([])

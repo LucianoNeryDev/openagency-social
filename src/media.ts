@@ -216,6 +216,13 @@ export async function keepMedia(context: EngineContext, organizationId: string, 
   return { missing: unique.filter(id => !found.has(id)) }
 }
 
+/** Which of these files the tenant still has: one that retention deleted is left out. */
+export async function listMedia(executor: Executor, organizationId: string, ids: string[]) {
+  const rows = await executor.select({ id: media.id, name: media.name, mimeType: media.mimeType, sizeBytes: media.sizeBytes, width: media.width, height: media.height,
+    durationMs: media.durationMs }).from(media).where(and(eq(media.organizationId, organizationId), inArray(media.id, ids)))
+  return { media: ids.flatMap(id => rows.find(row => row.id === id) ?? []) }
+}
+
 /** Metadata of the tenant's media, in the order given. Throws when one is missing or foreign. */
 export async function loadMediaInfo(executor: Executor, organizationId: string, ids: string[]): Promise<MediaInfo[]> {
   if (!ids.length) return []

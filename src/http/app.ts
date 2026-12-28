@@ -20,7 +20,7 @@ import { cancelJobs, checkPostForChannels, listJobAttempts, listJobs, reconcileJ
 import { answeringHealth, publishingHealth } from '../jobs/health.js'
 import type { WorkerHealth } from '../jobs/worker.js'
 import { errorFields, log } from '../log.js'
-import { byteRange, documentType, keepMedia, maxMediaBytes, readMedia, savedAs, storeMedia } from '../media.js'
+import { byteRange, documentType, keepMedia, listMedia, maxMediaBytes, readMedia, savedAs, storeMedia } from '../media.js'
 import { RateLimited } from '../platforms/types.js'
 import { retryAfterSeconds } from '../pause.js'
 import { readChannelMetrics } from '../channel-metrics.js'
@@ -121,6 +121,8 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     setResponseStatus(event, 201)
     return storeMedia(context, org, name, String(getRequestHeader(event, 'content-type') ?? '').split(';')[0]!.trim(), event.node.req)
   }))
+  router.get('/v1/tenants/:org/media', authed(async event => listMedia(context.db, organizationId.parse(getRouterParam(event, 'org')),
+    [...new Set(queries.media.parse(getQuery(event)).ids)])))
   router.post('/v1/tenants/:org/media/keep', authed(async event => {
     const body = bodies.keepMedia.parse(await readJson(event))
     return keepMedia(context, organizationId.parse(getRouterParam(event, 'org')), body.mediaIds, new Date(body.until))

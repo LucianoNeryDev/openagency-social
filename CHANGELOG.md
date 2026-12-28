@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `GET /v1/tenants/:org/media?ids=` says which files are still there, so a media
+  library need not offer one that retention deleted ([docs](docs/api.md#media)). No
+  migration.
 - **Files of posts still waiting are no longer deleted after 7 days**: the control plane
   says which files its drafts, approvals and recurring posts use
   (`POST /v1/tenants/:org/media/keep`), up to 31 days ahead and as often as it needs
