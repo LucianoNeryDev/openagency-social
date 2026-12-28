@@ -12,7 +12,7 @@ import {
   emojiOf, messageReactions, PostGone, ReauthRequired, replyAudiences, type AccessExpiry, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult,
   type ChannelCredential, type ChannelLimits, type ChannelTarget, type ConnectedAccount, type ConversationMessagesInput, type ConversationsInput,
   type ConversationsResult, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindMessageInput,
-  type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentOutcome, type LikeCommentInput, type LikeCommentOutcome, type MediaFile,
+  type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentInput, type HideCommentOutcome, type LikeCommentInput, type LikeCommentOutcome, type MediaFile,
   type MediaInfo, type MentionAnswerInput, type MentionsResult, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformMessage, type PlatformPostType,
   type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyAudience, type ReplyInput, type ReplyOutcome,
   type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome,
@@ -44,6 +44,13 @@ const likeCollection = 'app.bsky.feed.like'
 const gateCollection = 'app.bsky.feed.threadgate'
 /** Its rules; an empty list lets nobody reply but the account itself. */
 const gateRules: Record<ReplyAudience, readonly string[]> = { mentioned: ['mentionRule'], following: ['followingRule'], followers: ['followerRule'], nobody: [] }
+
+/** Read whole and written back whole, so what it says besides stays: `allow` absent lets everybody reply, and must stay absent. */
+const gateSchema = z.object({ cid: z.string().min(1).max(200), value: z.looseObject({ hiddenReplies: z.array(z.string().max(8_192)).optional() }) })
+/** What the lexicon takes for a thread (read 2026-12-28). */
+const maxHiddenReplies = 300
+/** Tries when the record changes between the read and the write, as when its owner hides another in Bluesky's app. */
+const gateTries = 3
 
 /** Access tokens last about two hours; the session behind them ends after some weeks without a renewal. */
 const refreshBeforeMs = 15 * 60_000
@@ -574,6 +581,51 @@ export class BlueskyAdapter implements PlatformAdapter {
       const found = pickOwnReply(candidates, input)
       return found.kind === 'not_found' ? { kind: 'ambiguous', detail: 'The account wrote too many newer posts to read them all' } : found
     })
+  }
+
+  /**
+   * "Hide reply for everyone": the reply's address goes in the thread's own
+   * record of who can reply, or comes out of it. Bluesky then keeps the reply
+   * behind "Show hidden replies"; nothing is deleted.
+   */
+  async hideComment(_app: ResolvedProviderApp | null, input: HideCommentInput): Promise<HideCommentOutcome> {
+    const { token, channel, commentExternalId: comment } = input
+    const refused = (code: string, detail: string, retryable = false): HideCommentOutcome => ({ kind: 'failed', retryable, code, detail })
+    try {
+      const [post] = await this.posts(token, [comment])
+      if (!post) return refused('comment_gone', 'Bluesky no longer has this comment')
+      const root = post.record.reply?.root.uri
+      const address = root ? postAddress(root) : null
+      if (address?.repo !== channel.externalId) return refused('rejected', 'The thread is not this account\'s')
+      for (let tries = 0; tries < gateTries; tries++) {
+        const gate = await this.gate(token, channel, address.rkey)
+        const hidden = gate?.value.hiddenReplies ?? []
+        if (hidden.includes(comment) === input.hidden) return { kind: 'done' }
+        if (input.hidden && hidden.length >= maxHiddenReplies) return refused('rejected', `Bluesky hides at most ${maxHiddenReplies} replies of a thread`)
+        const record = { ...gate?.value ?? { $type: gateCollection, post: root, createdAt: new Date().toISOString() },
+          hiddenReplies: input.hidden ? [...hidden, comment] : hidden.filter(uri => uri !== comment) }
+        try {
+          // `swapRecord`: only over the record just read, or, when null, only where there is none.
+          await this.client.procedure('com.atproto.repo.putRecord', { token, json: { repo: channel.externalId, collection: gateCollection, rkey: address.rkey, record, swapRecord: gate?.cid ?? null } })
+          return { kind: 'done' }
+        } catch (error) {
+          if (!(error instanceof BlueskyError) || error.failure.kind !== 'http' || error.failure.error !== 'InvalidSwap') throw error
+        }
+      }
+      return refused('conflict', 'The thread\'s settings kept changing', true)
+    } catch (error) {
+      return refusedReply(classify(error, false)) as HideCommentOutcome
+    }
+  }
+
+  /** Who can reply to a thread of the account, and what is hidden in it; null when nothing was ever set. */
+  private async gate(token: string, channel: ChannelTarget, rkey: string) {
+    try {
+      return gateSchema.parse(await this.client.query('com.atproto.repo.getRecord', { token, query: { repo: channel.externalId, collection: gateCollection, rkey } }))
+    } catch (error) {
+      if (error instanceof BlueskyError && error.failure.kind === 'http' && error.failure.error === 'RecordNotFound') return null
+      throw error
+    }
   }
 
   likesComments(kind: ChannelKind) {

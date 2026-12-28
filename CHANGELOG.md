@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A reply on Bluesky can be hidden for everyone**, and shown again, as a comment on
+  Facebook, Instagram, YouTube and Threads already can
+  ([docs](docs/api.md#hiding-a-comment)): `hidesComments` is now true for
+  `bluesky_account`. Who can reply to the post stays as it was. No new permission, no
+  migration. Not yet tried on a live account.
+- The API guide says which platforms delete and edit posts, like comments and delete
+  replies: Bluesky, Threads, LinkedIn and Google were missing.
 - **Who names a Threads profile** (connected with Threads' own login) is read once
   an hour with the other mentions, and can be answered from here
   ([docs](docs/api.md#mentions)). The Threads login asks for
