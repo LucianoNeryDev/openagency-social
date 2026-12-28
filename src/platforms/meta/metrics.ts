@@ -278,7 +278,10 @@ const demographicsSchema = z.object({ data: z.array(z.object({ total_value: z.ob
   dimension_keys: z.array(z.string()),
   results: z.array(z.object({ dimension_values: z.array(z.string()), value: count })).default([]),
 })).default([]) }).optional() })) })
-const genderNames: Record<string, string> = { F: 'female', M: 'male', U: 'other' }
+/** Instagram says `F`, `M` and `U`; Threads does not document its words, so only the first letter counts. */
+const genderNames: Record<string, string> = { f: 'female', m: 'male' }
+const genderName = (value: string) => genderNames[value.charAt(0).toLowerCase()] ?? 'other'
+type Breakdown = 'age' | 'gender' | 'country' | 'city'
 
 /**
  * Who follows an Instagram account
@@ -289,14 +292,19 @@ const genderNames: Record<string, string> = { F: 'female', M: 'male', U: 'other'
  * part. When followers are online is left out: the page says neither the time
  * zone of the hours nor their shape.
  */
-export async function instagramAudience(graph: GraphClient, call: GraphCall, userId: string, permission: string): Promise<PlatformAudience | { refused: string }> {
-  const read = async (breakdown: 'age' | 'gender' | 'country' | 'city'): Promise<AudiencePart | null | 'refused'> => {
+export function instagramAudience(graph: GraphClient, call: GraphCall, userId: string, permission: string) {
+  return followerAudience(breakdown => graph.request('GET', `/${userId}/insights`, { ...call,
+    query: { metric: 'follower_demographics', period: 'lifetime', metric_type: 'total_value', breakdown } }), permission)
+}
+
+/** Meta's `follower_demographics` in the engine's terms, for the networks that give it. */
+export async function followerAudience(ask: (breakdown: Breakdown) => Promise<unknown>, permission: string): Promise<PlatformAudience | { refused: string }> {
+  const read = async (breakdown: Breakdown): Promise<AudiencePart | null | 'refused'> => {
     try {
-      const { data } = demographicsSchema.parse(await graph.request('GET', `/${userId}/insights`, { ...call,
-        query: { metric: 'follower_demographics', period: 'lifetime', metric_type: 'total_value', breakdown } }))
+      const { data } = demographicsSchema.parse(await ask(breakdown))
       const groups = (data[0]?.total_value?.breakdowns ?? []).flatMap(({ dimension_keys: keys, results }) => results.flatMap(({ dimension_values: values, value }) => {
         const key = values[keys.indexOf(breakdown)]?.trim().slice(0, 200)
-        return key && value > 0 ? [{ key: breakdown === 'gender' ? genderNames[key] ?? 'other' : key, value }] : []
+        return key && value > 0 ? [{ key: breakdown === 'gender' ? genderName(key) : key, value }] : []
       }))
       if (!groups.length) return null
       return { unit: 'people', groups: groups.sort((a, b) => breakdown === 'age' ? Number.parseInt(a.key, 10) - Number.parseInt(b.key, 10) : b.value - a.value) }

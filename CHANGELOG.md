@@ -12,6 +12,10 @@
   true for `bluesky_account`. Not yet tried on a live account.
 - The API guide says which platforms delete and edit posts, like comments and delete
   replies: Bluesky, Threads, LinkedIn and Google were missing.
+- **Who follows a Threads profile** (connected with Threads' own login), by age,
+  gender, country and city, from 100 followers up
+  ([docs](docs/api.md#who-follows-or-watches-a-channel)). No new permission, no
+  migration. Meta shows no example of the answer: not yet tried on a live account.
 - **Who names a Threads profile** (connected with Threads' own login) is read once
   an hour with the other mentions, and can be answered from here
   ([docs](docs/api.md#mentions)). The Threads login asks for

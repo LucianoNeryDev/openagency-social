@@ -301,6 +301,33 @@ describe('Threads numbers', () => {
   })
 })
 
+describe('Threads followers', () => {
+  const groups = (key: string, results: Array<[string, number]>) => json({ data: [{ name: 'follower_demographics', total_value: { breakdowns: [
+    { dimension_keys: [key], results: results.map(([value, people]) => ({ dimension_values: [value], value: people })) }] } }] })
+
+  it('reads who follows the profile, one breakdown at a time', async () => {
+    const { adapter, calls } = threads([groups('age', [['25-34', 90], ['18-24', 30]]), groups('gender', [['M', 40], ['female', 80], ['U', 4]]),
+      groups('country', [['CH', 5], ['IT', 119]]), groups('city', [['Lecce, Puglia', 60]])])
+    expect(adapter.limits()).toMatchObject({ showsAudience: true })
+    expect(await adapter.audience(app, { channel, token })).toEqual({ of: 'followers', days: null,
+      ages: { unit: 'people', groups: [{ key: '18-24', value: 30 }, { key: '25-34', value: 90 }] },
+      genders: { unit: 'people', groups: [{ key: 'female', value: 80 }, { key: 'male', value: 40 }, { key: 'other', value: 4 }] },
+      countries: { unit: 'people', groups: [{ key: 'IT', value: 119 }, { key: 'CH', value: 5 }] },
+      cities: { unit: 'people', groups: [{ key: 'Lecce, Puglia', value: 60 }] } })
+    expect(calls.map(call => [call.request, call.url.searchParams.get('metric'), call.url.searchParams.get('breakdown')]))
+      .toEqual(['age', 'gender', 'country', 'city'].map(breakdown => [`GET /v1.0/${user}/threads_insights`, 'follower_demographics', breakdown]))
+  })
+
+  it('says there are none for a small profile, names a missing permission, and guesses nothing from an answer it does not know', async () => {
+    const four = (answer: Answer) => threads(Array.from({ length: 4 }, () => answer)).adapter.audience(app, { channel, token })
+    const none = { of: 'followers', days: null, ages: null, genders: null, countries: null, cities: null }
+    expect(await four(json({ data: [] }))).toEqual(none)
+    expect(await four(refused(100))).toEqual(none)
+    expect(await four(refused(10))).toEqual({ refused: 'threads_manage_insights' })
+    await expect(four(json({ data: [{ name: 'follower_demographics', total_value: { breakdowns: [{ by: 'age' }] } }] }))).rejects.toThrow()
+  })
+})
+
 describe('Threads both ways', () => {
   it('sends each kind of channel its own way, and offers only what it can do', async () => {
     const submit = vi.fn(async () => ({ id: 'r1', state: 'succeeded', receipt: { externalId: 'abc' } }))
@@ -316,6 +343,7 @@ describe('Threads both ways', () => {
 
     expect(both.limits('threads_profile').formats).toEqual(['post', 'thread'])
     expect(both.limits('threads_account').formats).toEqual(['post', 'thread'])
+    expect([both.limits('threads_profile').showsAudience, both.limits('threads_account').showsAudience]).toEqual([true, undefined])
     expect([both.moderates!('threads_profile'), both.moderates!('threads_account')]).toEqual([true, false])
     expect([both.replyRules!('threads_profile')?.permission, both.replyRules!('threads_account')?.permission]).toEqual(['threads_manage_replies', 'browser'])
     expect([both.mentionAnswerRules!('threads_profile', 'mention')?.maxLength, both.mentionAnswerRules!('threads_account', 'mention')]).toEqual([500, null])
