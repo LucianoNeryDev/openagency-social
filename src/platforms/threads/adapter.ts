@@ -6,7 +6,7 @@ import { checkFormat, firstCommentSchema, formatOf, formatsOf, splitThread, thre
 import { classify, guardRateLimit, watchUsage } from '../meta/classify.js'
 import { GraphClient, GraphError, graphTime, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
 import type { ContainerPoll } from '../meta/instagram.js'
-import { orGone } from '../meta/metrics.js'
+import { followerAudience, orGone } from '../meta/metrics.js'
 import { tokenExpiry, tokenExpiryFields } from '../meta/token-expiry.js'
 import { mentionsOrRefused } from '../meta/mentions.js'
 import { classifyReply, switched } from '../meta/replies.js'
@@ -29,6 +29,7 @@ export const defaultThreadsScopes = ['threads_basic', 'threads_content_publish',
 const replyPermission = 'threads_manage_replies'
 const deletePermission = 'threads_delete'
 const mentionsPermission = 'threads_manage_mentions'
+const insightsPermission = 'threads_manage_insights'
 /** Newest posts asked for per read; Threads gives at most 100. */
 const mentionsPerRead = '50'
 
@@ -186,7 +187,7 @@ export class ThreadsAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: threadsMaxLength, maxMedia: maxCarouselItems, firstCommentMaxLength: threadsMaxLength, describesPhotos: true, replyAudiences: audiences, topicMaxLength, ...formatsOf('threads_profile') }
+    return { maxLength: threadsMaxLength, maxMedia: maxCarouselItems, firstCommentMaxLength: threadsMaxLength, describesPhotos: true, replyAudiences: audiences, topicMaxLength, showsAudience: true, ...formatsOf('threads_profile') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {
@@ -353,6 +354,16 @@ export class ThreadsAdapter implements PlatformAdapter {
       return { values: { ...(followers === undefined ? {} : { followers }), ...(views === undefined ? {} : { views }) },
         unavailable: [...(followers === undefined ? ['followers' as const] : []), ...(views === undefined ? ['views' as const] : [])] }
     })
+  }
+
+  /**
+   * Who follows the profile: `follower_demographics`, one breakdown per request,
+   * none under 100 followers (threads/insights, read 2026-12-28). The page
+   * shows no answer; it is read as Instagram's, which has the same metric.
+   */
+  async audience(_app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token'>) {
+    return guardRateLimit(() => followerAudience(breakdown => this.graph.request('GET', `/${input.channel.externalId}/threads_insights`,
+      { token: input.token, query: { metric: 'follower_demographics', breakdown } }), insightsPermission))
   }
 
   /** The numbers Threads gives, by its own names; none without `threads_manage_insights`. Of a series, the newest day that ended by `now`. */
@@ -569,6 +580,8 @@ export function withBrowser(api: ThreadsAdapter, browser: PlatformAdapter): Plat
     reconcile: (app, input) => of(input.channel.kind).reconcile(app, input),
     metrics: (app, input) => api.metrics(app, input),
     accountMetrics: (app, input) => api.accountMetrics(app, input),
+    // Only a profile says `showsAudience`.
+    audience: (app, input) => api.audience(app, input),
     accountActivity: (app, input) => of(input.channel.kind).accountActivity!(app, input),
     // Only a profile with a provider app is read (src/mentions.ts).
     mentions: (app, input) => api.mentions(app, input),
