@@ -101,8 +101,8 @@ describe.skipIf(!required)('searching conversations and comments', () => {
   it('finds comments by their text or author', async () => {
     const { id } = await channel()
     const [job] = await db.insert(jobs).values({ organizationId: org, postId: randomUUID(), revision: 1, channelId: id, payload: {} as never, payloadHash: 'x', publishAt: at(0), notBefore: at(0), state: 'published' }).returning()
-    const comment = async (minute: number, text: string, author: { name?: string, handle?: string }) => {
-      const [row] = await db.insert(postResponses).values({ organizationId: org, channelId: id, jobId: job!.id, externalId: randomUUID(), text, authorName: author.name ?? null,
+    const comment = async (minute: number, text: string, author: { name?: string, handle?: string }, parent?: string) => {
+      const [row] = await db.insert(postResponses).values({ organizationId: org, channelId: id, jobId: job!.id, externalId: `c-${minute}`, parentExternalId: parent ?? null, text, authorName: author.name ?? null,
         authorHandle: author.handle ?? null, publishedAt: at(minute), firstSeenAt: at(minute), updatedAt: at(minute) }).returning()
       return row!.id
     }
@@ -117,6 +117,21 @@ describe.skipIf(!required)('searching conversations and comments', () => {
     expect((await read('responses', { search: 'costa', limit: '1' })).body).toMatchObject({ search: 'costa', next: expect.any(String) as unknown })
     expect((await read('responses', { search: 'costa' }, `org-${randomUUID()}`)).body.responses).toEqual([])
     expect((await read('responses', {})).body).not.toHaveProperty('search')
+    expect((await read('responses', {})).body).not.toHaveProperty('around')
+
+    // The rest of the threads: what a found one answers, and what was answered to either.
+    const answer = await comment(4, 'Venti euro', { name: 'Bottega' }, 'c-1')
+    const thanks = await comment(5, 'Grazie!', { name: 'Mario Rossi' }, 'c-1')
+    await comment(6, 'Anche a me', { name: 'Luca' }, 'c-3')
+    const thread = async (search: string) => {
+      const { body } = await read('responses', { search })
+      return [body.responses, body.around].map(list => (list as Array<{ id: string }>).map(value => value.id))
+    }
+    expect(await thread('quanto')).toEqual([[price], [thanks, answer]])
+    expect(await thread('venti')).toEqual([[answer], [thanks, price]])
+    expect(await thread('rossi')).toEqual([[thanks, praise, price], [answer]])
+    expect(await thread('pochissimo')).toEqual([[praise], []])
+    expect(await thread('100%')).toEqual([[], []])
     await db.delete(jobs).where(eq(jobs.id, job!.id))
   })
 })
