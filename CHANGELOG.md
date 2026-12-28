@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A link in a first comment or a reply on Bluesky shows its preview card**, as one in a
+  post does. A card's picture has 30 seconds to upload, then the card goes without it.
 - **Polls on Threads**: `settings.poll`, 2 to 4 answers under a text post of a
   `threads_profile` ([docs](docs/api.md#polls-on-threads)); such a channel says `poll` with
   the limits. The same channels take the **AI label** (`settings.aiGenerated`), on every
