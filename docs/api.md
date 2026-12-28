@@ -742,7 +742,8 @@ bytes. Settings:
 `title` (1 to 100 characters) is required; the rest are optional, with
 `privacy` `public`, `unlisted` or `private` (default `public`) and
 `madeForKids` defaulting to false. Titles and descriptions may not contain `<`
-or `>`. The video may use any common codec (H.264, HEVC, AV1, VP9, VP8,
+or `>`. Up to 30 `tags` of up to 100 characters, 500 together as YouTube counts
+them: a comma between two, and two more for one with a space. The video may use any common codec (H.264, HEVC, AV1, VP9, VP8,
 MPEG-4 Part 2, ProRes) and last up to 12 hours; a channel YouTube has not
 verified is held to 15 minutes, which only the upload reveals. A square or
 vertical video up to three minutes long becomes a Short; a longer one is an

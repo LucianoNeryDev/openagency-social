@@ -66,6 +66,8 @@ export const youtubeVideoRules: VideoRules = {
 export const shortMaxMs = 180_000
 /** YouTube rejects angle brackets in titles and descriptions. */
 const plain = (value: string) => !/[<>]/.test(value)
+/** The length of a video's tags as YouTube counts it: the commas between them, and quotation marks around one with a space. */
+const tagsLength = (tags: string[]) => tags.reduce((total, tag) => total + tag.length + (/\s/.test(tag) ? 2 : 0), Math.max(0, tags.length - 1))
 
 function checkDescription(content: string) {
   if (!plain(content) || Buffer.byteLength(content) > 5_000) throw invalid('content_too_long', 'YouTube descriptions are up to 5,000 bytes, without < or >')
@@ -77,7 +79,7 @@ export const youtubeSettingsSchema = z.strictObject({
   title: z.string().trim().min(1).max(400).refine(title => Array.from(title).length <= 100, 'title too long').refine(plain, 'no angle brackets'),
   privacy: z.enum(['public', 'unlisted', 'private']).default('public'),
   madeForKids: z.boolean().default(false),
-  tags: z.array(z.string().trim().min(1).max(100).refine(plain)).max(30).refine(tags => tags.join(',').length <= 500, 'tags too long').default([]),
+  tags: z.array(z.string().trim().min(1).max(100).refine(plain)).max(30).refine(tags => tagsLength(tags) <= 500, 'tags too long').default([]),
   // YouTube's video category, for example 20 (Gaming) or 1 (Film & Animation).
   categoryId: z.string().regex(/^\d{1,3}$/).optional(),
   // Altered or synthetic content that looks realistic. `aiGenerated` is its name on every platform (docs/api.md#ai-and-paid-partnership-labels).

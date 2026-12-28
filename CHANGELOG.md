@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **YouTube tags are counted as YouTube counts them**: one with a space costs two characters more.
+  Tags over 500 only by that count passed here and failed at YouTube.
 - **Facebook reels and YouTube videos can say they were made with AI**, and YouTube videos
   that a brand paid for them ([docs](docs/api.md#ai-and-paid-partnership-labels)): the same
   `aiGenerated` and `paidPartnership` as on Instagram, named in the channel's `labels`. No
