@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Files of posts still waiting are no longer deleted after 7 days**: the control plane
+  says which files its drafts, approvals and recurring posts use
+  (`POST /v1/tenants/:org/media/keep`), up to 31 days ahead and as often as it needs
+  ([docs](docs/api.md#media)). Until it does, nothing changes. Migration
+  `0066_media_kept`.
 - **A sound can be sent in a chat** (what a phone or a browser records, an M4A), up to
   25 MB on Messenger and Instagram and 16 MB on WhatsApp, numbers and linked accounts
   ([docs](docs/api.md#photos-videos-sounds-and-pdfs)): `messages.audio` says where. The

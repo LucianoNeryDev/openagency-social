@@ -463,6 +463,13 @@
       "when": 1798481317058,
       "tag": "0065_chat_sounds",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1798483529688,
+      "tag": "0066_media_kept",
+      "breakpoints": true
     }
   ]
 }

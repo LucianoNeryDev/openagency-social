@@ -1,7 +1,7 @@
 import { errorFields, log } from './log.js'
 import { createHash, createHmac, hkdfSync } from 'node:crypto'
 import { and, eq, inArray, sql } from 'drizzle-orm'
-import { recordEvent, type EngineContext } from './context.js'
+import { clock, recordEvent, type EngineContext } from './context.js'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import type { Executor } from './db/client.js'
 import { media, mediaChunks } from './db/schema.js'
@@ -195,6 +195,25 @@ export async function storeMedia(context: EngineContext, organizationId: string,
     await recordEvent(transaction, { organizationId, kind: 'media.stored', detail: { mediaId: id, sizeBytes: total } })
     return row!
   })
+}
+
+/** How far ahead a file may be kept: whoever still needs it asks again before. */
+export const maxMediaKeepDays = 31
+
+/**
+ * Keeps files a draft, a post waiting for approval or a recurring post still uses, which the engine knows nothing of:
+ * retention leaves them until `until`. A later date stays. Answers which are gone (or never were the tenant's).
+ */
+export async function keepMedia(context: EngineContext, organizationId: string, ids: string[], until: Date) {
+  const now = clock(context).getTime()
+  if (until.getTime() <= now || until.getTime() > now + maxMediaKeepDays * 86_400_000) {
+    throw invalid('invalid_until', `until must be in the next ${maxMediaKeepDays} days`)
+  }
+  const unique = [...new Set(ids)]
+  const kept = await context.db.update(media).set({ keptUntil: sql`greatest(${media.keptUntil}, ${until.toISOString()}::timestamptz)` })
+    .where(and(eq(media.organizationId, organizationId), inArray(media.id, unique))).returning({ id: media.id })
+  const found = new Set(kept.map(row => row.id))
+  return { missing: unique.filter(id => !found.has(id)) }
 }
 
 /** Metadata of the tenant's media, in the order given. Throws when one is missing or foreign. */

@@ -124,6 +124,14 @@ queued, running or uncertain job is never deleted. Submitting a job that
 names an expired file is `404 not_found`, and `GET` of it is `404`: upload
 it again.
 
+The engine does not know what waits on the control plane: a draft, a post out for
+approval, a recurring post. `POST /v1/tenants/:org/media/keep` with
+`{ "mediaIds": [...], "until": "2027-01-15T00:00:00Z" }` (up to 500 files, up to 31
+days ahead) keeps their files until then, and answers the ones that are gone as
+`{ "missing": [...] }`. Ask again before `until` for as long as they are needed; an
+earlier date never shortens a later one, and a file nobody asks for any more goes by
+the rules above. Kept files count towards the quota.
+
 `GET /v1/tenants/:org/media/:id` streams the raw bytes. The dashboard API uses
 it to serve signed public URLs, because Instagram fetches images from a URL.
 A `Range` of bytes is answered with `206` and that part alone, one past the end
