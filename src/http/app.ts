@@ -20,7 +20,7 @@ import { cancelJobs, checkPostForChannels, listJobAttempts, listJobs, reconcileJ
 import { answeringHealth, publishingHealth } from '../jobs/health.js'
 import type { WorkerHealth } from '../jobs/worker.js'
 import { errorFields, log } from '../log.js'
-import { byteRange, documentType, maxMediaBytes, readMedia, savedAs, storeMedia } from '../media.js'
+import { byteRange, documentType, keepMedia, maxMediaBytes, readMedia, savedAs, storeMedia } from '../media.js'
 import { RateLimited } from '../platforms/types.js'
 import { retryAfterSeconds } from '../pause.js'
 import { readChannelMetrics } from '../channel-metrics.js'
@@ -120,6 +120,10 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     if (Number(getRequestHeader(event, 'content-length') ?? 0) > maxMediaBytes) throw new EngineError(413, 'too_large', 'Request body too large')
     setResponseStatus(event, 201)
     return storeMedia(context, org, name, String(getRequestHeader(event, 'content-type') ?? '').split(';')[0]!.trim(), event.node.req)
+  }))
+  router.post('/v1/tenants/:org/media/keep', authed(async event => {
+    const body = bodies.keepMedia.parse(await readJson(event))
+    return keepMedia(context, organizationId.parse(getRouterParam(event, 'org')), body.mediaIds, new Date(body.until))
   }))
   // Bytes for the dashboard's previews and its signed public media route, whole or the part a video player asks for.
   router.get('/v1/tenants/:org/media/:media', authed(async event => {

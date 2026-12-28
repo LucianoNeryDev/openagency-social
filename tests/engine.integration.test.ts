@@ -18,7 +18,7 @@ import { EngineError } from '../src/errors.js'
 import { publishingHealth } from '../src/jobs/health.js'
 import { AttemptClosedError, PostGone } from '../src/platforms/types.js'
 import { checkVideo } from '../src/platforms/video.js'
-import { maxAudioBytes, maxDocumentBytes, maxImageBytes, mediaChunkBytes, mediaFileBytes, mediaSignature, publicMediaKey, readMedia, sniffMedia, storeMedia } from '../src/media.js'
+import { keepMedia, maxAudioBytes, maxDocumentBytes, maxImageBytes, mediaChunkBytes, mediaFileBytes, mediaSignature, publicMediaKey, readMedia, sniffMedia, storeMedia } from '../src/media.js'
 import { collectDueMetrics, nextDay, readMetricDays, readMetricHistory, readMetrics } from '../src/metrics.js'
 import { listDeletedPosts } from '../src/post-deletion.js'
 import {
@@ -549,6 +549,27 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
   describe('media', () => {
     const mp4Head = Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypisom')])
     async function* pieces(...values: Buffer[]) { yield* values }
+
+    it('leaves the files the control plane still needs, until the time it said', async () => {
+      const day = 86_400_000
+      const later = (days: number) => new Date(now.getTime() + days * day)
+      const file = async () => {
+        const stored = await storeMedia(context, org, 'a.png', 'image/png', png)
+        await db.update(media).set({ createdAt: later(-40) }).where(eq(media.id, stored.id))
+        return stored.id
+      }
+      const [draft, forgotten] = [await file(), await file()]
+      const gone = randomUUID()
+      expect(await keepMedia(context, org, [draft, draft, gone], later(7))).toEqual({ missing: [gone] })
+      // An earlier date does not shorten it, and another tenant cannot touch it.
+      await keepMedia(context, org, [draft], later(1))
+      expect(await keepMedia(context, 'another-org', [forgotten], later(7))).toEqual({ missing: [forgotten] })
+      for (const until of [now, later(32)]) await expect(keepMedia(context, org, [draft], until)).rejects.toMatchObject({ status: 400, code: 'invalid_until' })
+      expect(await applyRetention({ ...context, now: () => later(6) })).toMatchObject({ media: 1 })
+      expect((await db.select({ id: media.id }).from(media)).map(row => row.id)).toEqual([draft])
+      expect(await applyRetention({ ...context, now: () => later(8) })).toMatchObject({ media: 1 })
+      expect(await db.select().from(media)).toEqual([])
+    })
 
     it('deletes media no open or recent job names, keeps the rest, and caps what a tenant stores', async () => {
       const [channel] = await connect()
