@@ -166,6 +166,9 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     await notFound('GET /v1/tenants/:org/channels/:channel/audience', tenantB(`/channels/${ids.channel}/audience`))
     await notFound('POST /v1/tenants/:org/channels/:channel/disable', tenantB(`/channels/${ids.channel}/disable`))
     await notFound('GET /v1/tenants/:org/media/:media', tenantB(`/media/${ids.media}`))
+    expect(await call('GET /v1/tenants/:org/media', tenantB(`/media?ids=${ids.media}`))).toMatchObject({ status: 200, body: { media: [] } })
+    expect(await call('POST /v1/tenants/:org/media/keep', tenantB('/media/keep'), { body: { mediaIds: [ids.media], until: new Date(now.getTime() + 86_400_000).toISOString() } }))
+      .toMatchObject({ status: 200, body: { missing: [ids.media] } })
     await notFound('POST /v1/tenants/:org/browser-accounts/:account/login', tenantB(`/browser-accounts/${ids.browserAccount}/login`))
     await notFound('GET /v1/tenants/:org/browser-accounts/:account/login/:action', tenantB(`/browser-accounts/${ids.browserAccount}/login/${randomUUID()}`))
     await notFound('POST /v1/jobs', '/v1/jobs', { body: { organizationId: b, postId: 'post-b', revision: 1, approvedByUserId: 'user-b', approvedAt: now.toISOString(),
@@ -261,7 +264,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     expect(await db.select().from(learnedAnswers).where(eq(learnedAnswers.id, ids.learned))).toHaveLength(1)
     const [webhook] = await db.select().from(webhooks).where(eq(webhooks.id, ids.webhook))
     expect(webhook!.status).toBe('active')
-    expect(await db.select().from(media).where(eq(media.id, ids.media))).toHaveLength(1)
+    expect(await db.select({ keptUntil: media.keptUntil }).from(media).where(eq(media.id, ids.media))).toEqual([{ keptUntil: null }])
     expect(await db.select().from(conversations).where(eq(conversations.id, ids.conversation))).toHaveLength(1)
 
     // B's pause names A's channel, but a pause applies to the tenant that set it: A's queued job is still claimed.

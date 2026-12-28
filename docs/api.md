@@ -23,7 +23,7 @@ request cannot succeed later: it also answers `detail.restart: true`, and
 | `POST /v1/connect/start` | `{organizationId, providerAppId, accountIds?}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. `accountIds` is for [Google Business Profile](#google-business-profile) alone (`400 not_supported` elsewhere). |
 | `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `400 missing_permission` when the person did not approve, on Google's page, what a YouTube channel cannot do without: publishing videos and reading itself; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
 | `POST /v1/connect/choice` | `{organizationId, state}` → `{providerAppId, accounts}`: what a login that answered `409 choose_account` [offers to pick from](#google-business-profile). |
-| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, maxCollaborators?, maxUserTags?, takesLocation?, takesMusic?, takesTrial?, showsAudience?, labels?, replyAudiences?, topicMaxLength?, poll?, formats?, describesPhotos, replies, privateReplies, hidesComments, likesComments, switchesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `maxCollaborators`: how many accounts a post can [invite as co-authors](#collaborators-on-instagram); absent where none. `maxUserTags`: how many [people](#people-tagged-on-instagram) a photo, reel or story can tag; absent where none. `takesLocation`: a post can say the [place](#the-place-of-an-instagram-post) it is at. `takesMusic`: a reel can play a [track](#music-under-a-reel) of the platform's library; `takesTrial`: a reel can be [tried](#trial-reels) on people who do not follow the account first; `labels`: what a post can [declare](#ai-and-paid-partnership-labels), `aiGenerated` or `paidPartnership`; each absent where not. `showsAudience`: the platform says [who follows or watches](#who-follows-or-watches-a-channel) it; absent where not. `replyAudiences`: who a post can leave its [replies](#who-can-reply) to; `topicMaxLength`: the longest [topic](#the-topic-of-a-threads-post) it can carry; `poll`: `{minOptions, maxOptions, optionMaxLength}` of the [poll](#polls-on-threads-and-instagram) a post can carry; each absent where it takes none. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
+| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, maxCollaborators?, maxUserTags?, takesLocation?, takesMusic?, takesTrial?, choosesNotification?, showsAudience?, labels?, replyAudiences?, topicMaxLength?, poll?, formats?, describesPhotos, replies, privateReplies, hidesComments, likesComments, switchesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `maxCollaborators`: how many accounts a post can [invite as co-authors](#collaborators-on-instagram); absent where none. `maxUserTags`: how many [people](#people-tagged-on-instagram) a photo, reel or story can tag; absent where none. `takesLocation`: a post can say the [place](#the-place-of-an-instagram-post) it is at. `takesMusic`: a reel can play a [track](#music-under-a-reel) of the platform's library; `takesTrial`: a reel can be [tried](#trial-reels) on people who do not follow the account first; `choosesNotification`: a video can go out without YouTube telling the subscribers (`settings.notifySubscribers: false`); `labels`: what a post can [declare](#ai-and-paid-partnership-labels), `aiGenerated` or `paidPartnership`; each absent where not. `showsAudience`: the platform says [who follows or watches](#who-follows-or-watches-a-channel) it; absent where not. `replyAudiences`: who a post can leave its [replies](#who-can-reply) to; `topicMaxLength`: the longest [topic](#the-topic-of-a-threads-post) it can carry; `poll`: `{minOptions, maxOptions, optionMaxLength}` of the [poll](#polls-on-threads-and-instagram) a post can carry; each absent where it takes none. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
 | `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?, timeZone?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in the organization's `timeZone`: an IANA name such as `America/New_York`, written exactly as the database lists it, `Europe/Rome` until one is set. A `PUT` without `maxPostsPerChannelPerDay` or `timeZone` keeps the stored one; `GET` and `PUT` answer both. Any other name, a UTC offset included, is refused (`invalid_time_zone`). The zone cannot change while any job of the tenant is `queued`, `running` or `uncertain` (`409 time_zone_has_queued_jobs`, nothing in the request is stored); a `PUT` that omits or repeats the stored zone still works. |
@@ -85,10 +85,13 @@ login (`connect/finish`) brings it back.
 ## Media
 
 `POST /v1/tenants/:org/media?name=<file name>` with a raw JPEG or PNG body of
-at most 10 MB, an MP4 or MOV of at most 1 GB, or a PDF of at most 25 MB, and `Content-Type` matching the
-file (`video/mp4` and `video/quicktime` both do for either video). A PDF is only for
-[messages](#photos-videos-and-pdfs): a post that names one is `400 unsupported_media`.
-Its name is kept to 200 characters and always ends in `.pdf`.
+at most 10 MB, an MP4 or MOV of at most 1 GB, or a PDF or an M4A of at most 25 MB, and
+`Content-Type` matching the file (`video/mp4` and `video/quicktime` both do for either
+video; `audio/mp4`, `audio/x-m4a` and `audio/m4a` for an M4A, stored as `audio/mp4`).
+PDFs and sounds are only for [messages](#photos-videos-sounds-and-pdfs): a post that
+names one is `400 unsupported_media`. Their names are kept to 200 characters and always
+end in `.pdf` and `.m4a`. An M4A is AAC sound in an MP4 without pictures, what phones and
+browsers record; anything else called a sound is `400 invalid_media`.
 The body may be chunked; the file is stored as it arrives, 16 MiB at a time.
 Returns `201 {id, name, mimeType, sizeBytes, width, height, durationMs,
 videoCodec, audioCodec}`; the pixel size comes from the file header and is
@@ -97,7 +100,7 @@ the file arrives (before or after the media data): `durationMs`, the first
 video track's display size after its rotation, and the codecs as MP4
 sample entries (`avc1` H.264, `hvc1`/`hev1` HEVC, `av01`, `vp09`; `mp4a`
 AAC, `Opus`), null when there is no such track or the file does not say.
-Images and PDFs have null there.
+A sound has only its length and `audioCodec`; images and PDFs have null there.
 
 A MOV (QuickTime, what an iPhone records) is stored as an MP4, its name ending
 in `.mp4`: H.264 or HEVC video and AAC sound are the same data in both, so only
@@ -120,6 +123,18 @@ upload, and a file whose jobs are all settled goes `MEDIA_RETENTION_DAYS`
 queued, running or uncertain job is never deleted. Submitting a job that
 names an expired file is `404 not_found`, and `GET` of it is `404`: upload
 it again.
+
+The engine does not know what waits on the control plane: a draft, a post out for
+approval, a recurring post. `POST /v1/tenants/:org/media/keep` with
+`{ "mediaIds": [...], "until": "2027-01-15T00:00:00Z" }` (up to 500 files, up to 31
+days ahead) keeps their files until then, and answers the ones that are gone as
+`{ "missing": [...] }`. Ask again before `until` for as long as they are needed; an
+earlier date never shortens a later one, and a file nobody asks for any more goes by
+the rules above. Kept files count towards the quota.
+
+`GET /v1/tenants/:org/media?ids=<id>,<id>` (up to 100) says which files are still there:
+`{ "media": [{ "id", "name", "mimeType", "sizeBytes", "width", "height", "durationMs" }] }`,
+in the order asked, without those that are gone.
 
 `GET /v1/tenants/:org/media/:id` streams the raw bytes. The dashboard API uses
 it to serve signed public URLs, because Instagram fetches images from a URL.
@@ -738,12 +753,17 @@ bytes. Settings:
 
 ```json
 { "title": "…", "privacy": "public", "madeForKids": false, "tags": ["…"],
-  "categoryId": "20", "aiGenerated": false, "paidPartnership": false, "format": "short" }
+  "categoryId": "20", "aiGenerated": false, "paidPartnership": false, "notifySubscribers": true,
+  "format": "short" }
 ```
 
 `title` (1 to 100 characters) is required; the rest are optional, with
 `privacy` `public`, `unlisted` or `private` (default `public`) and
-`madeForKids` defaulting to false. Titles and descriptions may not contain `<`
+`madeForKids` defaulting to false. `notifySubscribers: false` publishes the video without
+YouTube telling the channel's subscribers
+([Videos: insert](https://developers.google.com/youtube/v3/docs/videos/insert), read
+2026-12-28); without it YouTube tells them, as in YouTube Studio. It counts at the upload
+only. Channels that take it say `choosesNotification: true`. Titles and descriptions may not contain `<`
 or `>`. Up to 30 `tags` of up to 100 characters, 500 together as YouTube counts
 them: a comma between two, and two more for one with a space. The video may use any common codec (H.264, HEVC, AV1, VP9, VP8,
 MPEG-4 Part 2, ProRes) and last up to 12 hours; a channel YouTube has not
@@ -1803,7 +1823,7 @@ share whose address is the post's page has no `mediaId`. The other answers are l
 
 ```text
 digest     = sha256(JSON.stringify(['social-message-v1', conversationId, text]))
-             sha256(JSON.stringify(['social-message-photo-v1', conversationId, mediaId]))  (a photo, a video or a PDF)
+             sha256(JSON.stringify(['social-message-photo-v1', conversationId, mediaId]))  (a photo, a video, a sound or a PDF)
              sha256(JSON.stringify(['social-message-quote-v1', conversationId, replyToId, text]))  (a text that quotes a message)
 requestKey = sha256(JSON.stringify(['social-message-send-v1', organizationId, messageId, revision, digest]))
 ```
@@ -1847,14 +1867,15 @@ stored or was deleted; absent when it answers none. WhatsApp and Bluesky say it
 of every message; on Messenger and Instagram it is known only of what the engine
 sent. An answer to a WhatsApp status has none.
 
-#### Photos, videos and PDFs
+#### Photos, videos, sounds and PDFs
 
-A message is text, one photo, one video or one PDF, never two of them: `mediaId` names a
-JPEG, PNG, MP4 or PDF from `POST /v1/tenants/:org/media`, and `text` is then empty. A channel whose
-`messages` has `photo`, `video` or `document` (`{mimeTypes, maxBytes}`) takes them:
+A message is text, one photo, one video, one sound or one PDF, never two of them: `mediaId` names a
+JPEG, PNG, MP4, M4A or PDF from `POST /v1/tenants/:org/media`, and `text` is then empty. A channel whose
+`messages` has `photo`, `video`, `audio` or `document` (`{mimeTypes, maxBytes}`) takes them:
 Messenger and Instagram photos up to 8 MB and videos up to 25 MB, WhatsApp
 photos up to 5 MB and videos up to 16 MB, H.264 with AAC sound or none
-(`videoCodecs`, `audioCodecs`), PDFs up to 25 MB on all of them; browser accounts and Bluesky do not. Messenger,
+(`videoCodecs`, `audioCodecs`), PDFs up to 25 MB on all of them, and sounds up to 25 MB, 16 MB
+on WhatsApp; browser accounts and Bluesky do not. Messenger,
 Instagram and WhatsApp business numbers do not without `PUBLIC_MEDIA_URL`
 either, since the platform fetches the file from a signed link that lasts an
 hour; a linked WhatsApp account uploads the file itself. An upload that fails
@@ -1862,6 +1883,11 @@ sent nothing and is tried again (`photo_upload_failed`, whatever the file). File
 go out beside texts, one at a time, so a slow one holds up no other
 conversation; in its own a text due after it waits for it. Either is always approved by a person (`approvedVia`
 `automation` is refused).
+
+A sound is an M4A. On WhatsApp it plays in the chat as a sound; the round voice message
+would have to be Opus in an Ogg file, which few recorders write. Instagram names AAC, M4A,
+WAV and MP4 up to 25 MB; for Messenger no document names types or a limit, so the same holds
+there.
 
 WhatsApp shows a PDF under the name it was uploaded with. Messenger and Instagram
 get only its link and say nowhere which name they show; `GET /v1/tenants/:org/media/:id`
@@ -1871,15 +1897,15 @@ for Messenger the engine keeps to the same, and WhatsApp's own limit is 100 MB.
 
 They cannot be told apart in a conversation, so an `uncertain` one is never
 settled as sent by itself on Messenger and Instagram: once the account has a
-photo, video or document there since the attempt the looks stop (`ambiguous`) and a person
+photo, video, sound or document there since the attempt the looks stop (`ambiguous`) and a person
 decides. The file stays as long as a post's would: until the message is
 settled and `MEDIA_RETENTION_DAYS` past `sendAt`.
 
 Refusals of a submission: `400 text_too_long` (`detail.maxLength`,
-`detail.unit`: `characters` or `bytes`), `photo_too_large`, `video_too_large` and
-`document_too_large` (`detail.maxBytes`), `unsupported_media` (not a JPEG, PNG, MP4 or PDF),
+`detail.unit`: `characters` or `bytes`), `photo_too_large`, `video_too_large`,
+`audio_too_large` and `document_too_large` (`detail.maxBytes`), `unsupported_media` (not a JPEG, PNG, MP4, M4A or PDF),
 `unsupported_codec`, `409 photo_not_supported`, `video_not_supported`,
-`document_not_supported`, `400 digest_mismatch`,
+`audio_not_supported`, `document_not_supported`, `400 digest_mismatch`,
 `request_key_mismatch`, `invalid_send_at`; `404 not_found` (the
 conversation); `409 missing_permission` (`detail.permission`), `paused`,
 `channel_inactive`, `not_supported`, `recipient_unknown` (the platform named

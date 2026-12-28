@@ -240,7 +240,7 @@ export class WhatsAppLinks {
     return { cancelled: true }
   }
 
-  /** One text message, photo, video or PDF from a linked account. */
+  /** One text message, photo, video, sound or PDF from a linked account. */
   async send(input: SendMessageInput): Promise<SendMessageOutcome> {
     if (!linkedRecipientPattern.test(input.recipientExternalId)) {
       return { kind: 'failed', retryable: false, code: 'recipient_unknown', detail: 'Not a WhatsApp address' }

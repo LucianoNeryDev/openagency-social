@@ -128,11 +128,12 @@ describe('Meta direct messages', () => {
     const { adapter } = meta([])
     const photo = { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 8 * 1024 * 1024 }
     const video = { mimeTypes: ['video/mp4'], maxBytes: 25 * 1024 * 1024 }
+    const audio = { mimeTypes: ['audio/mp4'], maxBytes: 25 * 1024 * 1024 }
     const document = { mimeTypes: ['application/pdf'], maxBytes: 25 * 1024 * 1024 }
-    expect(adapter.messageRules('facebook_page')).toEqual({ platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo, video, document, reactions: true, quotes: true, privateReplyDays: 7 })
-    expect(adapter.messageRules('instagram_account')).toEqual({ platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo, video, document, reactions: true, quotes: true, privateReplyDays: 7 })
+    expect(adapter.messageRules('facebook_page')).toEqual({ platform: 'messenger', permission: 'pages_messaging', maxLength: 2_000, unit: 'characters', photo, video, audio, document, reactions: true, quotes: true, privateReplyDays: 7 })
+    expect(adapter.messageRules('instagram_account')).toEqual({ platform: 'instagram', permission: 'instagram_manage_messages', maxLength: 1_000, unit: 'bytes', photo, video, audio, document, reactions: true, quotes: true, privateReplyDays: 7 })
     expect(instagramLogin([]).adapter.messageRules('instagram_account'))
-      .toEqual({ platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes', photo, video, document, reactions: true, quotes: true, privateReplyDays: 7 })
+      .toEqual({ platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes', photo, video, audio, document, reactions: true, quotes: true, privateReplyDays: 7 })
   })
 
   it('lists a Page\'s Messenger conversations with the other participant', async () => {
@@ -255,15 +256,27 @@ describe('Meta direct messages', () => {
     expect(JSON.parse((login.calls[0]!.body as URLSearchParams).get('message')!)).toMatchObject({ attachment: { type: 'file' } })
   })
 
+  it('sends a sound by its link', async () => {
+    const sound = (channel: SendMessageInput['channel']) => ({ ...sendInput(channel), text: '', audioUrl: 'https://dash-api.example.com/m/4?signature=x' })
+    const { adapter, calls } = meta([json({ message_id: 'm_9' }), graphError(400, 100, { error_subcode: 2018008 })])
+    expect(await adapter.sendMessage(metaApp, sound(page))).toEqual({ kind: 'sent', externalId: 'm_9' })
+    expect(JSON.parse((calls[0]!.body as URLSearchParams).get('message')!)).toEqual({ attachment: { type: 'audio', payload: { url: 'https://dash-api.example.com/m/4?signature=x' } } })
+    expect(await adapter.sendMessage(metaApp, sound(page))).toMatchObject({ kind: 'failed', retryable: false, code: 'audio_refused' })
+    const login = instagramLogin([json({ message_id: 'aWdf9' })])
+    expect(await login.adapter.sendMessage(instagramApp, sound(igAccount))).toEqual({ kind: 'sent', externalId: 'aWdf9' })
+    expect(JSON.parse((login.calls[0]!.body as URLSearchParams).get('message')!)).toMatchObject({ attachment: { type: 'audio' } })
+  })
+
   it('looks only at the brand\'s own files for an uncertain one', async () => {
     const thread = (data: unknown[]) => json({ messages: { data } })
     const mine = { id: 'm_9', created_time: '2030-01-01T10:01:00+0000', from: { id: page.externalId }, message: '' }
     const image = { attachments: { data: [{ mime_type: 'image/jpeg', image_data: { url: 'https://x.test' } }] } }
     const look = (data: unknown[]) => meta([thread(data)]).adapter.findMessage(metaApp, findInput(page, { text: '', file: true }))
-    expect(await look([mine, { ...mine, id: 'm_8', attachments: { data: [{ mime_type: 'audio/mp4' }] } }])).toEqual({ kind: 'not_found' })
+    expect(await look([mine, { ...mine, id: 'm_8', attachments: { data: [{}] } }])).toEqual({ kind: 'not_found' })
     expect(await look([{ ...mine, ...image }, { ...mine, ...image, id: 'm_8', from: { id: '2400' } }])).toEqual({ kind: 'found', externalId: 'm_9' })
     expect(await look([{ ...mine, attachments: { data: [{ mime_type: 'video/mp4', video_data: { url: 'https://x.test' } }] } }])).toEqual({ kind: 'found', externalId: 'm_9' })
     expect(await look([{ ...mine, attachments: { data: [{ mime_type: 'application/pdf', name: 'listino.pdf', file_url: 'https://x.test' }] } }])).toEqual({ kind: 'found', externalId: 'm_9' })
+    expect(await look([{ ...mine, attachments: { data: [{ mime_type: 'audio/mp4', file_url: 'https://x.test' }] } }])).toEqual({ kind: 'found', externalId: 'm_9' })
   })
 
   it('is uncertain only when the message may exist, and tells the window, permissions and rate limits apart', async () => {

@@ -6,7 +6,7 @@ import makeWASocket, {
 } from 'baileys'
 import type { DeliveryStatus, MessageAttachment } from '../../db/schema.js'
 import { errorFields, log } from '../../log.js'
-import { emojiOf, type QuotedMessage } from '../types.js'
+import { emojiOf, type MessageFile, type QuotedMessage } from '../types.js'
 import { linkedMediaId, NumberRefusedError, type LinkAuthStore, type LinkCloseReason, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedReaction, type LinkedStatus, type LinkedTransport } from './linked.js'
 
 // The linked-device protocol, through Baileys. It is not an official WhatsApp
@@ -16,6 +16,13 @@ const maxTextLength = 5_000
 const maxNameLength = 200
 /** Sent texts kept so WhatsApp can ask for one again when the other phone could not decrypt it. */
 const maxRemembered = 200
+
+/** A file as Baileys takes it. A sound goes as one, not as a voice message (`ptt`), which WhatsApp's apps expect in Opus. */
+function uploadContent({ bytes, mimeType, name }: MessageFile) {
+  if (mimeType === 'application/pdf') return { document: bytes, fileName: name }
+  if (mimeType.startsWith('audio/')) return { audio: bytes }
+  return mimeType.startsWith('video/') ? { video: bytes } : { image: bytes }
+}
 
 /** Baileys logs keys and message contents at its lower levels: none of it is kept. */
 const quiet = {
@@ -250,7 +257,7 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
       if (sent?.message) remember(messageId, sent.message)
     },
     async upload(file) {
-      const message = await prepareWAMessageMedia({ ...(file.mimeType === 'application/pdf' ? { document: file.bytes, fileName: file.name } : file.mimeType.startsWith('video/') ? { video: file.bytes } : { image: file.bytes }), mimetype: file.mimeType,
+      const message = await prepareWAMessageMedia({ ...uploadContent(file), mimetype: file.mimeType,
         ...(file.width && file.height ? { width: file.width, height: file.height } : {}) }, { upload: socket.waUploadToServer, logger: quiet })
       return {
         async deliver(recipient, messageId) {

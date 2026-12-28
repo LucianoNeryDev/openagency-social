@@ -392,6 +392,8 @@ export interface ChannelLimits {
   showsAudience?: true
   /** A reel can be tried on people who do not follow the account first (`settings.trial`); absent where not. */
   takesTrial?: true
+  /** A post can go out without telling the subscribers (`settings.notifySubscribers: false`); absent where it cannot say. */
+  choosesNotification?: true
   /** The labels a post can carry: made with AI (`settings.aiGenerated`), paid for by a brand (`settings.paidPartnership`); absent where none. */
   labels?: readonly PostLabel[]
   /** Who a post can leave its replies to (`settings.replyAudience`), beside everyone; absent where it cannot say. */
@@ -741,9 +743,11 @@ export interface MessageRules {
   photo?: PhotoRules
   /** The videos a message may be, one each; none without it. */
   video?: MessageVideoRules
+  /** The sounds a message may be, one each; none without it. */
+  audio?: PhotoRules
   /** The PDFs a message may be, one each; none without it. */
   document?: PhotoRules
-  /** A photo, video or PDF is handed over as its bytes (`SendMessageInput.file`), not as a public link the platform fetches. */
+  /** A photo, video, sound or PDF is handed over as its bytes (`SendMessageInput.file`), not as a public link the platform fetches. */
   fileBytes?: true
   /** The channel can react to a message (`reactToMessage`). */
   reactions?: true
@@ -851,11 +855,12 @@ export interface SendMessageInput {
   token: string
   /** The participant's PSID or IGSID; on WhatsApp their phone number (wa_id) or business-scoped user ID. */
   recipientExternalId: string
-  /** Empty when the message is a photo, a video or a PDF. */
+  /** Empty when the message is a photo, a video, a sound or a PDF. */
   text: string
-  /** A photo, a video or a PDF in place of text: a signed, short-lived link the platform fetches. */
+  /** A photo, a video, a sound or a PDF in place of text: a signed, short-lived link the platform fetches. */
   photoUrl?: string
   videoUrl?: string
+  audioUrl?: string
   document?: { url: string, name: string }
   /** The same as its bytes, where the rules say `fileBytes`. */
   file?: MessageFile
@@ -886,7 +891,7 @@ export interface FindMessageInput {
   attemptId?: string
   conversationExternalId: string
   text: string
-  /** The message was a photo, a video or a PDF: look for the account's messages with one and no text. */
+  /** The message was a photo, a video, a sound or a PDF: look for the account's messages with one and no text. */
   file?: true
   /** Only messages created at or after this instant. */
   since: Date
@@ -1039,7 +1044,7 @@ export interface PlatformAdapter {
   conversations?(app: ResolvedProviderApp | null, input: ConversationsInput): Promise<ConversationsResult>
   /** The newest messages of one conversation (20 at most), newest first. Reads only. */
   conversationMessages?(app: ResolvedProviderApp | null, input: ConversationMessagesInput): Promise<PlatformMessage[]>
-  /** Sends one text message, one photo, one video or one PDF to the participant: a single platform request. */
+  /** Sends one text message, one photo, one video, one sound or one PDF to the participant: a single platform request. */
   sendMessage?(app: ResolvedProviderApp | null, input: SendMessageInput): Promise<SendMessageOutcome>
   /** Reacts to a message the person sent, replacing the account's earlier reaction, or takes it away. */
   reactToMessage?(app: ResolvedProviderApp | null, input: MessageReactionInput): Promise<MessageReactionOutcome>

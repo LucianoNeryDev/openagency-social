@@ -1,0 +1,1 @@
+ALTER TABLE "media" ADD COLUMN "kept_until" timestamp with time zone;

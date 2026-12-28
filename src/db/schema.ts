@@ -177,9 +177,11 @@ export const media = pgTable('media', {
   audioCodec: text('audio_codec'),
   // Files stored before media_chunks keep their bytes here; newer ones leave it null.
   data: bytea('data'),
+  /** Something not sent yet still uses the file, says the control plane (`keepMedia`): retention leaves it until then. */
+  keptUntil: timestamp('kept_until', { withTimezone: true }),
   createdAt: createdAt(),
 }, table => [
-  check('media_mime_type', oneOf('mime_type', ['image/jpeg', 'image/png', 'video/mp4', 'application/pdf'])),
+  check('media_mime_type', oneOf('mime_type', ['image/jpeg', 'image/png', 'video/mp4', 'application/pdf', 'audio/mp4'])),
   index('media_organization').on(table.organizationId),
 ])
 

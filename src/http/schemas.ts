@@ -47,6 +47,8 @@ export const bodies = {
   eraseTenant: z.strictObject({ confirm: organizationId }),
   publishing: z.strictObject({ paused: z.boolean(), pausedChannelIds: z.array(z.uuid()).max(1_000),
     maxPostsPerChannelPerDay: z.number().int().min(1).max(100).optional(), timeZone: z.string().min(1).max(64).optional() }),
+  /** Files something not sent yet still uses. */
+  keepMedia: z.strictObject({ mediaIds: z.array(z.uuid()).min(1).max(500), until: z.iso.datetime({ offset: true }) }),
   /** One revision of a post: cancel and restore. */
   revision: z.strictObject({ organizationId, postId: identifier, revision: z.number().int().positive() }),
   watchResponses: z.strictObject({ jobIds: z.array(z.uuid()).min(1).max(20) }),
@@ -71,6 +73,7 @@ const search = z.string().trim().min(1).max(maxSearchLength).regex(/^\P{Cc}*$/u)
 
 export const queries = {
   mediaUpload: z.object({ name: z.string().min(1).max(255).regex(/^[^/\\\r\n]+$/) }),
+  media: z.object({ ids: uuidList(100) }),
   audio: z.object({ q: z.string().trim().max(200).optional(), kind: z.enum(audioKinds).default('music') }),
   jobs: z.object({ organizationId, postId: identifier }),
   jobAttempts: z.object({ organizationId, jobIds: uuidList(20) }),

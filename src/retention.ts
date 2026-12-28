@@ -56,7 +56,8 @@ const settledJobStates = ['published', 'failed', 'cancelled'] as const
 /**
  * Media no queued, running or uncertain job (or photo message) refers to, and
  * no job published or message sent (or due) within `mediaDays`, once older than `unusedMediaHours`: a file no
- * post ever used goes after that, one used by a post `mediaDays` after it.
+ * post ever used goes after that, one used by a post `mediaDays` after it. One
+ * the control plane keeps (`keepMedia`) stays until the time it said.
  * Each file is locked, checked again and deleted in its own transaction; a
  * submission locks the media it names, so it either sees the file gone or
  * keeps it.
@@ -64,7 +65,7 @@ const settledJobStates = ['published', 'failed', 'cancelled'] as const
 async function expireMedia(context: EngineContext, now: number, settings: RetentionSettings) {
   const uploadedBefore = new Date(now - settings.unusedMediaHours * 3_600_000)
   const usedSince = new Date(now - settings.mediaDays * dayMs)
-  const unreferenced = sql`not exists (select 1 from ${jobs} where ${jobs.organizationId} = ${media.organizationId}
+  const unreferenced = sql`(${media.keptUntil} is null or ${media.keptUntil} < ${new Date(now)}) and not exists (select 1 from ${jobs} where ${jobs.organizationId} = ${media.organizationId}
     and jsonb_exists(${jobs.payload}->'mediaIds', ${media.id}::text)
     and (${jobs.state} not in ('published', 'failed', 'cancelled') or ${jobs.publishAt} >= ${usedSince}))
     and not exists (select 1 from ${outgoingMessages} where ${outgoingMessages.mediaId} = ${media.id}
