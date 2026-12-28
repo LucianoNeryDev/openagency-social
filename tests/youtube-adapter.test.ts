@@ -163,6 +163,13 @@ describe('YouTube validation', () => {
     expect(() => adapter.validateSettings('youtube_channel', settings, video({ durationMs: null, videoCodec: null }))).not.toThrow()
   })
 
+  it('counts the tags as YouTube does: the commas, and two more for one with a space', () => {
+    const tagged = (tags: string[]) => () => adapter.validateSettings('youtube_channel', { ...settings, tags }, [info('video/mp4')])
+    const five = Array.from({ length: 5 }, (_, index) => String(index).repeat(99))
+    expect(tagged(five)).not.toThrow()
+    expect(tagged([...five.slice(0, 4), `a ${'b'.repeat(97)}`])).toThrow(expect.objectContaining({ code: 'invalid_settings' }))
+  })
+
   it('takes one MP4 with a title, and optionally a thumbnail', () => {
     expect(() => adapter.validateSettings('youtube_channel', settings, [info('video/mp4')], 'ok')).not.toThrow()
     expect(() => adapter.validateSettings('youtube_channel', settings, [info('video/mp4'), info('image/jpeg')])).not.toThrow()
