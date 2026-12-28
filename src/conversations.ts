@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, inArray, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm'
 import { accessUsable } from './access.js'
 import { withinBudget, type CallBudget } from './budget.js'
 import { channelTarget } from './channels.js'
@@ -16,6 +16,7 @@ import { notifyMentions } from './mentions.js'
 import { RateLimited, ReauthRequired, type MentionPlace, type PlatformAdapter, type PlatformConversation, type PlatformMessage } from './platforms/types.js'
 import { decodeCursor, encodeCursor, notifyComments, responseRetryDelayMs } from './responses.js'
 import { messagesRetentionMs } from './retention.js'
+import { contains, personWords, phoneDigits } from './search.js'
 import { emitWebhookEvents } from './webhooks.js'
 import { markNeedsReauth } from './token-check.js'
 
@@ -329,11 +330,19 @@ export async function collectDueConversations(context: EngineContext, budget?: C
 /**
  * The tenant's conversations, newest first by their last message; `after`
  * continues from the previous page. `lastMessage` is the newest stored one.
+ * `search` keeps those with the words in the person's name, username or phone
+ * number, or in a message, whose newest one is then `match`.
  */
-export async function listConversations(context: EngineContext, organizationId: string, options: { channelId?: string, after?: string, limit: number }) {
+export async function listConversations(context: EngineContext, organizationId: string, options: { channelId?: string, search?: string, after?: string, limit: number }) {
   const after = options.after ? decodeCursor(options.after) : null
+  const { search } = options
+  const phone = search ? phoneDigits(search) : null
+  const written = search ? and(isNull(directMessages.deletedAt), contains(directMessages.text, search)) : undefined
   const rows = await context.db.select().from(conversations)
     .where(and(eq(conversations.organizationId, organizationId), options.channelId ? eq(conversations.channelId, options.channelId) : undefined,
+      search ? or(contains(conversations.participantName, personWords(search)), contains(conversations.participantUsername, personWords(search)),
+        phone ? and(eq(conversations.platform, 'whatsapp'), contains(conversations.participantExternalId, phone)) : undefined,
+        exists(context.db.select({ one: sql`1` }).from(directMessages).where(and(eq(directMessages.conversationId, conversations.id), written)))) : undefined,
       after ? sql`(${conversations.lastMessageAt}, ${conversations.id}) < (${after.firstSeenAt}, ${after.id})` : undefined))
     .orderBy(desc(conversations.lastMessageAt), desc(conversations.id)).limit(options.limit)
   const newest = rows.length ? await context.db.selectDistinctOn([directMessages.conversationId], {
@@ -342,9 +351,16 @@ export async function listConversations(context: EngineContext, organizationId: 
   }).from(directMessages).where(inArray(directMessages.conversationId, rows.map(row => row.id)))
     .orderBy(directMessages.conversationId, desc(directMessages.sentAt), desc(directMessages.id)) : []
   const last = new Map(newest.map(row => [row.conversationId, row]))
+  // The newest message with the words, when it was not the person's name that had them.
+  const matching = search && rows.length ? await context.db.selectDistinctOn([directMessages.conversationId], {
+    conversationId: directMessages.conversationId, id: directMessages.id, direction: directMessages.direction, text: directMessages.text, sentAt: directMessages.sentAt,
+  }).from(directMessages).where(and(inArray(directMessages.conversationId, rows.map(row => row.id)), written))
+    .orderBy(directMessages.conversationId, desc(directMessages.sentAt), desc(directMessages.id)) : []
+  const match = new Map(matching.map(({ conversationId, sentAt, ...message }) => [conversationId, { ...message, sentAt: sentAt.toISOString() }]))
   const end = rows.at(-1)
   return {
-    conversations: rows.map(row => conversationView(row, last.get(row.id) ?? null)),
+    conversations: rows.map(row => ({ ...conversationView(row, last.get(row.id) ?? null), ...(search ? { match: match.get(row.id) ?? null } : {}) })),
+    ...(search ? { search } : {}),
     next: end && rows.length === options.limit ? encodeCursor(end.lastMessageAt, end.id) : null,
   }
 }

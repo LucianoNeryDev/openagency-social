@@ -11,6 +11,7 @@ import { errorFields, log } from './log.js'
 import { notPaused, pauseForRateLimit, SlowDown } from './pause.js'
 import { RateLimited, ReauthRequired, type PlatformResponse } from './platforms/types.js'
 import { responsesRetentionMs } from './retention.js'
+import { contains, personWords } from './search.js'
 import { emitWebhookEvents } from './webhooks.js'
 import { markNeedsReauth } from './token-check.js'
 
@@ -272,14 +273,17 @@ export function decodeCursor(cursor: string) {
  * `limit`, newest first; after one, those first seen since, oldest first, so
  * a client can append; before one, those first seen earlier, newest first.
  * `cursor` goes on from the newest of them, `next` back from the oldest.
+ * `search` keeps those with the words in their text or author.
  * `status` covers the requested jobs, or the newest 500 jobs with stored
  * responses or checked in the last 90 days.
  */
-export async function readResponses(context: EngineContext, organizationId: string, options: { jobIds?: string[], channelId?: string, after?: string, before?: string, limit: number }) {
+export async function readResponses(context: EngineContext, organizationId: string, options: { jobIds?: string[], channelId?: string, search?: string, after?: string, before?: string, limit: number }) {
   const after = options.after ? decodeCursor(options.after) : null
   const before = options.before ? decodeCursor(options.before) : null
   const scope = and(eq(postResponses.organizationId, organizationId), options.jobIds ? inArray(postResponses.jobId, options.jobIds) : undefined,
-    options.channelId ? eq(postResponses.channelId, options.channelId) : undefined)
+    options.channelId ? eq(postResponses.channelId, options.channelId) : undefined,
+    options.search ? or(contains(postResponses.text, options.search), contains(postResponses.authorName, personWords(options.search)),
+      contains(postResponses.authorHandle, personWords(options.search))) : undefined)
   // The dashboard reply a response came from, by the platform's reply ID.
   const replyId = sql<string | null>`(select ${replies.replyId} from ${replies} where ${replies.channelId} = ${postResponses.channelId}
     and ${replies.platformReplyId} = ${postResponses.externalId} limit 1)`
@@ -304,6 +308,7 @@ export async function readResponses(context: EngineContext, organizationId: stri
       fromChannel: response.fromChannel, replyId, hidden: response.hiddenAt !== null, liked: response.likedAt !== null,
     })),
     status: await responseStatus(context, organizationId, statusJobIds),
+    ...(options.search ? { search: options.search } : {}),
     cursor,
     next: oldest && rows.length === options.limit ? encodeCursor(oldest.response.firstSeenAt, oldest.response.id) : null,
   }

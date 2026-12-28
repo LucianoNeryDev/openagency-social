@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Conversations and comments can be searched**: `search` on both lists finds a
+  person by name, username or WhatsApp number, or words in a message or comment,
+  among what is stored ([docs](docs/api.md#searching)). No migration.
 - A signed-in account whose browser does not open on the runner now says so
   (`problem: browser_failed` in the accounts' list), instead of looking like
   a site that changed its page. Its reads and answers wait six hours at a
