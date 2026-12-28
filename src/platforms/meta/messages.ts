@@ -19,6 +19,8 @@ export const metaMessagePhoto: PhotoRules = { mimeTypes: ['image/jpeg', 'image/p
 export const metaMessageVideo: MessageVideoRules = { mimeTypes: ['video/mp4'], maxBytes: 25 * 1024 * 1024 }
 /** Instagram takes PDFs up to 25 MB; for Messenger no document names a limit, so the same holds there. */
 export const metaMessageDocument: PhotoRules = { mimeTypes: ['application/pdf'], maxBytes: 25 * 1024 * 1024 }
+/** Instagram takes AAC, M4A, WAV and MP4 sounds up to 25 MB; Messenger takes sounds, of which no document names types or a limit. */
+export const metaMessageAudio: PhotoRules = { mimeTypes: ['audio/mp4'], maxBytes: 25 * 1024 * 1024 }
 
 const maxNameLength = 200
 const maxTextLength = 5_000
@@ -286,21 +288,21 @@ export function classifyMessage(error: unknown, permission: string): SendMessage
 }
 
 /**
- * One text message, or one photo, video or PDF by its link: `POST /{page-id}/messages` or
+ * One text message, or one photo, video, sound or PDF by its link: `POST /{page-id}/messages` or
  * `/me/messages`, answering within the person's window (`RESPONSE`); `reply_to`
  * names the message a text quotes. Meta
  * fetches the file itself; a link it could not use is a definite refusal.
  */
-export async function sendDirectMessage(graph: GraphClient, call: GraphCall, input: { path: string, recipientExternalId: string, text: string, photoUrl?: string | undefined, videoUrl?: string | undefined, document?: SendMessageInput['document'],
+export async function sendDirectMessage(graph: GraphClient, call: GraphCall, input: { path: string, recipientExternalId: string, text: string, photoUrl?: string | undefined, videoUrl?: string | undefined, audioUrl?: string | undefined, document?: SendMessageInput['document'],
   quotedExternalId?: string | undefined, permission: string }): Promise<SendMessageOutcome> {
-  const url = input.photoUrl ?? input.videoUrl ?? input.document?.url
-  const kind = input.videoUrl ? 'video' : input.document ? 'document' : 'photo'
-  const message = url ? { attachment: { type: { photo: 'image', video: 'video', document: 'file' }[kind], payload: { url } } } : { text: input.text }
+  const url = input.photoUrl ?? input.videoUrl ?? input.audioUrl ?? input.document?.url
+  const kind = input.videoUrl ? 'video' : input.audioUrl ? 'audio' : input.document ? 'document' : 'photo'
+  const message = url ? { attachment: { type: { photo: 'image', video: 'video', audio: 'audio', document: 'file' }[kind], payload: { url } } } : { text: input.text }
   let sent: z.infer<typeof sentSchema>
   try {
     sent = sentSchema.parse(await graph.request('POST', input.path, { ...call,
-      // Meta reads the whole video or document before it answers.
-      ...(input.videoUrl || input.document ? { timeoutMs: graph.timeouts.upload } : {}), form: {
+      // Meta reads the whole file before it answers.
+      ...(input.videoUrl || input.audioUrl || input.document ? { timeoutMs: graph.timeouts.upload } : {}), form: {
       recipient: JSON.stringify({ id: input.recipientExternalId }), messaging_type: 'RESPONSE', message: JSON.stringify(message),
       ...(input.quotedExternalId ? { reply_to: JSON.stringify({ mid: input.quotedExternalId }) } : {}),
     } }))
@@ -363,9 +365,9 @@ export function reactionRefusal(outcome: SendMessageOutcome): MessageReactionOut
   return { kind: 'failed', retryable: true, code: 'platform_error', detail: outcome.kind === 'uncertain' ? outcome.detail : 'Unexpected answer' }
 }
 
-/** The channel's own message with this text (or a photo, video or document of its own) in the conversation's newest 20, for an uncertain send. */
+/** The channel's own message with this text (or a photo, video, sound or document of its own) in the conversation's newest 20, for an uncertain send. */
 export async function findDirectMessage(graph: GraphClient, call: GraphCall, input: FindMessageInput): Promise<FindReplyOutcome> {
   const messages = await readConversationMessages(graph, call, input)
-  const candidates = input.file ? messages.filter(message => message.attachments.some(attachment => ['image', 'video', 'file'].includes(attachment.type))) : messages
+  const candidates = input.file ? messages.filter(message => message.attachments.some(attachment => ['image', 'video', 'audio', 'file'].includes(attachment.type))) : messages
   return pickOwnReply(candidates.map(message => ({ id: message.externalId, text: message.text, createdAt: message.sentAt.getTime(), own: message.fromChannel })), input)
 }

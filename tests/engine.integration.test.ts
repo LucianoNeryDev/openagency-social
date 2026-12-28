@@ -18,7 +18,7 @@ import { EngineError } from '../src/errors.js'
 import { publishingHealth } from '../src/jobs/health.js'
 import { AttemptClosedError, PostGone } from '../src/platforms/types.js'
 import { checkVideo } from '../src/platforms/video.js'
-import { maxDocumentBytes, maxImageBytes, mediaChunkBytes, mediaFileBytes, mediaSignature, publicMediaKey, readMedia, sniffMedia, storeMedia } from '../src/media.js'
+import { maxAudioBytes, maxDocumentBytes, maxImageBytes, mediaChunkBytes, mediaFileBytes, mediaSignature, publicMediaKey, readMedia, sniffMedia, storeMedia } from '../src/media.js'
 import { collectDueMetrics, nextDay, readMetricDays, readMetricHistory, readMetrics } from '../src/metrics.js'
 import { listDeletedPosts } from '../src/post-deletion.js'
 import {
@@ -731,6 +731,21 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       await expect(storeMedia(context, org, 'a.pdf', 'application/pdf', Buffer.from('<html>'))).rejects.toMatchObject({ code: 'invalid_media' })
       await expect(storeMedia(context, org, 'a.pdf', 'application/pdf', Buffer.concat([bytes, Buffer.alloc(maxDocumentBytes)]))).rejects.toMatchObject({ code: 'invalid_media' })
       await expect(submitJobs(context, submission([channel!.id], { mediaIds: [pdf.id] }))).rejects.toMatchObject({ code: 'unsupported_media', detail: { channelId: channel!.id } })
+    })
+
+    it('keeps a sound for a message, whatever phone or browser recorded it, and refuses it in a post', async () => {
+      const [channel] = await connect()
+      const recording = (brand?: string, codecs: { videoCodec?: string | null, audioCodec?: string | null } = {}) => mp4({ videoCodec: null, durationMs: 4_000, ...(brand ? { brand } : {}), ...codecs })
+      const sound = await storeMedia(context, org, 'Nota vocale.M4A', 'audio/x-m4a', recording('M4A '))
+      expect(sound).toMatchObject({ name: 'Nota vocale.m4a', mimeType: 'audio/mp4', width: null, durationMs: 4_000, videoCodec: null, audioCodec: 'mp4a' })
+      expect(await storeMedia(context, org, 'registrazione', 'audio/mp4', recording('iso5'))).toMatchObject({ name: 'registrazione.m4a', mimeType: 'audio/mp4' })
+      // Pictures, another codec, no index, or the wrong name for what it is.
+      for (const [type, bytes] of [['audio/mp4', mp4()], ['audio/mp4', recording('M4A ', { audioCodec: 'Opus' })], ['audio/mp4', recording('M4A ').subarray(0, 40)],
+        ['video/mp4', recording('M4A ')], ['audio/mp4', Buffer.from('%PDF-1.7')], ['audio/ogg', recording('M4A ')]] as const) {
+        await expect(storeMedia(context, org, 'a', type, bytes)).rejects.toMatchObject({ code: 'invalid_media' })
+      }
+      await expect(storeMedia(context, org, 'a', 'audio/mp4', mp4({ videoCodec: null, mdatBytes: maxAudioBytes }))).rejects.toMatchObject({ code: 'invalid_media' })
+      await expect(submitJobs(context, submission([channel!.id], { mediaIds: [sound.id] }))).rejects.toMatchObject({ code: 'unsupported_media', detail: { channelId: channel!.id } })
     })
 
     it('checks media sizes on submit and hands the adapter signed public URLs', async () => {

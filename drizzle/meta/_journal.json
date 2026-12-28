@@ -456,6 +456,13 @@
       "when": 1798478930446,
       "tag": "0064_chat_documents",
       "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1798481317058,
+      "tag": "0065_chat_sounds",
+      "breakpoints": true
     }
   ]
 }

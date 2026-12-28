@@ -31,6 +31,7 @@ import { applyRetention } from '../src/retention.js'
 import { createWebhook } from '../src/webhooks.js'
 import { readAttachment } from '../src/whatsapp.js'
 import { postgresFixture } from './fixtures/postgres.js'
+import { mp4 } from './fixtures/mp4.js'
 
 const required = process.env.REQUIRE_DATABASE_TESTS === 'true'
 const minute = 60_000
@@ -397,6 +398,29 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     expect(meta.sendCalls[0]).not.toHaveProperty('photoUrl')
     expect(meta.sendCalls[0]!.document!.name).toBe('Listino 2027.pdf')
     expect(new URL(meta.sendCalls[0]!.document!.url).pathname).toBe(`/api/social/media/${org}/${input.mediaId}`)
+  })
+
+  it('sends a sound, where the platform takes one', async () => {
+    context.publicMedia = publicMedia()
+    const taken = meta.messageRules('facebook_page')!
+    const { conversation } = await conversationWithInbound()
+    const sound = async (mdatBytes = 64) => {
+      const file = await storeMedia(context, org, 'Nota.m4a', 'audio/mp4', mp4({ videoCodec: null, brand: 'M4A ', mdatBytes }))
+      const digest = messageDigest({ conversationId: conversation.id, text: '', mediaId: file.id })
+      const base = messageFor(conversation.id)
+      return { ...base, digest, requestKey: messageRequestKey(org, base.messageId, 1, digest), text: '', mediaId: file.id }
+    }
+    await expect(submitMessage(context, org, await sound())).rejects.toMatchObject({ code: 'audio_not_supported' })
+    meta.messageRules = () => ({ ...taken, audio: { mimeTypes: ['audio/mp4'], maxBytes: 2_000 } })
+    expect((await listChannels(context, org))[0]!.messages).toMatchObject({ audio: { mimeTypes: ['audio/mp4'], maxBytes: 2_000 } })
+    await expect(submitMessage(context, org, await sound(2_000))).rejects.toMatchObject({ code: 'audio_too_large', detail: { maxBytes: 2_000 } })
+    const input = await sound()
+    await submitMessage(context, org, input)
+    advance(minute)
+    expect(await runMessages(context)).toMatchObject({ sent: 1 })
+    expect(meta.sendCalls).toHaveLength(1)
+    expect(meta.sendCalls[0]).not.toHaveProperty('photoUrl')
+    expect(new URL(meta.sendCalls[0]!.audioUrl!).pathname).toBe(`/api/social/media/${org}/${input.mediaId}`)
   })
 
   it('lets a slow photo or video hold up no other chat, and no text of its own overtake it', async () => {
