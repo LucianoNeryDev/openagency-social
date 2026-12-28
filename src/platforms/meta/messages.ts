@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { MessageAttachment, MessagingPlatform } from '../../db/schema.js'
 import { pickOwnReply } from '../reply-match.js'
 import type {
-  ChannelTarget, ConversationsResult, FindMessageInput, FindReplyOutcome, MediaDownloadInput, MediaDownloadResult, MessageParticipant, MessageReactionInput, MessageReactionOutcome, MessageVideoRules, PhotoRules, PlatformMessage, PrivateReplyInput, ReplyOutcome, SendMessageOutcome,
+  ChannelTarget, ConversationsResult, FindMessageInput, FindReplyOutcome, MediaDownloadInput, MediaDownloadResult, MessageParticipant, MessageReactionInput, MessageReactionOutcome, MessageVideoRules, PhotoRules, PlatformMessage, PrivateReplyInput, ReplyOutcome, SendMessageInput, SendMessageOutcome,
 } from '../types.js'
 import { emojiOf } from '../types.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
@@ -17,6 +17,8 @@ export const conversationMessagesLimit = 20
 export const metaMessagePhoto: PhotoRules = { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 8 * 1024 * 1024 }
 /** The same for a video, of which Meta names no codec. */
 export const metaMessageVideo: MessageVideoRules = { mimeTypes: ['video/mp4'], maxBytes: 25 * 1024 * 1024 }
+/** Instagram takes PDFs up to 25 MB; for Messenger no document names a limit, so the same holds there. */
+export const metaMessageDocument: PhotoRules = { mimeTypes: ['application/pdf'], maxBytes: 25 * 1024 * 1024 }
 
 const maxNameLength = 200
 const maxTextLength = 5_000
@@ -284,26 +286,27 @@ export function classifyMessage(error: unknown, permission: string): SendMessage
 }
 
 /**
- * One text message, or one photo or video by its link: `POST /{page-id}/messages` or
+ * One text message, or one photo, video or PDF by its link: `POST /{page-id}/messages` or
  * `/me/messages`, answering within the person's window (`RESPONSE`); `reply_to`
  * names the message a text quotes. Meta
  * fetches the file itself; a link it could not use is a definite refusal.
  */
-export async function sendDirectMessage(graph: GraphClient, call: GraphCall, input: { path: string, recipientExternalId: string, text: string, photoUrl?: string | undefined, videoUrl?: string | undefined,
+export async function sendDirectMessage(graph: GraphClient, call: GraphCall, input: { path: string, recipientExternalId: string, text: string, photoUrl?: string | undefined, videoUrl?: string | undefined, document?: SendMessageInput['document'],
   quotedExternalId?: string | undefined, permission: string }): Promise<SendMessageOutcome> {
-  const url = input.photoUrl ?? input.videoUrl
-  const message = url ? { attachment: { type: input.videoUrl ? 'video' : 'image', payload: { url } } } : { text: input.text }
+  const url = input.photoUrl ?? input.videoUrl ?? input.document?.url
+  const kind = input.videoUrl ? 'video' : input.document ? 'document' : 'photo'
+  const message = url ? { attachment: { type: { photo: 'image', video: 'video', document: 'file' }[kind], payload: { url } } } : { text: input.text }
   let sent: z.infer<typeof sentSchema>
   try {
     sent = sentSchema.parse(await graph.request('POST', input.path, { ...call,
-      // Meta reads the whole video before it answers.
-      ...(input.videoUrl ? { timeoutMs: graph.timeouts.upload } : {}), form: {
+      // Meta reads the whole video or document before it answers.
+      ...(input.videoUrl || input.document ? { timeoutMs: graph.timeouts.upload } : {}), form: {
       recipient: JSON.stringify({ id: input.recipientExternalId }), messaging_type: 'RESPONSE', message: JSON.stringify(message),
       ...(input.quotedExternalId ? { reply_to: JSON.stringify({ mid: input.quotedExternalId }) } : {}),
     } }))
   } catch (error) {
     const outcome = classifyMessage(error, input.permission)
-    return url && outcome.kind === 'failed' && outcome.code === 'rejected' ? { ...outcome, code: input.videoUrl ? 'video_refused' : 'photo_refused' } : outcome
+    return url && outcome.kind === 'failed' && outcome.code === 'rejected' ? { ...outcome, code: `${kind}_refused` } : outcome
   }
   return { kind: 'sent', externalId: sent.message_id }
 }
@@ -360,9 +363,9 @@ export function reactionRefusal(outcome: SendMessageOutcome): MessageReactionOut
   return { kind: 'failed', retryable: true, code: 'platform_error', detail: outcome.kind === 'uncertain' ? outcome.detail : 'Unexpected answer' }
 }
 
-/** The channel's own message with this text (or a photo or video of its own) in the conversation's newest 20, for an uncertain send. */
+/** The channel's own message with this text (or a photo, video or document of its own) in the conversation's newest 20, for an uncertain send. */
 export async function findDirectMessage(graph: GraphClient, call: GraphCall, input: FindMessageInput): Promise<FindReplyOutcome> {
   const messages = await readConversationMessages(graph, call, input)
-  const candidates = input.file ? messages.filter(message => message.attachments.some(attachment => ['image', 'video'].includes(attachment.type))) : messages
+  const candidates = input.file ? messages.filter(message => message.attachments.some(attachment => ['image', 'video', 'file'].includes(attachment.type))) : messages
   return pickOwnReply(candidates.map(message => ({ id: message.externalId, text: message.text, createdAt: message.sentAt.getTime(), own: message.fromChannel })), input)
 }

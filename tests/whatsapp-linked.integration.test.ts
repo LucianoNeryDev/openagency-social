@@ -263,7 +263,7 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     socket.uploadFails = false
     advance(10 * 60_000)
     expect(await runMessages(context)).toMatchObject({ sent: 1 })
-    expect(socket.photos).toEqual([{ recipient: phone, id: linkedMessageId(queued.id!), mimeType: 'image/png', bytes: png, width: 1, height: 1 }])
+    expect(socket.photos).toEqual([{ recipient: phone, id: linkedMessageId(queued.id!), name: 'menu.png', mimeType: 'image/png', bytes: png, width: 1, height: 1 }])
     expect(socket.sent).toEqual([])
     expect((await listConversationMessages(context, org, conversation!.id, { limit: 10 })).messages[0]).toMatchObject({ direction: 'out', attachments: [{ type: 'image' }] })
 
@@ -274,6 +274,14 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect(await runMessages(context)).toMatchObject({ sent: 1 })
     expect(socket.photos[1]).toMatchObject({ recipient: phone, mimeType: 'video/mp4', bytes: png })
     expect((await listConversationMessages(context, org, conversation!.id, { limit: 10 })).messages[0]).toMatchObject({ direction: 'out', attachments: [{ type: 'video' }] })
+
+    // So does a PDF, with the name the person sees.
+    await db.update(mediaTable).set({ mimeType: 'application/pdf', name: 'menu.pdf' }).where(eq(mediaTable.id, file.id))
+    await submitMessage(context, org, photo())
+    advance(60_000)
+    expect(await runMessages(context)).toMatchObject({ sent: 1 })
+    expect(socket.photos[2]).toMatchObject({ recipient: phone, mimeType: 'application/pdf', name: 'menu.pdf', bytes: png })
+    expect((await listConversationMessages(context, org, conversation!.id, { limit: 10 })).messages[0]).toMatchObject({ direction: 'out', attachments: [{ type: 'file', name: 'menu.pdf' }] })
 
     socket.sendFails = true
     const { message: lost } = await submitMessage(context, org, photo())

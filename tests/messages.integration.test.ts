@@ -374,6 +374,31 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     expect(new URL(meta.sendCalls[0]!.videoUrl!).pathname).toBe(`/api/social/media/${org}/${input.mediaId}`)
   })
 
+  it('sends a PDF with its name, where the platform takes one', async () => {
+    context.publicMedia = publicMedia()
+    const taken = meta.messageRules('facebook_page')!
+    const { conversation } = await conversationWithInbound()
+    const pdf = async (name: string, bytes = 1_500) => {
+      const file = await storeMedia(context, org, name, 'application/pdf', Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.alloc(bytes - 9)]))
+      const digest = messageDigest({ conversationId: conversation.id, text: '', mediaId: file.id })
+      const base = messageFor(conversation.id)
+      return { ...base, digest, requestKey: messageRequestKey(org, base.messageId, 1, digest), text: '', mediaId: file.id }
+    }
+    await expect(submitMessage(context, org, await pdf('listino.pdf'))).rejects.toMatchObject({ code: 'document_not_supported' })
+    meta.messageRules = () => ({ ...taken, document: { mimeTypes: ['application/pdf'], maxBytes: 2_000 } })
+    expect((await listChannels(context, org))[0]!.messages).toMatchObject({ document: { mimeTypes: ['application/pdf'], maxBytes: 2_000 } })
+    await expect(submitMessage(context, org, await pdf('listino.pdf', 2_001))).rejects.toMatchObject({ code: 'document_too_large', detail: { maxBytes: 2_000 } })
+    // Its ending is what some apps open it by.
+    const input = await pdf('Listino 2027')
+    await submitMessage(context, org, input)
+    advance(minute)
+    expect(await runMessages(context)).toMatchObject({ sent: 1 })
+    expect(meta.sendCalls).toHaveLength(1)
+    expect(meta.sendCalls[0]).not.toHaveProperty('photoUrl')
+    expect(meta.sendCalls[0]!.document!.name).toBe('Listino 2027.pdf')
+    expect(new URL(meta.sendCalls[0]!.document!.url).pathname).toBe(`/api/social/media/${org}/${input.mediaId}`)
+  })
+
   it('lets a slow photo or video hold up no other chat, and no text of its own overtake it', async () => {
     context.publicMedia = publicMedia()
     await connect()

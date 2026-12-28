@@ -8,7 +8,7 @@ import { emitJobOutcome } from '../webhooks.js'
 import { channelDriver } from './driver.js'
 import { attempts, channels, jobs, type JobLane, type JobPayload } from '../db/schema.js'
 import { conflict, EngineError, invalid, notFound } from '../errors.js'
-import { loadMediaInfo } from '../media.js'
+import { documentType, loadMediaInfo } from '../media.js'
 import type { MediaInfo } from '../platforms/types.js'
 import { refusal } from '../moderation.js'
 import { replyAvailability } from '../reply-availability.js'
@@ -79,6 +79,7 @@ export type PostToCheck = Pick<SubmitInput, 'organizationId' | 'content' | 'medi
 
 /** Refuses a post its channel would not take as it is written: its settings, text, photos and video. */
 function checkPost(context: EngineContext, channel: typeof channels.$inferSelect, target: SubmitInput['channels'][number], input: Pick<SubmitInput, 'content' | 'mediaIds'>, mediaInfo: MediaInfo[]) {
+  if (mediaInfo.some(file => file.mimeType === documentType)) throw invalid('unsupported_media', 'A post takes photos and videos; a PDF can only be sent in a message', { channelId: channel.id })
   // Instagram, Threads, Google, the browser runner and Facebook's video formats fetch media from PUBLIC_MEDIA_URL: refused now rather than failing when due.
   const fetched = channel.kind === 'instagram_account' || channel.platform === 'instagram' || channel.kind === 'threads_profile' || channel.kind === 'google_location' || channel.browserAccountId
     || (channel.kind === 'facebook_page' && facebookVideoFormats.has(formatOf(target.settings) ?? '') && mediaInfo.some(file => file.mimeType === 'video/mp4'))

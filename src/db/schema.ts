@@ -179,7 +179,7 @@ export const media = pgTable('media', {
   data: bytea('data'),
   createdAt: createdAt(),
 }, table => [
-  check('media_mime_type', oneOf('mime_type', ['image/jpeg', 'image/png', 'video/mp4'])),
+  check('media_mime_type', oneOf('mime_type', ['image/jpeg', 'image/png', 'video/mp4', 'application/pdf'])),
   index('media_organization').on(table.organizationId),
 ])
 
