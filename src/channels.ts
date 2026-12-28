@@ -80,7 +80,7 @@ export interface ChannelView {
 
 /** What an adapter is told about a channel. Instagram channels are named @username, which tells the account's own comments. */
 export function channelTarget(channel: Pick<typeof channels.$inferSelect, 'id' | 'kind' | 'externalId' | 'name'>): ChannelTarget {
-  const handle = channel.kind === 'instagram_account' && /^@[\w.]{1,100}$/.test(channel.name) ? channel.name.slice(1) : undefined
+  const handle = (channel.kind === 'instagram_account' || channel.kind === 'threads_profile') && /^@[\w.]{1,100}$/.test(channel.name) ? channel.name.slice(1) : undefined
   return { id: channel.id, kind: channel.kind, externalId: channel.externalId, ...(handle ? { handle } : {}) }
 }
 

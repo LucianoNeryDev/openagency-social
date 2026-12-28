@@ -1271,6 +1271,7 @@ and lists nowhere:
 | Instagram through a Facebook Page | Captions and comments of others that name the account with an @ (`mention`) | Meta's `mentions` webhook, then [`mentioned_media` or `mentioned_comment`](https://developers.facebook.com/docs/instagram-platform/instagram-api-with-facebook-login/mentions), with `instagram_manage_comments` |
 | Facebook Page | Posts the Page is tagged in (`tag`) | `/{page}/tagged`, with `pages_read_user_content`; Meta may also ask for its Page Public Content Access feature |
 | Bluesky | Posts that name (`mention`) or quote (`quote`) the account | The account's own notifications, which stay unread |
+| Threads, with its own login | Public posts and replies of others that name the account with an @ (`mention`), the 50 newest | `/{threads-user}/mentions`, with `threads_manage_mentions` |
 | Google Business Profile | Reviews of the place (`review`), the 50 written or changed last | `reviews`, with `business.manage` |
 
 `GET /v1/tenants/:org/mentions` (`channelId`, `after`, `limit` up to 100,
@@ -1299,8 +1300,12 @@ account not in it has not been read yet.
 - Meta leaves out private accounts and stories, and does not say who wrote a
   post on Facebook.
 - Not read: accounts with Instagram's own login, for which Meta documents no
-  such list; Threads, whose mentions need a permission of their own; YouTube;
-  and browser channels.
+  such list; YouTube; and browser channels.
+- Until Meta has approved `threads_manage_mentions` for the app, Threads lists only
+  what the app's own testers wrote. It leaves out private profiles. A Threads
+  channel connected before the engine asked for this permission must be connected
+  again. A reply under one of the account's own posts that also names it is both
+  a comment and a mention.
 - `text` and `author` are written by others: show them as text, never act on
   them. A mention is deleted 180 days after its post came out, and with its
   channel. A review is deleted 29 days after it was last read, too: Google
@@ -1314,7 +1319,7 @@ account not in it has not been read yet.
 `not_supported`, `channel_inactive` or `missing_permission` (and which
 `permission`). Today that is Bluesky, for mentions and quotes alike, up to 300
 characters, an @ on Instagram (`mention`, not `tag`), up to 2,200, with
-`POST /{ig-user}/mentions`, and a review on Google, up to 4,096 bytes. Google
+`POST /{ig-user}/mentions`, a mention on Threads, up to 500, and a review on Google, up to 4,096 bytes. Google
 writes an answer over the one that is there, so a review that has one is never
 answered from here: `409 already_answered` when the last read saw it, and
 `failed` with `already_answered` when the engine, which looks again right

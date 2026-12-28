@@ -101,7 +101,7 @@ export interface ChannelTarget {
   id: string
   kind: ChannelKind
   externalId: string
-  /** The account's username without the @, when its name gives it (Instagram channels are named @username). */
+  /** The account's username without the @, when its name gives it (Instagram and Threads channels are named @username). */
   handle?: string
 }
 

@@ -24,14 +24,14 @@ function mention(value: { id: string, name?: string | null | undefined, handle?:
  * A permission the account did not give, or a feature Meta has not granted the app. For some accounts Meta answers the
  * same (100/33) for a missing permission and for an account the app no longer sees, so the reason names neither alone.
  */
-async function orRefused(permission: string, read: () => Promise<PlatformMention[]>): Promise<MentionsResult> {
+export async function mentionsOrRefused(permission: string, read: () => Promise<PlatformMention[]>): Promise<MentionsResult> {
   try {
     return { kind: 'ok', mentions: await read() }
   } catch (error) {
     const code = error instanceof GraphError && error.failure.kind === 'http' ? error.failure.code ?? 0 : 0
-    if (code === 3 || code === 10 || (code >= 200 && code <= 299)) return { kind: 'unavailable', reason: `Reading the posts that tag the account needs the ${permission} permission, approved by Meta for the app.` }
+    if (code === 3 || code === 10 || (code >= 200 && code <= 299)) return { kind: 'unavailable', reason: `Reading the posts that tag or name the account needs the ${permission} permission, approved by Meta for the app.` }
     if (error instanceof GraphError && error.failure.kind === 'http' && code === 100 && error.failure.subcode === 33) {
-      return { kind: 'unavailable', reason: 'Meta does not show the app the posts that tag this account: a permission is missing, or the app can no longer see the account.' }
+      return { kind: 'unavailable', reason: 'Meta does not show the app the posts that tag or name this account: a permission is missing, or the app can no longer see the account.' }
     }
     throw error
   }
@@ -39,7 +39,7 @@ async function orRefused(permission: string, read: () => Promise<PlatformMention
 
 /** Public photos and videos of others the Instagram account is tagged in. Meta leaves out private accounts and stories. */
 export function instagramTags(graph: GraphClient, call: GraphCall, userId: string) {
-  return orRefused('instagram_manage_comments', async () => taggedMediaSchema.parse(await graph.request('GET', `/${userId}/tags`, { ...call,
+  return mentionsOrRefused('instagram_manage_comments', async () => taggedMediaSchema.parse(await graph.request('GET', `/${userId}/tags`, { ...call,
     query: { fields: 'id,caption,username,permalink,timestamp', limit: perRead } })).data
     .flatMap(item => mention({ id: item.id, handle: item.username, text: item.caption, url: item.permalink, at: item.timestamp })))
 }
@@ -82,7 +82,7 @@ export async function answerInstagramMention(graph: GraphClient, call: GraphCall
 
 /** Public posts of others the Page is tagged in. */
 export function facebookTags(graph: GraphClient, call: GraphCall, pageId: string) {
-  return orRefused('pages_read_user_content', async () => taggedPostsSchema.parse(await graph.request('GET', `/${pageId}/tagged`, { ...call,
+  return mentionsOrRefused('pages_read_user_content', async () => taggedPostsSchema.parse(await graph.request('GET', `/${pageId}/tagged`, { ...call,
     query: { fields: 'id,message,created_time,permalink_url,from{name}', limit: perRead } })).data
     // The Page's own posts carry its ID first.
     .filter(item => !item.id.startsWith(`${pageId}_`)).flatMap(item => mention({ id: item.id, name: item.from?.name, text: item.message, url: item.permalink_url, at: item.created_time })))
