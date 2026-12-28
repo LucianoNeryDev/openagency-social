@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **How a Threads poll goes is read with the post's numbers** (`poll`, [docs](docs/api.md)):
+  each answer's share, the votes and when it closes. Migration 0067 adds a nullable
+  column. Instagram documents no way to read a poll's results. Not yet tried on a live
+  account.
 - **A YouTube video can go out without telling the subscribers**, as in YouTube Studio
   (`settings.notifySubscribers: false`, [docs](docs/api.md)): for a channel that uploads
   several at once. `choosesNotification` says which channels take it. No migration. Not yet

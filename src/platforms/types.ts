@@ -1,6 +1,6 @@
 import type { LengthUnit } from '../text-length.js'
 import type {
-  AttemptUpload, ChannelKind, ChannelMetricName, ChannelMetricValues, DayMetricValues, MentionKind, MessageAttachment, MessagingPlatform, MetricName, MetricValues, Platform, ProviderAppSettings,
+  AttemptUpload, ChannelKind, ChannelMetricName, ChannelMetricValues, DayMetricValues, MentionKind, MessageAttachment, MessagingPlatform, MetricName, MetricValues, Platform, PollResults, ProviderAppSettings,
 } from '../db/schema.js'
 
 /** A provider app with its secret resolved from the environment. */
@@ -221,6 +221,8 @@ export interface MetricsInput {
   slowDown?: (limit: RateLimited) => void
   /** The job's `settings.format`, when it named one (a story's numbers are read differently, and only for a day). */
   format?: string
+  /** Whether the post carries a poll (`settings.poll`): its results are read too, where the platform tells them. */
+  poll?: boolean
   /** When the post was due: a story's numbers end 24 hours after it. */
   publishedAt?: Date
   /** First complete day (YYYY-MM-DD) the platform's day numbers are requested from: the day after the last one held, else the publish day. */
@@ -231,6 +233,8 @@ export interface MetricsResult {
   values: MetricValues
   /** Metrics the grant may not read (a missing permission), or that the platform does not report for this post. */
   unavailable: MetricName[]
+  /** How its poll goes; absent when it has none, and when this read could not tell. */
+  poll?: PollResults
   /**
    * The platform reports nothing more for this post (a story after 24 hours):
    * the numbers read so far stay, and the post is not read again.

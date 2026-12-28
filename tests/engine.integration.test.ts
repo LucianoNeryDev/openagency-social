@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { and, asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connectChoice, disableChannel, finishConnect, importChannel, listChannels, setPublishing, startConnect } from '../src/channels.js'
@@ -1941,6 +1941,26 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect(await collectDueMetrics(context)).toEqual({ collected: 1, failed: 0 })
       const [later] = await db.select().from(postMetrics)
       expect(later!.nextCollectAt.getTime() - now.getTime()).toBe(24 * 60 * 60_000)
+    })
+
+    it('reads how a poll goes only for a post that has one, and keeps the last results', async () => {
+      const { job } = await published()
+      await collectDueMetrics(context)
+      expect(adapter.metricsCalls.at(-1)!.poll).toBeUndefined()
+      await db.update(jobs).set({ payload: sql`jsonb_set(${jobs.payload}, '{settings}', '{"poll":["Pizza","Pane"]}')` })
+      const poll = { options: [{ text: 'Pizza', share: 0.25 }, { text: 'Pane', share: 0.75 }], votes: 4, closesAt: null }
+      adapter.metricsWith = async () => ({ values: { likes: 4 }, unavailable: [], poll })
+      advance(61 * 60_000)
+      await collectDueMetrics(context)
+      expect(adapter.metricsCalls.at(-1)!.poll).toBe(true)
+      const readAt = now.toISOString()
+      expect(await readMetrics(context, org, [job.id])).toMatchObject([{ values: { likes: 4 }, poll: { ...poll, readAt } }])
+      // A read without results leaves the last ones, with their own time.
+      adapter.metricsWith = async () => ({ values: { likes: 5 }, unavailable: [] })
+      advance(61 * 60_000)
+      await collectDueMetrics(context)
+      expect(await readMetrics(context, org, [job.id])).toMatchObject([{ values: { likes: 5 }, poll: { ...poll, readAt }, collectedAt: now.toISOString() }])
+      expect(await readMetrics(context, 'other-org', [job.id])).toEqual([])
     })
 
     it('keeps the last numbers and backs off when a read fails', async () => {

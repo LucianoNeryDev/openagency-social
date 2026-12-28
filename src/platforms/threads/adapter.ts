@@ -3,11 +3,11 @@ import type { ChannelKind, MetricName } from '../../db/schema.js'
 import { invalid } from '../../errors.js'
 import { activityPostsPerRead, clipText } from '../activity.js'
 import { checkFormat, firstCommentSchema, formatOf, formatsOf, splitThread, threadParts } from '../formats.js'
-import { classify, guardRateLimit, watchUsage } from '../meta/classify.js'
+import { classify, guardRateLimit, rateLimited, tokenInvalid, watchUsage } from '../meta/classify.js'
 import { GraphClient, GraphError, graphTime, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
 import type { ContainerPoll } from '../meta/instagram.js'
 import { linksIn } from '../links.js'
-import { pollAttachment, pollProblem, pollRules, pollSchema } from '../poll.js'
+import { pollAttachment, pollProblem, pollResultFields, pollResults, pollRules, pollSchema } from '../poll.js'
 import { threadsLength } from './length.js'
 import { followerAudience, orGone } from '../meta/metrics.js'
 import { tokenExpiry, tokenExpiryFields } from '../meta/token-expiry.js'
@@ -353,8 +353,19 @@ export class ThreadsAdapter implements PlatformAdapter {
       const { views, likes, replies: comments, reposts, quotes } = read
       const shares = reposts === undefined && quotes === undefined ? undefined : (reposts ?? 0) + (quotes ?? 0)
       const values = Object.fromEntries(Object.entries({ views, likes, comments, shares }).filter(([, value]) => value !== undefined))
-      return { values, unavailable: (['views', 'likes', 'comments', 'shares'] satisfies MetricName[]).filter(name => !(name in values)) }
+      const poll = input.poll ? await this.pollResults(call, input.externalId) : null
+      return { values, unavailable: (['views', 'likes', 'comments', 'shares'] satisfies MetricName[]).filter(name => !(name in values)), ...(poll ? { poll } : {}) }
     }))
+  }
+
+  /** How the post's poll goes. A refusal only loses the results: the numbers are read already. */
+  private async pollResults(call: GraphCall, post: string) {
+    try {
+      return pollResults(await this.graph.request('GET', `/${post}`, { ...call, query: { fields: `id,${pollResultFields}` } }))
+    } catch (error) {
+      if (tokenInvalid(error) || rateLimited(error)) throw error
+      return null
+    }
   }
 
   /** Followers, and the views of the last full day. */

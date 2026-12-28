@@ -514,7 +514,8 @@ empty (`poll_attachment`,
 2026-12-28). Only on a text: no images or videos, and not on a `thread`. A channel that
 takes one says `poll`. How long it stays open is Threads' to say, and the page names no
 way to choose; nor does it say how an answer is counted, so an emoji counts as its UTF-8
-bytes, as in a post. The votes are not read. Not yet tried on a live account.
+bytes, as in a post. How it goes is read with the post's
+[numbers](#post-metrics) (`poll`). Not yet tried on a live account.
 
 An `instagram_account` linked to a Facebook Page takes the same `settings.poll` on a
 `feed`, a `carousel` or a `reel`: the caption is the question and cannot be empty
@@ -935,7 +936,7 @@ never changes the job or the channel. Browser channels have none.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/tenants/:org/metrics?jobIds=a,b` | Up to 100 job IDs. Returns `{metrics: [{jobId, channelId, values, unavailable, collectedAt}]}` for the jobs read at least once. |
+| `GET /v1/tenants/:org/metrics?jobIds=a,b` | Up to 100 job IDs. Returns `{metrics: [{jobId, channelId, values, unavailable, poll?, collectedAt}]}` for the jobs read at least once. |
 
 `values` holds whichever of `views`, `reach`, `likes`, `comments`, `shares`,
 `saves` and `totalInteractions` the platform reports, for an Instagram image
@@ -944,6 +945,14 @@ the watch time: `igReelsAvgWatchTimeMs` (average watch time) and
 `igReelsVideoViewTotalTimeMs` (total watch time, replays included), assumed
 to be in milliseconds (Meta's reference names no unit; not yet verified on
 live data).
+`poll`, for a post with a [poll](#polls-on-threads-and-instagram) on a `threads_profile`,
+says how it goes: `{options: [{text, share}], votes, closesAt, readAt}`, with `share` from
+0 to 1, and `votes` and `closesAt` null when Threads does not say. It costs one more request
+for each read of such a post, and one that fails keeps the last results. Threads' page calls
+a share a percentage and shows parts of 1; ones that add up to far more are read as parts
+of 100. Whether an open poll tells its results is not documented, and none of this is tried
+on a live account yet. Instagram documents no way to read a poll's results.
+
 `unavailable` names the metrics the channel's grant may not read, or that the
 platform does not give for that post:
 
