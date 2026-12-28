@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Comments can be liked on Instagram**, by an account linked to a Facebook Page
+  ([docs](docs/api.md#liking-a-comment)). It takes a new Meta permission,
+  `instagram_manage_engagement`, which the operator adds
+  ([how](docs/platform-access.md#liking-comments-on-instagram)); without it nothing
+  changes. A refusal of it never stops replies or messages. No migration. Not yet tried on
+  a live account.
 - **Polls on Instagram**: `settings.poll`, 2 to 4 answers under a photo, a carousel or a
   reel, with the caption as the question
   ([docs](docs/api.md#polls-on-threads-and-instagram)). Only for an account linked to a

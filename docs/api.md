@@ -1254,8 +1254,15 @@ platform's own app is not noticed. The event log records `comment.hidden` and
 someone's comment as the account, or takes the like back, at once: `POST` or
 `DELETE /{comment-id}/likes` on a Facebook Page's posts, a like of the account's
 own on Bluesky, with the permission
-replies need. Instagram, YouTube and Threads have no such call; a channel says in
-`likesComments` whether it can, the others answer `409 not_supported`.
+replies need. An Instagram account linked to a Facebook Page does it with
+`POST` or `DELETE /{ig-user-id}/likes`
+([User likes](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/user-likes),
+read 2026-12-28), which takes a permission of its own,
+`instagram_manage_engagement`: a channel whose login did not grant it, or whose
+grant is not known, answers `409 missing_permission`
+([how to add it](platform-access.md#liking-comments-on-instagram)). Not yet tried on a
+live account. Instagram's own login, YouTube and Threads have no such call. A channel
+says in `likesComments` whether it can now; the others answer `409 not_supported`.
 
 It is a switch, like hiding: no request key, and `503 platform_unavailable`
 can be asked again. Meta refuses a like that is already there, so a refusal is

@@ -27,6 +27,7 @@ app. Plan a week or more for both.
 | `instagram_manage_insights` | Instagram numbers | Statistics |
 | `instagram_manage_comments` | Instagram comments and replies, and posts that tag the account | Comments, replies, mentions |
 | `instagram_manage_messages` | Instagram direct messages | Direct messages |
+| `instagram_manage_engagement` | Liking comments as an Instagram account linked to a Page | Comment likes ([below](#liking-comments-on-instagram)) |
 | `instagram_business_*` (Instagram's own login) | The same, for accounts connected with Instagram's login instead of a Page | Instagram login channels |
 | `whatsapp_business_management`, `whatsapp_business_messaging` | WhatsApp numbers and messages | WhatsApp |
 
@@ -34,6 +35,18 @@ The default list is in `src/platforms/meta/adapter.ts` (`defaultMetaScopes`)
 and its Instagram and WhatsApp counterparts; a provider app can pin fewer
 (`pnpm provider-app scopes --id … --without-replies`, [deploy.md](deploy.md)), for example without
 `pages_manage_engagement` until replies pass review.
+
+### Liking comments on Instagram
+
+No login asks for `instagram_manage_engagement` by itself: Meta refuses a login that
+names a permission the app does not have, and every account would stop connecting. To
+turn likes on, add it to the app, then to the Login for Business configuration (or, for a
+provider app without one, pin it beside the others with `provider-app scopes --set`), and
+connect the accounts again. It depends on `instagram_basic`, `pages_read_user_content`
+and `pages_show_list`; for clients' accounts it goes through App Review with a screencast
+of a like given and taken back. Until then nothing changes, and an account without it
+still replies, hides and deletes. More than 50 requests in 5 seconds lock the account's
+likes for an hour.
 
 ### What App Review asks for
 

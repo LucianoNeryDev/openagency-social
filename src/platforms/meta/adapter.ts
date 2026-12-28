@@ -22,7 +22,7 @@ import { InstagramPublisher, maxCarouselItems, maxCollaborators, maxUserTags, va
 import { answerInstagramMention, facebookTags, instagramMention, instagramTags } from './mentions.js'
 import { downloadAttachment, findDirectMessage, metaMessagePhoto, metaMessageVideo, privateReplyDays, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage, sendPrivateReply } from './messages.js'
 import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramAudience, instagramMediaMetrics, instagramStoryMetrics, orGone } from './metrics.js'
-import { deletePagePost, deleteReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramCommentsOpen, instagramFindReply, instagramReply, likeComment, setInstagramCommentsOpen } from './replies.js'
+import { deletePagePost, deleteReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramCommentsOpen, instagramFindReply, instagramReply, likeComment, likeInstagramComment, setInstagramCommentsOpen } from './replies.js'
 import { facebookResponses, instagramResponses } from './responses.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from './token-expiry.js'
 
@@ -30,6 +30,9 @@ export { classify } from './classify.js'
 
 export const defaultMetaScopes = ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'pages_read_user_content', 'pages_manage_engagement',
   'read_insights', 'business_management', 'instagram_basic', 'instagram_content_publish', 'instagram_manage_comments', 'instagram_manage_insights']
+
+/** Liking on Instagram; not among the defaults, since Meta refuses the whole login of an app that does not have it (docs/platform-access.md). */
+const instagramLikePermission = 'instagram_manage_engagement'
 
 /** Replying needs these, per channel kind. Facebook's limit is not documented by Meta; 8,000 is the comment box's. */
 const metaReplyRules: Partial<Record<ChannelKind, ReplyRules>> = {
@@ -576,13 +579,18 @@ export class MetaAdapter implements PlatformAdapter {
   }
 
   likesComments(kind: ChannelKind) {
-    return kind === 'facebook_page'
+    return kind === 'facebook_page' || kind === 'instagram_account'
+  }
+
+  likePermission(kind: ChannelKind) {
+    return kind === 'instagram_account' ? instagramLikePermission : null
   }
 
   async likeComment(app: ResolvedProviderApp | null, input: LikeCommentInput): Promise<LikeCommentOutcome> {
     const rules = metaReplyRules[input.channel.kind]
     if (!app || !rules || !this.likesComments(input.channel.kind)) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
-    return likeComment(this.graph, { token: input.token, appSecret: app.secret }, input, rules.permission)
+    const call = { token: input.token, appSecret: app.secret }
+    return input.channel.kind === 'instagram_account' ? likeInstagramComment(this.graph, call, input, instagramLikePermission) : likeComment(this.graph, call, input, rules.permission)
   }
 
   async deleteReply(app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome> {
