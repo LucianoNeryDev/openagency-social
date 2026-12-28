@@ -20,8 +20,9 @@ limit comes from.
   Without them the engine can only serve accounts the app's own developers
   administer.
 - **The browser runner is experimental.** TikTok, X, LinkedIn, Threads,
-  Pinterest and Reddit are used through their websites. It can break when
-  a site changes, may conflict with a platform's terms, and reads no post
+  Pinterest and Reddit are used through their websites (Threads and LinkedIn
+  profiles also have their official APIs, LinkedIn's for posting only). It can
+  break when a site changes, may conflict with a platform's terms, and reads no post
   numbers from the site: X is the one exception, and only when a user token
   is set (`X_METRICS_TOKEN_FILE`), which reads the daily post numbers and
   the account's numbers through X's API. TikTok's numbers come from its

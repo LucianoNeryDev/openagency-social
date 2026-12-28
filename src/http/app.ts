@@ -51,7 +51,7 @@ import { ackDraftOutbox, listDraftOutbox } from '../answering/drafts.js'
 import { reviseDraft, reviseSchema } from '../answering/revise.js'
 import { deleteLearnedAnswer, deleteLearnedAnswers, learnedListQuery, learnedScopeQuery, learnedUpdateSchema, listLearnedAnswers,
   updateLearnedAnswer } from '../answering/learning.js'
-import { browserReading } from '../browser-reading.js'
+import { browserReading, browserScheduledPosts } from '../browser-reading.js'
 import { accountConnectSchema, accountSlotSchema, browserAccountSlot, browserRunnerInfo, checkBrowserLogin, connectBrowserAccount, listBrowserAccounts,
   startBrowserLogin } from '../vault.js'
 import { createWebhook, deleteWebhook, listDeliveries, listWebhooks, redeliver, rotateWebhookSecret, testWebhook, updateWebhook, webhookCreateSchema,
@@ -148,8 +148,8 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   }))
   router.get('/v1/tenants/:org/browser-accounts', authed(async event => {
     const org = organizationId.parse(getRouterParam(event, 'org'))
-    const [accounts, reading] = [await listBrowserAccounts(context.db, org), await browserReading(context, org)]
-    return { accounts: accounts.map(account => ({ ...account, reading: reading.get(account.id) ?? null })) }
+    const [accounts, reading, scheduled] = [await listBrowserAccounts(context.db, org), await browserReading(context, org), await browserScheduledPosts(context.db, org)]
+    return { accounts: accounts.map(account => ({ ...account, reading: reading.get(account.id) ?? null, scheduled: scheduled.get(account.id) ?? null })) }
   }))
   router.post('/v1/tenants/:org/browser-accounts/:account/login', authed(async event => startBrowserLogin(context,
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'account')))))

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { browserReading, browserReadingCounts } from '../src/browser-reading.js'
+import { browserReading, browserReadingCounts, browserScheduledPosts } from '../src/browser-reading.js'
 import { collectBrowserReads } from '../src/browser-reads.js'
 import type { EngineContext } from '../src/context.js'
 import { listConversations } from '../src/conversations.js'
@@ -31,7 +31,7 @@ class FakeRunner {
   private readonly actions = new Map<string, RunnerAction>()
   results: Partial<Record<string, RunnerResult>> = {}
   /** The outcome of the next actions of a kind, instead of success. */
-  failing: Partial<Record<string, { state: 'failed' | 'uncertain', code: string }>> = {}
+  failing: Partial<Record<string, { state: 'failed' | 'uncertain', code: string, detail?: string }>> = {}
   /** Conversations whose page cannot be read. */
   unreadable = new Set<string>()
 
@@ -40,11 +40,11 @@ class FakeRunner {
   async submit(body: unknown) {
     const action = body as Submitted
     this.submitted.push(action)
-    const failure = this.unreadable.has(action.request?.conversationId ?? '') ? { state: 'failed' as const, code: 'layout_changed' } : this.failing[action.kind]
+    const failure: { state: 'failed' | 'uncertain', code: string, detail?: string } | undefined = this.unreadable.has(action.request?.conversationId ?? '') ? { state: 'failed' as const, code: 'layout_changed' } : this.failing[action.kind]
     const stored: RunnerAction = {
       id: randomUUID(), actionId: action.actionId, kind: action.kind, accountId: action.account.id, state: failure?.state ?? 'succeeded',
       visible: action.kind === 'reply_comment' || action.kind === 'send_message',
-      ...(failure ? { error: { code: failure.code, detail: 'as the test asked' } } : {}),
+      ...(failure ? { error: { code: failure.code, detail: failure.detail ?? 'as the test asked' } } : {}),
       ...(!failure && this.results[action.kind] ? { result: this.results[action.kind] } : {}),
     }
     this.actions.set(stored.id, stored)
@@ -196,6 +196,36 @@ describe.runIf(required)('browser accounts: reading and answering', () => {
     await checkBrowserLogin(context, org, account.accountId, login.runnerActionId)
     expect(await listBrowserAccounts(db, org)).toMatchObject([{ problem: null, blockedUntil: null }])
     await reply(job.id)
+  })
+
+  it('leaves an account alone for six hours when its browser does not open', async () => {
+    const account = await connect()
+    const job = await publishedPost(account.channelId)
+    const closed = { state: 'failed' as const, code: 'script_error', detail: 'browserType.launchPersistentContext: Target page, context or browser has been closed' }
+    runner.failing = { read_conversations: closed, read_comments: closed }
+    await collectBrowserReads(context)
+    expect(await listBrowserAccounts(db, org)).toMatchObject([{ status: 'active', problem: 'browser_failed', blockedUntil: expect.any(Date) }])
+    await expect(reply(job.id)).rejects.toMatchObject({ code: 'account_blocked' })
+    const reads = runner.submitted.length
+    await readAll()
+    expect(runner.submitted).toHaveLength(reads)
+
+    runner.failing = {}
+    runner.results = { read_comments: { kind: 'comments', comments: [comment] }, read_conversations: { kind: 'conversations', conversations: [] } }
+    advance(7 * hour)
+    await readAll()
+    expect(runner.submitted.length).toBeGreaterThan(reads)
+    await reply(job.id)
+  })
+
+  it('says what each account has waiting to go out, and when the first is due', async () => {
+    const { accountId, channelId } = await connect()
+    expect((await browserScheduledPosts(db, org)).size).toBe(0)
+    const sent = await publishedPost(channelId)
+    const at = (hours: number) => new Date(now.getTime() + hours * hour)
+    await db.insert(jobs).values([at(30), at(5)].map(publishAt => ({ ...sent, id: randomUUID(), receipt: null, postId: `post-${randomUUID()}`, state: 'queued' as const, publishAt, notBefore: publishAt })))
+    expect(await browserScheduledPosts(db, org)).toEqual(new Map([[accountId, { posts: 2, nextAt: at(5) }]]))
+    expect((await browserScheduledPosts(db, 'someone-else')).size).toBe(0)
   })
 
   it('keeps a rate limit through a new sign-in', async () => {
