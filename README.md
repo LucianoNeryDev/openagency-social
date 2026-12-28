@@ -15,6 +15,12 @@ app) owns tenants, drafts, approval and audit, and sends the engine approved
 work over an authenticated HTTP API. The engine executes it and reports
 receipts.
 
+**What it is:** self-hosted, multi-tenant social publishing engine: posts,
+stats, comments, approved replies and DMs, signed webhooks.
+**Try it:** `docker compose up -d --wait` (PostgreSQL 17, migrations, healthz on
+127.0.0.1:3410) — see below.
+**Status:** maintained; docs in docs/deploy.md and docs/demo.md.
+
 ## Try it in one command
 
 Docker Compose starts the engine with a PostgreSQL 17 database, runs the
