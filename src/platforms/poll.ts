@@ -16,7 +16,7 @@ const letters = ['a', 'b', 'c', 'd'] as const
 /** The fields that say how a Threads poll went (threads/create-posts/polls, "Media retrieval", read 2026-12-28). */
 export const pollResultFields = `poll_attachment{${[...letters.map(letter => `option_${letter}`), ...letters.map(letter => `option_${letter}_votes_percentage`), 'total_votes', 'expiration_timestamp'].join(',')}}`
 
-const share = z.number().min(0).max(100).catch(0)
+const share = z.number().min(0).max(100).nullish().catch(null)
 const text = z.string().min(1).nullish().catch(null)
 const resultsSchema = z.object({ poll_attachment: z.object({
   option_a: text, option_b: text, option_c: text, option_d: text,
@@ -25,7 +25,8 @@ const resultsSchema = z.object({ poll_attachment: z.object({
 }) })
 
 /**
- * How a poll went, from `poll_attachment`; null when the answer holds none.
+ * How a poll went, from `poll_attachment`; null when the answer holds none, or
+ * leaves out a share while people may have voted: no made-up 0%.
  * The page calls a share a "percentage" and shows 0.10 to 0.55 for one poll,
  * adding up to 1, without naming the range: shares that add up to far more
  * than 1 are read as parts of 100.
@@ -36,9 +37,9 @@ export function pollResults(payload: unknown): PollResults | null {
   const poll = parsed.data.poll_attachment
   const options = letters.flatMap(letter => {
     const answer = poll[`option_${letter}`]
-    return answer ? [{ text: answer, share: poll[`option_${letter}_votes_percentage`] }] : []
+    return answer ? [{ text: answer, share: poll[`option_${letter}_votes_percentage`] ?? (poll.total_votes === 0 ? 0 : NaN) }] : []
   })
-  if (options.length < pollRules.minOptions) return null
+  if (options.length < pollRules.minOptions || options.some(option => Number.isNaN(option.share))) return null
   const parts = options.reduce((total, option) => total + option.share, 0) > 1.5 ? 100 : 1
   const closes = poll.expiration_timestamp ? Date.parse(poll.expiration_timestamp) : NaN
   return { options: options.map(option => ({ text: option.text, share: Math.min(1, Math.round(option.share / parts * 10_000) / 10_000) })),

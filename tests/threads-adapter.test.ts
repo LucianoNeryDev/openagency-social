@@ -344,6 +344,11 @@ describe('Threads numbers', () => {
     expect((await threads([numbers, attached({ option_a_votes_percentage: 30, option_b_votes_percentage: 70, total_votes: undefined, expiration_timestamp: 'soon' })]).adapter.metrics(app, input)).poll)
       .toEqual({ options: [{ text: 'Pizza', share: 0.3 }, { text: 'Pane', share: 0.7 }], votes: null, closesAt: null })
     expect((await threads([numbers, attached({ option_a_votes_percentage: 1, option_b_votes_percentage: 0 })]).adapter.metrics(app, input)).poll!.options.map(option => option.share)).toEqual([1, 0])
+    // A share left out is not a 0%, unless nobody voted.
+    expect(await threads([numbers, attached({ option_b_votes_percentage: undefined })]).adapter.metrics(app, input)).toEqual(rest)
+    expect(await threads([numbers, attached({ option_a_votes_percentage: null, option_b_votes_percentage: null, total_votes: null })]).adapter.metrics(app, input)).toEqual(rest)
+    expect((await threads([numbers, attached({ option_a_votes_percentage: undefined, option_b_votes_percentage: undefined, total_votes: 0 })]).adapter.metrics(app, input)).poll)
+      .toMatchObject({ options: [{ share: 0 }, { share: 0 }], votes: 0 })
     // Without results the numbers stay; a limit is still the reader's to wait for.
     for (const answer of [json({ id: '100' }), refused(10), new Error('socket hang up')]) expect(await threads([numbers, answer]).adapter.metrics(app, input)).toEqual(rest)
     await expect(threads([numbers, refused(4)]).adapter.metrics(app, input)).rejects.toBeInstanceOf(RateLimited)

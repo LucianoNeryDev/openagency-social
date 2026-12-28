@@ -950,7 +950,8 @@ says how it goes: `{options: [{text, share}], votes, closesAt, readAt}`, with `s
 0 to 1, and `votes` and `closesAt` null when Threads does not say. It costs one more request
 for each read of such a post, and one that fails keeps the last results. Threads' page calls
 a share a percentage and shows parts of 1; ones that add up to far more are read as parts
-of 100. Whether an open poll tells its results is not documented, and none of this is tried
+of 100. An answer that leaves a share out while people may have voted gives no results.
+Whether an open poll tells its results is not documented, and none of this is tried
 on a live account yet. Instagram documents no way to read a poll's results.
 
 `unavailable` names the metrics the channel's grant may not read, or that the
