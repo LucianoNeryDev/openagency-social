@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { outgoingMessageStates } from '../db/schema.js'
 import { maxHistoryDays } from '../channel-metrics.js'
 import { audioKinds } from '../platforms/types.js'
+import { maxSearchLength } from '../search.js'
 
 // The request bodies and queries the routes in src/http/app.ts parse, named
 // so that the OpenAPI document (src/http/openapi.ts) is built from the very
@@ -65,6 +66,9 @@ export const bodies = {
   reconcileJob: z.strictObject({ organizationId }),
 }
 
+/** Words to look for in what is stored. */
+const search = z.string().trim().min(1).max(maxSearchLength).regex(/^\P{Cc}*$/u)
+
 export const queries = {
   mediaUpload: z.object({ name: z.string().min(1).max(255).regex(/^[^/\\\r\n]+$/) }),
   audio: z.object({ q: z.string().trim().max(200).optional(), kind: z.enum(audioKinds).default('music') }),
@@ -76,10 +80,10 @@ export const queries = {
   metricsDays: z.object({ jobIds: uuidList(20), days: z.coerce.number().int().min(1).max(90).default(30) }),
   channelMetrics: z.object({ channelIds: uuidList(100).optional(), days: z.coerce.number().int().min(1).max(maxHistoryDays).default(30) }),
   metricsRollups: z.object({ channelIds: uuidList(100).optional(), days: z.coerce.number().int().min(1).max(maxHistoryDays).default(28) }),
-  responses: z.object({ jobIds: uuidList(50).optional(), channelId: z.uuid().optional(), after: cursor.optional(), before: cursor.optional(), limit: z.coerce.number().int().min(1).max(200).default(50) })
+  responses: z.object({ jobIds: uuidList(50).optional(), channelId: z.uuid().optional(), search: search.optional(), after: cursor.optional(), before: cursor.optional(), limit: z.coerce.number().int().min(1).max(200).default(50) })
     .refine(query => !query.after || !query.before, 'after or before, not both'),
   replies: z.object({ requestKeys: requestKeyList(50) }),
-  conversations: z.object({ channelId: z.uuid().optional(), after: cursor.optional(), limit: z.coerce.number().int().min(1).max(100).default(25) }),
+  conversations: z.object({ channelId: z.uuid().optional(), search: search.optional(), after: cursor.optional(), limit: z.coerce.number().int().min(1).max(100).default(25) }),
   mentions: z.object({ channelId: z.uuid().optional(), after: cursor.optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }),
   conversationMessages: z.object({ before: cursor.optional(), limit: z.coerce.number().int().min(1).max(100).default(20) }),
   messages: z.object({
