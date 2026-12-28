@@ -249,7 +249,7 @@ again when the job runs. The channel list gives each kind's `formats`.
 | | (none) | 1 to 10 JPEG images (several make a carousel), or a reel | the caption |
 | `facebook_page` | `post` (the default) | text, a `link`, or up to 10 JPEG or PNG photos; `unpublished` | the message |
 | | `video` | exactly one MP4; optional `title` (up to 255 characters) | the description |
-| | `reel` | exactly one vertical MP4, 3 to 90 seconds | the description |
+| | `reel` | exactly one vertical MP4, 3 to 90 seconds; `aiGenerated` | the description |
 | | `story` | exactly one JPEG or PNG photo (up to 10 MB), or one MP4 of 3 to 60 seconds | none |
 | `youtube_channel` | `video` (the default), `short` | one MP4 (and a thumbnail); a `short` is vertical or square and at most 3 minutes | the description |
 | `x_account`, `threads_account` | `post` (the default), `thread` | as for a post; with a thread, they go with its first post | a thread: see below |
@@ -447,7 +447,14 @@ without naming the brand. The page does not name stories, so they take neither.
 The second needs an account linked to a Facebook Page. A `threads_profile` takes the
 first, on a `post` and on every post of a `thread` (`is_made_with_ai`,
 [Publishing](https://developers.facebook.com/docs/threads/reference/publishing), read
-2026-12-28). A channel lists those it takes in `labels`.
+2026-12-28), and so does a Facebook `reel` (`is_ai_generated`,
+[Reels publishing](https://developers.facebook.com/docs/video-api/guides/reels-publishing),
+same day); the pages of a Page's other posts do not name it when a post is made. A
+YouTube video takes both: `aiGenerated` is its `status.containsSyntheticMedia`, for
+realistic content that was altered or made (the setting of that name still works), and
+`paidPartnership` its `paidProductPlacementDetails.hasPaidProductPlacement`
+([Videos](https://developers.google.com/youtube/v3/docs/videos), same day). Nothing is
+declared when a label is left out. A channel lists those it takes in `labels`.
 
 ### Who can reply
 
@@ -729,7 +736,7 @@ bytes. Settings:
 
 ```json
 { "title": "…", "privacy": "public", "madeForKids": false, "tags": ["…"],
-  "categoryId": "20", "containsSyntheticMedia": false, "format": "short" }
+  "categoryId": "20", "aiGenerated": false, "paidPartnership": false, "format": "short" }
 ```
 
 `title` (1 to 100 characters) is required; the rest are optional, with

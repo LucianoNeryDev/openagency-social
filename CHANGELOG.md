@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Facebook reels and YouTube videos can say they were made with AI**, and YouTube videos
+  that a brand paid for them ([docs](docs/api.md#ai-and-paid-partnership-labels)): the same
+  `aiGenerated` and `paidPartnership` as on Instagram, named in the channel's `labels`. No
+  new permission, no migration. Not yet tried on a live account.
 - **A Threads text with more than 5 links is refused before it is approved**
   (`too_many_links`): Threads fails such a post
   ([docs](docs/api.md#text-length)). In a thread it would have stopped halfway.

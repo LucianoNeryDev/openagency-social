@@ -96,12 +96,14 @@ const facebookSettingsSchema = z.strictObject({
   // A Page video's title.
   title: z.string().trim().min(1).max(255).optional(),
   firstComment: firstCommentSchema,
+  // Shown as made with AI. Meta's pages give the label to reels alone when a post is made.
+  aiGenerated: z.boolean().optional(),
 })
 type FacebookFormat = NonNullable<z.infer<typeof facebookSettingsSchema>['format']>
 const facebookFormatSettings: Record<FacebookFormat, ReadonlySet<string>> = {
   post: new Set(['format', 'unpublished', 'link', 'firstComment']),
   video: new Set(['format', 'title', 'firstComment']),
-  reel: new Set(['format', 'firstComment']),
+  reel: new Set(['format', 'firstComment', 'aiGenerated']),
   story: new Set(['format']),
 }
 const startSchema = z.object({ video_id: z.string().regex(/^\d+$/), upload_url: z.string().max(2_000).optional() })
@@ -240,7 +242,7 @@ export class MetaAdapter implements PlatformAdapter {
   }
 
   limits(kind: ChannelKind): ChannelLimits {
-    if (kind === 'facebook_page') return { maxLength: 63_206, maxMedia: 10, titleMaxLength: 255, describesPhotos: true, ...formatsOf(kind) }
+    if (kind === 'facebook_page') return { maxLength: 63_206, maxMedia: 10, titleMaxLength: 255, describesPhotos: true, labels: ['aiGenerated'], ...formatsOf(kind) }
     return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, takesLocation: true, takesMusic: true, showsAudience: true, takesTrial: true, labels: postLabels, poll: pollRules, describesPhotos: true, ...formatsOf('instagram_account') }
   }
 
@@ -421,7 +423,7 @@ export class MetaAdapter implements PlatformAdapter {
     await input.beforeVisible?.()
     try {
       finished = finishSchema.parse(await this.graph.request('POST', `/${page}/${edge}`, { ...call, timeoutMs: this.graph.timeouts.publish, form: edge === 'video_reels'
-        ? { upload_phase: 'finish', video_id: videoId, video_state: 'PUBLISHED', description: input.content }
+        ? { upload_phase: 'finish', video_id: videoId, video_state: 'PUBLISHED', description: input.content, ...(input.settings.aiGenerated === true ? { is_ai_generated: 'true' } : {}) }
         : { upload_phase: 'finish', video_id: videoId } }))
     } catch (error) {
       return classify(error, true)

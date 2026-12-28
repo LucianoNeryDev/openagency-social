@@ -179,7 +179,7 @@ describe('YouTube validation', () => {
     // The title counts characters: 100 emoji fit, 101 letters do not.
     expect(() => adapter.validateSettings('youtube_channel', { title: '🎮'.repeat(100) }, [info('video/mp4')])).not.toThrow()
     expect(() => adapter.validateSettings('youtube_channel', { title: 'a'.repeat(101) }, [info('video/mp4')])).toThrow('title')
-    expect(adapter.limits()).toEqual({ maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100, showsAudience: true, formats: ['video', 'short'] })
+    expect(adapter.limits()).toEqual({ maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100, showsAudience: true, labels: ['aiGenerated', 'paidPartnership'], formats: ['video', 'short'] })
   })
 })
 
@@ -199,6 +199,21 @@ describe('YouTube publish', () => {
     expect(calls[1]!.url.href).toBe(session)
     expect(calls[1]!.headers['Content-Type']).toBe('video/mp4')
     expect(calls[1]!.headers['Content-Range']).toBe(`bytes 0-19/20`)
+  })
+
+  it('declares what was made with AI and what a brand paid for, and nothing when neither is said', async () => {
+    const opening = async (labels: Record<string, unknown>) => {
+      const { adapter, calls } = fakeGoogle([opened, json({ id: 'dQw4w9WgXcQ' })])
+      expect(await adapter.publish(app, input({ settings: { ...settings, ...labels } }))).toMatchObject({ kind: 'published' })
+      const { status, paidProductPlacementDetails } = JSON.parse(calls[0]!.body as string) as { status: Record<string, unknown>, paidProductPlacementDetails?: unknown }
+      return { part: calls[0]!.url.searchParams.get('part'), synthetic: status.containsSyntheticMedia, paid: paidProductPlacementDetails }
+    }
+    expect(await opening({ aiGenerated: true, paidPartnership: true })).toEqual({ part: 'snippet,status,paidProductPlacementDetails', synthetic: true, paid: { hasPaidProductPlacement: true } })
+    // YouTube's own name for the first still counts, and either one is enough.
+    expect(await opening({ containsSyntheticMedia: true })).toEqual({ part: 'snippet,status', synthetic: true, paid: undefined })
+    expect(await opening({ containsSyntheticMedia: false, aiGenerated: true })).toMatchObject({ synthetic: true })
+    expect(await opening({ containsSyntheticMedia: false })).toMatchObject({ synthetic: false })
+    expect(await opening({ paidPartnership: false })).toEqual({ part: 'snippet,status', synthetic: undefined, paid: undefined })
   })
 
   it('sends a long video one chunk at a time', async () => {
