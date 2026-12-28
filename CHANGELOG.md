@@ -8,6 +8,13 @@
   time, and a post is tried again rather than failing at once. Works with the
   runner already installed. The list also gives each account's posts waiting
   to go out (`scheduled`). Migration `0063_browser_failed`.
+- **Who names a Threads profile** (connected with Threads' own login) is read once
+  an hour with the other mentions, and can be answered from here
+  ([docs](docs/api.md#mentions)). The Threads login asks for
+  `threads_manage_mentions`, to be added to the app's Threads use case first;
+  until Meta approves it, Threads shows only what the app's testers wrote. A
+  profile connected before must be connected again. No migration. Not yet tried
+  on a live account.
 - **YouTube daily numbers and audience need the Analytics scope**: YouTube
   Analytics `reports.query` requires `yt-analytics.readonly` beside
   `youtube.readonly` (its reference, read 2026-12-27); without it the call was
