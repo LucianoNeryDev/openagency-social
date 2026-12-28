@@ -1776,7 +1776,10 @@ only at what the engine has stored, so nothing is asked of the platforms.
   of a message that was not deleted. Each conversation then also has `match:
   {id, direction, text, sentAt} | null`, the newest message with the words; null
   when only the person has them.
-- **Comments:** the text, or the author's name or handle.
+- **Comments:** the text, or the author's name or handle. `around` then has the
+  comments those found answer, and the answers to either (at most 200, newest
+  first), in the same form: without them a comment found would look unanswered.
+  A client shows them only as part of the threads.
 
 The answer repeats `search`. An engine from before this ignores the parameter
 and lists everything, so a client checks that it is there.
