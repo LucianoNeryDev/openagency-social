@@ -132,6 +132,10 @@ days ahead) keeps their files until then, and answers the ones that are gone as
 earlier date never shortens a later one, and a file nobody asks for any more goes by
 the rules above. Kept files count towards the quota.
 
+`GET /v1/tenants/:org/media?ids=<id>,<id>` (up to 100) says which files are still there:
+`{ "media": [{ "id", "name", "mimeType", "sizeBytes", "width", "height", "durationMs" }] }`,
+in the order asked, without those that are gone.
+
 `GET /v1/tenants/:org/media/:id` streams the raw bytes. The dashboard API uses
 it to serve signed public URLs, because Instagram fetches images from a URL.
 A `Range` of bytes is answered with `206` and that part alone, one past the end

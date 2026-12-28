@@ -166,6 +166,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     await notFound('GET /v1/tenants/:org/channels/:channel/audience', tenantB(`/channels/${ids.channel}/audience`))
     await notFound('POST /v1/tenants/:org/channels/:channel/disable', tenantB(`/channels/${ids.channel}/disable`))
     await notFound('GET /v1/tenants/:org/media/:media', tenantB(`/media/${ids.media}`))
+    expect(await call('GET /v1/tenants/:org/media', tenantB(`/media?ids=${ids.media}`))).toMatchObject({ status: 200, body: { media: [] } })
     expect(await call('POST /v1/tenants/:org/media/keep', tenantB('/media/keep'), { body: { mediaIds: [ids.media], until: new Date(now.getTime() + 86_400_000).toISOString() } }))
       .toMatchObject({ status: 200, body: { missing: [ids.media] } })
     await notFound('POST /v1/tenants/:org/browser-accounts/:account/login', tenantB(`/browser-accounts/${ids.browserAccount}/login`))

@@ -73,6 +73,7 @@ const search = z.string().trim().min(1).max(maxSearchLength).regex(/^\P{Cc}*$/u)
 
 export const queries = {
   mediaUpload: z.object({ name: z.string().min(1).max(255).regex(/^[^/\\\r\n]+$/) }),
+  media: z.object({ ids: uuidList(100) }),
   audio: z.object({ q: z.string().trim().max(200).optional(), kind: z.enum(audioKinds).default('music') }),
   jobs: z.object({ organizationId, postId: identifier }),
   jobAttempts: z.object({ organizationId, jobIds: uuidList(20) }),
