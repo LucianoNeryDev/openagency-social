@@ -177,7 +177,7 @@ channels for that revision is `409 revision_conflict`. Other refusals:
 (`detail`: `channelId`, `length`, `maxLength`, `lengthUnit`),
 `too_many_media`, `invalid_settings`, `daily_limit`,
 `instagram_publishing_limit` (below), `unsupported_format` (`detail.formats`
-lists the kind's), `content_required`, `invalid_thread`,
+lists the kind's), `content_required`, `invalid_thread`, `too_many_links`,
 `media_required`, `unsupported_media`, `aspect_ratio`, `not_found`, and for
 videos `video_too_large`, `video_too_short`, `video_too_long` and
 `unsupported_codec`. Videos stored before their length and codecs were read
@@ -249,7 +249,7 @@ again when the job runs. The channel list gives each kind's `formats`.
 | | (none) | 1 to 10 JPEG images (several make a carousel), or a reel | the caption |
 | `facebook_page` | `post` (the default) | text, a `link`, or up to 10 JPEG or PNG photos; `unpublished` | the message |
 | | `video` | exactly one MP4; optional `title` (up to 255 characters) | the description |
-| | `reel` | exactly one vertical MP4, 3 to 90 seconds | the description |
+| | `reel` | exactly one vertical MP4, 3 to 90 seconds; `aiGenerated` | the description |
 | | `story` | exactly one JPEG or PNG photo (up to 10 MB), or one MP4 of 3 to 60 seconds | none |
 | `youtube_channel` | `video` (the default), `short` | one MP4 (and a thumbnail); a `short` is vertical or square and at most 3 minutes | the description |
 | `x_account`, `threads_account` | `post` (the default), `thread` | as for a post; with a thread, they go with its first post | a thread: see below |
@@ -447,7 +447,14 @@ without naming the brand. The page does not name stories, so they take neither.
 The second needs an account linked to a Facebook Page. A `threads_profile` takes the
 first, on a `post` and on every post of a `thread` (`is_made_with_ai`,
 [Publishing](https://developers.facebook.com/docs/threads/reference/publishing), read
-2026-12-28). A channel lists those it takes in `labels`.
+2026-12-28), and so does a Facebook `reel` (`is_ai_generated`,
+[Reels publishing](https://developers.facebook.com/docs/video-api/guides/reels-publishing),
+same day); the pages of a Page's other posts do not name it when a post is made. A
+YouTube video takes both: `aiGenerated` is its `status.containsSyntheticMedia`, for
+realistic content that was altered or made (the setting of that name still works), and
+`paidPartnership` its `paidProductPlacementDetails.hasPaidProductPlacement`
+([Videos](https://developers.google.com/youtube/v3/docs/videos), same day). Nothing is
+declared when a label is left out. A channel lists those it takes in `labels`.
 
 ### Who can reply
 
@@ -632,6 +639,10 @@ A Threads profile connected with Threads' own login (`threads_profile`, on a
 characters (Threads counts an emoji as its UTF-8 bytes, so a text full of them
 is refused as `content_too_long` sooner), and up to 10 JPEG or PNG images (8 MB)
 and MP4 videos (H.264 or HEVC, 5 minutes, 1 GB), several making a carousel.
+A text has at most 5 different links, bare addresses included, or Threads fails it
+([Posts](https://developers.facebook.com/docs/threads/posts), read 2026-12-28): more are
+refused as `too_many_links` (`detail`: `links`, `maxLinks`, and `part` in a thread),
+in a first comment and in each post of a thread too.
 Settings: `format` (`post` or `thread`), `firstComment` (500 characters, on a post),
 [`replyAudience`](#who-can-reply), [`topic`](#the-topic-of-a-threads-post),
 [`poll`](#polls-on-threads-and-instagram) and [`aiGenerated`](#ai-and-paid-partnership-labels). Its replies
@@ -725,7 +736,7 @@ bytes. Settings:
 
 ```json
 { "title": "…", "privacy": "public", "madeForKids": false, "tags": ["…"],
-  "categoryId": "20", "containsSyntheticMedia": false, "format": "short" }
+  "categoryId": "20", "aiGenerated": false, "paidPartnership": false, "format": "short" }
 ```
 
 `title` (1 to 100 characters) is required; the rest are optional, with
@@ -946,7 +957,10 @@ read 2026-12-24); a story is not asked for them. A post published without a
 `reel` reports reactions and comments from the video, and views and reach from `video_insights`
 (`total_video_views` and `total_video_impressions_unique`; a reel's
 `blue_reels_play_count` and `post_impressions_unique`, with `read_insights`);
-shares are unavailable. A Facebook `story` reports nothing (all
+shares are unavailable. Meta's changelog says the two reach metrics ended with v26.0 (July
+2026) and names nothing in their place for a video, while its reference still lists them
+(read 2026-12-28): when Meta refuses one, the reach is unavailable and the views are still
+read. A Facebook `story` reports nothing (all
 unavailable). Stories are not read for comments.
 
 ### YouTube's daily read share
@@ -1254,8 +1268,15 @@ platform's own app is not noticed. The event log records `comment.hidden` and
 someone's comment as the account, or takes the like back, at once: `POST` or
 `DELETE /{comment-id}/likes` on a Facebook Page's posts, a like of the account's
 own on Bluesky, with the permission
-replies need. Instagram, YouTube and Threads have no such call; a channel says in
-`likesComments` whether it can, the others answer `409 not_supported`.
+replies need. An Instagram account linked to a Facebook Page does it with
+`POST` or `DELETE /{ig-user-id}/likes`
+([User likes](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/user-likes),
+read 2026-12-28), which takes a permission of its own,
+`instagram_manage_engagement`: a channel whose login did not grant it, or whose
+grant is not known, answers `409 missing_permission`
+([how to add it](platform-access.md#liking-comments-on-instagram)). Not yet tried on a
+live account. Instagram's own login, YouTube and Threads have no such call. A channel
+says in `likesComments` whether it can now; the others answer `409 not_supported`.
 
 It is a switch, like hiding: no request key, and `503 platform_unavailable`
 can be asked again. Meta refuses a like that is already there, so a refusal is

@@ -107,6 +107,18 @@ describe('Threads posts', () => {
     expect(adapter.limits()).toMatchObject({ poll: { minOptions: 2, maxOptions: 4, optionMaxLength: 25 }, labels: ['aiGenerated'] })
   })
 
+  it('refuses more than five different links before the post is made', () => {
+    const { adapter } = threads([])
+    const check = (content: string, settings: Record<string, unknown> = {}) => () => adapter.validateSettings('threads_profile', settings, [], content)
+    const five = 'a.it https://b.it www.c.it d.it/menu e.it'
+    // The same address again is one link, with or without its ending slash.
+    for (const text of [five, `${five} a.it https://b.it/`]) expect(check(text)).not.toThrow()
+    expect(check(`${five} f.it`)).toThrow('The text has 6 links; Threads takes 5')
+    expect(check('Ciao', { firstComment: `${five} f.it` })).toThrow('The first comment has 6 links')
+    expect(check(`Uno a.it\n---\n${five} f.it`, { format: 'thread' })).toThrow('Post 2 of the thread has 6 links')
+    expect(check(`${five}\n---\nf.it g.it`, { format: 'thread' })).not.toThrow()
+  })
+
   it('labels what was made with AI: a carousel once, a thread on every post', async () => {
     const { adapter, calls } = threads([json({ id: '1' }), json({ id: '2' }), ready, ready, json({ id: '10' }), ready, json({ id: '100' }), json({}), json({ id: '11' }), ready, json({ id: '101' })])
     expect((await adapter.publish(app, post({ media: [image('i'), image('j')], settings: { aiGenerated: true } }))).kind).toBe('published')

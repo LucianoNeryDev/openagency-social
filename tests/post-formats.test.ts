@@ -246,7 +246,8 @@ describe('Instagram formats', () => {
     expect(login.limits()).toMatchObject({ takesTrial: true, labels: ['aiGenerated'] })
     expect(login.limits()).not.toHaveProperty('takesMusic')
     expect(adapter.limits('instagram_account')).toMatchObject({ takesMusic: true, takesTrial: true, labels: ['aiGenerated', 'paidPartnership'] })
-    for (const name of ['takesMusic', 'takesTrial', 'labels']) expect(adapter.limits('facebook_page')).not.toHaveProperty(name)
+    for (const name of ['takesMusic', 'takesTrial']) expect(adapter.limits('facebook_page')).not.toHaveProperty(name)
+    expect(adapter.limits('facebook_page')).toMatchObject({ labels: ['aiGenerated'] })
 
     const answers = () => [json({ id: '900' }), json({ status_code: 'FINISHED' }), json({ id: '18000' }), json({})]
     const reel = meta(answers())
@@ -467,6 +468,10 @@ describe('Facebook formats', () => {
     expect(calls[1]!.body).toBeUndefined()
     expect(Object.fromEntries(calls[2]!.body as URLSearchParams)).toMatchObject({ upload_phase: 'finish', video_id: '880', video_state: 'PUBLISHED',
       description: 'Ciao Brescia' })
+    expect((calls[2]!.body as URLSearchParams).has('is_ai_generated')).toBe(false)
+    const labelled = meta([json({ video_id: '883' }), json({ success: true }), json({ success: true })])
+    expect(await labelled.adapter.publish(app, input({ media: [file('v1', 'video/mp4')], settings: { format: 'reel', aiGenerated: true } }))).toMatchObject({ kind: 'published' })
+    expect((labelled.calls[2]!.body as URLSearchParams).get('is_ai_generated')).toBe('true')
     // A failed upload published nothing: tried again. A lost finish is uncertain.
     expect(await meta([json({ video_id: '881' }), graphError(500, 1)]).adapter.publish(app, input({ media: [file('v1', 'video/mp4')], settings: { format: 'reel' } })))
       .toMatchObject({ kind: 'failed', retryable: true })

@@ -158,7 +158,7 @@ const ofPost = (outcome: Extract<HideCommentOutcome, { kind: 'failed' }>) => out
  * `POST` or `DELETE /{comment-id}/likes`
  * (https://developers.facebook.com/docs/graph-api/reference/object/likes/).
  * Graph refuses a like that is already there and the removal of one that is
- * not, so a refusal is checked against `user_likes`. Instagram has no such call.
+ * not, so a refusal is checked against `user_likes`.
  */
 export async function likeComment(graph: GraphClient, call: GraphCall, input: LikeCommentInput, permission: string): Promise<LikeCommentOutcome> {
   const outcome = await switched(permission, () => graph.request(input.liked ? 'POST' : 'DELETE', `/${input.commentExternalId}/likes`, call))
@@ -169,6 +169,17 @@ export async function likeComment(graph: GraphClient, call: GraphCall, input: Li
   } catch {
     return outcome
   }
+}
+
+/**
+ * Likes a comment, or takes the like back, as an Instagram account linked to
+ * a Page: `POST` or `DELETE /{ig-user-id}/likes` with `comment_id`
+ * (https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/user-likes,
+ * read 2026-12-28). A like that is already there "has no effect", nor has the
+ * removal of one that is not, so a success is one either way.
+ */
+export async function likeInstagramComment(graph: GraphClient, call: GraphCall, input: LikeCommentInput, permission: string): Promise<LikeCommentOutcome> {
+  return switched(permission, () => graph.request(input.liked ? 'POST' : 'DELETE', `/${input.channel.externalId}/likes`, { ...call, query: { comment_id: input.commentExternalId } }))
 }
 
 /**

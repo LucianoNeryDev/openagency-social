@@ -980,7 +980,13 @@ export interface PlatformAdapter {
   moderates?(kind: ChannelKind): boolean
   /** Whether this kind's comments can be liked by the account (`likeComment`). */
   likesComments?(kind: ChannelKind): boolean
-  /** Likes a comment as the account, or takes the like back; the permission is the one replies need. */
+  /**
+   * The permission a like needs beside the one replies need, where it has one
+   * of its own. Unlike that one it must be known to be granted: a login does
+   * not ask for it by itself. Absent or null: none.
+   */
+  likePermission?(kind: ChannelKind): string | null
+  /** Likes a comment as the account, or takes the like back. */
   likeComment?(app: ResolvedProviderApp | null, input: LikeCommentInput): Promise<LikeCommentOutcome>
   /** Whether people can comment on a post of the channel's; the permission is the one replies need. Absent, with `setCommentsOpen`, where the engine cannot switch them. */
   commentsOpen?(app: ResolvedProviderApp | null, input: DeletePostInput): Promise<CommentsOpenOutcome>
