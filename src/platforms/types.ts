@@ -392,6 +392,8 @@ export interface ChannelLimits {
   showsAudience?: true
   /** A reel can be tried on people who do not follow the account first (`settings.trial`); absent where not. */
   takesTrial?: true
+  /** A post can go out without telling the subscribers (`settings.notifySubscribers: false`); absent where it cannot say. */
+  choosesNotification?: true
   /** The labels a post can carry: made with AI (`settings.aiGenerated`), paid for by a brand (`settings.paidPartnership`); absent where none. */
   labels?: readonly PostLabel[]
   /** Who a post can leave its replies to (`settings.replyAudience`), beside everyone; absent where it cannot say. */

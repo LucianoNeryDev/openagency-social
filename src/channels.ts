@@ -50,6 +50,8 @@ export interface ChannelView {
   showsAudience?: true
   /** A reel can be tried on people who do not follow the account first (`settings.trial`); absent where not. */
   takesTrial?: true
+  /** A post can go out without telling the subscribers (`settings.notifySubscribers`); absent where it cannot say. */
+  choosesNotification?: true
   /** The labels a post can carry (`settings.aiGenerated`, `settings.paidPartnership`); absent where none. */
   labels?: readonly PostLabel[]
   /** Who a post can leave its replies to (`settings.replyAudience`); absent where it cannot say. */
