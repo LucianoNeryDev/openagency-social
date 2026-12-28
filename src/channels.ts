@@ -56,7 +56,7 @@ export interface ChannelView {
   replyAudiences?: readonly ReplyAudience[]
   /** The longest topic a post can carry (`settings.topic`), in characters; absent where none. */
   topicMaxLength?: number
-  /** The poll a text post can carry (`settings.poll`); absent where none. */
+  /** The poll a post can carry (`settings.poll`); absent where none. */
   poll?: PollRules
   /** Whether a photo's description (`mediaDescriptions`) goes with its posts. */
   describesPhotos: boolean

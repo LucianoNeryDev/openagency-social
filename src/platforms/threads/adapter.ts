@@ -6,6 +6,8 @@ import { checkFormat, firstCommentSchema, formatOf, formatsOf, splitThread, thre
 import { classify, guardRateLimit, watchUsage } from '../meta/classify.js'
 import { GraphClient, GraphError, graphTime, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
 import type { ContainerPoll } from '../meta/instagram.js'
+import { pollAttachment, pollProblem, pollRules, pollSchema } from '../poll.js'
+import { threadsLength } from './length.js'
 import { followerAudience, orGone } from '../meta/metrics.js'
 import { tokenExpiry, tokenExpiryFields } from '../meta/token-expiry.js'
 import { mentionsOrRefused } from '../meta/mentions.js'
@@ -58,11 +60,6 @@ const audiences = Object.keys(replyControls) as [ThreadsAudience, ...ThreadsAudi
 /** `topic_tag`: 1 to 50 characters without a period or an ampersand (threads/posts, read 2026-12-26). */
 const topicMaxLength = 50
 const topicSchema = z.string().trim().min(1).refine(topic => Array.from(topic).length <= topicMaxLength && !/[.&\p{Cc}]/u.test(topic))
-/** `poll_attachment`, "only to text-only posts" (threads/create-posts/polls, read 2026-12-28). How long a poll lasts is Threads' to say. */
-const pollRules = { minOptions: 2, maxOptions: 4, optionMaxLength: 25 } as const
-/** The page does not say how an answer's length is counted: as a post's, the stricter way. */
-const pollSchema = z.array(z.string().trim().min(1).refine(option => threadsLength(option) <= pollRules.optionMaxLength && !/\p{Cc}/u.test(option)))
-  .min(pollRules.minOptions).max(pollRules.maxOptions).refine(options => new Set(options.map(option => option.toLowerCase())).size === options.length)
 const settingsSchema = z.strictObject({ format: z.enum(['post', 'thread']).optional(), firstComment: firstCommentSchema, replyAudience: z.enum(audiences).optional(), topic: topicSchema.optional(),
   poll: pollSchema.optional(), aiGenerated: z.boolean().optional() })
 /** `is_made_with_ai`, on the container that is published: on a carousel's item it is an error (threads/reference/publishing, read 2026-12-28). */
@@ -110,12 +107,6 @@ const httpsUrl = (value: string | null | undefined) => value?.startsWith('https:
 const date = (value: string | null | undefined) => {
   const time = graphTime(value ?? undefined)
   return time === null ? null : new Date(time)
-}
-
-/** A text's length as Threads counts it: an emoji is as long as its UTF-8 bytes. */
-export function threadsLength(text: string) {
-  return Array.from(text).reduce((total, character) => total + (/\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}/u.test(character)
-    ? Buffer.byteLength(character) : 1), 0)
 }
 
 /**
@@ -206,7 +197,7 @@ export class ThreadsAdapter implements PlatformAdapter {
       const wrong = parsed.error.issues.map(issue => issue.path[0])
       if (wrong.includes('topic')) throw invalid('invalid_settings', `topic is 1 to ${topicMaxLength} characters without a period or an ampersand`)
       if (wrong.includes('replyAudience')) throw invalid('invalid_settings', `replyAudience is one of ${audiences.join(', ')} on Threads`)
-      if (wrong.includes('poll')) throw invalid('invalid_settings', `poll is ${pollRules.minOptions} to ${pollRules.maxOptions} different answers of 1 to ${pollRules.optionMaxLength} characters`)
+      if (wrong.includes('poll')) throw invalid('invalid_settings', pollProblem)
       throw invalid('invalid_settings', 'Threads takes no channel settings but format, firstComment, replyAudience, topic, poll and aiGenerated')
     }
     const thread = parsed.data.format === 'thread'
@@ -293,7 +284,7 @@ export class ThreadsAdapter implements PlatformAdapter {
     // On the container that is published, never on a carousel's items: what Threads refuses fails here, with nothing visible yet.
     const { replyAudience, topic, poll: answers, aiGenerated } = settingsSchema.parse(input.settings)
     const container = await this.create(call, user, { ...form, ...(replyAudience ? { reply_control: replyControls[replyAudience] } : {}), ...(topic ? { topic_tag: topic } : {}),
-      ...(answers ? { poll_attachment: JSON.stringify(Object.fromEntries(answers.map((answer, index) => [`option_${'abcd'[index]}`, answer]))) } : {}), ...(aiGenerated ? madeWithAi : {}) })
+      ...(answers ? { poll_attachment: pollAttachment(answers) } : {}), ...(aiGenerated ? madeWithAi : {}) })
     return await this.waitFor(call, container, poll, input.heartbeat) ?? container
   }
 

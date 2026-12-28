@@ -262,6 +262,32 @@ describe('Instagram formats', () => {
     expect(carousel.calls.flatMap(call => call.body instanceof URLSearchParams && call.body.has('is_ai_generated') ? [call.body.get('media_type')] : [])).toEqual(['CAROUSEL'])
   })
 
+  it('asks a poll with the caption of an Instagram post, on what is published and never on a carousel\'s items', async () => {
+    const poll = ['Sì', ' No, grazie ']
+    for (const [settings, media] of [[{ poll }, [jpeg()]], [{ poll }, [jpeg(), jpeg()]], [{ format: 'reel', poll }, [mp4()]]] as const) expect(ig(settings, [...media])).toBe('ok')
+    expect(ig({ format: 'story', poll }, [jpeg()])).toBe('invalid_settings')
+    for (const wrong of [['a'], ['a', 'a'], ['a', 'b'.repeat(26)], ['a', 'b', 'c', 'd', 'e'], Array.from('abcd', letter => letter + '"'.repeat(24))]) expect(ig({ poll: wrong }, [jpeg()]), JSON.stringify(wrong)).toBe('invalid_settings')
+    expect(() => adapter.validateSettings('instagram_account', { poll }, [jpeg()], ' ')).toThrow('needs the caption')
+    expect(adapter.limits('instagram_account')).toMatchObject({ poll: { minOptions: 2, maxOptions: 4, optionMaxLength: 25 } })
+    // Only Facebook's login has it.
+    const login = new InstagramLoginAdapter({ version: 'v26.0' })
+    expect(() => login.validateSettings('instagram_account', { poll }, [jpeg()])).toThrow('linked to a Facebook Page')
+    for (const limits of [login.limits(), adapter.limits('facebook_page')]) expect(limits).not.toHaveProperty('poll')
+
+    const ready = json({ status_code: 'FINISHED' })
+    const end = () => [json({ id: '900' }), ready, json({ id: '18000' }), json({})]
+    const attached = async (media: MediaFile[], before: Array<() => Response> = [], settings: Record<string, unknown> = { poll }) => {
+      const { adapter: instagram, calls } = meta([...before, ...end()])
+      expect((await instagram.publish(app, input({ channel: igChannel, media, settings }))).kind).toBe('published')
+      return calls.flatMap(call => call.body instanceof URLSearchParams && call.body.has('poll_attachment') ? [[call.body.get('media_type'), call.body.get('poll_attachment')]] : [])
+    }
+    const sent = '{"option_a":"Sì","option_b":"No, grazie"}'
+    expect(await attached([file('i1', 'image/jpeg')])).toEqual([[null, sent]])
+    expect(await attached([file('v1', 'video/mp4')])).toEqual([['REELS', sent]])
+    expect(await attached([file('i1', 'image/jpeg'), file('i2', 'image/jpeg')], [json({ id: '901' }), json({ id: '902' }), json({ status_code: 'FINISHED' }), json({ status_code: 'FINISHED' })])).toEqual([['CAROUSEL', sent]])
+    expect(await attached([file('i1', 'image/jpeg')], [], {})).toEqual([])
+  })
+
   it('searches Instagram\'s library, and leaves out a track out of shape', async () => {
     const found = { audio_id: '587784541076604', title: 'Birthday Wish', display_artist: 'Shuba', duration_in_ms: 153760, audio_type: 'music',
       download_url: 'https://scontent.example/a.mp3', on_platform_audio_preview_link: 'https://www.instagram.com/reels/audio/587784541076604', is_ads_eligible: false }
