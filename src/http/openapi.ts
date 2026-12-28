@@ -62,7 +62,7 @@ export const operations: Operation[] = [
   { method: 'get', path: '/v1/tenants/:org/publishing', tag: 'Publishing', summary: 'Read pause, daily limit and time zone' },
   { method: 'put', path: '/v1/tenants/:org/publishing', tag: 'Publishing', summary: 'Set pause, daily limit and time zone', body: bodies.publishing },
   { method: 'post', path: '/v1/tenants/:org/media', tag: 'Media', summary: 'Upload a media file', query: queries.mediaUpload, status: 201,
-    rawBody: { contentType: 'application/octet-stream', description: 'The file\'s bytes, with its own Content-Type (image/jpeg, image/png, video/mp4, video/quicktime)' } },
+    rawBody: { contentType: 'application/octet-stream', description: 'The file\'s bytes, with its own Content-Type (image/jpeg, image/png, video/mp4, video/quicktime, application/pdf)' } },
   { method: 'get', path: '/v1/tenants/:org/media/:media', tag: 'Media', summary: 'Read a media file\'s bytes', produces: 'application/octet-stream' },
   { method: 'get', path: '/v1/browser-runner', tag: 'Browser runner (experimental)', summary: 'The runner\'s public key and takeover address' },
   { method: 'get', path: '/v1/tenants/:org/browser-accounts', tag: 'Browser runner (experimental)', summary: 'List browser accounts, without secrets' },

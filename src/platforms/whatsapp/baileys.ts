@@ -250,7 +250,7 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
       if (sent?.message) remember(messageId, sent.message)
     },
     async upload(file) {
-      const message = await prepareWAMessageMedia({ ...(file.mimeType.startsWith('video/') ? { video: file.bytes } : { image: file.bytes }), mimetype: file.mimeType,
+      const message = await prepareWAMessageMedia({ ...(file.mimeType === 'application/pdf' ? { document: file.bytes, fileName: file.name } : file.mimeType.startsWith('video/') ? { video: file.bytes } : { image: file.bytes }), mimetype: file.mimeType,
         ...(file.width && file.height ? { width: file.width, height: file.height } : {}) }, { upload: socket.waUploadToServer, logger: quiet })
       return {
         async deliver(recipient, messageId) {

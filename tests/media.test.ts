@@ -76,7 +76,10 @@ describe('public media URLs', () => {
 
 describe('media sniffing', () => {
   it('recognises MP4 by its ftyp box', async () => {
-    const { sniffMedia } = await import('../src/media.js')
+    const { sniffMedia, pdfName, savedAs } = await import('../src/media.js')
+    expect(['menu.pdf', 'Menu.PDF', 'menu', 'x'.repeat(255)].map(pdfName)).toEqual(['menu.pdf', 'Menu.pdf', 'menu.pdf', `${'x'.repeat(196)}.pdf`])
+    expect(savedAs('Listino "più" (2).pdf')).toBe('attachment; filename="document.pdf"; filename*=UTF-8\'\'Listino%20%22pi%C3%B9%22%20%282%29.pdf')
+    expect(savedAs('\ud83d.pdf')).toContain('%EF%BF%BD.pdf')
     const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypisom'), Buffer.alloc(20)])
     expect(sniffMedia(mp4)).toBe('video/mp4')
     expect(sniffMedia(Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypqt  '), Buffer.alloc(20)]))).toBeNull()

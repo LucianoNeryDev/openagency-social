@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A PDF can be sent in a chat** (a price list, a menu, a quote), up to 25 MB, on
+  Messenger, Instagram and WhatsApp, numbers and linked accounts
+  ([docs](docs/api.md#photos-videos-and-pdfs)): `messages.document` says where. A post
+  still takes photos and videos only. Migration `0064_chat_documents`. Not yet tried on a
+  live account.
 - **Conversations and comments can be searched**: `search` on both lists finds a
   person by name, username or WhatsApp number, or words in a message or comment,
   among what is stored ([docs](docs/api.md#searching)). Comments found come with the

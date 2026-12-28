@@ -16,7 +16,7 @@ import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { advisoryLock, dashboardIdentifier, hex64, isUniqueViolation, sendRetryDelayMs, sha256Json } from './exactly-once.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
-import { loadMediaInfo, messageFile, publicMediaUrl } from './media.js'
+import { documentType, loadMediaInfo, messageFile, publicMediaUrl } from './media.js'
 import { isSyntheticId } from './platforms/browser/protocol.js'
 import { normalizeReplyText } from './platforms/reply-match.js'
 import { BrowserBlocked, RateLimited, type FindReplyOutcome, type MediaInfo, type MessageFile, type MessageRules, type QuotedMessage, type SendMessageOutcome } from './platforms/types.js'
@@ -25,7 +25,7 @@ import { changeChannelStatus, emitMessageOutcome } from './webhooks.js'
 import { messageDigest } from './digests.js'
 import { approvalFields, approvalRefinement, approvalRefinementMessage, checkAutomation, recheckAutomation } from './answering/drafts.js'
 import { queueControlEvent } from './control-events.js'
-import type { ApprovedVia, DeliveryStatus } from './db/schema.js'
+import type { ApprovedVia, DeliveryStatus, MessageAttachment } from './db/schema.js'
 
 // Direct messages, send side: the exactly-once contract of comment
 // replies, for one table of outgoing messages.
@@ -103,7 +103,7 @@ export const messageSubmissionSchema = z.strictObject({
   revision: z.number().int().positive(),
   digest: hex64,
   conversationId: z.uuid(),
-  // Already trimmed by the dashboard: the digest covers the exact text. Empty for a photo or a video.
+  // Already trimmed by the dashboard: the digest covers the exact text. Empty for a photo, a video or a PDF.
   text: z.string().max(5_000).refine(value => value.trim() === value, 'must be trimmed'),
   /** A photo or a video of the tenant's media in place of text: a platform takes one or the other in a message. */
   mediaId: z.uuid().optional(),
@@ -488,7 +488,7 @@ function aheadInConversation(context: EngineContext, now: Date) {
       sql`(${ahead.notBefore}, ${ahead.createdAt}, ${ahead.id}) < (${outgoingMessages.notBefore}, ${outgoingMessages.createdAt}, ${outgoingMessages.id})`))))
 }
 
-/** Messages of browser channels only, of the others only (their texts, or their photos and videos), or all. */
+/** Messages of browser channels only, of the others only (their texts, or their files), or all. */
 function inScope(context: EngineContext, scope: SendScope | undefined) {
   if (!scope) return undefined
   const browser = context.db.select({ id: channels.id }).from(channels).where(and(eq(channels.id, outgoingMessages.channelId), isNotNull(channels.browserAccountId)))
@@ -498,13 +498,17 @@ function inScope(context: EngineContext, scope: SendScope | undefined) {
 
 const isVideoType = (mimeType: string) => mimeType.startsWith('video/')
 
-/** Refuses a photo or video the channel's platform would not take. */
-function checkMessageFile(availability: Pick<Extract<MessageAvailability, { available: true }>, 'photo' | 'video'>, file: MediaInfo) {
-  const kind = isVideoType(file.mimeType) ? 'video' : 'photo'
-  const named = kind === 'video' ? 'Videos' : 'Photos'
+/** What a message's file is, as a channel's rules and its error codes name it. */
+const fileKind = (mimeType: string) => isVideoType(mimeType) ? 'video' : mimeType === documentType ? 'document' : 'photo'
+const fileNames = { photo: 'Photos', video: 'Videos', document: 'Documents' }
+
+/** Refuses a photo, video or PDF the channel's platform would not take. */
+function checkMessageFile(availability: Pick<Extract<MessageAvailability, { available: true }>, 'photo' | 'video' | 'document'>, file: MediaInfo) {
+  const kind = fileKind(file.mimeType)
+  const named = fileNames[kind]
   const rules = availability[kind]
   if (!rules) throw conflict(`${kind}_not_supported`, `${named} cannot be sent on this channel`)
-  if (!rules.mimeTypes.includes(file.mimeType)) throw invalid('unsupported_media', 'A message takes a JPEG or PNG photo, or an MP4 video')
+  if (!rules.mimeTypes.includes(file.mimeType)) throw invalid('unsupported_media', 'A message takes a JPEG or PNG photo, an MP4 video or a PDF')
   if (file.sizeBytes > rules.maxBytes) {
     throw new EngineError(400, `${kind}_too_large`, `${named} on this channel are at most ${rules.maxBytes / 1024 / 1024} MB`, { maxBytes: rules.maxBytes })
   }
@@ -532,17 +536,19 @@ async function sendClaimed(context: EngineContext, claimed: ClaimedMessage): Pro
     if (error instanceof TransientCredentialError) return { kind: 'failed', retryable: true, code: 'token_refresh_failed', detail: error.message }
     return { kind: 'failed', retryable: false, code: 'channel_inactive', detail: error instanceof Error ? error.message : 'Channel unavailable' }
   }
-  const gone: SendMessageOutcome = { kind: 'failed', retryable: false, code: 'photo_gone', detail: 'The photo or video is no longer stored' }
-  let content: { photoUrl?: string, videoUrl?: string, file?: MessageFile } = {}
+  const gone: SendMessageOutcome = { kind: 'failed', retryable: false, code: 'photo_gone', detail: 'The file is no longer stored' }
+  let content: { photoUrl?: string, videoUrl?: string, document?: { url: string, name: string }, file?: MessageFile } = {}
   if (message.mediaId && adapter.messageRules?.(channel.kind)?.fileBytes) {
     const file = await messageFile(context.db, message.organizationId, message.mediaId)
     if (!file) return gone
     content = { file }
   } else if (message.mediaId) {
     if (!context.publicMedia) return { kind: 'failed', retryable: false, code: 'photo_not_supported', detail: 'No public address for the file' }
-    const [file] = await context.db.select({ id: media.id, mimeType: media.mimeType }).from(media).where(and(eq(media.organizationId, message.organizationId), eq(media.id, message.mediaId))).limit(1)
+    const [file] = await context.db.select({ id: media.id, name: media.name, mimeType: media.mimeType }).from(media).where(and(eq(media.organizationId, message.organizationId), eq(media.id, message.mediaId))).limit(1)
     if (!file) return gone
-    content = { [isVideoType(file.mimeType) ? 'videoUrl' : 'photoUrl']: publicMediaUrl(context.publicMedia, message.organizationId, file.id, clock(context)) }
+    const url = publicMediaUrl(context.publicMedia, message.organizationId, file.id, clock(context))
+    const kind = fileKind(file.mimeType)
+    content = kind === 'document' ? { document: { url, name: file.name } } : kind === 'video' ? { videoUrl: url } : { photoUrl: url }
   }
   // Approved as an answer to that message: without it the text may read otherwise, so it does not go out alone.
   let quoted: QuotedMessage | undefined
@@ -588,9 +594,11 @@ async function recordOwnMessage(context: EngineContext, executor: Executor, mess
   // Browser channels too: the next read may be hours away, and the thread should show the answer now.
   const inbound = channel && context.adapters.get(channel.platform)?.messageRules?.(channel.kind)?.inbound
   if (inbound !== 'webhook' && inbound !== 'browser') return
-  const [file] = message.mediaId ? await executor.select({ mimeType: media.mimeType }).from(media).where(eq(media.id, message.mediaId)).limit(1) : []
+  const [file] = message.mediaId ? await executor.select({ name: media.name, mimeType: media.mimeType }).from(media).where(eq(media.id, message.mediaId)).limit(1) : []
+  const kind = file ? fileKind(file.mimeType) : 'photo'
+  const sentFile: MessageAttachment = kind === 'document' ? { type: 'file', name: file!.name } : { type: kind === 'video' ? 'video' : 'image' }
   const inserted = await executor.insert(directMessages).values({ organizationId: message.organizationId, channelId: message.channelId,
-    conversationId: message.conversationId, externalId: platformMessageId, direction: 'out', text: message.text, attachments: message.mediaId ? [{ type: file && isVideoType(file.mimeType) ? 'video' : 'image' }] : [], replyToExternalId: message.replyToExternalId, sentAt: at, firstSeenAt: at })
+    conversationId: message.conversationId, externalId: platformMessageId, direction: 'out', text: message.text, attachments: message.mediaId ? [sentFile] : [], replyToExternalId: message.replyToExternalId, sentAt: at, firstSeenAt: at })
     .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning({ id: directMessages.id })
   if (inserted.length) {
     await executor.update(conversations).set({ lastMessageAt: sql`greatest(${conversations.lastMessageAt}, ${at}::timestamptz)`, updatedAt: at })
@@ -774,7 +782,7 @@ async function recordLook(context: EngineContext, looked: Outgoing, result: Find
     const base = { organizationId: message.organizationId, channelId: message.channelId }
     let outcome = result
     // One photo or video looks like another from here: a person says whether the one in the conversation is this one.
-    if (outcome.kind === 'found' && message.mediaId && !reported) outcome = { kind: 'ambiguous', detail: 'The conversation has a photo or video of the account since the attempt' }
+    if (outcome.kind === 'found' && message.mediaId && !reported) outcome = { kind: 'ambiguous', detail: 'The conversation has a file of the account since the attempt' }
     // A report that names this very message by its outgoing ID has no rival: only text matches can be confused.
     if (outcome.kind === 'found' && !reported) {
       const rival = await rivalFor(transaction, message)
