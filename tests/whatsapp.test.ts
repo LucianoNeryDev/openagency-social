@@ -227,8 +227,8 @@ describe('WhatsApp sends', () => {
     expect(classifyWhatsAppSend(new GraphError({ kind: 'lost' }, 'lost'))).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
   })
 
-  it('sends a photo, a video or a PDF by its link, and from a linked account as its bytes', async () => {
-    const { calls, adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT4' }] }), json({ messages: [{ id: 'wamid.OUT5' }] }), json({ messages: [{ id: 'wamid.OUT6' }] })])
+  it('sends a photo, a video, a sound or a PDF by its link, and from a linked account as its bytes', async () => {
+    const { calls, adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT4' }] }), json({ messages: [{ id: 'wamid.OUT5' }] }), json({ messages: [{ id: 'wamid.OUT6' }] }), json({ messages: [{ id: 'wamid.OUT7' }] })])
     expect(await adapter.sendMessage(app, sendInput({ text: '', photoUrl: 'https://dash-api.example.com/m/1?signature=x', outgoingId: 'out-1' })))
       .toEqual({ kind: 'sent', externalId: 'wamid.OUT4' })
     const body = JSON.parse(String(calls[0]!.body))
@@ -238,8 +238,10 @@ describe('WhatsApp sends', () => {
     expect(JSON.parse(String(calls[1]!.body))).toMatchObject({ type: 'video', video: { link: 'https://dash-api.example.com/m/2?signature=x' } })
     expect(await adapter.sendMessage(app, sendInput({ text: '', document: { url: 'https://dash-api.example.com/m/3?signature=x', name: 'Listino 2027.pdf' } }))).toEqual({ kind: 'sent', externalId: 'wamid.OUT6' })
     expect(JSON.parse(String(calls[2]!.body))).toMatchObject({ type: 'document', document: { link: 'https://dash-api.example.com/m/3?signature=x', filename: 'Listino 2027.pdf' } })
+    expect(await adapter.sendMessage(app, sendInput({ text: '', audioUrl: 'https://dash-api.example.com/m/4?signature=x' }))).toEqual({ kind: 'sent', externalId: 'wamid.OUT7' })
+    expect(JSON.parse(String(calls[3]!.body))).toMatchObject({ type: 'audio', audio: { link: 'https://dash-api.example.com/m/4?signature=x' } })
     const linked = new WhatsAppAdapter({ version: 'v26.0', redirectUri: 'https://dash-api.example.com/cb', sendLinked: async () => ({ kind: 'sent', externalId: 'x' }) })
-    expect(linked.messageRules('whatsapp_linked')).toMatchObject({ document: { mimeTypes: ['application/pdf'], maxBytes: 25 * 1024 * 1024 }, photo: { maxBytes: 5 * 1024 * 1024 }, fileBytes: true })
+    expect(linked.messageRules('whatsapp_linked')).toMatchObject({ audio: { mimeTypes: ['audio/mp4'], maxBytes: 16 * 1024 * 1024 }, document: { mimeTypes: ['application/pdf'], maxBytes: 25 * 1024 * 1024 }, photo: { maxBytes: 5 * 1024 * 1024 }, fileBytes: true })
     expect(linked.messageRules('whatsapp_number')).not.toHaveProperty('fileBytes')
   })
 
@@ -274,6 +276,7 @@ describe('WhatsApp sends', () => {
     expect(adapter.messageRules('whatsapp_number')).toEqual({ platform: 'whatsapp', permission: 'whatsapp_business_messaging', maxLength: 4_096,
       unit: 'characters', inbound: 'webhook', photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 },
       video: { mimeTypes: ['video/mp4'], maxBytes: 16 * 1024 * 1024, videoCodecs: ['avc1', 'avc3'], audioCodecs: ['mp4a'] },
+      audio: { mimeTypes: ['audio/mp4'], maxBytes: 16 * 1024 * 1024 },
       document: { mimeTypes: ['application/pdf'], maxBytes: 25 * 1024 * 1024 }, reactions: true, quotes: true })
     expect(adapter.messageRules('facebook_page')).toBeNull()
     expect(calls).toHaveLength(0)

@@ -15,6 +15,9 @@ export const maxVideoBytes = 1024 * 1024 * 1024
 /** The one document stored: a PDF, for a message. The largest any channel takes is 25 MB. */
 export const documentType = 'application/pdf'
 export const maxDocumentBytes = 25 * 1024 * 1024
+/** The one sound stored: an M4A (AAC in an MP4 without pictures), what phones and browsers record, for a message. */
+export const audioType = 'audio/mp4'
+export const maxAudioBytes = 25 * 1024 * 1024
 export const maxMediaBytes = maxVideoBytes
 /**
  * Files are stored and read one chunk at a time, so their size does not reach
@@ -33,9 +36,18 @@ export function sniffMedia(data: Buffer): 'image/jpeg' | 'image/png' | 'video/mp
   return null
 }
 
-/** What a file is by its first bytes: a photo, a video or a PDF. */
-function sniffFile(data: Buffer) {
-  return sniffMedia(data) ?? (data.toString('latin1', 0, 5) === '%PDF-' ? documentType : null)
+/** The names an M4A goes by: the registered one, and those of iPhones and Firefox. */
+const audioTypes = new Set([audioType, 'audio/x-m4a', 'audio/m4a'])
+
+/**
+ * What a file is by its first bytes: a photo, a video, a sound or a PDF. An MP4
+ * starts the same with pictures as without: called a sound, it is held to that
+ * once its index was read.
+ */
+function sniffFile(data: Buffer, declaredType: string) {
+  const mimeType = sniffMedia(data)
+  if (audioTypes.has(declaredType)) return mimeType === 'video/mp4' || data.toString('latin1', 4, 12) === 'ftypM4A ' ? audioType : null
+  return mimeType ?? (data.toString('latin1', 0, 5) === '%PDF-' ? documentType : null)
 }
 
 /** Half of an emoji cannot be stored nor put in a header. */
@@ -45,6 +57,9 @@ const wellFormed = (text: string) => text.replace(/\p{Surrogate}/gu, '\ufffd')
 export function pdfName(name: string) {
   return `${wellFormed(name.replace(/\.pdf$/i, '').slice(0, 196))}.pdf`
 }
+
+/** A sound's name, always with the ending of what it is. */
+const audioName = (name: string) => `${name.replace(/\.(m4a|mp4|aac)$/i, '').slice(0, 196)}.m4a`
 
 /** The header that has a file saved under its own name, never opened as a page. */
 export function savedAs(name: string) {
@@ -85,15 +100,23 @@ function positive(width: number, height: number) {
 
 /** What an upload may call a video: a phone's MOV is stored as an MP4, and is sent as either. */
 const videoTypes = new Set(['video/mp4', 'video/quicktime'])
-const unsupported = () => invalid('invalid_media', 'Only JPEG and PNG images, MP4 and MOV videos and PDF documents are supported')
+const unsupported = () => invalid('invalid_media', 'Only JPEG and PNG images, MP4 and MOV videos, M4A sounds and PDF documents are supported')
+
+/** Whether a file of this type may be uploaded as `declaredType`. */
+const declaredAs = (mimeType: string, declaredType: string) => mimeType === 'video/mp4' ? videoTypes.has(declaredType)
+  : mimeType === audioType ? audioTypes.has(declaredType) : mimeType === declaredType
+
+const maxBytesOf = (mimeType: string) => mimeType === 'video/mp4' ? maxVideoBytes : mimeType === documentType ? maxDocumentBytes : mimeType === audioType ? maxAudioBytes : maxImageBytes
+
+const storedName = (name: string, mimeType: string) => mimeType === 'video/mp4' ? mp4Name(name) : mimeType === documentType ? pdfName(name) : mimeType === audioType ? audioName(name) : name
 
 /** A media file of the declared type, or an error, by its first bytes. */
 async function* checked(chunks: AsyncIterable<Buffer>, declaredType: string) {
   let first = true
   for await (const chunk of chunks) {
     if (first) {
-      const mimeType = isQuickTime(chunk) ? 'video/mp4' : sniffFile(chunk)
-      if (!mimeType || (mimeType === 'video/mp4' ? !videoTypes.has(declaredType) : mimeType !== declaredType)) throw unsupported()
+      const mimeType = isQuickTime(chunk) ? 'video/mp4' : sniffFile(chunk, declaredType)
+      if (!mimeType || !declaredAs(mimeType, declaredType)) throw unsupported()
       first = false
     }
     yield chunk
@@ -140,20 +163,22 @@ export async function storeMedia(context: EngineContext, organizationId: string,
     let total = 0
     let position = 0
     let scanner: Mp4Scanner | undefined
+    let sound = false
     // Cut again on the way out: a video's index is held back until it is whole.
     const prepared = preparedVideo(checked(inChunks(body, mediaChunkBytes), declaredType))
     for await (const chunk of inChunks(prepared, mediaChunkBytes)) {
       total += chunk.length
       if (!id) {
-        const mimeType = sniffFile(chunk)
+        const mimeType = sniffFile(chunk, declaredType)
         if (!mimeType) throw unsupported()
-        limit = mimeType === 'video/mp4' ? maxVideoBytes : mimeType === documentType ? maxDocumentBytes : maxImageBytes
-        if (mimeType === 'video/mp4') scanner = new Mp4Scanner()
-        const size = mimeType === 'video/mp4' || mimeType === documentType ? null : imageSize(chunk, mimeType)
-        const [row] = await transaction.insert(media).values({ organizationId, name: mimeType === 'video/mp4' ? mp4Name(name) : mimeType === documentType ? pdfName(name) : name, mimeType, sizeBytes: 0, sha256: '', width: size?.width, height: size?.height }).returning({ id: media.id })
+        limit = maxBytesOf(mimeType)
+        sound = mimeType === audioType
+        if (sound || mimeType === 'video/mp4') scanner = new Mp4Scanner()
+        const size = mimeType === 'image/jpeg' || mimeType === 'image/png' ? imageSize(chunk, mimeType) : null
+        const [row] = await transaction.insert(media).values({ organizationId, name: storedName(name, mimeType), mimeType, sizeBytes: 0, sha256: '', width: size?.width, height: size?.height }).returning({ id: media.id })
         id = row!.id
       }
-      if (total > limit) throw invalid('invalid_media', 'Images may be up to 10 MB, PDFs up to 25 MB and videos up to 1 GB')
+      if (total > limit) throw invalid('invalid_media', 'Images may be up to 10 MB, PDFs and sounds up to 25 MB and videos up to 1 GB')
       if (quota && used + total > quota) throw overQuota()
       hash.update(chunk)
       scanner?.push(chunk)
@@ -162,6 +187,7 @@ export async function storeMedia(context: EngineContext, organizationId: string,
     if (!id) throw unsupported()
     // A video's details, so submit can refuse what the platform would refuse after processing it.
     const video = scanner?.details()
+    if (sound && (!video || video.videoCodec || video.audioCodec !== 'mp4a')) throw invalid('invalid_media', 'A sound is an M4A file: AAC, without pictures')
     const [row] = await transaction.update(media).set({ sizeBytes: total, sha256: hash.digest('hex'), ...(video ? { width: video.width, height: video.height,
       durationMs: video.durationMs, videoCodec: video.videoCodec, audioCodec: video.audioCodec } : {}) }).where(eq(media.id, id))
       .returning({ id: media.id, name: media.name, mimeType: media.mimeType, sizeBytes: media.sizeBytes, width: media.width, height: media.height,
@@ -253,14 +279,14 @@ export async function readMedia(executor: Executor, organizationId: string, id: 
   return { ...row!, part: (range: ByteRange) => mediaPart(executor, id, range) }
 }
 
-/** The whole file in memory, for what a platform takes in one piece: images, and a message's short videos and documents. */
+/** The whole file in memory, for what a platform takes in one piece: images, and a message's short videos, sounds and documents. */
 export async function mediaFileBytes(file: Pick<MediaFile, 'chunks'>) {
   const parts: Buffer[] = []
   for await (const part of file.chunks()) parts.push(part)
   return Buffer.concat(parts)
 }
 
-/** A stored photo, video or PDF of a message whole, with its name and size, for a channel that takes its bytes; null when it is no longer stored. */
+/** A stored photo, video, sound or PDF of a message whole, with its name and size, for a channel that takes its bytes; null when it is no longer stored. */
 export async function messageFile(executor: Executor, organizationId: string, id: string): Promise<MessageFile | null> {
   const [row] = await executor.select({ name: media.name, mimeType: media.mimeType, width: media.width, height: media.height }).from(media)
     .where(and(eq(media.organizationId, organizationId), eq(media.id, id))).limit(1)

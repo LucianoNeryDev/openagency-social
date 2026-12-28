@@ -1,0 +1,2 @@
+ALTER TABLE "media" DROP CONSTRAINT "media_mime_type";--> statement-breakpoint
+ALTER TABLE "media" ADD CONSTRAINT "media_mime_type" CHECK (mime_type in ('image/jpeg', 'image/png', 'video/mp4', 'application/pdf', 'audio/mp4'));

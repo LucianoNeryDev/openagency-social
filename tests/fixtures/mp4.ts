@@ -47,6 +47,8 @@ export interface Mp4Options {
   /** `moov` after the media data, as encoders write it without "fast start". */
   moovLast?: boolean
   mdatBytes?: number
+  /** The first brand of its `ftyp`; `M4A ` is an iPhone's recording. */
+  brand?: string
   /** The media data box with a 64-bit size. */
   largeMdat?: boolean
   timescale?: number
@@ -64,7 +66,7 @@ export function mp4(options: Mp4Options = {}) {
   const mdat = options.largeMdat
     ? Buffer.concat([u32(1), Buffer.from('mdat'), (() => { const size = Buffer.alloc(8); size.writeBigUInt64BE(BigInt(16 + data.length)); return size })(), data])
     : box('mdat', data)
-  const ftyp = box('ftyp', Buffer.from('isom', 'latin1'), u32(512), Buffer.from('isomiso2avc1mp41', 'latin1'))
+  const ftyp = box('ftyp', Buffer.from(options.brand ?? 'isom', 'latin1'), u32(512), Buffer.from('isomiso2avc1mp41', 'latin1'))
   return Buffer.concat(options.moovLast ? [ftyp, mdat, moov] : [ftyp, moov, mdat])
 }
 

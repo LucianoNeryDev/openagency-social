@@ -283,6 +283,14 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect(socket.photos[2]).toMatchObject({ recipient: phone, mimeType: 'application/pdf', name: 'menu.pdf', bytes: png })
     expect((await listConversationMessages(context, org, conversation!.id, { limit: 10 })).messages[0]).toMatchObject({ direction: 'out', attachments: [{ type: 'file', name: 'menu.pdf' }] })
 
+    // And a sound.
+    await db.update(mediaTable).set({ mimeType: 'audio/mp4', name: 'nota.m4a' }).where(eq(mediaTable.id, file.id))
+    await submitMessage(context, org, photo())
+    advance(60_000)
+    expect(await runMessages(context)).toMatchObject({ sent: 1 })
+    expect(socket.photos[3]).toMatchObject({ recipient: phone, mimeType: 'audio/mp4', bytes: png })
+    expect((await listConversationMessages(context, org, conversation!.id, { limit: 10 })).messages[0]).toMatchObject({ direction: 'out', attachments: [{ type: 'audio' }] })
+
     socket.sendFails = true
     const { message: lost } = await submitMessage(context, org, photo())
     await runMessages(context)
