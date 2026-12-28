@@ -23,7 +23,7 @@ request cannot succeed later: it also answers `detail.restart: true`, and
 | `POST /v1/connect/start` | `{organizationId, providerAppId, accountIds?}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. `accountIds` is for [Google Business Profile](#google-business-profile) alone (`400 not_supported` elsewhere). |
 | `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `400 missing_permission` when the person did not approve, on Google's page, what a YouTube channel cannot do without: publishing videos and reading itself; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
 | `POST /v1/connect/choice` | `{organizationId, state}` → `{providerAppId, accounts}`: what a login that answered `409 choose_account` [offers to pick from](#google-business-profile). |
-| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, maxCollaborators?, maxUserTags?, takesLocation?, takesMusic?, takesTrial?, showsAudience?, labels?, replyAudiences?, topicMaxLength?, formats?, describesPhotos, replies, privateReplies, hidesComments, likesComments, switchesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `maxCollaborators`: how many accounts a post can [invite as co-authors](#collaborators-on-instagram); absent where none. `maxUserTags`: how many [people](#people-tagged-on-instagram) a photo, reel or story can tag; absent where none. `takesLocation`: a post can say the [place](#the-place-of-an-instagram-post) it is at. `takesMusic`: a reel can play a [track](#music-under-a-reel) of the platform's library; `takesTrial`: a reel can be [tried](#trial-reels) on people who do not follow the account first; `labels`: what a post can [declare](#ai-and-paid-partnership-labels), `aiGenerated` or `paidPartnership`; each absent where not. `showsAudience`: the platform says [who follows or watches](#who-follows-or-watches-a-channel) it; absent where not. `replyAudiences`: who a post can leave its [replies](#who-can-reply) to; `topicMaxLength`: the longest [topic](#the-topic-of-a-threads-post) it can carry; each absent where it takes none. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
+| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, maxCollaborators?, maxUserTags?, takesLocation?, takesMusic?, takesTrial?, showsAudience?, labels?, replyAudiences?, topicMaxLength?, poll?, formats?, describesPhotos, replies, privateReplies, hidesComments, likesComments, switchesComments, deletesReplies, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `maxCollaborators`: how many accounts a post can [invite as co-authors](#collaborators-on-instagram); absent where none. `maxUserTags`: how many [people](#people-tagged-on-instagram) a photo, reel or story can tag; absent where none. `takesLocation`: a post can say the [place](#the-place-of-an-instagram-post) it is at. `takesMusic`: a reel can play a [track](#music-under-a-reel) of the platform's library; `takesTrial`: a reel can be [tried](#trial-reels) on people who do not follow the account first; `labels`: what a post can [declare](#ai-and-paid-partnership-labels), `aiGenerated` or `paidPartnership`; each absent where not. `showsAudience`: the platform says [who follows or watches](#who-follows-or-watches-a-channel) it; absent where not. `replyAudiences`: who a post can leave its [replies](#who-can-reply) to; `topicMaxLength`: the longest [topic](#the-topic-of-a-threads-post) it can carry; `poll`: `{minOptions, maxOptions, optionMaxLength}` of the [poll](#polls-on-threads) a text post can carry; each absent where it takes none. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one; `deletesReplies`: whether a reply sent from it can be deleted; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
 | `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?, timeZone?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in the organization's `timeZone`: an IANA name such as `America/New_York`, written exactly as the database lists it, `Europe/Rome` until one is set. A `PUT` without `maxPostsPerChannelPerDay` or `timeZone` keeps the stored one; `GET` and `PUT` answer both. Any other name, a UTC offset included, is refused (`invalid_time_zone`). The zone cannot change while any job of the tenant is `queued`, `running` or `uncertain` (`409 time_zone_has_queued_jobs`, nothing in the request is stored); a `PUT` that omits or repeats the stored zone still works. |
@@ -444,8 +444,10 @@ Channels that take it say `takesTrial: true`.
 post as made with AI (`is_ai_generated`, same page), and
 `settings.paidPartnership: true` as paid for by a brand (`is_paid_partnership`),
 without naming the brand. The page does not name stories, so they take neither.
-The second needs an account linked to a Facebook Page. A channel lists those it
-takes in `labels`.
+The second needs an account linked to a Facebook Page. A `threads_profile` takes the
+first, on a `post` and on every post of a `thread` (`is_made_with_ai`,
+[Publishing](https://developers.facebook.com/docs/threads/reference/publishing), read
+2026-12-28). A channel lists those it takes in `labels`.
 
 ### Who can reply
 
@@ -478,6 +480,17 @@ takes it lists its values as `replyAudiences`.
 takes one says `topicMaxLength`. Without it Threads makes a topic of the first
 `#hashtag` in the text, as it always did; the reference does not say what it does
 with both.
+
+### Polls on Threads
+
+`settings.poll` on a `threads_profile` `post` is a list of 2 to 4 different answers of 1 to
+25 characters, in order, trimmed: people vote on them under the text, which cannot be
+empty (`poll_attachment`,
+[Polls](https://developers.facebook.com/docs/threads/create-posts/polls), read
+2026-12-28). Only on a text: no images or videos, and not on a `thread`. A channel that
+takes one says `poll`. How long it stays open is Threads' to say, and the page names no
+way to choose; nor does it say how an answer is counted, so an emoji counts as its UTF-8
+bytes, as in a post. The votes are not read. Not yet tried on a live account.
 
 ### First comment
 
@@ -610,7 +623,8 @@ characters (Threads counts an emoji as its UTF-8 bytes, so a text full of them
 is refused as `content_too_long` sooner), and up to 10 JPEG or PNG images (8 MB)
 and MP4 videos (H.264 or HEVC, 5 minutes, 1 GB), several making a carousel.
 Settings: `format` (`post` or `thread`), `firstComment` (500 characters, on a post),
-[`replyAudience`](#who-can-reply) and [`topic`](#the-topic-of-a-threads-post). Its replies
+[`replyAudience`](#who-can-reply), [`topic`](#the-topic-of-a-threads-post),
+[`poll`](#polls-on-threads) and [`aiGenerated`](#ai-and-paid-partnership-labels). Its replies
 are read at every depth and answered, hidden and deleted like comments, and
 its posts can be deleted, but not edited. A thread is written
 [one post at a time](#threads-written-one-post-at-a-time). Threads' API has no
@@ -633,7 +647,7 @@ page, and without its answer the post goes out with no card.
 Settings: `format` (`post` or `thread`), `firstComment` (300 characters, on a post) and
 [`replyAudience`](#who-can-reply). Its comments
 are read at every depth (as many as Bluesky lists for a thread, the newest 300
-kept), answered, liked and deleted, but not hidden, and its posts can be
+kept), answered, liked, hidden and deleted, and its posts can be
 deleted, not edited. Bluesky counts no views: `views` is always in
 `unavailable`; `shares` are reposts and quotes, `saves` bookmarks. Direct
 messages need an app password that allows them, take 1,000 characters and no
@@ -786,10 +800,13 @@ post this engine published. It is named by its job, so nothing published
 elsewhere can be deleted. A channel lists in `deletesPosts` the formats it
 takes now (a post that names no format is of the first): `post` on a Facebook
 Page (`DELETE /{page-post-id}`, `pages_manage_posts`), `video` and `short` on
-YouTube (`videos.delete`, `youtube.force-ssl`). Meta documents no deletion of
+YouTube (`videos.delete`, `youtube.force-ssl`), `post` and `thread`, whole, on
+Bluesky and on a `threads_profile` (`threads_delete`), `post` on a
+`linkedin_member` (`w_member_social`) and `update` on Google
+(`business.manage`). Meta documents no deletion of
 a Page's videos, reels and stories, and on Instagram it takes
-`instagram_manage_contents`, which the engine does not ask for; those, and
-the other platforms, answer `409 not_supported`.
+`instagram_manage_contents`, which the engine does not ask for; those, TikTok
+and the browser accounts answer `409 not_supported`.
 
 The job stays `published`, with `deletedAt` and the numbers read so far. Its
 [responses](#responses) go, as they went on the platform; nothing reads or
@@ -810,8 +827,9 @@ A post deleted on the platform itself gets `deletedAt` too: when its numbers
 had been read before and four reads in a row, over seven hours or more, no
 longer find it. YouTube says so outright; for a Page's post and an Instagram
 post the account's own recent posts must be readable without it, since Meta
-answers the same when a permission is missing. A Page's videos and reels, and
-the other platforms, are not looked at. Its `job.deleted` event has
+answers the same when a permission is missing, and so on Threads; Bluesky's own
+server and TikTok say it outright. A Page's videos and reels, LinkedIn, Google
+and the browser accounts are not looked at. Its `job.deleted` event has
 `detail.automatic: true`.
 
 `GET /v1/tenants/:org/deleted-posts?since=` lists the posts deleted since an
@@ -825,9 +843,11 @@ this engine published; its media stay. A channel lists in `editsPosts` the
 formats it takes now: `post` on a Facebook Page (`POST /{page-post-id}`,
 `pages_manage_posts`; `content` cannot be empty and there is no title),
 `video` and `short` on YouTube (`videos.update`, `youtube.force-ssl`;
-`content` is the description, and the video keeps its title without `title`).
+`content` is the description, and the video keeps its title without `title`),
+`post` on a `linkedin_member` and `update` on Google, the text of each.
 Meta documents no editing of a Page's videos, reels and stories, and an
-Instagram caption cannot be changed; those, and the other platforms, answer
+Instagram caption cannot be changed; those, Threads, Bluesky, TikTok and the
+browser accounts answer
 `409 not_supported`.
 
 The edit replaces whatever the post says on the platform by then, a change
@@ -845,13 +865,14 @@ still edit. The event log records `job.edited` with IDs only.
 
 ### Comments on or off
 
-`PUT /v1/jobs/:id/comments` lets people comment on an Instagram post this engine
-published, or stops them, at once, as "Disattiva i commenti" does in the app
+`PUT /v1/jobs/:id/comments` lets people comment on an Instagram or Bluesky post this
+engine published, or stops them, at once, as "Disattiva i commenti" does in the app
 (`POST /{ig-media-id}` with `comment_enabled`; the same permission as a reply,
 [reference](https://developers.facebook.com/docs/instagram-platform/reference/instagram-media),
-read 2026-12-26). The comments that are there stay. A channel that takes it says
-`switchesComments`. `GET` reads the answer from Instagram (`is_comment_enabled`)
-each time: it can be changed in the app too, so nothing is stored.
+read 2026-12-26). On Bluesky the record of [who can reply](#who-can-reply) is
+changed: closed, only the account itself can; opened again, whoever the post was
+published for, or everybody. The comments that are there stay. A channel that takes it says
+`switchesComments`. `GET` reads the answer from the platform each time: it can be changed in the app too, so nothing is stored.
 
 A story, whose answers are messages, and every other kind of channel answer
 `409 not_supported`: Meta documents no such switch for a Page's posts. The other
@@ -1186,9 +1207,16 @@ stored.
 `PUT /v1/tenants/:org/responses/:response/hidden` hides someone's comment on
 the platform, or shows it again, at once: `is_hidden` on a Facebook Page
 (its author and their friends still see it), `hide` on Instagram,
-`comments.setModerationStatus` on YouTube, with the permission replies need.
+`comments.setModerationStatus` on YouTube, `manage_reply` on Threads (a reply
+to the post itself, with everything under it) and `hiddenReplies` in the thread's
+own record on Bluesky, with the permission replies need.
 On YouTube a hidden comment is held for review, where YouTube Studio lists
-it: `rejected` is never used, as it cannot be taken back. Other platforms answer `409 not_supported`, and a
+it: `rejected` is never used, as it cannot be taken back. On Bluesky a hidden
+reply stays behind "Show hidden replies", and a thread takes 300 (then
+`platform_refused`); who can reply is left as it was, and a change made
+meanwhile in Bluesky's own app is kept
+(the published `app.bsky.feed.threadgate`, read 2026-12-28; not yet tried on a
+live account). Other platforms answer `409 not_supported`, and a
 channel says in `hidesComments` whether it can.
 
 It is a switch: asking twice changes nothing, so there is no request key, and
@@ -1213,8 +1241,9 @@ platform's own app is not noticed. The event log records `comment.hidden` and
 
 `PUT /v1/tenants/:org/responses/:response/liked` (`{liked, byUserId}`) likes
 someone's comment as the account, or takes the like back, at once: `POST` or
-`DELETE /{comment-id}/likes` on a Facebook Page's posts, with the permission
-replies need. Instagram and YouTube have no such call; a channel says in
+`DELETE /{comment-id}/likes` on a Facebook Page's posts, a like of the account's
+own on Bluesky, with the permission
+replies need. Instagram, YouTube and Threads have no such call; a channel says in
 `likesComments` whether it can, the others answer `409 not_supported`.
 
 It is a switch, like hiding: no request key, and `503 platform_unavailable`
@@ -1526,7 +1555,9 @@ Not yet tried on a live account.
 
 `POST /v1/tenants/:org/replies/:requestKey/delete` deletes on the platform,
 at once and for good, a reply this engine sent: `DELETE /{comment-id}` on
-Meta, `comments.delete` on YouTube, with the permission replies need. A reply
+Meta, `comments.delete` on YouTube, the account's own post on Bluesky, with the
+permission replies need, and `DELETE /{reply-id}` with `threads_delete` on
+Threads. A reply
 is named by its request key, so nothing else can be deleted. Other platforms
 answer `409 not_supported`, and a channel says in `deletesReplies` whether it
 can.

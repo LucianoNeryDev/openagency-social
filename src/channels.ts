@@ -12,7 +12,7 @@ import { changeablePosts } from './changeable-posts.js'
 import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import { retryAfterSeconds } from './pause.js'
-import { RateLimited, type ChannelTarget, type ConnectedAccount, type PostLabel, type ReplyAudience } from './platforms/types.js'
+import { RateLimited, type ChannelTarget, type ConnectedAccount, type PollRules, type PostLabel, type ReplyAudience } from './platforms/types.js'
 import { messageAvailability, privateReplyAvailability, replyAvailability, type MessageAvailability, type PrivateReplyRules, type ReplyAvailability } from './reply-availability.js'
 import type { LengthUnit } from './text-length.js'
 import { forgetChannelMentions } from './mentions.js'
@@ -56,6 +56,8 @@ export interface ChannelView {
   replyAudiences?: readonly ReplyAudience[]
   /** The longest topic a post can carry (`settings.topic`), in characters; absent where none. */
   topicMaxLength?: number
+  /** The poll a text post can carry (`settings.poll`); absent where none. */
+  poll?: PollRules
   /** Whether a photo's description (`mediaDescriptions`) goes with its posts. */
   describesPhotos: boolean
   /** Whether people can reply to comments on it, and why not. */

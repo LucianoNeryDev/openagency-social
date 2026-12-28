@@ -92,6 +92,30 @@ describe('Threads posts', () => {
     expect(calls[4]!.form).toEqual({ media_type: 'CAROUSEL', children: '1,2', text: 'Buongiorno' })
   })
 
+  it('asks with a poll under a text, and nowhere else', async () => {
+    const { adapter, calls } = threads([json({ id: '10' }), ready, json({ id: '100' }), json({})])
+    expect((await adapter.publish(app, post({ content: 'Quale torta domani?', settings: { poll: [' Pasticciotto ', 'Crostata', 'Sacher'], replyAudience: 'followers' } }))).kind).toBe('published')
+    expect(calls[0]!.form).toMatchObject({ media_type: 'TEXT', text: 'Quale torta domani?', reply_control: 'followers_only' })
+    expect(JSON.parse(calls[0]!.form.poll_attachment!)).toEqual({ option_a: 'Pasticciotto', option_b: 'Crostata', option_c: 'Sacher' })
+    const check = (settings: Record<string, unknown>, media: MediaInfo[] = [], content = 'Quale?') => () => adapter.validateSettings('threads_profile', settings, media, content)
+    expect(check({ poll: ['a'.repeat(25), 'b', 'c', 'd'] })).not.toThrow()
+    for (const poll of [['a'], ['a', 'b', 'c', 'd', 'e'], ['a', ' '], ['a', 'b'.repeat(26)], ['Sì', 'sì'], ['a', '👋'.repeat(7)], 'a,b']) expect(check({ poll }), JSON.stringify(poll)).toThrow('2 to 4 different answers')
+    expect(check({ poll: ['a', 'b'] }, [info('image/jpeg')])).toThrow('no images')
+    expect(check({ poll: ['a', 'b'], format: 'thread' }, [], 'Uno\n---\nDue')).toThrow('no poll')
+    expect(check({ poll: ['a', 'b'] }, [], ' ')).toThrow('needs the text')
+    expect(adapter.limits()).toMatchObject({ poll: { minOptions: 2, maxOptions: 4, optionMaxLength: 25 }, labels: ['aiGenerated'] })
+  })
+
+  it('labels what was made with AI: a carousel once, a thread on every post', async () => {
+    const { adapter, calls } = threads([json({ id: '1' }), json({ id: '2' }), ready, ready, json({ id: '10' }), ready, json({ id: '100' }), json({}), json({ id: '11' }), ready, json({ id: '101' })])
+    expect((await adapter.publish(app, post({ media: [image('i'), image('j')], settings: { aiGenerated: true } }))).kind).toBe('published')
+    expect(calls.slice(0, 2).some(call => 'is_made_with_ai' in call.form)).toBe(false)
+    expect(calls[4]!.form).toMatchObject({ media_type: 'CAROUSEL', is_made_with_ai: 'true' })
+    await adapter.threadPost(app, { channel, token, afterExternalId: '100', text: 'Due', aiGenerated: true })
+    expect(calls[8]!.form).toEqual({ media_type: 'TEXT', text: 'Due', reply_to_id: '100', is_made_with_ai: 'true' })
+    expect(() => adapter.validateSettings('threads_profile', { paidPartnership: true }, [], 'Ciao')).toThrow('poll and aiGenerated')
+  })
+
   it('says who can reply and the topic on the container that is published', async () => {
     const { adapter, calls } = threads([json({ id: '1' }), json({ id: '2' }), json({ status: 'FINISHED' }), json({ status: 'FINISHED' }), json({ id: '10' }), json({ status: 'FINISHED' }), json({ id: '100' }), json({})])
     expect((await adapter.publish(app, post({ media: [image('i'), image('j')], settings: { replyAudience: 'followers', topic: ' Pane fresco ' } }))).kind).toBe('published')

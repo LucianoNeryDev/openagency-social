@@ -10,12 +10,12 @@ import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import {
   emojiOf, messageReactions, PostGone, ReauthRequired, replyAudiences, type AccessExpiry, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult,
-  type ChannelCredential, type ChannelLimits, type ChannelTarget, type ConnectedAccount, type ConversationMessagesInput, type ConversationsInput,
+  type ChannelCredential, type ChannelLimits, type ChannelTarget, type CommentsOpenOutcome, type ConnectedAccount, type ConversationMessagesInput, type ConversationsInput,
   type ConversationsResult, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindMessageInput,
-  type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentOutcome, type LikeCommentInput, type LikeCommentOutcome, type MediaFile,
+  type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentInput, type HideCommentOutcome, type LikeCommentInput, type LikeCommentOutcome, type MediaFile,
   type MediaInfo, type MentionAnswerInput, type MentionsResult, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformMessage, type PlatformPostType,
   type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyAudience, type ReplyInput, type ReplyOutcome,
-  type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome,
+  type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome, type SetCommentsOpenInput,
 } from '../types.js'
 import { linkCard } from './card.js'
 import { BlueskyClient, BlueskyError, classify, guardRead, scopeRefused, sessionEnded, type BlueskyOptions, type Refusal } from './client.js'
@@ -44,6 +44,17 @@ const likeCollection = 'app.bsky.feed.like'
 const gateCollection = 'app.bsky.feed.threadgate'
 /** Its rules; an empty list lets nobody reply but the account itself. */
 const gateRules: Record<ReplyAudience, readonly string[]> = { mentioned: ['mentionRule'], following: ['followingRule'], followers: ['followerRule'], nobody: [] }
+const gateAllow = (audience: ReplyAudience) => gateRules[audience].map(rule => ({ $type: `${gateCollection}#${rule}` }))
+
+/** Read whole and written back whole, so what it says besides stays: `allow` absent lets everybody reply, and must stay absent. */
+const gateSchema = z.object({ cid: z.string().min(1).max(200), value: z.looseObject({ hiddenReplies: z.array(z.string().max(8_192)).optional(), allow: z.array(z.unknown()).optional() }) })
+type Gate = z.infer<typeof gateSchema>['value']
+/** What the lexicon takes for a thread (read 2026-12-28). */
+const maxHiddenReplies = 300
+/** Tries when the record changes between the read and the write, as when its owner hides another in Bluesky's app. */
+const gateTries = 3
+const closed = (gate: Gate | undefined) => gate?.allow?.length === 0
+const postGone = { kind: 'failed' as const, retryable: false, code: 'post_gone', detail: 'The post is no longer on Bluesky' }
 
 /** Access tokens last about two hours; the session behind them ends after some weeks without a renewal. */
 const refreshBeforeMs = 15 * 60_000
@@ -280,7 +291,7 @@ export class BlueskyAdapter implements PlatformAdapter {
     })
     if (audience) {
       writes.push({ $type: 'com.atproto.repo.applyWrites#create', collection: gateCollection, rkey: keys[0],
-        value: { $type: gateCollection, post: root!.uri, allow: gateRules[audience].map(rule => ({ $type: `${gateCollection}#${rule}` })), createdAt: records[0]!.createdAt } })
+        value: { $type: gateCollection, post: root!.uri, allow: gateAllow(audience), createdAt: records[0]!.createdAt } })
     }
     await this.client.procedure('com.atproto.repo.applyWrites', { token, json: { repo: channel.externalId, writes } })
     return root!.uri
@@ -574,6 +585,94 @@ export class BlueskyAdapter implements PlatformAdapter {
       const found = pickOwnReply(candidates, input)
       return found.kind === 'not_found' ? { kind: 'ambiguous', detail: 'The account wrote too many newer posts to read them all' } : found
     })
+  }
+
+  /**
+   * "Hide reply for everyone": the reply's address goes in the thread's own
+   * record of who can reply, or comes out of it. Bluesky then keeps the reply
+   * behind "Show hidden replies"; nothing is deleted.
+   */
+  async hideComment(_app: ResolvedProviderApp | null, input: HideCommentInput): Promise<HideCommentOutcome> {
+    const { token, channel, commentExternalId: comment } = input
+    const refused = (code: string, detail: string): HideCommentOutcome => ({ kind: 'failed', retryable: false, code, detail })
+    try {
+      const [post] = await this.posts(token, [comment])
+      if (!post) return refused('comment_gone', 'Bluesky no longer has this comment')
+      const root = post.record.reply?.root.uri
+      const address = root ? postAddress(root) : null
+      if (address?.repo !== channel.externalId) return refused('rejected', 'The thread is not this account\'s')
+      return await this.changeGate(token, channel, address.rkey, gate => {
+        const hidden = gate.hiddenReplies ?? []
+        if (hidden.includes(comment) === input.hidden) return null
+        if (input.hidden && hidden.length >= maxHiddenReplies) return refused('rejected', `Bluesky hides at most ${maxHiddenReplies} replies of a thread`)
+        return { gate: { ...gate, hiddenReplies: input.hidden ? [...hidden, comment] : hidden.filter(uri => uri !== comment) } }
+      })
+    } catch (error) {
+      return refusedReply(classify(error, false)) as HideCommentOutcome
+    }
+  }
+
+  /** Whether anybody but the account can reply to a post. */
+  async commentsOpen(_app: ResolvedProviderApp | null, input: DeletePostInput): Promise<CommentsOpenOutcome> {
+    const { token, channel } = input
+    const rkey = postAddress(input.postExternalId)?.rkey
+    try {
+      if (!rkey || !await this.own(token, channel, rkey)) return postGone
+      return { kind: 'ok', open: !closed((await this.gate(token, channel, rkey))?.value) }
+    } catch (error) {
+      return refusedReply(classify(error, false)) as Extract<HideCommentOutcome, { kind: 'failed' }>
+    }
+  }
+
+  /** Closed, nobody can reply but the account; the replies that are there stay. One that is open already keeps its rules, whoever set them. */
+  async setCommentsOpen(_app: ResolvedProviderApp | null, input: SetCommentsOpenInput): Promise<HideCommentOutcome> {
+    const { token, channel, open, replyAudience: audience } = input
+    const rkey = postAddress(input.postExternalId)?.rkey
+    try {
+      if (!rkey || !await this.own(token, channel, rkey)) return postGone
+      return await this.changeGate(token, channel, rkey, gate => {
+        if (closed(gate) !== open) return null
+        if (!open) return { gate: { ...gate, allow: [] } }
+        const next = { ...gate }
+        // Everybody is the record without its rules: an empty list is nobody.
+        delete next.allow
+        return { gate: audience && audience !== 'nobody' ? { ...next, allow: gateAllow(audience) } : next }
+      })
+    } catch (error) {
+      return refusedReply(classify(error, false)) as HideCommentOutcome
+    }
+  }
+
+  /**
+   * Writes the thread's record as `change` gives it from what is there now;
+   * null when it is so already. `swapRecord` lets it only over the record just
+   * read or, when null, only where there is none: another change meanwhile
+   * is read and kept.
+   */
+  private async changeGate(token: string, channel: ChannelTarget, rkey: string, change: (gate: Gate) => { gate: Gate } | HideCommentOutcome | null): Promise<HideCommentOutcome> {
+    for (let tries = 0; tries < gateTries; tries++) {
+      const there = await this.gate(token, channel, rkey)
+      const next = change(there?.value ?? { $type: gateCollection, post: `at://${channel.externalId}/${postCollection}/${rkey}`, createdAt: new Date().toISOString() })
+      if (!next) return { kind: 'done' }
+      if ('kind' in next) return next
+      try {
+        await this.client.procedure('com.atproto.repo.putRecord', { token, json: { repo: channel.externalId, collection: gateCollection, rkey, record: next.gate, swapRecord: there?.cid ?? null } })
+        return { kind: 'done' }
+      } catch (error) {
+        if (!(error instanceof BlueskyError) || error.failure.kind !== 'http' || error.failure.error !== 'InvalidSwap') throw error
+      }
+    }
+    return { kind: 'failed', retryable: true, code: 'conflict', detail: 'The thread\'s settings kept changing' }
+  }
+
+  /** Who can reply to a thread of the account, and what is hidden in it; null when nothing was ever set. */
+  private async gate(token: string, channel: ChannelTarget, rkey: string) {
+    try {
+      return gateSchema.parse(await this.client.query('com.atproto.repo.getRecord', { token, query: { repo: channel.externalId, collection: gateCollection, rkey } }))
+    } catch (error) {
+      if (error instanceof BlueskyError && error.failure.kind === 'http' && error.failure.error === 'RecordNotFound') return null
+      throw error
+    }
   }
 
   likesComments(kind: ChannelKind) {
