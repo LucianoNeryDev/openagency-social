@@ -1630,6 +1630,12 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     await set(true)
     const logged = (await db.select().from(events)).filter(event => event.kind.startsWith('job.comments_'))
     expect(logged.map(event => [event.kind, event.detail])).toEqual([['job.comments_closed', { postId: job.postId, byUserId: 'user-1' }], ['job.comments_opened', { postId: job.postId, byUserId: 'user-1' }]])
+    // Whom it was published for goes along.
+    const [{ payload }] = await db.select().from(jobs).where(eq(jobs.id, job.id)) as [typeof jobs.$inferSelect]
+    await db.update(jobs).set({ payload: { ...payload, settings: { replyAudience: 'followers' } } }).where(eq(jobs.id, job.id))
+    await set(true)
+    expect(meta.switchCalls.at(-1)).toMatchObject({ open: true, replyAudience: 'followers' })
+    await db.update(jobs).set({ payload }).where(eq(jobs.id, job.id))
 
     await expect(set(false, 'other-org')).rejects.toMatchObject({ status: 404 })
     meta.switchWith = async () => ({ kind: 'failed', retryable: true, code: 'platform_error', detail: 'no' })
@@ -1637,7 +1643,6 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     meta.switchWith = async () => ({ kind: 'failed', retryable: false, code: 'post_gone', detail: 'no' })
     await expect(set(false)).rejects.toMatchObject({ code: 'post_gone' })
     const asked = meta.switchCalls.length
-    const [{ payload }] = await db.select().from(jobs).where(eq(jobs.id, job.id)) as [typeof jobs.$inferSelect]
     const change = (values: Partial<typeof jobs.$inferInsert>) => db.update(jobs).set(values).where(eq(jobs.id, job.id))
     // Nobody comments on a story.
     await change({ payload: { ...payload, settings: { format: 'story' } } })

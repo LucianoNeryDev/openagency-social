@@ -633,7 +633,7 @@ page, and without its answer the post goes out with no card.
 Settings: `format` (`post` or `thread`), `firstComment` (300 characters, on a post) and
 [`replyAudience`](#who-can-reply). Its comments
 are read at every depth (as many as Bluesky lists for a thread, the newest 300
-kept), answered, liked and deleted, but not hidden, and its posts can be
+kept), answered, liked, hidden and deleted, and its posts can be
 deleted, not edited. Bluesky counts no views: `views` is always in
 `unavailable`; `shares` are reposts and quotes, `saves` bookmarks. Direct
 messages need an app password that allows them, take 1,000 characters and no
@@ -786,10 +786,13 @@ post this engine published. It is named by its job, so nothing published
 elsewhere can be deleted. A channel lists in `deletesPosts` the formats it
 takes now (a post that names no format is of the first): `post` on a Facebook
 Page (`DELETE /{page-post-id}`, `pages_manage_posts`), `video` and `short` on
-YouTube (`videos.delete`, `youtube.force-ssl`). Meta documents no deletion of
+YouTube (`videos.delete`, `youtube.force-ssl`), `post` and `thread`, whole, on
+Bluesky and on a `threads_profile` (`threads_delete`), `post` on a
+`linkedin_member` (`w_member_social`) and `update` on Google
+(`business.manage`). Meta documents no deletion of
 a Page's videos, reels and stories, and on Instagram it takes
-`instagram_manage_contents`, which the engine does not ask for; those, and
-the other platforms, answer `409 not_supported`.
+`instagram_manage_contents`, which the engine does not ask for; those, TikTok
+and the browser accounts answer `409 not_supported`.
 
 The job stays `published`, with `deletedAt` and the numbers read so far. Its
 [responses](#responses) go, as they went on the platform; nothing reads or
@@ -810,8 +813,9 @@ A post deleted on the platform itself gets `deletedAt` too: when its numbers
 had been read before and four reads in a row, over seven hours or more, no
 longer find it. YouTube says so outright; for a Page's post and an Instagram
 post the account's own recent posts must be readable without it, since Meta
-answers the same when a permission is missing. A Page's videos and reels, and
-the other platforms, are not looked at. Its `job.deleted` event has
+answers the same when a permission is missing, and so on Threads; Bluesky's own
+server and TikTok say it outright. A Page's videos and reels, LinkedIn, Google
+and the browser accounts are not looked at. Its `job.deleted` event has
 `detail.automatic: true`.
 
 `GET /v1/tenants/:org/deleted-posts?since=` lists the posts deleted since an
@@ -825,9 +829,11 @@ this engine published; its media stay. A channel lists in `editsPosts` the
 formats it takes now: `post` on a Facebook Page (`POST /{page-post-id}`,
 `pages_manage_posts`; `content` cannot be empty and there is no title),
 `video` and `short` on YouTube (`videos.update`, `youtube.force-ssl`;
-`content` is the description, and the video keeps its title without `title`).
+`content` is the description, and the video keeps its title without `title`),
+`post` on a `linkedin_member` and `update` on Google, the text of each.
 Meta documents no editing of a Page's videos, reels and stories, and an
-Instagram caption cannot be changed; those, and the other platforms, answer
+Instagram caption cannot be changed; those, Threads, Bluesky, TikTok and the
+browser accounts answer
 `409 not_supported`.
 
 The edit replaces whatever the post says on the platform by then, a change
@@ -845,13 +851,14 @@ still edit. The event log records `job.edited` with IDs only.
 
 ### Comments on or off
 
-`PUT /v1/jobs/:id/comments` lets people comment on an Instagram post this engine
-published, or stops them, at once, as "Disattiva i commenti" does in the app
+`PUT /v1/jobs/:id/comments` lets people comment on an Instagram or Bluesky post this
+engine published, or stops them, at once, as "Disattiva i commenti" does in the app
 (`POST /{ig-media-id}` with `comment_enabled`; the same permission as a reply,
 [reference](https://developers.facebook.com/docs/instagram-platform/reference/instagram-media),
-read 2026-12-26). The comments that are there stay. A channel that takes it says
-`switchesComments`. `GET` reads the answer from Instagram (`is_comment_enabled`)
-each time: it can be changed in the app too, so nothing is stored.
+read 2026-12-26). On Bluesky the record of [who can reply](#who-can-reply) is
+changed: closed, only the account itself can; opened again, whoever the post was
+published for, or everybody. The comments that are there stay. A channel that takes it says
+`switchesComments`. `GET` reads the answer from the platform each time: it can be changed in the app too, so nothing is stored.
 
 A story, whose answers are messages, and every other kind of channel answer
 `409 not_supported`: Meta documents no such switch for a Page's posts. The other
@@ -1186,9 +1193,16 @@ stored.
 `PUT /v1/tenants/:org/responses/:response/hidden` hides someone's comment on
 the platform, or shows it again, at once: `is_hidden` on a Facebook Page
 (its author and their friends still see it), `hide` on Instagram,
-`comments.setModerationStatus` on YouTube, with the permission replies need.
+`comments.setModerationStatus` on YouTube, `manage_reply` on Threads (a reply
+to the post itself, with everything under it) and `hiddenReplies` in the thread's
+own record on Bluesky, with the permission replies need.
 On YouTube a hidden comment is held for review, where YouTube Studio lists
-it: `rejected` is never used, as it cannot be taken back. Other platforms answer `409 not_supported`, and a
+it: `rejected` is never used, as it cannot be taken back. On Bluesky a hidden
+reply stays behind "Show hidden replies", and a thread takes 300 (then
+`platform_refused`); who can reply is left as it was, and a change made
+meanwhile in Bluesky's own app is kept
+(the published `app.bsky.feed.threadgate`, read 2026-12-28; not yet tried on a
+live account). Other platforms answer `409 not_supported`, and a
 channel says in `hidesComments` whether it can.
 
 It is a switch: asking twice changes nothing, so there is no request key, and
@@ -1213,8 +1227,9 @@ platform's own app is not noticed. The event log records `comment.hidden` and
 
 `PUT /v1/tenants/:org/responses/:response/liked` (`{liked, byUserId}`) likes
 someone's comment as the account, or takes the like back, at once: `POST` or
-`DELETE /{comment-id}/likes` on a Facebook Page's posts, with the permission
-replies need. Instagram and YouTube have no such call; a channel says in
+`DELETE /{comment-id}/likes` on a Facebook Page's posts, a like of the account's
+own on Bluesky, with the permission
+replies need. Instagram, YouTube and Threads have no such call; a channel says in
 `likesComments` whether it can, the others answer `409 not_supported`.
 
 It is a switch, like hiding: no request key, and `503 platform_unavailable`
@@ -1526,7 +1541,9 @@ Not yet tried on a live account.
 
 `POST /v1/tenants/:org/replies/:requestKey/delete` deletes on the platform,
 at once and for good, a reply this engine sent: `DELETE /{comment-id}` on
-Meta, `comments.delete` on YouTube, with the permission replies need. A reply
+Meta, `comments.delete` on YouTube, the account's own post on Bluesky, with the
+permission replies need, and `DELETE /{reply-id}` with `threads_delete` on
+Threads. A reply
 is named by its request key, so nothing else can be deleted. Other platforms
 answer `409 not_supported`, and a channel says in `deletesReplies` whether it
 can.

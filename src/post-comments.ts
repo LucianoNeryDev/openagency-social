@@ -6,7 +6,7 @@ import { dashboardIdentifier } from './exactly-once.js'
 import { log } from './log.js'
 import { driverFor, recordRefusal, refusal } from './moderation.js'
 import { formatOf } from './platforms/formats.js'
-import type { HideCommentOutcome } from './platforms/types.js'
+import { replyAudiences, type HideCommentOutcome } from './platforms/types.js'
 import { jobWithChannel, postRefusal } from './published-posts.js'
 import { replyAvailability } from './reply-availability.js'
 
@@ -46,7 +46,8 @@ export async function readPostComments(context: EngineContext, jobId: string, in
 
 export async function setPostComments(context: EngineContext, jobId: string, input: z.infer<typeof setPostCommentsSchema>) {
   const { job, channel, adapter, driver, target } = await commentedPost(context, jobId, input.organizationId)
-  const outcome = await adapter.setCommentsOpen!(driver.app, { ...target, open: input.open })
+  const audience = replyAudiences.find(value => value === job.payload.settings.replyAudience)
+  const outcome = await adapter.setCommentsOpen!(driver.app, { ...target, open: input.open, ...(audience ? { replyAudience: audience } : {}) })
   if (outcome.kind === 'failed') throw await refused(context, channel, outcome)
   await recordEvent(context.db, { organizationId: input.organizationId, kind: input.open ? 'job.comments_opened' : 'job.comments_closed', jobId: job.id, channelId: channel.id,
     detail: { postId: job.postId, byUserId: input.byUserId } })
