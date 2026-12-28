@@ -53,6 +53,10 @@ type Gate = z.infer<typeof gateSchema>['value']
 const maxHiddenReplies = 300
 /** Tries when the record changes between the read and the write, as when its owner hides another in Bluesky's app. */
 const gateTries = 3
+/** How long a card's picture, a megabyte at most, may take to upload: past it the card goes without. */
+const cardPictureTimeMs = 30_000
+/** The most a card can take: its page and picture ten seconds each (`linkCard`), then the upload. */
+const cardTimeMs = 60_000
 const closed = (gate: Gate | undefined) => gate?.allow?.length === 0
 const postGone = { kind: 'failed' as const, retryable: false, code: 'post_gone', detail: 'The post is no longer on Bluesky' }
 
@@ -337,7 +341,7 @@ export class BlueskyAdapter implements PlatformAdapter {
     return { embed: { $type: 'app.bsky.embed.images', images } }
   }
 
-  /** The preview card of a post's first link; none rather than a post that fails for it. */
+  /** The preview card of the first link of a post or a comment; none rather than one that fails for it. */
   private async card(token: string, facets: Facet[]): Promise<{ embed?: Record<string, unknown> }> {
     const link = facets.flatMap(facet => facet.features).find(feature => feature.$type === 'app.bsky.richtext.facet#link')
     const card = link && await linkCard(this.options.fetch ?? fetch, link.uri)
@@ -346,7 +350,7 @@ export class BlueskyAdapter implements PlatformAdapter {
     let thumb: unknown
     if (image) {
       try {
-        thumb = z.object({ blob: blobSchema }).parse(await this.client.procedure('com.atproto.repo.uploadBlob', { token,
+        thumb = z.object({ blob: blobSchema }).parse(await this.client.procedure('com.atproto.repo.uploadBlob', { token, deadlineInMs: () => cardPictureTimeMs,
           file: { mimeType: image.mimeType, sizeBytes: image.bytes.length, chunks: async function* () { yield image.bytes } } })).blob
       } catch (error) {
         // A session to renew or a limit reached would stop the post too: better before it than at it.
@@ -538,7 +542,10 @@ export class BlueskyAdapter implements PlatformAdapter {
     try {
       const parent = await this.answered(token, channel, target, deadlineInMs)
       if ('kind' in parent) return parent
-      record = { ...await this.post(token, text, { deadlineInMs }), reply: { root: parent.root, parent: { uri: parent.uri, cid: parent.cid } } }
+      const comment = await this.post(token, text, { deadlineInMs })
+      // Its card takes seconds, a minute at the very worst: without that long left the comment goes without one.
+      const card = (deadlineInMs?.() ?? Infinity) > cardTimeMs ? await this.card(token, comment.facets ?? []) : {}
+      record = { ...comment, ...card, reply: { root: parent.root, parent: { uri: parent.uri, cid: parent.cid } } }
     } catch (error) {
       return refusedReply(classify(error, false))
     }

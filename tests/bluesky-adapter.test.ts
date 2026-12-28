@@ -210,6 +210,21 @@ describe('publishing on Bluesky', () => {
     expect(calls[1]!.url.searchParams.get('url')).toBe('https://b.it')
   })
 
+  it('shows the card of a link in a comment, unless there is no time left for it', async () => {
+    const target = json({ uri: uri('post'), cid: 'cid-post', value: { text: 'x' } })
+    const answers = () => [target, page(), picture(), json({ blob: thumb }), made]
+    const first = bluesky(answers())
+    expect(await first.adapter.firstComment(app, { channel, token, postExternalId: uri('post'), text: 'Qui: bottega.it/menu' })).toMatchObject({ kind: 'sent' })
+    const second = bluesky(answers())
+    expect(await second.adapter.reply(app, reply({ targetExternalId: uri('post'), text: 'Qui: bottega.it/menu', deadlineInMs: () => 61_000 }))).toMatchObject({ kind: 'sent' })
+    for (const { calls } of [first, second]) expect(calls.at(-1)!.body.record).toMatchObject({ reply: { parent: { uri: uri('post') } }, embed: { $type: 'app.bsky.embed.external', external: { ...external, thumb } } })
+    const hurried = bluesky([target, made])
+    expect(await hurried.adapter.reply(app, reply({ targetExternalId: uri('post'), text: 'Qui: bottega.it/menu', deadlineInMs: () => 59_000 }))).toMatchObject({ kind: 'sent' })
+    expect(hurried.calls.at(-1)!.body.record).not.toHaveProperty('embed')
+    // Nothing was written yet: safe to try again.
+    expect(await bluesky([target, page(), picture(), refused('ExpiredToken')]).adapter.firstComment(app, { channel, token, postExternalId: uri('post'), text: 'bottega.it/menu' })).toMatchObject({ kind: 'failed', retryable: true })
+  })
+
   const thread = { settings: { format: 'thread' }, content: 'Uno\n---\nDue\n---\nTre' }
 
   it('writes a thread in one request, each post naming the first and the one before it', async () => {

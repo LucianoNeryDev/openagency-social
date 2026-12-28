@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A link in a first comment or a reply on Bluesky shows its preview card**, as one in a
+  post does. A card's picture has 30 seconds to upload, then the card goes without it.
 - **A reply on Bluesky can be hidden for everyone**, and shown again, as a comment on
   Facebook, Instagram, YouTube and Threads already can
   ([docs](docs/api.md#hiding-a-comment)): `hidesComments` is now true for
