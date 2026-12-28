@@ -620,7 +620,7 @@ export class BlueskyAdapter implements PlatformAdapter {
       if (!rkey || !await this.own(token, channel, rkey)) return postGone
       return { kind: 'ok', open: !closed((await this.gate(token, channel, rkey))?.value) }
     } catch (error) {
-      return refusedReply(classify(error, false)) as HideCommentOutcome
+      return refusedReply(classify(error, false)) as Extract<HideCommentOutcome, { kind: 'failed' }>
     }
   }
 
