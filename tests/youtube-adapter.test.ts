@@ -186,7 +186,7 @@ describe('YouTube validation', () => {
     // The title counts characters: 100 emoji fit, 101 letters do not.
     expect(() => adapter.validateSettings('youtube_channel', { title: '🎮'.repeat(100) }, [info('video/mp4')])).not.toThrow()
     expect(() => adapter.validateSettings('youtube_channel', { title: 'a'.repeat(101) }, [info('video/mp4')])).toThrow('title')
-    expect(adapter.limits()).toEqual({ maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100, showsAudience: true, labels: ['aiGenerated', 'paidPartnership'], formats: ['video', 'short'] })
+    expect(adapter.limits()).toEqual({ maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100, showsAudience: true, choosesNotification: true, labels: ['aiGenerated', 'paidPartnership'], formats: ['video', 'short'] })
   })
 })
 
@@ -221,6 +221,22 @@ describe('YouTube publish', () => {
     expect(await opening({ containsSyntheticMedia: false, aiGenerated: true })).toMatchObject({ synthetic: true })
     expect(await opening({ containsSyntheticMedia: false })).toMatchObject({ synthetic: false })
     expect(await opening({ paidPartnership: false })).toEqual({ part: 'snippet,status', synthetic: undefined, paid: undefined })
+  })
+
+  it('leaves the subscribers alone only when asked to', async () => {
+    const asked = async (choice: Record<string, unknown>) => {
+      const { adapter, calls } = fakeGoogle([opened, json({ id: 'dQw4w9WgXcQ' })])
+      expect(await adapter.publish(app, input({ settings: { ...settings, ...choice } }))).toMatchObject({ kind: 'published' })
+      return calls[0]!.url.searchParams.get('notifySubscribers')
+    }
+    expect(await asked({ notifySubscribers: false })).toBe('false')
+    // YouTube's own default tells them.
+    expect(await asked({ notifySubscribers: true })).toBeNull()
+    expect(await asked({})).toBeNull()
+    const { adapter } = fakeGoogle([])
+    expect(adapter.limits()).toMatchObject({ choosesNotification: true })
+    expect(() => adapter.validateSettings('youtube_channel', { ...settings, notifySubscribers: false }, [info('video/mp4')])).not.toThrow()
+    expect(() => adapter.validateSettings('youtube_channel', { ...settings, notifySubscribers: 'no' }, [info('video/mp4')])).toThrow(expect.objectContaining({ code: 'invalid_settings' }))
   })
 
   it('sends a long video one chunk at a time', async () => {

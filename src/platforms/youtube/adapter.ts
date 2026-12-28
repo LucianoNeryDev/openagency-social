@@ -87,6 +87,8 @@ export const youtubeSettingsSchema = z.strictObject({
   aiGenerated: z.boolean().optional(),
   // Paid for by a brand: YouTube's "Includes paid promotion".
   paidPartnership: z.boolean().optional(),
+  // Whether YouTube tells the channel's subscribers about the new video; left out, it does.
+  notifySubscribers: z.boolean().optional(),
 })
 
 // `scope`: the granted scopes, space-delimited, in the code exchange and in renewals.
@@ -258,7 +260,7 @@ export class YoutubeAdapter implements PlatformAdapter {
 
   limits(): ChannelLimits {
     // The description, in UTF-8 bytes as the Data API counts it; a thumbnail may follow the video.
-    return { maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100, showsAudience: true, labels: postLabels, ...formatsOf('youtube_channel') }
+    return { maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100, showsAudience: true, choosesNotification: true, labels: postLabels, ...formatsOf('youtube_channel') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {
@@ -292,7 +294,8 @@ export class YoutubeAdapter implements PlatformAdapter {
     let session: string
     try {
       const opened = await this.google.request('POST', uploadUrl, {
-        app, token: input.token, query: { uploadType: 'resumable', part: settings.paidPartnership ? 'snippet,status,paidProductPlacementDetails' : 'snippet,status' },
+        app, token: input.token, query: { uploadType: 'resumable', part: settings.paidPartnership ? 'snippet,status,paidProductPlacementDetails' : 'snippet,status',
+          ...(settings.notifySubscribers === false ? { notifySubscribers: 'false' } : {}) },
         headers: { 'X-Upload-Content-Type': video.mimeType, 'X-Upload-Content-Length': String(video.sizeBytes) },
         json: {
           snippet: { title: settings.title, description: input.content, ...(settings.tags.length ? { tags: settings.tags } : {}),

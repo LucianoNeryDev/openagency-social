@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A YouTube video can go out without telling the subscribers**, as in YouTube Studio
+  (`settings.notifySubscribers: false`, [docs](docs/api.md)): for a channel that uploads
+  several at once. `choosesNotification` says which channels take it. No migration. Not yet
+  tried on a live account.
 - `GET /v1/tenants/:org/media?ids=` says which files are still there, so a media
   library need not offer one that retention deleted ([docs](docs/api.md#media)). No
   migration.
