@@ -20,7 +20,7 @@ import { cancelJobs, checkPostForChannels, listJobAttempts, listJobs, reconcileJ
 import { answeringHealth, publishingHealth } from '../jobs/health.js'
 import type { WorkerHealth } from '../jobs/worker.js'
 import { errorFields, log } from '../log.js'
-import { byteRange, maxMediaBytes, readMedia, storeMedia } from '../media.js'
+import { byteRange, documentType, maxMediaBytes, readMedia, savedAs, storeMedia } from '../media.js'
 import { RateLimited } from '../platforms/types.js'
 import { retryAfterSeconds } from '../pause.js'
 import { readChannelMetrics } from '../channel-metrics.js'
@@ -125,7 +125,8 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   router.get('/v1/tenants/:org/media/:media', authed(async event => {
     const file = await readMedia(context.db, organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'media')))
     const range = byteRange(getRequestHeader(event, 'range'), file.sizeBytes)
-    setResponseHeaders(event, { 'content-type': file.mimeType, 'accept-ranges': 'bytes', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+    setResponseHeaders(event, { 'content-type': file.mimeType, 'accept-ranges': 'bytes', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+      ...(file.mimeType === documentType ? { 'content-disposition': savedAs(file.name) } : {}) })
     if (range === 'unsatisfiable') {
       setResponseStatus(event, 416)
       setResponseHeaders(event, { 'content-range': `bytes */${file.sizeBytes}` })

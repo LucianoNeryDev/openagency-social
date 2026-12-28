@@ -13,8 +13,8 @@ export type ReplyAvailability =
   | { available: true, maxLength: number }
   | { available: false, reason: 'not_supported' | 'channel_inactive' | 'missing_permission', permission?: string }
 
-/** Whether people can send direct messages on a channel; Instagram's `maxLength` counts UTF-8 bytes. `photo` and `video`: what one may be, where it can be sent; `reactions`: what a message can be answered with in one tap; `deletes`: a sent message can be deleted for everyone; `quotes`: a text can quote one message. */
-export type MessageAvailability = Extract<ReplyAvailability, { available: false }> | (Extract<ReplyAvailability, { available: true }> & { photo?: PhotoRules, video?: MessageVideoRules, reactions?: readonly MessageReaction[], deletes?: true, quotes?: true })
+/** Whether people can send direct messages on a channel; Instagram's `maxLength` counts UTF-8 bytes. `photo`, `video` and `document`: what one may be, where it can be sent; `reactions`: what a message can be answered with in one tap; `deletes`: a sent message can be deleted for everyone; `quotes`: a text can quote one message. */
+export type MessageAvailability = Extract<ReplyAvailability, { available: false }> | (Extract<ReplyAvailability, { available: true }> & { photo?: PhotoRules, video?: MessageVideoRules, document?: PhotoRules, reactions?: readonly MessageReaction[], deletes?: true, quotes?: true })
 
 /**
  * Shared by replies and messages: the channel is active, no send was refused
@@ -79,6 +79,6 @@ export function messageAvailability(context: EngineContext, channel: Availabilit
   // Where the platform fetches a file from its public link, there is none to send without one.
   if (!result.available) return result
   const sendsFiles = rules?.fileBytes || context.publicMedia
-  return { ...result, ...(rules?.photo && sendsFiles ? { photo: rules.photo } : {}), ...(rules?.video && sendsFiles ? { video: rules.video } : {}), ...(rules?.reactions && adapter?.reactToMessage ? { reactions: messageReactions } : {}),
+  return { ...result, ...(rules?.photo && sendsFiles ? { photo: rules.photo } : {}), ...(rules?.video && sendsFiles ? { video: rules.video } : {}), ...(rules?.document && sendsFiles ? { document: rules.document } : {}), ...(rules?.reactions && adapter?.reactToMessage ? { reactions: messageReactions } : {}),
     ...(rules?.deletes && adapter?.deleteMessage ? { deletes: true as const } : {}), ...(rules?.quotes ? { quotes: true as const } : {}) }
 }

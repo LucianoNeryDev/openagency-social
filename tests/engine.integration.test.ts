@@ -18,7 +18,7 @@ import { EngineError } from '../src/errors.js'
 import { publishingHealth } from '../src/jobs/health.js'
 import { AttemptClosedError, PostGone } from '../src/platforms/types.js'
 import { checkVideo } from '../src/platforms/video.js'
-import { maxImageBytes, mediaChunkBytes, mediaFileBytes, mediaSignature, publicMediaKey, readMedia, sniffMedia, storeMedia } from '../src/media.js'
+import { maxDocumentBytes, maxImageBytes, mediaChunkBytes, mediaFileBytes, mediaSignature, publicMediaKey, readMedia, sniffMedia, storeMedia } from '../src/media.js'
 import { collectDueMetrics, nextDay, readMetricDays, readMetricHistory, readMetrics } from '../src/metrics.js'
 import { listDeletedPosts } from '../src/post-deletion.js'
 import {
@@ -627,8 +627,12 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
         const read = async (id: string, range?: string) => {
           const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/tenants/${org}/media/${id}`,
             { headers: { authorization: `Bearer ${token}`, ...(range ? { range } : {}) } })
-          return { status: response.status, range: response.headers.get('content-range'), length: response.headers.get('content-length'), accept: response.headers.get('accept-ranges'), body: Buffer.from(await response.arrayBuffer()) }
+          return { status: response.status, range: response.headers.get('content-range'), length: response.headers.get('content-length'), accept: response.headers.get('accept-ranges'), saved: response.headers.get('content-disposition'), type: response.headers.get('content-type'), body: Buffer.from(await response.arrayBuffer()) }
         }
+        const pdf = await storeMedia(context, org, 'Menù.pdf', 'application/pdf', Buffer.from('%PDF-1.7'))
+        // Saved under its own name, never opened as a page.
+        expect(await read(pdf.id)).toMatchObject({ status: 200, type: 'application/pdf', saved: "attachment; filename=\"document.pdf\"; filename*=UTF-8''Men%C3%B9.pdf" })
+        expect((await read(video.id, 'bytes=0-1')).saved).toBeNull()
         const size = whole.length
         for (const [start, end] of [[0, 1], [mediaChunkBytes - 3, mediaChunkBytes + 4], [mediaChunkBytes, mediaChunkBytes], [size - 20, size - 1]] as const) {
           const part = await read(video.id, `bytes=${start}-${end}`)
@@ -716,6 +720,17 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect(job).toMatchObject({ state: 'published', attemptCount: 1, receipt: { externalId: 'post-1', settledBy: 'worker' } })
       const [attempt] = await db.select().from(attempts).where(eq(attempts.jobId, job!.id))
       expect(attempt).toMatchObject({ outcome: 'succeeded' })
+    })
+
+    it('keeps a PDF for a message, and refuses it in a post', async () => {
+      const [channel] = await connect()
+      const bytes = Buffer.from('%PDF-1.7\n%%EOF')
+      const pdf = await storeMedia(context, org, 'Listino.PDF', 'application/pdf', bytes)
+      expect(pdf).toMatchObject({ name: 'Listino.pdf', mimeType: 'application/pdf', sizeBytes: bytes.length, width: null })
+      await expect(storeMedia(context, org, 'a.pdf', 'image/png', bytes)).rejects.toMatchObject({ code: 'invalid_media' })
+      await expect(storeMedia(context, org, 'a.pdf', 'application/pdf', Buffer.from('<html>'))).rejects.toMatchObject({ code: 'invalid_media' })
+      await expect(storeMedia(context, org, 'a.pdf', 'application/pdf', Buffer.concat([bytes, Buffer.alloc(maxDocumentBytes)]))).rejects.toMatchObject({ code: 'invalid_media' })
+      await expect(submitJobs(context, submission([channel!.id], { mediaIds: [pdf.id] }))).rejects.toMatchObject({ code: 'unsupported_media', detail: { channelId: channel!.id } })
     })
 
     it('checks media sizes on submit and hands the adapter signed public URLs', async () => {

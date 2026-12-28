@@ -12,6 +12,9 @@ import { isQuickTime, mp4Name, preparedVideo } from './video-file.js'
 
 export const maxImageBytes = 10 * 1024 * 1024
 export const maxVideoBytes = 1024 * 1024 * 1024
+/** The one document stored: a PDF, for a message. The largest any channel takes is 25 MB. */
+export const documentType = 'application/pdf'
+export const maxDocumentBytes = 25 * 1024 * 1024
 export const maxMediaBytes = maxVideoBytes
 /**
  * Files are stored and read one chunk at a time, so their size does not reach
@@ -28,6 +31,25 @@ export function sniffMedia(data: Buffer): 'image/jpeg' | 'image/png' | 'video/mp
   // ISO base media: a leading `ftyp` box with an MP4-family brand.
   if (data.length > 12 && data.toString('latin1', 4, 8) === 'ftyp' && /^(isom|iso[2-9]|mp4[12]|avc1|M4V |dash)$/.test(data.toString('latin1', 8, 12))) return 'video/mp4'
   return null
+}
+
+/** What a file is by its first bytes: a photo, a video or a PDF. */
+function sniffFile(data: Buffer) {
+  return sniffMedia(data) ?? (data.toString('latin1', 0, 5) === '%PDF-' ? documentType : null)
+}
+
+/** Half of an emoji cannot be stored nor put in a header. */
+const wellFormed = (text: string) => text.replace(/\p{Surrogate}/gu, '\ufffd')
+
+/** A PDF's name as the person who gets it sees it: at most 200 characters, always with its ending, which some apps open it by. */
+export function pdfName(name: string) {
+  return `${wellFormed(name.replace(/\.pdf$/i, '').slice(0, 196))}.pdf`
+}
+
+/** The header that has a file saved under its own name, never opened as a page. */
+export function savedAs(name: string) {
+  const encoded = encodeURIComponent(wellFormed(name)).replace(/['()*]/g, letter => `%${letter.charCodeAt(0).toString(16).toUpperCase()}`)
+  return `attachment; filename="document.pdf"; filename*=UTF-8''${encoded}`
 }
 
 /** JPEG start-of-frame markers; C4, C8 and CC share the range but are not frames. */
@@ -63,14 +85,14 @@ function positive(width: number, height: number) {
 
 /** What an upload may call a video: a phone's MOV is stored as an MP4, and is sent as either. */
 const videoTypes = new Set(['video/mp4', 'video/quicktime'])
-const unsupported = () => invalid('invalid_media', 'Only JPEG and PNG images and MP4 and MOV videos are supported')
+const unsupported = () => invalid('invalid_media', 'Only JPEG and PNG images, MP4 and MOV videos and PDF documents are supported')
 
 /** A media file of the declared type, or an error, by its first bytes. */
 async function* checked(chunks: AsyncIterable<Buffer>, declaredType: string) {
   let first = true
   for await (const chunk of chunks) {
     if (first) {
-      const mimeType = isQuickTime(chunk) ? 'video/mp4' : sniffMedia(chunk)
+      const mimeType = isQuickTime(chunk) ? 'video/mp4' : sniffFile(chunk)
       if (!mimeType || (mimeType === 'video/mp4' ? !videoTypes.has(declaredType) : mimeType !== declaredType)) throw unsupported()
       first = false
     }
@@ -123,15 +145,15 @@ export async function storeMedia(context: EngineContext, organizationId: string,
     for await (const chunk of inChunks(prepared, mediaChunkBytes)) {
       total += chunk.length
       if (!id) {
-        const mimeType = sniffMedia(chunk)
+        const mimeType = sniffFile(chunk)
         if (!mimeType) throw unsupported()
-        limit = mimeType === 'video/mp4' ? maxVideoBytes : maxImageBytes
+        limit = mimeType === 'video/mp4' ? maxVideoBytes : mimeType === documentType ? maxDocumentBytes : maxImageBytes
         if (mimeType === 'video/mp4') scanner = new Mp4Scanner()
-        const size = mimeType === 'video/mp4' ? null : imageSize(chunk, mimeType)
-        const [row] = await transaction.insert(media).values({ organizationId, name: mimeType === 'video/mp4' ? mp4Name(name) : name, mimeType, sizeBytes: 0, sha256: '', width: size?.width, height: size?.height }).returning({ id: media.id })
+        const size = mimeType === 'video/mp4' || mimeType === documentType ? null : imageSize(chunk, mimeType)
+        const [row] = await transaction.insert(media).values({ organizationId, name: mimeType === 'video/mp4' ? mp4Name(name) : mimeType === documentType ? pdfName(name) : name, mimeType, sizeBytes: 0, sha256: '', width: size?.width, height: size?.height }).returning({ id: media.id })
         id = row!.id
       }
-      if (total > limit) throw invalid('invalid_media', 'Images may be up to 10 MB and videos up to 1 GB')
+      if (total > limit) throw invalid('invalid_media', 'Images may be up to 10 MB, PDFs up to 25 MB and videos up to 1 GB')
       if (quota && used + total > quota) throw overQuota()
       hash.update(chunk)
       scanner?.push(chunk)
@@ -231,16 +253,16 @@ export async function readMedia(executor: Executor, organizationId: string, id: 
   return { ...row!, part: (range: ByteRange) => mediaPart(executor, id, range) }
 }
 
-/** The whole file in memory, for what a platform takes in one piece: images, and the short videos of a message. */
+/** The whole file in memory, for what a platform takes in one piece: images, and a message's short videos and documents. */
 export async function mediaFileBytes(file: Pick<MediaFile, 'chunks'>) {
   const parts: Buffer[] = []
   for await (const part of file.chunks()) parts.push(part)
   return Buffer.concat(parts)
 }
 
-/** A stored photo or video of a message whole, with its size, for a channel that takes its bytes; null when it is no longer stored. */
+/** A stored photo, video or PDF of a message whole, with its name and size, for a channel that takes its bytes; null when it is no longer stored. */
 export async function messageFile(executor: Executor, organizationId: string, id: string): Promise<MessageFile | null> {
-  const [row] = await executor.select({ mimeType: media.mimeType, width: media.width, height: media.height }).from(media)
+  const [row] = await executor.select({ name: media.name, mimeType: media.mimeType, width: media.width, height: media.height }).from(media)
     .where(and(eq(media.organizationId, organizationId), eq(media.id, id))).limit(1)
   if (!row) return null
   return { ...row, bytes: await mediaFileBytes({ chunks: () => mediaBytes(executor, id) }) }

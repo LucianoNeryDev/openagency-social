@@ -85,8 +85,10 @@ login (`connect/finish`) brings it back.
 ## Media
 
 `POST /v1/tenants/:org/media?name=<file name>` with a raw JPEG or PNG body of
-at most 10 MB, or an MP4 or MOV of at most 1 GB, and `Content-Type` matching the
-file (`video/mp4` and `video/quicktime` both do for either video).
+at most 10 MB, an MP4 or MOV of at most 1 GB, or a PDF of at most 25 MB, and `Content-Type` matching the
+file (`video/mp4` and `video/quicktime` both do for either video). A PDF is only for
+[messages](#photos-videos-and-pdfs): a post that names one is `400 unsupported_media`.
+Its name is kept to 200 characters and always ends in `.pdf`.
 The body may be chunked; the file is stored as it arrives, 16 MiB at a time.
 Returns `201 {id, name, mimeType, sizeBytes, width, height, durationMs,
 videoCodec, audioCodec}`; the pixel size comes from the file header and is
@@ -95,7 +97,7 @@ the file arrives (before or after the media data): `durationMs`, the first
 video track's display size after its rotation, and the codecs as MP4
 sample entries (`avc1` H.264, `hvc1`/`hev1` HEVC, `av01`, `vp09`; `mp4a`
 AAC, `Opus`), null when there is no such track or the file does not say.
-Images have null there.
+Images and PDFs have null there.
 
 A MOV (QuickTime, what an iPhone records) is stored as an MP4, its name ending
 in `.mp4`: H.264 or HEVC video and AAC sound are the same data in both, so only
@@ -1801,7 +1803,7 @@ share whose address is the post's page has no `mediaId`. The other answers are l
 
 ```text
 digest     = sha256(JSON.stringify(['social-message-v1', conversationId, text]))
-             sha256(JSON.stringify(['social-message-photo-v1', conversationId, mediaId]))  (a photo or a video)
+             sha256(JSON.stringify(['social-message-photo-v1', conversationId, mediaId]))  (a photo, a video or a PDF)
              sha256(JSON.stringify(['social-message-quote-v1', conversationId, replyToId, text]))  (a text that quotes a message)
 requestKey = sha256(JSON.stringify(['social-message-send-v1', organizationId, messageId, revision, digest]))
 ```
@@ -1833,7 +1835,7 @@ numbers and linked accounts, Bluesky; no browser account) a text can quote one
 message of the conversation, written by either side: `replyToId` is that one's
 `id`. Meta gets it as `reply_to`, WhatsApp as `context`, Bluesky as `replyTo`; a
 linked WhatsApp account carries the quoted words along, as the app does. Only a
-text approved by a person quotes: not a photo or a video, nor an automatic
+text approved by a person quotes: not a file, nor an automatic
 answer (`400`). `409 quote_not_supported` where the channel cannot, and
 `quote_gone` for a message that is not in the conversation or was deleted: also
 as the failure of one deleted between the approval and the send, since the text
@@ -1845,32 +1847,39 @@ stored or was deleted; absent when it answers none. WhatsApp and Bluesky say it
 of every message; on Messenger and Instagram it is known only of what the engine
 sent. An answer to a WhatsApp status has none.
 
-#### Photos and videos
+#### Photos, videos and PDFs
 
-A message is text, one photo or one video, never two of them: `mediaId` names a
-JPEG, PNG or MP4 from `POST /v1/tenants/:org/media`, and `text` is then empty. A channel whose
-`messages` has `photo` or `video` (`{mimeTypes, maxBytes}`) takes them:
+A message is text, one photo, one video or one PDF, never two of them: `mediaId` names a
+JPEG, PNG, MP4 or PDF from `POST /v1/tenants/:org/media`, and `text` is then empty. A channel whose
+`messages` has `photo`, `video` or `document` (`{mimeTypes, maxBytes}`) takes them:
 Messenger and Instagram photos up to 8 MB and videos up to 25 MB, WhatsApp
 photos up to 5 MB and videos up to 16 MB, H.264 with AAC sound or none
-(`videoCodecs`, `audioCodecs`); browser accounts and Bluesky do not. Messenger,
+(`videoCodecs`, `audioCodecs`), PDFs up to 25 MB on all of them; browser accounts and Bluesky do not. Messenger,
 Instagram and WhatsApp business numbers do not without `PUBLIC_MEDIA_URL`
 either, since the platform fetches the file from a signed link that lasts an
 hour; a linked WhatsApp account uploads the file itself. An upload that fails
-sent nothing and is tried again (`photo_upload_failed`, for a video too). Files
+sent nothing and is tried again (`photo_upload_failed`, whatever the file). Files
 go out beside texts, one at a time, so a slow one holds up no other
 conversation; in its own a text due after it waits for it. Either is always approved by a person (`approvedVia`
 `automation` is refused).
 
+WhatsApp shows a PDF under the name it was uploaded with. Messenger and Instagram
+get only its link and say nowhere which name they show; `GET /v1/tenants/:org/media/:id`
+names it in `Content-Disposition` for a public address that passes the header on. Instagram documents PDFs up to 25 MB
+([Messages](https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/messaging-api));
+for Messenger the engine keeps to the same, and WhatsApp's own limit is 100 MB.
+
 They cannot be told apart in a conversation, so an `uncertain` one is never
 settled as sent by itself on Messenger and Instagram: once the account has a
-photo or video there since the attempt the looks stop (`ambiguous`) and a person
+photo, video or document there since the attempt the looks stop (`ambiguous`) and a person
 decides. The file stays as long as a post's would: until the message is
 settled and `MEDIA_RETENTION_DAYS` past `sendAt`.
 
 Refusals of a submission: `400 text_too_long` (`detail.maxLength`,
-`detail.unit`: `characters` or `bytes`), `photo_too_large` and `video_too_large`
-(`detail.maxBytes`), `unsupported_media` (not a JPEG, PNG or MP4),
-`unsupported_codec`, `409 photo_not_supported`, `video_not_supported`, `400 digest_mismatch`,
+`detail.unit`: `characters` or `bytes`), `photo_too_large`, `video_too_large` and
+`document_too_large` (`detail.maxBytes`), `unsupported_media` (not a JPEG, PNG, MP4 or PDF),
+`unsupported_codec`, `409 photo_not_supported`, `video_not_supported`,
+`document_not_supported`, `400 digest_mismatch`,
 `request_key_mismatch`, `invalid_send_at`; `404 not_found` (the
 conversation); `409 missing_permission` (`detail.permission`), `paused`,
 `channel_inactive`, `not_supported`, `recipient_unknown` (the platform named

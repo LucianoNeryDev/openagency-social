@@ -741,7 +741,9 @@ export interface MessageRules {
   photo?: PhotoRules
   /** The videos a message may be, one each; none without it. */
   video?: MessageVideoRules
-  /** A photo or video is handed over as its bytes (`SendMessageInput.file`), not as a public link the platform fetches. */
+  /** The PDFs a message may be, one each; none without it. */
+  document?: PhotoRules
+  /** A photo, video or PDF is handed over as its bytes (`SendMessageInput.file`), not as a public link the platform fetches. */
   fileBytes?: true
   /** The channel can react to a message (`reactToMessage`). */
   reactions?: true
@@ -836,6 +838,8 @@ export interface QuotedMessage {
 
 /** A photo or video sent in a message, whole. */
 export interface MessageFile {
+  /** As it was uploaded; a PDF is shown to the person by it. */
+  name: string
   bytes: Buffer
   mimeType: string
   width: number | null
@@ -847,11 +851,12 @@ export interface SendMessageInput {
   token: string
   /** The participant's PSID or IGSID; on WhatsApp their phone number (wa_id) or business-scoped user ID. */
   recipientExternalId: string
-  /** Empty when the message is a photo or a video. */
+  /** Empty when the message is a photo, a video or a PDF. */
   text: string
-  /** A photo or a video in place of text: a signed, short-lived link the platform fetches. */
+  /** A photo, a video or a PDF in place of text: a signed, short-lived link the platform fetches. */
   photoUrl?: string
   videoUrl?: string
+  document?: { url: string, name: string }
   /** The same as its bytes, where the rules say `fileBytes`. */
   file?: MessageFile
   /** The message a text answers, where the rules say `quotes`. */
@@ -881,7 +886,7 @@ export interface FindMessageInput {
   attemptId?: string
   conversationExternalId: string
   text: string
-  /** The message was a photo or a video: look for the account's messages with one and no text. */
+  /** The message was a photo, a video or a PDF: look for the account's messages with one and no text. */
   file?: true
   /** Only messages created at or after this instant. */
   since: Date
@@ -1034,7 +1039,7 @@ export interface PlatformAdapter {
   conversations?(app: ResolvedProviderApp | null, input: ConversationsInput): Promise<ConversationsResult>
   /** The newest messages of one conversation (20 at most), newest first. Reads only. */
   conversationMessages?(app: ResolvedProviderApp | null, input: ConversationMessagesInput): Promise<PlatformMessage[]>
-  /** Sends one text message, one photo or one video to the participant: a single platform request. */
+  /** Sends one text message, one photo, one video or one PDF to the participant: a single platform request. */
   sendMessage?(app: ResolvedProviderApp | null, input: SendMessageInput): Promise<SendMessageOutcome>
   /** Reacts to a message the person sent, replacing the account's earlier reaction, or takes it away. */
   reactToMessage?(app: ResolvedProviderApp | null, input: MessageReactionInput): Promise<MessageReactionOutcome>

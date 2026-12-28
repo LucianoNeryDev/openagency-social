@@ -32,10 +32,12 @@ const whatsappTextRules: MessageRules = {
 const whatsappPhoto = { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 }
 /** Videos up to 16 MB, H.264 with AAC sound or none: WhatsApp reports any other as failed after taking the message. */
 const whatsappVideo: MessageVideoRules = { mimeTypes: ['video/mp4'], maxBytes: 16 * 1024 * 1024, videoCodecs: h264, audioCodecs: ['mp4a'] }
-const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: whatsappPhoto, video: whatsappVideo, reactions: true, quotes: true }
+/** WhatsApp takes a document of up to 100 MB; what is stored ends before (src/media.ts). */
+const whatsappDocument = { mimeTypes: ['application/pdf'], maxBytes: 25 * 1024 * 1024 }
+const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: whatsappPhoto, video: whatsappVideo, document: whatsappDocument, reactions: true, quotes: true }
 
 /** A linked account holds no permissions: the linked device can message or it is gone. */
-const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device', photo: whatsappPhoto, video: whatsappVideo, fileBytes: true, quotes: true }
+const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device', photo: whatsappPhoto, video: whatsappVideo, document: whatsappDocument, fileBytes: true, quotes: true }
 
 /** Business accounts and numbers read per connect. */
 const maxBusinessAccounts = 20
@@ -247,7 +249,7 @@ export class WhatsAppAdapter implements PlatformAdapter {
   }
 
   /**
-   * One text message (`context` names the one it quotes), photo or video inside the
+   * One text message (`context` names the one it quotes), photo, video or PDF inside the
    * person's 24-hour window: `POST /{phone-number-id}/messages`, tagged with the engine's outgoing ID
    * (`biz_opaque_callback_data`), which every status report of it echoes.
    * Once Meta accepted it, the person's last message is marked as read; that
@@ -265,7 +267,8 @@ export class WhatsAppAdapter implements PlatformAdapter {
     try {
       sent = sentSchema.parse(await this.graph.request('POST', path, { ...call, json: {
         messaging_product: 'whatsapp', recipient_type: 'individual', ...recipient,
-        ...(input.photoUrl ? { type: 'image', image: { link: input.photoUrl } } : input.videoUrl ? { type: 'video', video: { link: input.videoUrl } } : { type: 'text', text: { body: input.text, preview_url: false } }),
+        ...(input.photoUrl ? { type: 'image', image: { link: input.photoUrl } } : input.videoUrl ? { type: 'video', video: { link: input.videoUrl } }
+          : input.document ? { type: 'document', document: { link: input.document.url, filename: input.document.name } } : { type: 'text', text: { body: input.text, preview_url: false } }),
         ...(input.quoted ? { context: { message_id: input.quoted.externalId } } : {}),
         ...(input.outgoingId ? { biz_opaque_callback_data: input.outgoingId } : {}),
       } }))

@@ -7,7 +7,7 @@ import { InstagramPublisher, maxCarouselItems, maxCollaborators, maxUserTags, va
 import { formatsOf } from '../formats.js'
 import { guardRateLimit, watchUsage } from '../meta/classify.js'
 import { instagramAccountMetrics, instagramAudience, instagramMediaMetrics, instagramStoryMetrics, orGone } from '../meta/metrics.js'
-import { downloadAttachment, findDirectMessage, metaMessagePhoto, metaMessageVideo, privateReplyDays, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage, sendPrivateReply } from '../meta/messages.js'
+import { downloadAttachment, findDirectMessage, metaMessageDocument, metaMessagePhoto, metaMessageVideo, privateReplyDays, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage, sendPrivateReply } from '../meta/messages.js'
 import { deleteReply, hideComment, instagramCommentsOpen, instagramFindReply, instagramReply, setInstagramCommentsOpen } from '../meta/replies.js'
 import { instagramResponses } from '../meta/responses.js'
 import {
@@ -32,7 +32,7 @@ const meSchema = z.object({ user_id: z.union([z.string(), z.number()]).transform
 
 /** Direct messages with Instagram's own login: at most 1,000 UTF-8 bytes of text. */
 const instagramMessageRules: MessageRules = { platform: 'instagram', permission: 'instagram_business_manage_messages', maxLength: 1_000, unit: 'bytes',
-  photo: metaMessagePhoto, video: metaMessageVideo, reactions: true, quotes: true, privateReplyDays }
+  photo: metaMessagePhoto, video: metaMessageVideo, document: metaMessageDocument, reactions: true, quotes: true, privateReplyDays }
 
 const messagesScope = 'instagram_business_manage_messages'
 const commentsScope = 'instagram_business_manage_comments'
@@ -233,7 +233,7 @@ export class InstagramLoginAdapter implements PlatformAdapter {
 
   async sendMessage(_app: ResolvedProviderApp | null, input: SendMessageInput): Promise<SendMessageOutcome> {
     return sendDirectMessage(this.graph, { token: input.token },
-      { path: '/me/messages', recipientExternalId: input.recipientExternalId, text: input.text, photoUrl: input.photoUrl, videoUrl: input.videoUrl, quotedExternalId: input.quoted?.externalId,
+      { path: '/me/messages', recipientExternalId: input.recipientExternalId, text: input.text, photoUrl: input.photoUrl, videoUrl: input.videoUrl, document: input.document, quotedExternalId: input.quoted?.externalId,
         permission: instagramMessageRules.permission })
   }
 
