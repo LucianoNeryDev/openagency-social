@@ -53,6 +53,14 @@ export async function browserReading(context: EngineContext, organizationId: str
   }))
 }
 
+/** Posts waiting to go out on each of an organization's browser accounts, by account ID: whoever hears that an account is stuck learns what is about to miss its time. */
+export async function browserScheduledPosts(executor: Executor, organizationId: string): Promise<Map<string, { posts: number, nextAt: Date }>> {
+  const rows = await executor.select({ accountId: channels.browserAccountId, posts: count(), nextAt: sql<string | Date>`min(${jobs.publishAt})` }).from(jobs)
+    .innerJoin(channels, eq(channels.id, jobs.channelId))
+    .where(and(eq(channels.organizationId, organizationId), isNotNull(channels.browserAccountId), eq(jobs.state, 'queued'))).groupBy(channels.browserAccountId)
+  return new Map(rows.map(row => [row.accountId!, { posts: row.posts, nextAt: new Date(row.nextAt) }]))
+}
+
 /** For the engine's metrics, by platform: accounts a site or an old runner has left alone, and active channels whose last reads failed. */
 export async function browserReadingCounts(executor: Executor, now: Date) {
   const blocked = await executor.select({ platform: browserAccounts.platform, value: count() }).from(browserAccounts)

@@ -61,6 +61,19 @@ describe('a reply through the runner', () => {
     expect(await reddit({}).responses!(null, { channel, token: '', browserAccount, externalId: 'runner:123' })).toMatchObject({ kind: 'unavailable' })
   })
 
+  it('tells a browser that did not open from a page that did not go as expected', async () => {
+    const failed = (detail: string, code = 'script_error') => vi.fn().mockResolvedValue(view('failed', { error: { code, detail } }))
+    const read = (submit: unknown) => reddit({ submit }).responses!(null, { channel, token: '', browserAccount, externalId: 't3_abc' })
+    const closed = 'browserType.launchPersistentContext: Target page, context or browser has been closed'
+    await expect(read(failed(closed))).rejects.toMatchObject({ code: 'browser_failed' })
+    await expect(read(failed('locator.click: Timeout 30000ms exceeded'))).rejects.toMatchObject({ code: 'script_error' })
+    await expect(read(failed(closed, 'layout_changed'))).rejects.toMatchObject({ code: 'layout_changed' })
+    // An approved answer is not sent again by itself.
+    expect(await reddit({ submit: failed(closed) }).reply!(null, input())).toMatchObject({ kind: 'failed', retryable: false, code: 'browser_failed' })
+    const seen = view('uncertain', { visible: true, error: { code: 'script_error', detail: closed } })
+    expect(await reddit({ submit: vi.fn().mockResolvedValue(seen) }).reply!(null, input())).toMatchObject({ kind: 'uncertain', code: 'script_error' })
+  })
+
   it('does not take the same words under another pin comment for this reply', async () => {
     const comment = (id: string, parentId: string | null, text: string, fromAccount = false) => ({ id, parentId, authorName: null, authorHandle: null, text, at: null, likes: null, fromAccount })
     const look = (comments: ReturnType<typeof comment>[]) => new BrowserAdapter({ find: async () => null,

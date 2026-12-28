@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A signed-in account whose browser does not open on the runner now says so
+  (`problem: browser_failed` in the accounts' list), instead of looking like
+  a site that changed its page. Its reads and answers wait six hours at a
+  time, and a post is tried again rather than failing at once. Works with the
+  runner already installed. The list also gives each account's posts waiting
+  to go out (`scheduled`). Migration `0063_browser_failed`.
 - **YouTube tags are counted as YouTube counts them**: one with a space costs two characters more.
   Tags over 500 only by that count passed here and failed at YouTube.
 - **Facebook reels and YouTube videos can say they were made with AI**, and YouTube videos

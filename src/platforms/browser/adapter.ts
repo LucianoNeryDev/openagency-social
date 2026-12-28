@@ -210,7 +210,7 @@ export class BrowserAdapter implements PlatformAdapter {
       await this.pause()
       action = await this.runner.get(action.id).catch(() => action)
     }
-    if (action.state !== 'succeeded') throw new BrowserBlocked(action.error?.code ?? action.state, action.error?.detail ?? action.state)
+    if (action.state !== 'succeeded') throw new BrowserBlocked(failureCode(action), action.error?.detail ?? action.state)
     if (action.result?.kind !== expected) throw new BrowserBlocked('runner_lost', 'The runner no longer holds what it read')
     return action.result as Extract<RunnerResult, { kind: Kind }>
   }
@@ -306,7 +306,7 @@ export class BrowserAdapter implements PlatformAdapter {
     if (action.state === 'succeeded') {
       return { kind: 'sent', externalId: action.receipt?.externalId ?? `sent:${actionId}`, ...(action.receipt?.url ? { url: action.receipt.url } : {}) }
     }
-    const code = action.state === 'cancelled' ? 'runner_busy' : action.error?.code ?? action.state
+    const code = action.state === 'cancelled' ? 'runner_busy' : failureCode(action)
     const detail = `${code}: ${action.error?.detail ?? ''}`.slice(0, 500)
     if (action.state === 'uncertain') return { kind: 'uncertain', code, detail }
     return { kind: 'failed', retryable: ['runner_busy', 'runner_restarted'].includes(code), code, detail }
@@ -363,6 +363,16 @@ export class BrowserAdapter implements PlatformAdapter {
   }
 }
 
+/**
+ * Why an action ended. A runner whose browser would not open for the account
+ * says only `script_error`: Playwright's own words tell it apart from a page
+ * that did not go as the script expects.
+ */
+function failureCode(action: RunnerAction) {
+  const { code, detail } = action.error ?? {}
+  return action.state === 'failed' && code === 'script_error' && detail?.startsWith('browserType.launchPersistentContext:') ? 'browser_failed' : code ?? action.state
+}
+
 const finished = (action: RunnerAction) => ['succeeded', 'failed', 'uncertain', 'cancelled'].includes(action.state)
 
 function outcome(action: RunnerAction): PublishOutcome {
@@ -370,10 +380,11 @@ function outcome(action: RunnerAction): PublishOutcome {
     // Without a scraped ID the runner's action ID is the receipt; reconcile can read it again.
     return { kind: 'published', externalId: action.receipt?.externalId ?? `runner:${action.id}`, ...(action.receipt?.url ? { url: action.receipt.url } : {}) }
   }
-  const detail = `${action.error?.code ?? action.state}: ${action.error?.detail ?? ''}`.slice(0, 500)
+  const code = failureCode(action)
+  const detail = `${code}: ${action.error?.detail ?? ''}`.slice(0, 500)
   if (action.state === 'failed' || action.state === 'cancelled') {
-    // Both stop before anything reaches the platform, and pass: a restart, or the media not reaching the runner (a network blip on the runner host).
-    return { kind: 'failed', retryable: ['runner_restarted', 'media_download_failed'].includes(action.error?.code ?? ''), code: action.error?.code ?? action.state, detail }
+    // All stop before anything reaches the platform, and may pass: a restart, the media not reaching the runner (a network blip on the runner host), a browser that did not open.
+    return { kind: 'failed', retryable: ['runner_restarted', 'media_download_failed', 'browser_failed'].includes(code), code, detail }
   }
   return { kind: 'uncertain', code: action.error?.code ?? 'runner_uncertain', detail }
 }

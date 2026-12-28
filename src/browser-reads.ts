@@ -45,7 +45,7 @@ const matchedHistory = 60
 /** A conversation the page would not let be read waits this long, so the others get their turn. */
 const unreadableThreadMs = dayMs
 /** What stops the whole account or the runner; anything else is about one conversation. */
-const accountWide = ['challenge', 'signed_out', 'rate_limited', 'runner_outdated', 'runner_unreachable', 'runner_busy', 'runner_lost', 'missing_account']
+const accountWide = ['challenge', 'signed_out', 'rate_limited', 'runner_outdated', 'browser_failed', 'runner_unreachable', 'runner_busy', 'runner_lost', 'missing_account']
 // Per process: after a restart each is tried once more.
 const unreadableThreads = new WeakMap<EngineContext, Map<string, number>>()
 /** History the site dates nowhere is filed before the channel was first watched, so nothing answers it. */

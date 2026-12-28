@@ -60,6 +60,9 @@ describe('TikTok through the runner', () => {
       .toMatchObject({ kind: 'failed', retryable: false, code: 'upload_failed' })
     expect(await adapter([json(view('queued'), 202), json(view('failed', { error: { code: 'media_download_failed', detail: 'fetch failed' } }))]).adapter.publish(null, input()))
       .toMatchObject({ kind: 'failed', retryable: true, code: 'media_download_failed' })
+    const closed = 'browserType.launchPersistentContext: Target page, context or browser has been closed'
+    expect(await adapter([json(view('queued'), 202), json(view('failed', { error: { code: 'script_error', detail: closed } }))]).adapter.publish(null, input()))
+      .toMatchObject({ kind: 'failed', retryable: true, code: 'browser_failed' })
     expect(await adapter([json(view('uncertain', { visible: true, error: { code: 'script_error', detail: 'x' } }), 202)]).adapter.publish(null, input()))
       .toMatchObject({ kind: 'uncertain', code: 'script_error' })
     const refused = async () => { throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }) }
