@@ -331,10 +331,11 @@ node dist/cli/provider-app.js scopes --id youtube-agency --default          # un
 - Threads: a Meta app with the *Access the Threads API* use case. Register it
   with `--platform threads`, the **Threads app ID** and the **Threads app
   secret** (App settings > Basic, not the Meta app's own pair), and
-  `THREADS_REDIRECT_URI` among its redirect URIs. All six permissions
+  `THREADS_REDIRECT_URI` among its redirect URIs. All seven permissions
   (`threads_basic`, `threads_content_publish`, `threads_read_replies`,
-  `threads_manage_replies`, `threads_manage_insights`, `threads_delete`) are
-  asked for at once, because adding one later takes a new login. Without App
+  `threads_manage_replies`, `threads_manage_insights`, `threads_delete`,
+  `threads_manage_mentions`) must be added to the use case: they are asked for
+  at once, because adding one later takes a new login. Without App
   Review it works for the profiles added under App roles as *Threads Testers*,
   who accept in Threads' settings under Website permissions.
 - LinkedIn: an app from LinkedIn's Developer Portal with the products *Share on

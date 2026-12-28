@@ -8,6 +8,7 @@ import { GraphClient, GraphError, graphTime, spendAfterFirst, type GraphCall, ty
 import type { ContainerPoll } from '../meta/instagram.js'
 import { orGone } from '../meta/metrics.js'
 import { tokenExpiry, tokenExpiryFields } from '../meta/token-expiry.js'
+import { mentionsOrRefused } from '../meta/mentions.js'
 import { classifyReply, switched } from '../meta/replies.js'
 import { maxResponsesPerRead, refusal } from '../meta/responses.js'
 import { pickPost } from '../post-match.js'
@@ -17,16 +18,19 @@ import {
   ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelCredential,
   type ChannelLimits, type ChannelTarget, type ConnectedAccount, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome,
   type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo,
-  type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformPostType, type PlatformResponse, type PublishingQuota, type PublishInput,
+  type MentionAnswerInput, type MentionsResult, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformPostType, type PlatformResponse, type PublishingQuota, type PublishInput,
   type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyAudience, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput,
   type ResponsesResult, type ThreadPostInput,
 } from '../types.js'
 
 /** Every feature's permission: Threads grants no more later without a new login (get-access-tokens-and-permissions). */
 export const defaultThreadsScopes = ['threads_basic', 'threads_content_publish', 'threads_read_replies', 'threads_manage_replies', 'threads_manage_insights',
-  'threads_delete']
+  'threads_delete', 'threads_manage_mentions']
 const replyPermission = 'threads_manage_replies'
 const deletePermission = 'threads_delete'
+const mentionsPermission = 'threads_manage_mentions'
+/** Newest posts asked for per read; Threads gives at most 100. */
+const mentionsPerRead = '50'
 
 /** "500 characters, with emojis being counted as the number of UTF-8 bytes they use" (threads/overview, read 2026-12-26). */
 export const threadsMaxLength = 500
@@ -63,7 +67,9 @@ const statusSchema = z.object({ status: z.string().optional(), error_message: z.
 const optionalText = z.string().optional().nullable()
 const profileSchema = z.object({ id, username: optionalText, name: optionalText, threads_biography: optionalText, threads_profile_picture_url: optionalText })
 const paging = z.object({ cursors: z.object({ after: z.string().max(1_000).optional() }).optional(), next: z.string().optional() }).optional()
-const postsSchema = z.object({ data: z.array(z.object({ id, text: optionalText, timestamp: optionalText, permalink: optionalText, media_type: optionalText })).max(100) })
+const postSchema = z.object({ id, text: optionalText, timestamp: optionalText, permalink: optionalText, media_type: optionalText })
+const postsSchema = z.object({ data: z.array(postSchema).max(100) })
+const mentionsSchema = z.object({ data: z.array(postSchema.extend({ username: optionalText })).max(100) })
 const repliesSchema = z.object({
   data: z.array(z.object({
     id, text: optionalText, username: optionalText, timestamp: z.string().max(40).optional(), permalink: optionalText,
@@ -383,6 +389,38 @@ export class ThreadsAdapter implements PlatformAdapter {
   }
 
   /** Every reply under the post, at any depth, newest first (`/conversation`). */
+  /**
+   * Public posts and replies of others that name the profile with an @
+   * (https://developers.facebook.com/docs/threads/threads-mentions, read
+   * 2026-12-28). Until Meta has approved the permission, only those written by
+   * the app's own testers. A post of a private profile is left out.
+   */
+  async mentions(_app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token' | 'slowDown'>): Promise<MentionsResult> {
+    const call = { token: input.token, ...watchUsage(input.slowDown) }
+    return guardRateLimit(() => mentionsOrRefused(mentionsPermission, async () => mentionsSchema.parse(await this.graph.request('GET', `/${input.channel.externalId}/mentions`,
+      { ...call, query: { fields: 'id,text,username,permalink,timestamp,media_type', limit: mentionsPerRead } })).data.flatMap((post) => {
+      const publishedAt = date(post.timestamp)
+      const own = input.channel.handle !== undefined && post.username?.toLowerCase() === input.channel.handle.toLowerCase()
+      // A repost names nobody anew.
+      return publishedAt && !own && post.media_type !== 'REPOST_FACADE' ? [{ externalId: post.id, kind: 'mention' as const, authorName: null, authorHandle: clipText(post.username) || null,
+        text: clipText(post.text) ?? '', url: httpsUrl(post.permalink) ?? null, publishedAt }] : []
+    })))
+  }
+
+  /**
+   * Answering a post of somebody else's needs `threads_manage_mentions` beside
+   * the reply permission
+   * (https://developers.facebook.com/docs/threads/retrieve-and-manage-replies/create-replies);
+   * a profile without it has no mentions to answer.
+   */
+  mentionAnswerRules(kind: ChannelKind) {
+    return this.replyRules(kind)
+  }
+
+  async answerMention(_app: ResolvedProviderApp | null, input: MentionAnswerInput): Promise<ReplyOutcome> {
+    return this.answer({ token: input.token }, input.channel.externalId, input.mentionExternalId, input.text)
+  }
+
   private async conversation(call: GraphCall, post: string, after: string | undefined) {
     const page = repliesSchema.parse(await this.graph.request('GET', `/${post}/conversation`, { ...call, query: {
       fields: 'id,text,username,permalink,timestamp,is_reply_owned_by_me,replied_to', reverse: 'true', limit: '100', ...(after ? { after } : {}) } }))
@@ -532,6 +570,10 @@ export function withBrowser(api: ThreadsAdapter, browser: PlatformAdapter): Plat
     metrics: (app, input) => api.metrics(app, input),
     accountMetrics: (app, input) => api.accountMetrics(app, input),
     accountActivity: (app, input) => of(input.channel.kind).accountActivity!(app, input),
+    // Only a profile with a provider app is read (src/mentions.ts).
+    mentions: (app, input) => api.mentions(app, input),
+    mentionAnswerRules: kind => api.mentionAnswerRules(kind),
+    answerMention: (app, input) => api.answerMention(app, input),
     responses: (app, input) => of(input.channel.kind).responses!(app, input),
     replyRules: kind => of(kind).replyRules!(kind),
     reply: (app, input) => of(input.channel.kind).reply!(app, input),

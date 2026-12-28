@@ -66,6 +66,7 @@ permission.
 | `threads_read_replies`, `threads_manage_replies` | Reading replies, answering and hiding them |
 | `threads_manage_insights` | Account and post numbers |
 | `threads_delete` | Deleting a post or a reply sent from here |
+| `threads_manage_mentions` | Reading who names the profile, and answering them. Before App Review, only what the app's testers wrote |
 
 The engine renews the 60-day token itself. Threads says the permissions last
 90 days and are extended with the token only for a public profile: a private

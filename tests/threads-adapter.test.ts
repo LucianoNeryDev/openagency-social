@@ -43,7 +43,7 @@ describe('Threads login', () => {
     const url = new URL(threads([]).adapter.authorizeUrl(app, 'state-value'))
     expect(url.origin + url.pathname).toBe('https://threads.com/oauth/authorize')
     expect(Object.fromEntries(url.searchParams)).toEqual({ client_id: app.externalAppId, redirect_uri: redirectUri, response_type: 'code', state: 'state-value',
-      scope: 'threads_basic,threads_content_publish,threads_read_replies,threads_manage_replies,threads_manage_insights,threads_delete' })
+      scope: 'threads_basic,threads_content_publish,threads_read_replies,threads_manage_replies,threads_manage_insights,threads_delete,threads_manage_mentions' })
     expect(() => threads([], {}).adapter.authorizeUrl(app, 's')).toThrow('not configured')
 
     const { adapter, calls } = threads([json({ access_token: 'short', user_id: 1 }), json({ access_token: 'long', expires_in: 5_183_944 }), json({ id: user, username: 'bottega' }),
@@ -251,6 +251,38 @@ describe('Threads replies', () => {
   })
 })
 
+describe('Threads mentions', () => {
+  const named = { ...channel, handle: 'Bottega' }
+  const item = (id: string, over: object = {}) => ({ id, text: `@bottega ${id}`, username: 'anna', permalink: `https://www.threads.com/@anna/post/${id}`, timestamp: '2026-12-27T10:00:00+0000', media_type: 'TEXT_POST', ...over })
+
+  it('reads who names the profile, without its own posts, reposts and what has no date', async () => {
+    const { adapter, calls } = threads([json({ data: [item('1'), item('2', { username: 'bottega' }), item('3', { media_type: 'REPOST_FACADE' }), item('4', { timestamp: null }),
+      { id: '5', media_type: 'IMAGE', permalink: 'javascript:alert(1)', timestamp: '2026-12-27T11:00:00+0000' }], paging: { cursors: { after: 'x' } } })])
+    expect(await adapter.mentions(app, { channel: named, token })).toEqual({ kind: 'ok', mentions: [
+      { externalId: '1', kind: 'mention', authorName: null, authorHandle: 'anna', text: '@bottega 1', url: 'https://www.threads.com/@anna/post/1', publishedAt: new Date('2026-12-27T10:00:00Z') },
+      { externalId: '5', kind: 'mention', authorName: null, authorHandle: null, text: '', url: null, publishedAt: new Date('2026-12-27T11:00:00Z') }] })
+    expect(calls.map(call => call.request)).toEqual([`GET /v1.0/${user}/mentions`])
+    expect(calls[0]!.url.searchParams.get('limit')).toBe('50')
+  })
+
+  it('names the permission that is missing, and leaves a lost login and a limit to the reader', async () => {
+    const refusedBy = (code: number) => threads([refused(code)]).adapter.mentions(app, { channel: named, token })
+    expect(await refusedBy(10)).toMatchObject({ kind: 'unavailable', reason: expect.stringContaining('threads_manage_mentions') })
+    await expect(refusedBy(190)).rejects.toBeInstanceOf(ReauthRequired)
+    await expect(refusedBy(4)).rejects.toBeInstanceOf(RateLimited)
+  })
+
+  it('answers under the post that names it, once', async () => {
+    const { adapter, calls } = threads([json({ id: '10' }), ready, json({ id: '100' })])
+    expect(adapter.mentionAnswerRules('threads_profile')).toMatchObject({ permission: 'threads_manage_replies', maxLength: 500 })
+    expect(await adapter.answerMention(app, { channel: named, token, mentionExternalId: '900', text: 'Grazie!' })).toEqual({ kind: 'sent', externalId: '100' })
+    expect(calls[0]!.form).toMatchObject({ media_type: 'TEXT', text: 'Grazie!', reply_to_id: '900' })
+    expect(calls.map(call => call.request)).toEqual([`POST /v1.0/${user}/threads`, 'GET /v1.0/10', `POST /v1.0/${user}/threads_publish`])
+    const lost = threads([json({ id: '10' }), ready, new Error('socket hang up')])
+    expect(await lost.adapter.answerMention(app, { channel: named, token, mentionExternalId: '900', text: 'Grazie!' })).toMatchObject({ kind: 'uncertain' })
+  })
+})
+
 describe('Threads numbers', () => {
   it('reads a post\'s, and knows one that is gone', async () => {
     const value = (name: string, number: number) => ({ name, period: 'lifetime', values: [{ value: number }] })
@@ -286,6 +318,7 @@ describe('Threads both ways', () => {
     expect(both.limits('threads_account').formats).toEqual(['post', 'thread'])
     expect([both.moderates!('threads_profile'), both.moderates!('threads_account')]).toEqual([true, false])
     expect([both.replyRules!('threads_profile')?.permission, both.replyRules!('threads_account')?.permission]).toEqual(['threads_manage_replies', 'browser'])
+    expect([both.mentionAnswerRules!('threads_profile', 'mention')?.maxLength, both.mentionAnswerRules!('threads_account', 'mention')]).toEqual([500, null])
     expect([both.messageRules!('threads_profile'), both.messageRules!('threads_account')?.inbound]).toEqual([null, 'browser'])
     expect([both.postChangeRules!('threads_profile')?.formats, both.postChangeRules!('threads_account')]).toEqual([['post', 'thread'], null])
     expect(await both.publishingQuota!(null, { channel: { ...channel, kind: 'threads_account' }, token: '' })).toBeNull()
