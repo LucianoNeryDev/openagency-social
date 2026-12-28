@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import { accessUsable } from './access.js'
 import { z } from 'zod'
 import { withinBudget, type CallBudget } from './budget.js'
@@ -273,7 +273,8 @@ export function decodeCursor(cursor: string) {
  * `limit`, newest first; after one, those first seen since, oldest first, so
  * a client can append; before one, those first seen earlier, newest first.
  * `cursor` goes on from the newest of them, `next` back from the oldest.
- * `search` keeps those with the words in their text or author.
+ * `search` keeps those with the words in their text or author, and `around`
+ * then has the rest of their threads: a comment found must not look unanswered.
  * `status` covers the requested jobs, or the newest 500 jobs with stored
  * responses or checked in the last 90 days.
  */
@@ -287,9 +288,9 @@ export async function readResponses(context: EngineContext, organizationId: stri
   // The dashboard reply a response came from, by the platform's reply ID.
   const replyId = sql<string | null>`(select ${replies.replyId} from ${replies} where ${replies.channelId} = ${postResponses.channelId}
     and ${replies.platformReplyId} = ${postResponses.externalId} limit 1)`
-  const rows = await context.db.select({ response: postResponses, platform: channels.platform, replyId }).from(postResponses)
+  const read = () => context.db.select({ response: postResponses, platform: channels.platform, replyId }).from(postResponses)
     .innerJoin(channels, eq(channels.id, postResponses.channelId))
-    .where(and(scope, after ? sql`(${postResponses.firstSeenAt}, ${postResponses.id}) > (${after.firstSeenAt}, ${after.id})` : undefined,
+  const rows = await read().where(and(scope, after ? sql`(${postResponses.firstSeenAt}, ${postResponses.id}) > (${after.firstSeenAt}, ${after.id})` : undefined,
       before ? sql`(${postResponses.firstSeenAt}, ${postResponses.id}) < (${before.firstSeenAt}, ${before.id})` : undefined))
     .orderBy(...(after ? [asc(postResponses.firstSeenAt), asc(postResponses.id)] : [desc(postResponses.firstSeenAt), desc(postResponses.id)]))
     .limit(options.limit)
@@ -297,22 +298,36 @@ export async function readResponses(context: EngineContext, organizationId: stri
   const cursor = newest ? encodeCursor(newest.response.firstSeenAt, newest.response.id) : options.after ?? null
   const oldest = after ? undefined : rows.at(-1)
 
+  // What the found ones answer, and what was answered to either.
+  const parents = [...new Set(rows.flatMap(({ response }) => response.parentExternalId ? [response.parentExternalId] : []))]
+  const around = options.search && rows.length ? await read()
+    .where(and(eq(postResponses.organizationId, organizationId), inArray(postResponses.jobId, [...new Set(rows.map(({ response }) => response.jobId))]),
+      notInArray(postResponses.id, rows.map(({ response }) => response.id)),
+      or(parents.length ? inArray(postResponses.externalId, parents) : undefined,
+        inArray(postResponses.parentExternalId, [...new Set([...rows.map(({ response }) => response.externalId), ...parents])]))))
+    .orderBy(desc(postResponses.firstSeenAt), desc(postResponses.id)).limit(maxAround) : []
+
   const statusJobIds = options.jobIds ?? await statusJobsOf(context, organizationId, options.channelId)
 
+  const shown = ({ response, platform, replyId }: (typeof rows)[number]) => ({
+    id: response.id, jobId: response.jobId, channelId: response.channelId, platform, externalId: response.externalId,
+    parentExternalId: response.parentExternalId, author: { name: response.authorName, handle: response.authorHandle }, text: response.text,
+    likeCount: response.likeCount, replyCount: response.replyCount, publishedAt: response.publishedAt.toISOString(),
+    firstSeenAt: response.firstSeenAt.toISOString(), updatedAt: response.updatedAt.toISOString(), url: response.url,
+    fromChannel: response.fromChannel, replyId, hidden: response.hiddenAt !== null, liked: response.likedAt !== null,
+  })
+
   return {
-    responses: rows.map(({ response, platform, replyId }) => ({
-      id: response.id, jobId: response.jobId, channelId: response.channelId, platform, externalId: response.externalId,
-      parentExternalId: response.parentExternalId, author: { name: response.authorName, handle: response.authorHandle }, text: response.text,
-      likeCount: response.likeCount, replyCount: response.replyCount, publishedAt: response.publishedAt.toISOString(),
-      firstSeenAt: response.firstSeenAt.toISOString(), updatedAt: response.updatedAt.toISOString(), url: response.url,
-      fromChannel: response.fromChannel, replyId, hidden: response.hiddenAt !== null, liked: response.likedAt !== null,
-    })),
+    responses: rows.map(shown),
     status: await responseStatus(context, organizationId, statusJobIds),
-    ...(options.search ? { search: options.search } : {}),
+    ...(options.search ? { search: options.search, around: around.map(shown) } : {}),
     cursor,
     next: oldest && rows.length === options.limit ? encodeCursor(oldest.response.firstSeenAt, oldest.response.id) : null,
   }
 }
+
+/** The most comments given around those a search found. */
+const maxAround = 200
 
 /** The whole-tenant status list covers at most this many jobs, newest first. */
 export const maxStatusJobs = 500
