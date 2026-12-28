@@ -109,6 +109,15 @@ describe.skipIf(!required)('threads written one post at a time, on PostgreSQL 17
     expect(adapter.written).toHaveLength(2)
   })
 
+  it('labels each post of a thread made with AI, and no other', async () => {
+    await published({ format: 'thread', aiGenerated: true })
+    await postThreads(context)
+    expect(adapter.written.map(post => post.aiGenerated)).toEqual([true, true])
+    await published()
+    await postThreads(context)
+    expect(adapter.written.slice(2).map(post => 'aiGenerated' in post)).toEqual([false, false])
+  })
+
   it('leaves alone a plain post, and a thread its channel publishes whole', async () => {
     const plain = await published({})
     expect((await read(plain.id)).receipt).not.toHaveProperty('thread')

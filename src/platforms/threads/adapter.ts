@@ -58,7 +58,15 @@ const audiences = Object.keys(replyControls) as [ThreadsAudience, ...ThreadsAudi
 /** `topic_tag`: 1 to 50 characters without a period or an ampersand (threads/posts, read 2026-12-26). */
 const topicMaxLength = 50
 const topicSchema = z.string().trim().min(1).refine(topic => Array.from(topic).length <= topicMaxLength && !/[.&\p{Cc}]/u.test(topic))
-const settingsSchema = z.strictObject({ format: z.enum(['post', 'thread']).optional(), firstComment: firstCommentSchema, replyAudience: z.enum(audiences).optional(), topic: topicSchema.optional() })
+/** `poll_attachment`, "only to text-only posts" (threads/create-posts/polls, read 2026-12-28). How long a poll lasts is Threads' to say. */
+const pollRules = { minOptions: 2, maxOptions: 4, optionMaxLength: 25 } as const
+/** The page does not say how an answer's length is counted: as a post's, the stricter way. */
+const pollSchema = z.array(z.string().trim().min(1).refine(option => threadsLength(option) <= pollRules.optionMaxLength && !/\p{Cc}/u.test(option)))
+  .min(pollRules.minOptions).max(pollRules.maxOptions).refine(options => new Set(options.map(option => option.toLowerCase())).size === options.length)
+const settingsSchema = z.strictObject({ format: z.enum(['post', 'thread']).optional(), firstComment: firstCommentSchema, replyAudience: z.enum(audiences).optional(), topic: topicSchema.optional(),
+  poll: pollSchema.optional(), aiGenerated: z.boolean().optional() })
+/** `is_made_with_ai`, on the container that is published: on a carousel's item it is an error (threads/reference/publishing, read 2026-12-28). */
+const madeWithAi = { is_made_with_ai: 'true' }
 const id = z.string().regex(/^\d{1,40}$/)
 const tokenSchema = z.object({ access_token: z.string().min(1) })
 const longTokenSchema = tokenSchema.extend({ expires_in: z.number().int().positive() })
@@ -187,7 +195,7 @@ export class ThreadsAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: threadsMaxLength, maxMedia: maxCarouselItems, firstCommentMaxLength: threadsMaxLength, describesPhotos: true, replyAudiences: audiences, topicMaxLength, showsAudience: true, ...formatsOf('threads_profile') }
+    return { maxLength: threadsMaxLength, maxMedia: maxCarouselItems, firstCommentMaxLength: threadsMaxLength, describesPhotos: true, replyAudiences: audiences, topicMaxLength, poll: pollRules, labels: ['aiGenerated'], showsAudience: true, ...formatsOf('threads_profile') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {
@@ -198,9 +206,15 @@ export class ThreadsAdapter implements PlatformAdapter {
       const wrong = parsed.error.issues.map(issue => issue.path[0])
       if (wrong.includes('topic')) throw invalid('invalid_settings', `topic is 1 to ${topicMaxLength} characters without a period or an ampersand`)
       if (wrong.includes('replyAudience')) throw invalid('invalid_settings', `replyAudience is one of ${audiences.join(', ')} on Threads`)
-      throw invalid('invalid_settings', 'Threads takes no channel settings but format, firstComment, replyAudience and topic')
+      if (wrong.includes('poll')) throw invalid('invalid_settings', `poll is ${pollRules.minOptions} to ${pollRules.maxOptions} different answers of 1 to ${pollRules.optionMaxLength} characters`)
+      throw invalid('invalid_settings', 'Threads takes no channel settings but format, firstComment, replyAudience, topic, poll and aiGenerated')
     }
     const thread = parsed.data.format === 'thread'
+    if (parsed.data.poll) {
+      if (thread) throw invalid('invalid_settings', 'A thread takes no poll')
+      if (media.length) throw invalid('invalid_settings', 'A post with a poll takes no images or videos')
+      if (content !== undefined && !content.trim()) throw invalid('invalid_settings', 'A poll needs the text it asks with')
+    }
     if (thread && parsed.data.firstComment) throw invalid('invalid_settings', 'A thread takes no first comment')
     const parts = thread && content !== undefined ? splitThread(content) : null
     if (parts && (parts.length < threadParts.min || parts.length > threadParts.max)) {
@@ -277,8 +291,9 @@ export class ThreadsAdapter implements PlatformAdapter {
       form = { ...(input.media[0] ? source(input.media[0]) : { media_type: 'TEXT' }), ...text }
     }
     // On the container that is published, never on a carousel's items: what Threads refuses fails here, with nothing visible yet.
-    const { replyAudience, topic } = settingsSchema.parse(input.settings)
-    const container = await this.create(call, user, { ...form, ...(replyAudience ? { reply_control: replyControls[replyAudience] } : {}), ...(topic ? { topic_tag: topic } : {}) })
+    const { replyAudience, topic, poll: answers, aiGenerated } = settingsSchema.parse(input.settings)
+    const container = await this.create(call, user, { ...form, ...(replyAudience ? { reply_control: replyControls[replyAudience] } : {}), ...(topic ? { topic_tag: topic } : {}),
+      ...(answers ? { poll_attachment: JSON.stringify(Object.fromEntries(answers.map((answer, index) => [`option_${'abcd'[index]}`, answer]))) } : {}), ...(aiGenerated ? madeWithAi : {}) })
     return await this.waitFor(call, container, poll, input.heartbeat) ?? container
   }
 
@@ -481,14 +496,14 @@ export class ThreadsAdapter implements PlatformAdapter {
 
   /** The next post of a thread: the profile's own reply to the one before it. */
   async threadPost(_app: ResolvedProviderApp | null, input: ThreadPostInput): Promise<ReplyOutcome> {
-    return this.answer({ token: input.token }, input.channel.externalId, input.afterExternalId, input.text)
+    return this.answer({ token: input.token }, input.channel.externalId, input.afterExternalId, input.text, input.aiGenerated ? madeWithAi : {})
   }
 
   /** A text post with `reply_to_id`: made unseen first, so every failure before `threads_publish` is a definite one. */
-  private async answer(call: GraphCall, user: string, target: string, text: string): Promise<ReplyOutcome> {
+  private async answer(call: GraphCall, user: string, target: string, text: string, extra: Record<string, string> = {}): Promise<ReplyOutcome> {
     let container: string
     try {
-      container = await this.create(call, user, { media_type: 'TEXT', text, reply_to_id: target })
+      container = await this.create(call, user, { media_type: 'TEXT', text, reply_to_id: target, ...extra })
       const failed = await this.waitFor(call, container, this.options.containerPoll ?? textPoll)
       if (failed) return failed
     } catch (error) {
