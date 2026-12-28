@@ -17,6 +17,7 @@ import { classify, guardRateLimit, watchUsage } from './classify.js'
 import { pickPost, pickStory, type PostCandidate } from '../post-match.js'
 import { GraphClient, graphTime, spendAfterFirst, type GraphCall, type GraphOptions } from './graph.js'
 import { facebookActivity, instagramActivity } from './activity.js'
+import { pollRules } from '../poll.js'
 import { InstagramPublisher, maxCarouselItems, maxCollaborators, maxUserTags, validateInstagram, type ContainerPoll } from './instagram.js'
 import { answerInstagramMention, facebookTags, instagramMention, instagramTags } from './mentions.js'
 import { downloadAttachment, findDirectMessage, metaMessagePhoto, metaMessageVideo, privateReplyDays, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage, sendPrivateReply } from './messages.js'
@@ -237,7 +238,7 @@ export class MetaAdapter implements PlatformAdapter {
 
   limits(kind: ChannelKind): ChannelLimits {
     if (kind === 'facebook_page') return { maxLength: 63_206, maxMedia: 10, titleMaxLength: 255, describesPhotos: true, ...formatsOf(kind) }
-    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, takesLocation: true, takesMusic: true, showsAudience: true, takesTrial: true, labels: postLabels, describesPhotos: true, ...formatsOf('instagram_account') }
+    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, takesLocation: true, takesMusic: true, showsAudience: true, takesTrial: true, labels: postLabels, poll: pollRules, describesPhotos: true, ...formatsOf('instagram_account') }
   }
 
   /** The Page an Instagram account is linked to, when it has an address on the map: `me` with its Page token (`messagingNode`). */
@@ -269,8 +270,8 @@ export class MetaAdapter implements PlatformAdapter {
    * `title`; `reel` one vertical MP4 of 3 to 90 seconds; `story` one JPEG or
    * PNG photo, or one MP4 of 3 to 60 seconds, without text.
    */
-  validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[]) {
-    if (kind === 'instagram_account') return validateInstagram(settings, media, true)
+  validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {
+    if (kind === 'instagram_account') return validateInstagram(settings, media, { linkedToPage: true, content })
     if (kind !== 'facebook_page') throw invalid('unsupported_channel', 'Publishing to this channel kind is not supported yet')
     checkFormat(kind, settings)
     const parsed = facebookSettingsSchema.safeParse(settings)

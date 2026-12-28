@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+- **Polls on Instagram**: `settings.poll`, 2 to 4 answers under a photo, a carousel or a
+  reel, with the caption as the question
+  ([docs](docs/api.md#polls-on-threads-and-instagram)). Only for an account linked to a
+  Facebook Page, which now says `poll` with the limits. No new permission, no migration.
+  Not yet tried on a live account.
 - **Polls on Threads**: `settings.poll`, 2 to 4 answers under a text post of a
-  `threads_profile` ([docs](docs/api.md#polls-on-threads)); such a channel says `poll` with
+  `threads_profile` ([docs](docs/api.md#polls-on-threads-and-instagram)); such a channel says `poll` with
   the limits. The same channels take the **AI label** (`settings.aiGenerated`), on every
   post of a thread too. No new permission, no migration. Not yet tried on a live account.
 - **A reply on Bluesky can be hidden for everyone**, and shown again, as a comment on

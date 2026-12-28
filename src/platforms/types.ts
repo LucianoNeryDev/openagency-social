@@ -398,7 +398,7 @@ export interface ChannelLimits {
   replyAudiences?: readonly ReplyAudience[]
   /** The longest topic a post can carry (`settings.topic`), in characters; absent where none. */
   topicMaxLength?: number
-  /** The poll a text post can carry (`settings.poll`, its answers in order); absent where none. */
+  /** The poll a post can carry (`settings.poll`, its answers in order); absent where none. */
   poll?: PollRules
   /** The post formats the kind publishes (`settings.format`), src/platforms/formats.ts. */
   formats?: string[]
