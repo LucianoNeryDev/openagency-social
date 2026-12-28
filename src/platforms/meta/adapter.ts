@@ -17,11 +17,12 @@ import { classify, guardRateLimit, watchUsage } from './classify.js'
 import { pickPost, pickStory, type PostCandidate } from '../post-match.js'
 import { GraphClient, graphTime, spendAfterFirst, type GraphCall, type GraphOptions } from './graph.js'
 import { facebookActivity, instagramActivity } from './activity.js'
+import { pollRules } from '../poll.js'
 import { InstagramPublisher, maxCarouselItems, maxCollaborators, maxUserTags, validateInstagram, type ContainerPoll } from './instagram.js'
 import { answerInstagramMention, facebookTags, instagramMention, instagramTags } from './mentions.js'
 import { downloadAttachment, findDirectMessage, metaMessagePhoto, metaMessageVideo, privateReplyDays, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage, sendPrivateReply } from './messages.js'
 import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramAudience, instagramMediaMetrics, instagramStoryMetrics, orGone } from './metrics.js'
-import { deletePagePost, deleteReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramCommentsOpen, instagramFindReply, instagramReply, likeComment, setInstagramCommentsOpen } from './replies.js'
+import { deletePagePost, deleteReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramCommentsOpen, instagramFindReply, instagramReply, likeComment, likeInstagramComment, setInstagramCommentsOpen } from './replies.js'
 import { facebookResponses, instagramResponses } from './responses.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from './token-expiry.js'
 
@@ -29,6 +30,9 @@ export { classify } from './classify.js'
 
 export const defaultMetaScopes = ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'pages_read_user_content', 'pages_manage_engagement',
   'read_insights', 'business_management', 'instagram_basic', 'instagram_content_publish', 'instagram_manage_comments', 'instagram_manage_insights']
+
+/** Liking on Instagram; not among the defaults, since Meta refuses the whole login of an app that does not have it (docs/platform-access.md). */
+const instagramLikePermission = 'instagram_manage_engagement'
 
 /** Replying needs these, per channel kind. Facebook's limit is not documented by Meta; 8,000 is the comment box's. */
 const metaReplyRules: Partial<Record<ChannelKind, ReplyRules>> = {
@@ -92,12 +96,14 @@ const facebookSettingsSchema = z.strictObject({
   // A Page video's title.
   title: z.string().trim().min(1).max(255).optional(),
   firstComment: firstCommentSchema,
+  // Shown as made with AI. Meta's pages give the label to reels alone when a post is made.
+  aiGenerated: z.boolean().optional(),
 })
 type FacebookFormat = NonNullable<z.infer<typeof facebookSettingsSchema>['format']>
 const facebookFormatSettings: Record<FacebookFormat, ReadonlySet<string>> = {
   post: new Set(['format', 'unpublished', 'link', 'firstComment']),
   video: new Set(['format', 'title', 'firstComment']),
-  reel: new Set(['format', 'firstComment']),
+  reel: new Set(['format', 'firstComment', 'aiGenerated']),
   story: new Set(['format']),
 }
 const startSchema = z.object({ video_id: z.string().regex(/^\d+$/), upload_url: z.string().max(2_000).optional() })
@@ -236,8 +242,8 @@ export class MetaAdapter implements PlatformAdapter {
   }
 
   limits(kind: ChannelKind): ChannelLimits {
-    if (kind === 'facebook_page') return { maxLength: 63_206, maxMedia: 10, titleMaxLength: 255, describesPhotos: true, ...formatsOf(kind) }
-    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, takesLocation: true, takesMusic: true, showsAudience: true, takesTrial: true, labels: postLabels, describesPhotos: true, ...formatsOf('instagram_account') }
+    if (kind === 'facebook_page') return { maxLength: 63_206, maxMedia: 10, titleMaxLength: 255, describesPhotos: true, labels: ['aiGenerated'], ...formatsOf(kind) }
+    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, takesLocation: true, takesMusic: true, showsAudience: true, takesTrial: true, labels: postLabels, poll: pollRules, describesPhotos: true, ...formatsOf('instagram_account') }
   }
 
   /** The Page an Instagram account is linked to, when it has an address on the map: `me` with its Page token (`messagingNode`). */
@@ -269,8 +275,8 @@ export class MetaAdapter implements PlatformAdapter {
    * `title`; `reel` one vertical MP4 of 3 to 90 seconds; `story` one JPEG or
    * PNG photo, or one MP4 of 3 to 60 seconds, without text.
    */
-  validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[]) {
-    if (kind === 'instagram_account') return validateInstagram(settings, media, true)
+  validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {
+    if (kind === 'instagram_account') return validateInstagram(settings, media, { linkedToPage: true, content })
     if (kind !== 'facebook_page') throw invalid('unsupported_channel', 'Publishing to this channel kind is not supported yet')
     checkFormat(kind, settings)
     const parsed = facebookSettingsSchema.safeParse(settings)
@@ -417,7 +423,7 @@ export class MetaAdapter implements PlatformAdapter {
     await input.beforeVisible?.()
     try {
       finished = finishSchema.parse(await this.graph.request('POST', `/${page}/${edge}`, { ...call, timeoutMs: this.graph.timeouts.publish, form: edge === 'video_reels'
-        ? { upload_phase: 'finish', video_id: videoId, video_state: 'PUBLISHED', description: input.content }
+        ? { upload_phase: 'finish', video_id: videoId, video_state: 'PUBLISHED', description: input.content, ...(input.settings.aiGenerated === true ? { is_ai_generated: 'true' } : {}) }
         : { upload_phase: 'finish', video_id: videoId } }))
     } catch (error) {
       return classify(error, true)
@@ -575,13 +581,18 @@ export class MetaAdapter implements PlatformAdapter {
   }
 
   likesComments(kind: ChannelKind) {
-    return kind === 'facebook_page'
+    return kind === 'facebook_page' || kind === 'instagram_account'
+  }
+
+  likePermission(kind: ChannelKind) {
+    return kind === 'instagram_account' ? instagramLikePermission : null
   }
 
   async likeComment(app: ResolvedProviderApp | null, input: LikeCommentInput): Promise<LikeCommentOutcome> {
     const rules = metaReplyRules[input.channel.kind]
     if (!app || !rules || !this.likesComments(input.channel.kind)) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
-    return likeComment(this.graph, { token: input.token, appSecret: app.secret }, input, rules.permission)
+    const call = { token: input.token, appSecret: app.secret }
+    return input.channel.kind === 'instagram_account' ? likeInstagramComment(this.graph, call, input, instagramLikePermission) : likeComment(this.graph, call, input, rules.permission)
   }
 
   async deleteReply(app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome> {

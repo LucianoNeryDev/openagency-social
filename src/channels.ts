@@ -12,8 +12,8 @@ import { changeablePosts } from './changeable-posts.js'
 import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import { retryAfterSeconds } from './pause.js'
-import { RateLimited, type ChannelTarget, type ConnectedAccount, type PostLabel, type ReplyAudience } from './platforms/types.js'
-import { messageAvailability, privateReplyAvailability, replyAvailability, type MessageAvailability, type PrivateReplyRules, type ReplyAvailability } from './reply-availability.js'
+import { RateLimited, type ChannelTarget, type ConnectedAccount, type PollRules, type PostLabel, type ReplyAudience } from './platforms/types.js'
+import { likeAvailability, messageAvailability, privateReplyAvailability, replyAvailability, type MessageAvailability, type PrivateReplyRules, type ReplyAvailability } from './reply-availability.js'
 import type { LengthUnit } from './text-length.js'
 import { forgetChannelMentions } from './mentions.js'
 import { forgetChannelConversations, forgetChannelResponses } from './retention.js'
@@ -56,6 +56,8 @@ export interface ChannelView {
   replyAudiences?: readonly ReplyAudience[]
   /** The longest topic a post can carry (`settings.topic`), in characters; absent where none. */
   topicMaxLength?: number
+  /** The poll a post can carry (`settings.poll`); absent where none. */
+  poll?: PollRules
   /** Whether a photo's description (`mediaDescriptions`) goes with its posts. */
   describesPhotos: boolean
   /** Whether people can reply to comments on it, and why not. */
@@ -321,7 +323,7 @@ export async function listChannels(context: EngineContext, organizationId: strin
     return { id: row.id, platform: row.platform, kind: row.kind, name: row.name, externalId: row.externalId, status: row.status, ...limits,
       lengthUnit: limits.lengthUnit ?? 'characters', describesPhotos: limits.describesPhotos ?? false,
       replies: replying, privateReplies: answersPrivately ? privateRules as PrivateReplyRules : null, hidesComments: Boolean(adapter.hideComment && moderates) && replying.available,
-      likesComments: Boolean(adapter.likeComment && adapter.likesComments?.(row.kind)) && replying.available,
+      likesComments: likeAvailability(context, row).available,
       switchesComments: Boolean(adapter.setCommentsOpen && (adapter.switchesComments?.(row.kind) ?? true)) && replying.available,
       deletesReplies: Boolean(adapter.deleteReply && moderates) && replying.available, deletesPosts: [...changeablePosts(context, row, 'deletePost')?.formats ?? []],
       editsPosts: [...changeablePosts(context, row, 'editPost')?.formats ?? []], messages: messageAvailability(context, row), access: accessView(row, now) }

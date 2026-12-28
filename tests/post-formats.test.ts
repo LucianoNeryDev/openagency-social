@@ -246,7 +246,8 @@ describe('Instagram formats', () => {
     expect(login.limits()).toMatchObject({ takesTrial: true, labels: ['aiGenerated'] })
     expect(login.limits()).not.toHaveProperty('takesMusic')
     expect(adapter.limits('instagram_account')).toMatchObject({ takesMusic: true, takesTrial: true, labels: ['aiGenerated', 'paidPartnership'] })
-    for (const name of ['takesMusic', 'takesTrial', 'labels']) expect(adapter.limits('facebook_page')).not.toHaveProperty(name)
+    for (const name of ['takesMusic', 'takesTrial']) expect(adapter.limits('facebook_page')).not.toHaveProperty(name)
+    expect(adapter.limits('facebook_page')).toMatchObject({ labels: ['aiGenerated'] })
 
     const answers = () => [json({ id: '900' }), json({ status_code: 'FINISHED' }), json({ id: '18000' }), json({})]
     const reel = meta(answers())
@@ -260,6 +261,32 @@ describe('Instagram formats', () => {
     const carousel = meta([json({ id: '901' }), json({ id: '902' }), json({ status_code: 'FINISHED' }), json({ status_code: 'FINISHED' }), ...answers()])
     await carousel.adapter.publish(app, input({ channel: igChannel, media: [file('i1', 'image/jpeg'), file('i2', 'image/jpeg')], settings: { aiGenerated: true } }))
     expect(carousel.calls.flatMap(call => call.body instanceof URLSearchParams && call.body.has('is_ai_generated') ? [call.body.get('media_type')] : [])).toEqual(['CAROUSEL'])
+  })
+
+  it('asks a poll with the caption of an Instagram post, on what is published and never on a carousel\'s items', async () => {
+    const poll = ['Sì', ' No, grazie ']
+    for (const [settings, media] of [[{ poll }, [jpeg()]], [{ poll }, [jpeg(), jpeg()]], [{ format: 'reel', poll }, [mp4()]]] as const) expect(ig(settings, [...media])).toBe('ok')
+    expect(ig({ format: 'story', poll }, [jpeg()])).toBe('invalid_settings')
+    for (const wrong of [['a'], ['a', 'a'], ['a', 'b'.repeat(26)], ['a', 'b', 'c', 'd', 'e'], Array.from('abcd', letter => letter + '"'.repeat(24))]) expect(ig({ poll: wrong }, [jpeg()]), JSON.stringify(wrong)).toBe('invalid_settings')
+    expect(() => adapter.validateSettings('instagram_account', { poll }, [jpeg()], ' ')).toThrow('needs the caption')
+    expect(adapter.limits('instagram_account')).toMatchObject({ poll: { minOptions: 2, maxOptions: 4, optionMaxLength: 25 } })
+    // Only Facebook's login has it.
+    const login = new InstagramLoginAdapter({ version: 'v26.0' })
+    expect(() => login.validateSettings('instagram_account', { poll }, [jpeg()])).toThrow('linked to a Facebook Page')
+    for (const limits of [login.limits(), adapter.limits('facebook_page')]) expect(limits).not.toHaveProperty('poll')
+
+    const ready = json({ status_code: 'FINISHED' })
+    const end = () => [json({ id: '900' }), ready, json({ id: '18000' }), json({})]
+    const attached = async (media: MediaFile[], before: Array<() => Response> = [], settings: Record<string, unknown> = { poll }) => {
+      const { adapter: instagram, calls } = meta([...before, ...end()])
+      expect((await instagram.publish(app, input({ channel: igChannel, media, settings }))).kind).toBe('published')
+      return calls.flatMap(call => call.body instanceof URLSearchParams && call.body.has('poll_attachment') ? [[call.body.get('media_type'), call.body.get('poll_attachment')]] : [])
+    }
+    const sent = '{"option_a":"Sì","option_b":"No, grazie"}'
+    expect(await attached([file('i1', 'image/jpeg')])).toEqual([[null, sent]])
+    expect(await attached([file('v1', 'video/mp4')])).toEqual([['REELS', sent]])
+    expect(await attached([file('i1', 'image/jpeg'), file('i2', 'image/jpeg')], [json({ id: '901' }), json({ id: '902' }), json({ status_code: 'FINISHED' }), json({ status_code: 'FINISHED' })])).toEqual([['CAROUSEL', sent]])
+    expect(await attached([file('i1', 'image/jpeg')], [], {})).toEqual([])
   })
 
   it('searches Instagram\'s library, and leaves out a track out of shape', async () => {
@@ -441,6 +468,10 @@ describe('Facebook formats', () => {
     expect(calls[1]!.body).toBeUndefined()
     expect(Object.fromEntries(calls[2]!.body as URLSearchParams)).toMatchObject({ upload_phase: 'finish', video_id: '880', video_state: 'PUBLISHED',
       description: 'Ciao Brescia' })
+    expect((calls[2]!.body as URLSearchParams).has('is_ai_generated')).toBe(false)
+    const labelled = meta([json({ video_id: '883' }), json({ success: true }), json({ success: true })])
+    expect(await labelled.adapter.publish(app, input({ media: [file('v1', 'video/mp4')], settings: { format: 'reel', aiGenerated: true } }))).toMatchObject({ kind: 'published' })
+    expect((labelled.calls[2]!.body as URLSearchParams).get('is_ai_generated')).toBe('true')
     // A failed upload published nothing: tried again. A lost finish is uncertain.
     expect(await meta([json({ video_id: '881' }), graphError(500, 1)]).adapter.publish(app, input({ media: [file('v1', 'video/mp4')], settings: { format: 'reel' } })))
       .toMatchObject({ kind: 'failed', retryable: true })

@@ -20,13 +20,13 @@ export type MessageAvailability = Extract<ReplyAvailability, { available: false 
  * Shared by replies and messages: the channel is active, no send was refused
  * for a permission the grant lacks, and the permission is not missing from
  * the granted scopes (unknown scopes count as granted until a send says
- * otherwise). A refusal of the other feature's own permission does not count.
+ * otherwise). A refusal of another feature's own permission does not count.
  */
-function availability(channel: AvailabilityChannel, rules: { permission: string, maxLength: number } | null, otherPermission: string | undefined): ReplyAvailability {
+function availability(channel: AvailabilityChannel, rules: { permission: string, maxLength: number } | null, otherPermissions: Array<string | null | undefined>): ReplyAvailability {
   if (!rules) return { available: false, reason: 'not_supported' }
   if (channel.status !== 'active') return { available: false, reason: 'channel_inactive' }
   // A refusal names the permission it missed, which may be another than the rule's (Meta asks for pages_read_engagement too).
-  const refused = channel.refusedScopes.includes(rules.permission) ? rules.permission : channel.refusedScopes.find(scope => scope !== otherPermission)
+  const refused = channel.refusedScopes.includes(rules.permission) ? rules.permission : channel.refusedScopes.find(scope => !otherPermissions.includes(scope))
   const missing = refused ?? (channel.grantedScopes && !channel.grantedScopes.includes(rules.permission) ? rules.permission : undefined)
   if (missing) return { available: false, reason: 'missing_permission', permission: permissionName(missing) }
   return { available: true, maxLength: rules.maxLength }
@@ -36,14 +36,25 @@ function availability(channel: AvailabilityChannel, rules: { permission: string,
 export function replyAvailability(context: EngineContext, channel: AvailabilityChannel): ReplyAvailability {
   const adapter = context.adapters.get(channel.platform)
   const rules = (channel.providerAppId || channel.browserAccountId) && adapter?.reply ? adapter.replyRules?.(channel.kind) ?? null : null
-  return availability(channel, rules, adapter?.messageRules?.(channel.kind)?.permission)
+  return availability(channel, rules, [adapter?.messageRules?.(channel.kind)?.permission, adapter?.likePermission?.(channel.kind)])
+}
+
+/** Whether the account can like comments on a channel: where the platform has it, while it can reply, and with the like's own permission where there is one. */
+export function likeAvailability(context: EngineContext, channel: AvailabilityChannel): ReplyAvailability {
+  const adapter = context.adapters.get(channel.platform)
+  if (!adapter?.likeComment || !adapter.likesComments?.(channel.kind)) return { available: false, reason: 'not_supported' }
+  const replying = replyAvailability(context, channel)
+  const permission = adapter.likePermission?.(channel.kind)
+  if (!replying.available || !permission) return replying
+  const granted = channel.grantedScopes?.includes(permission) && !channel.refusedScopes.includes(permission)
+  return granted ? replying : { available: false, reason: 'missing_permission', permission: permissionName(permission) }
 }
 
 /** Whether people can answer a mention of this kind on a channel (src/mention-answers.ts). */
 export function mentionAnswerAvailability(context: EngineContext, channel: AvailabilityChannel, mention: MentionKind): ReplyAvailability {
   const adapter = context.adapters.get(channel.platform)
   const rules = channel.providerAppId && adapter?.answerMention ? adapter.mentionAnswerRules?.(channel.kind, mention) ?? null : null
-  return availability(channel, rules, adapter?.messageRules?.(channel.kind)?.permission)
+  return availability(channel, rules, [adapter?.messageRules?.(channel.kind)?.permission, adapter?.likePermission?.(channel.kind)])
 }
 
 /** The one direct message that can answer a comment: its longest text, how that counts, and for how many days after the comment it can be sent. */
@@ -64,7 +75,7 @@ export function messageAvailability(context: EngineContext, channel: Availabilit
   // A linked WhatsApp account has no provider app.
   const connected = channel.providerAppId || channel.browserAccountId || channel.kind === 'whatsapp_linked'
   const rules = connected && adapter?.sendMessage ? adapter.messageRules?.(channel.kind) ?? null : null
-  const result = availability(channel, rules, adapter?.replyRules?.(channel.kind)?.permission)
+  const result = availability(channel, rules, [adapter?.replyRules?.(channel.kind)?.permission, adapter?.likePermission?.(channel.kind)])
   // Where the platform fetches a file from its public link, there is none to send without one.
   if (!result.available) return result
   const sendsFiles = rules?.fileBytes || context.publicMedia

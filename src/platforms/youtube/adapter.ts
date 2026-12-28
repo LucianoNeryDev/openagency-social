@@ -4,7 +4,7 @@ import { invalid } from '../../errors.js'
 import { checkFormat, formatOf, formatsOf } from '../formats.js'
 import { mediaFileBytes } from '../../media.js'
 import {
-  AttemptClosedError, PostGone, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
+  AttemptClosedError, PostGone, postLabels, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
   type AudienceGroup, type AudiencePart, type PlatformAudience, type PlatformPost, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
   type CommentInput, type CommentOutcome, type DeletePostInput, type DeletePostOutcome, type PostChangeRules, type EditPostInput, type EditPostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindReplyInput, type FindReplyOutcome, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
   type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp,
@@ -66,6 +66,8 @@ export const youtubeVideoRules: VideoRules = {
 export const shortMaxMs = 180_000
 /** YouTube rejects angle brackets in titles and descriptions. */
 const plain = (value: string) => !/[<>]/.test(value)
+/** The length of a video's tags as YouTube counts it: the commas between them, and quotation marks around one with a space. */
+const tagsLength = (tags: string[]) => tags.reduce((total, tag) => total + tag.length + (/\s/.test(tag) ? 2 : 0), Math.max(0, tags.length - 1))
 
 function checkDescription(content: string) {
   if (!plain(content) || Buffer.byteLength(content) > 5_000) throw invalid('content_too_long', 'YouTube descriptions are up to 5,000 bytes, without < or >')
@@ -77,11 +79,14 @@ export const youtubeSettingsSchema = z.strictObject({
   title: z.string().trim().min(1).max(400).refine(title => Array.from(title).length <= 100, 'title too long').refine(plain, 'no angle brackets'),
   privacy: z.enum(['public', 'unlisted', 'private']).default('public'),
   madeForKids: z.boolean().default(false),
-  tags: z.array(z.string().trim().min(1).max(100).refine(plain)).max(30).refine(tags => tags.join(',').length <= 500, 'tags too long').default([]),
+  tags: z.array(z.string().trim().min(1).max(100).refine(plain)).max(30).refine(tags => tagsLength(tags) <= 500, 'tags too long').default([]),
   // YouTube's video category, for example 20 (Gaming) or 1 (Film & Animation).
   categoryId: z.string().regex(/^\d{1,3}$/).optional(),
-  // Altered or synthetic content that looks realistic.
+  // Altered or synthetic content that looks realistic. `aiGenerated` is its name on every platform (docs/api.md#ai-and-paid-partnership-labels).
   containsSyntheticMedia: z.boolean().optional(),
+  aiGenerated: z.boolean().optional(),
+  // Paid for by a brand: YouTube's "Includes paid promotion".
+  paidPartnership: z.boolean().optional(),
 })
 
 // `scope`: the granted scopes, space-delimited, in the code exchange and in renewals.
@@ -253,7 +258,7 @@ export class YoutubeAdapter implements PlatformAdapter {
 
   limits(): ChannelLimits {
     // The description, in UTF-8 bytes as the Data API counts it; a thumbnail may follow the video.
-    return { maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100, showsAudience: true, ...formatsOf('youtube_channel') }
+    return { maxLength: 5_000, maxMedia: 2, lengthUnit: 'bytes', titleMaxLength: 100, showsAudience: true, labels: postLabels, ...formatsOf('youtube_channel') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {
@@ -282,17 +287,19 @@ export class YoutubeAdapter implements PlatformAdapter {
       }
     }
 
+    const synthetic = settings.aiGenerated || settings.containsSyntheticMedia
     // Opening the session creates nothing.
     let session: string
     try {
       const opened = await this.google.request('POST', uploadUrl, {
-        app, token: input.token, query: { uploadType: 'resumable', part: 'snippet,status' },
+        app, token: input.token, query: { uploadType: 'resumable', part: settings.paidPartnership ? 'snippet,status,paidProductPlacementDetails' : 'snippet,status' },
         headers: { 'X-Upload-Content-Type': video.mimeType, 'X-Upload-Content-Length': String(video.sizeBytes) },
         json: {
           snippet: { title: settings.title, description: input.content, ...(settings.tags.length ? { tags: settings.tags } : {}),
             ...(settings.categoryId ? { categoryId: settings.categoryId } : {}) },
           status: { privacyStatus: settings.privacy, selfDeclaredMadeForKids: settings.madeForKids,
-            ...(settings.containsSyntheticMedia === undefined ? {} : { containsSyntheticMedia: settings.containsSyntheticMedia }) },
+            ...(synthetic === undefined ? {} : { containsSyntheticMedia: synthetic }) },
+          ...(settings.paidPartnership ? { paidProductPlacementDetails: { hasPaidProductPlacement: true } } : {}),
         },
       })
       const location = opened.headers.get('location')

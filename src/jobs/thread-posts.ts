@@ -141,7 +141,7 @@ async function postNext(context: EngineContext, jobId: string): Promise<{ state:
   try {
     outcome = prepared.adapter.threadPost
       ? await prepared.adapter.threadPost(prepared.driver.app, { channel: { id: channel.id, kind: channel.kind, externalId: channel.externalId }, token: prepared.driver.token,
-        afterExternalId: claimed.externalIds.at(-1) ?? receipt.externalId, text: text! })
+        afterExternalId: claimed.externalIds.at(-1) ?? receipt.externalId, text: text!, ...(job.payload.settings.aiGenerated === true ? { aiGenerated: true } : {}) })
       : { kind: 'failed', retryable: false, code: 'not_supported', detail: `${channel.kind} takes no thread one post at a time` }
   } catch (error) {
     log('error', 'thread post threw', { jobId, ...errorFields(error) })

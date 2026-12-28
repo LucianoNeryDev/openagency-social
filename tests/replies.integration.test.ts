@@ -1338,6 +1338,36 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     expect(JSON.stringify(logged)).not.toContain('text c1')
   })
 
+  it('offers a like with a permission of its own only once it is granted, and a refusal of it leaves replies alone', async () => {
+    const { channel } = await publishedPost()
+    advance(hour)
+    await collectDueResponses(context)
+    const { id } = (await readResponses(context, org, { limit: 50 })).responses.find(response => response.externalId === 'c1')!
+    const like = () => setCommentLiked(context, org, id, { liked: true, byUserId: 'user-1' })
+    const view = async () => (await listChannels(context, org))[0]
+    const grant = (scopes: string[] | null) => db.update(channels).set({ grantedScopes: scopes, refusedScopes: [] }).where(eq(channels.id, channel.id))
+    const replying = meta.replyRules().permission
+    meta.likesComments = () => true
+    Object.assign(meta, { likePermission: () => 'like_permission' })
+    // Unknown is not granted: the login does not ask for it by itself.
+    for (const scopes of [null, [replying]]) {
+      await grant(scopes)
+      expect(await view()).toMatchObject({ likesComments: false, hidesComments: true, replies: { available: true } })
+      await expect(like()).rejects.toMatchObject({ status: 409, code: 'missing_permission', detail: { permission: 'like_permission' } })
+    }
+    expect(meta.likeCalls).toHaveLength(0)
+    await grant([replying, 'like_permission'])
+    expect(await view()).toMatchObject({ likesComments: true })
+    expect(await like()).toEqual({ response: { id, liked: true } })
+
+    meta.likeWith = async () => ({ kind: 'failed', retryable: false, code: 'missing_permission', detail: 'no', permission: 'like_permission' })
+    await expect(like()).rejects.toMatchObject({ code: 'missing_permission' })
+    expect(await view()).toMatchObject({ likesComments: false, hidesComments: true, replies: { available: true } })
+    // It needs what replies need too.
+    await grant(['like_permission'])
+    expect(await view()).toMatchObject({ likesComments: false, replies: { reason: 'missing_permission' } })
+  })
+
   it('does not call a comment hidden when the platform did not hide it', async () => {
     const { channel } = await publishedPost()
     meta.comments.push(comment('mine', { fromChannel: true }))
@@ -1630,6 +1660,12 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     await set(true)
     const logged = (await db.select().from(events)).filter(event => event.kind.startsWith('job.comments_'))
     expect(logged.map(event => [event.kind, event.detail])).toEqual([['job.comments_closed', { postId: job.postId, byUserId: 'user-1' }], ['job.comments_opened', { postId: job.postId, byUserId: 'user-1' }]])
+    // Whom it was published for goes along.
+    const [{ payload }] = await db.select().from(jobs).where(eq(jobs.id, job.id)) as [typeof jobs.$inferSelect]
+    await db.update(jobs).set({ payload: { ...payload, settings: { replyAudience: 'followers' } } }).where(eq(jobs.id, job.id))
+    await set(true)
+    expect(meta.switchCalls.at(-1)).toMatchObject({ open: true, replyAudience: 'followers' })
+    await db.update(jobs).set({ payload }).where(eq(jobs.id, job.id))
 
     await expect(set(false, 'other-org')).rejects.toMatchObject({ status: 404 })
     meta.switchWith = async () => ({ kind: 'failed', retryable: true, code: 'platform_error', detail: 'no' })
@@ -1637,7 +1673,6 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     meta.switchWith = async () => ({ kind: 'failed', retryable: false, code: 'post_gone', detail: 'no' })
     await expect(set(false)).rejects.toMatchObject({ code: 'post_gone' })
     const asked = meta.switchCalls.length
-    const [{ payload }] = await db.select().from(jobs).where(eq(jobs.id, job.id)) as [typeof jobs.$inferSelect]
     const change = (values: Partial<typeof jobs.$inferInsert>) => db.update(jobs).set(values).where(eq(jobs.id, job.id))
     // Nobody comments on a story.
     await change({ payload: { ...payload, settings: { format: 'story' } } })

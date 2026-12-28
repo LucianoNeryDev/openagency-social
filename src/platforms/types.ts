@@ -398,6 +398,8 @@ export interface ChannelLimits {
   replyAudiences?: readonly ReplyAudience[]
   /** The longest topic a post can carry (`settings.topic`), in characters; absent where none. */
   topicMaxLength?: number
+  /** The poll a post can carry (`settings.poll`, its answers in order); absent where none. */
+  poll?: PollRules
   /** The post formats the kind publishes (`settings.format`), src/platforms/formats.ts. */
   formats?: string[]
   /** Whether a photo's description (alternative text) goes with it; absent: it is left out. */
@@ -442,6 +444,13 @@ export interface PlatformAudience {
   genders: AudiencePart | null
   countries: AudiencePart | null
   cities: AudiencePart | null
+}
+
+export interface PollRules {
+  minOptions: number
+  maxOptions: number
+  /** Characters of one answer. */
+  optionMaxLength: number
 }
 
 export const postLabels = ['aiGenerated', 'paidPartnership'] as const
@@ -617,6 +626,8 @@ export interface ThreadPostInput {
   /** The post of the thread this one follows: the first from the job receipt, then the last one written. */
   afterExternalId: string
   text: string
+  /** The thread is labelled as made with AI (`settings.aiGenerated`): each of its posts is one of its own. */
+  aiGenerated?: true
 }
 
 export interface HideCommentInput {
@@ -642,7 +653,11 @@ export type LikeCommentOutcome = HideCommentOutcome
 
 /** Whether people can comment on a post now; `post_gone`: the platform does not find it. */
 export type CommentsOpenOutcome = { kind: 'ok', open: boolean } | Extract<HideCommentOutcome, { kind: 'failed' }>
-export interface SetCommentsOpenInput extends DeletePostInput { open: boolean }
+export interface SetCommentsOpenInput extends DeletePostInput {
+  open: boolean
+  /** Whom the post was published for (`replyAudience`): opening it again goes back to them. Absent: everybody. */
+  replyAudience?: ReplyAudience
+}
 
 /** What a message can be answered with in one tap: the reactions Messenger, Instagram and WhatsApp all offer first; Bluesky takes any emoji. */
 export const messageReactions = ['❤️', '👍', '😂', '😮', '😢', '🙏'] as const
@@ -965,7 +980,13 @@ export interface PlatformAdapter {
   moderates?(kind: ChannelKind): boolean
   /** Whether this kind's comments can be liked by the account (`likeComment`). */
   likesComments?(kind: ChannelKind): boolean
-  /** Likes a comment as the account, or takes the like back; the permission is the one replies need. */
+  /**
+   * The permission a like needs beside the one replies need, where it has one
+   * of its own. Unlike that one it must be known to be granted: a login does
+   * not ask for it by itself. Absent or null: none.
+   */
+  likePermission?(kind: ChannelKind): string | null
+  /** Likes a comment as the account, or takes the like back. */
   likeComment?(app: ResolvedProviderApp | null, input: LikeCommentInput): Promise<LikeCommentOutcome>
   /** Whether people can comment on a post of the channel's; the permission is the one replies need. Absent, with `setCommentsOpen`, where the engine cannot switch them. */
   commentsOpen?(app: ResolvedProviderApp | null, input: DeletePostInput): Promise<CommentsOpenOutcome>

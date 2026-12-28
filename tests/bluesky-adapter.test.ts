@@ -210,6 +210,21 @@ describe('publishing on Bluesky', () => {
     expect(calls[1]!.url.searchParams.get('url')).toBe('https://b.it')
   })
 
+  it('shows the card of a link in a comment, unless there is no time left for it', async () => {
+    const target = json({ uri: uri('post'), cid: 'cid-post', value: { text: 'x' } })
+    const answers = () => [target, page(), picture(), json({ blob: thumb }), made]
+    const first = bluesky(answers())
+    expect(await first.adapter.firstComment(app, { channel, token, postExternalId: uri('post'), text: 'Qui: bottega.it/menu' })).toMatchObject({ kind: 'sent' })
+    const second = bluesky(answers())
+    expect(await second.adapter.reply(app, reply({ targetExternalId: uri('post'), text: 'Qui: bottega.it/menu', deadlineInMs: () => 61_000 }))).toMatchObject({ kind: 'sent' })
+    for (const { calls } of [first, second]) expect(calls.at(-1)!.body.record).toMatchObject({ reply: { parent: { uri: uri('post') } }, embed: { $type: 'app.bsky.embed.external', external: { ...external, thumb } } })
+    const hurried = bluesky([target, made])
+    expect(await hurried.adapter.reply(app, reply({ targetExternalId: uri('post'), text: 'Qui: bottega.it/menu', deadlineInMs: () => 59_000 }))).toMatchObject({ kind: 'sent' })
+    expect(hurried.calls.at(-1)!.body.record).not.toHaveProperty('embed')
+    // Nothing was written yet: safe to try again.
+    expect(await bluesky([target, page(), picture(), refused('ExpiredToken')]).adapter.firstComment(app, { channel, token, postExternalId: uri('post'), text: 'bottega.it/menu' })).toMatchObject({ kind: 'failed', retryable: true })
+  })
+
   const thread = { settings: { format: 'thread' }, content: 'Uno\n---\nDue\n---\nTre' }
 
   it('writes a thread in one request, each post naming the first and the one before it', async () => {
@@ -360,6 +375,94 @@ describe('Bluesky comments', () => {
     const off = like({ like: `at://${me}/app.bsky.feed.like/l1` }, [json({})])
     expect(await off.adapter.likeComment(app, { ...input, liked: false })).toEqual({ kind: 'done' })
     expect(off.calls[1]).toMatchObject({ name: 'deleteRecord', body: { collection: 'app.bsky.feed.like', rkey: 'l1' } })
+  })
+
+  describe('hiding a reply', () => {
+    const comment = uri('comment', anna)
+    const input = { channel, token, commentExternalId: comment, hidden: true }
+    const under = (root: string) => json({ posts: [view('comment', anna, {}, { reply: { root: { uri: root, cid: 'c' }, parent: { uri: root, cid: 'c' } } })] })
+    const gate = (value: object = {}, cid = 'g1') => json({ uri: `at://${me}/app.bsky.feed.threadgate/post`, cid, value: { $type: 'app.bsky.feed.threadgate', post: uri('post'), createdAt: '2026-12-26T10:00:00.000Z', ...value } })
+    const none = refused('RecordNotFound')
+
+    it('writes the thread\'s first record without closing its replies', async () => {
+      const { adapter, calls } = bluesky([under(uri('post')), none, json({})])
+      expect(await adapter.hideComment(app, input)).toEqual({ kind: 'done' })
+      expect(Object.fromEntries(calls[1]!.url.searchParams)).toEqual({ repo: me, collection: 'app.bsky.feed.threadgate', rkey: 'post' })
+      expect(calls[2]).toMatchObject({ name: 'putRecord', body: { repo: me, collection: 'app.bsky.feed.threadgate', rkey: 'post', swapRecord: null,
+        record: { $type: 'app.bsky.feed.threadgate', post: uri('post'), hiddenReplies: [comment], createdAt: expect.any(String) } } })
+      // An empty `allow` would let nobody reply.
+      expect(calls[2]!.body.record).not.toHaveProperty('allow')
+    })
+
+    it('keeps who can reply and what else is hidden, both ways', async () => {
+      const allow = [{ $type: 'app.bsky.feed.threadgate#followerRule' }]
+      const on = bluesky([under(uri('post')), gate({ allow, hiddenReplies: [uri('other', anna)] }), json({})])
+      expect(await on.adapter.hideComment(app, input)).toEqual({ kind: 'done' })
+      expect(on.calls[2]!.body).toMatchObject({ swapRecord: 'g1', record: { allow, createdAt: '2026-12-26T10:00:00.000Z', hiddenReplies: [uri('other', anna), comment] } })
+      const off = bluesky([under(uri('post')), gate({ allow, hiddenReplies: [comment, uri('other', anna)] }), json({})])
+      expect(await off.adapter.hideComment(app, { ...input, hidden: false })).toEqual({ kind: 'done' })
+      expect(off.calls[2]!.body.record).toMatchObject({ allow, hiddenReplies: [uri('other', anna)] })
+    })
+
+    it('writes nothing when it is so already', async () => {
+      for (const [answer, hidden] of [[gate({ hiddenReplies: [comment] }), true], [gate(), false], [none, false]] as const) {
+        const { adapter, calls } = bluesky([under(uri('post')), answer])
+        expect(await adapter.hideComment(app, { ...input, hidden })).toEqual({ kind: 'done' })
+        expect(calls).toHaveLength(2)
+      }
+    })
+
+    it('reads again when the record changed meanwhile, and gives up after three', async () => {
+      const { adapter, calls } = bluesky([under(uri('post')), none, refused('InvalidSwap'), gate({ hiddenReplies: [uri('other', anna)] }, 'g2'), json({})])
+      expect(await adapter.hideComment(app, input)).toEqual({ kind: 'done' })
+      expect(calls[4]!.body).toMatchObject({ swapRecord: 'g2', record: { hiddenReplies: [uri('other', anna), comment] } })
+      const busy = bluesky([under(uri('post')), ...Array.from({ length: 3 }, () => [gate(), refused('InvalidSwap')]).flat()])
+      expect(await busy.adapter.hideComment(app, input)).toMatchObject({ kind: 'failed', retryable: true })
+    })
+
+    it('refuses what it cannot hide, and can be asked again after a lost answer', async () => {
+      const other = bluesky([under(uri('post', anna))])
+      expect(await other.adapter.hideComment(app, input)).toMatchObject({ kind: 'failed', retryable: false, code: 'rejected' })
+      expect(other.calls).toHaveLength(1)
+      expect(await bluesky([json({ posts: [] })]).adapter.hideComment(app, input)).toMatchObject({ kind: 'failed', code: 'comment_gone' })
+      const full = bluesky([under(uri('post')), gate({ hiddenReplies: Array.from({ length: 300 }, (_, index) => uri(`r${index}`, anna)) })])
+      expect(await full.adapter.hideComment(app, input)).toMatchObject({ kind: 'failed', retryable: false, code: 'rejected' })
+      expect(full.calls).toHaveLength(2)
+      expect(await bluesky([under(uri('post')), none, new Error('down')]).adapter.hideComment(app, input)).toMatchObject({ kind: 'failed', retryable: true })
+      expect(await bluesky([refused('InvalidToken', 401)]).adapter.hideComment(app, input)).toMatchObject({ kind: 'failed', reauth: true })
+    })
+  })
+
+  describe('replies to a post, on or off', () => {
+    const own = json({ uri: uri('post'), cid: 'c', value: { text: 'Buongiorno' } })
+    const gate = (value: object = {}) => json({ uri: `at://${me}/app.bsky.feed.threadgate/post`, cid: 'g1', value: { $type: 'app.bsky.feed.threadgate', post: uri('post'), createdAt: '2026-12-26T10:00:00.000Z', ...value } })
+    const rule = (name: string) => ({ $type: `app.bsky.feed.threadgate#${name}` })
+    const input = { channel, token, postExternalId: uri('post') }
+
+    it('says whether anybody can reply', async () => {
+      for (const [answer, open] of [[refused('RecordNotFound'), true], [gate(), true], [gate({ allow: [rule('followerRule')] }), true], [gate({ allow: [] }), false]] as const) {
+        expect(await bluesky([own, answer]).adapter.commentsOpen(app, input)).toEqual({ kind: 'ok', open })
+      }
+      expect(await bluesky([refused('RecordNotFound')]).adapter.commentsOpen(app, input)).toMatchObject({ kind: 'failed', code: 'post_gone' })
+    })
+
+    it('closes them, and opens them again to whom the post was for', async () => {
+      const hiddenReplies = [uri('comment', anna)]
+      const change = async (there: Answer, over: { open: boolean, replyAudience?: 'followers' | 'nobody' }) => {
+        const { adapter, calls } = bluesky([own, there, json({})])
+        expect(await adapter.setCommentsOpen(app, { ...input, ...over })).toEqual({ kind: 'done' })
+        return calls[2]?.body.record
+      }
+      expect(await change(refused('RecordNotFound'), { open: false })).toMatchObject({ post: uri('post'), allow: [] })
+      expect(await change(gate({ hiddenReplies, allow: [rule('mentionRule')] }), { open: false })).toMatchObject({ hiddenReplies, allow: [] })
+      expect(await change(gate({ hiddenReplies, allow: [] }), { open: true, replyAudience: 'followers' })).toMatchObject({ hiddenReplies, allow: [rule('followerRule')] })
+      const everybody = await change(gate({ hiddenReplies, allow: [] }), { open: true, replyAudience: 'nobody' })
+      expect(everybody).toMatchObject({ hiddenReplies })
+      expect(everybody).not.toHaveProperty('allow')
+      // So already: rules set in Bluesky's own app stay.
+      expect(await change(gate({ allow: [rule('followingRule')] }), { open: true })).toBeUndefined()
+      expect(await change(gate({ allow: [] }), { open: false })).toBeUndefined()
+    })
   })
 
   it('deletes only the account\'s own posts and replies', async () => {

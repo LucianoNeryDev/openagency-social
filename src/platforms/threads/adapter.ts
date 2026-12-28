@@ -6,7 +6,10 @@ import { checkFormat, firstCommentSchema, formatOf, formatsOf, splitThread, thre
 import { classify, guardRateLimit, watchUsage } from '../meta/classify.js'
 import { GraphClient, GraphError, graphTime, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
 import type { ContainerPoll } from '../meta/instagram.js'
-import { orGone } from '../meta/metrics.js'
+import { linksIn } from '../links.js'
+import { pollAttachment, pollProblem, pollRules, pollSchema } from '../poll.js'
+import { threadsLength } from './length.js'
+import { followerAudience, orGone } from '../meta/metrics.js'
 import { tokenExpiry, tokenExpiryFields } from '../meta/token-expiry.js'
 import { mentionsOrRefused } from '../meta/mentions.js'
 import { classifyReply, switched } from '../meta/replies.js'
@@ -29,11 +32,14 @@ export const defaultThreadsScopes = ['threads_basic', 'threads_content_publish',
 const replyPermission = 'threads_manage_replies'
 const deletePermission = 'threads_delete'
 const mentionsPermission = 'threads_manage_mentions'
+const insightsPermission = 'threads_manage_insights'
 /** Newest posts asked for per read; Threads gives at most 100. */
 const mentionsPerRead = '50'
 
 /** "500 characters, with emojis being counted as the number of UTF-8 bytes they use" (threads/overview, read 2026-12-26). */
 export const threadsMaxLength = 500
+/** "All unique URLs found in the text field are counted as links", `www.example.com` too; more fail the post (threads/posts, read 2026-12-28). */
+const maxLinks = 5
 /** Threads takes 20; ten is what the engine's other carousels and the browser channel take. */
 const maxCarouselItems = 10
 const maxImageBytes = 8 * 1024 * 1024
@@ -57,7 +63,10 @@ const audiences = Object.keys(replyControls) as [ThreadsAudience, ...ThreadsAudi
 /** `topic_tag`: 1 to 50 characters without a period or an ampersand (threads/posts, read 2026-12-26). */
 const topicMaxLength = 50
 const topicSchema = z.string().trim().min(1).refine(topic => Array.from(topic).length <= topicMaxLength && !/[.&\p{Cc}]/u.test(topic))
-const settingsSchema = z.strictObject({ format: z.enum(['post', 'thread']).optional(), firstComment: firstCommentSchema, replyAudience: z.enum(audiences).optional(), topic: topicSchema.optional() })
+const settingsSchema = z.strictObject({ format: z.enum(['post', 'thread']).optional(), firstComment: firstCommentSchema, replyAudience: z.enum(audiences).optional(), topic: topicSchema.optional(),
+  poll: pollSchema.optional(), aiGenerated: z.boolean().optional() })
+/** `is_made_with_ai`, on the container that is published: on a carousel's item it is an error (threads/reference/publishing, read 2026-12-28). */
+const madeWithAi = { is_made_with_ai: 'true' }
 const id = z.string().regex(/^\d{1,40}$/)
 const tokenSchema = z.object({ access_token: z.string().min(1) })
 const longTokenSchema = tokenSchema.extend({ expires_in: z.number().int().positive() })
@@ -101,12 +110,6 @@ const httpsUrl = (value: string | null | undefined) => value?.startsWith('https:
 const date = (value: string | null | undefined) => {
   const time = graphTime(value ?? undefined)
   return time === null ? null : new Date(time)
-}
-
-/** A text's length as Threads counts it: an emoji is as long as its UTF-8 bytes. */
-export function threadsLength(text: string) {
-  return Array.from(text).reduce((total, character) => total + (/\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}/u.test(character)
-    ? Buffer.byteLength(character) : 1), 0)
 }
 
 /**
@@ -186,7 +189,7 @@ export class ThreadsAdapter implements PlatformAdapter {
   }
 
   limits(): ChannelLimits {
-    return { maxLength: threadsMaxLength, maxMedia: maxCarouselItems, firstCommentMaxLength: threadsMaxLength, describesPhotos: true, replyAudiences: audiences, topicMaxLength, ...formatsOf('threads_profile') }
+    return { maxLength: threadsMaxLength, maxMedia: maxCarouselItems, firstCommentMaxLength: threadsMaxLength, describesPhotos: true, replyAudiences: audiences, topicMaxLength, poll: pollRules, labels: ['aiGenerated'], showsAudience: true, ...formatsOf('threads_profile') }
   }
 
   validateSettings(kind: ChannelKind, settings: Record<string, unknown>, media: MediaInfo[], content?: string) {
@@ -197,9 +200,15 @@ export class ThreadsAdapter implements PlatformAdapter {
       const wrong = parsed.error.issues.map(issue => issue.path[0])
       if (wrong.includes('topic')) throw invalid('invalid_settings', `topic is 1 to ${topicMaxLength} characters without a period or an ampersand`)
       if (wrong.includes('replyAudience')) throw invalid('invalid_settings', `replyAudience is one of ${audiences.join(', ')} on Threads`)
-      throw invalid('invalid_settings', 'Threads takes no channel settings but format, firstComment, replyAudience and topic')
+      if (wrong.includes('poll')) throw invalid('invalid_settings', pollProblem)
+      throw invalid('invalid_settings', 'Threads takes no channel settings but format, firstComment, replyAudience, topic, poll and aiGenerated')
     }
     const thread = parsed.data.format === 'thread'
+    if (parsed.data.poll) {
+      if (thread) throw invalid('invalid_settings', 'A thread takes no poll')
+      if (media.length) throw invalid('invalid_settings', 'A post with a poll takes no images or videos')
+      if (content !== undefined && !content.trim()) throw invalid('invalid_settings', 'A poll needs the text it asks with')
+    }
     if (thread && parsed.data.firstComment) throw invalid('invalid_settings', 'A thread takes no first comment')
     const parts = thread && content !== undefined ? splitThread(content) : null
     if (parts && (parts.length < threadParts.min || parts.length > threadParts.max)) {
@@ -210,6 +219,12 @@ export class ThreadsAdapter implements PlatformAdapter {
       if (length > threadsMaxLength) {
         throw invalid('content_too_long', `${parts ? `Post ${index + 1} of the thread` : 'The text'} is too long for Threads, which counts an emoji as several characters`,
           { ...(parts ? { part: index + 1 } : {}), length, maxLength: threadsMaxLength })
+      }
+      // The page does not say whether replies have the limit too: a thread that stops halfway is worse than one refused.
+      const links = new Set(linksIn(text ?? '').map(({ uri }) => uri.replace(/\/$/, ''))).size
+      if (links > maxLinks) {
+        throw invalid('too_many_links', `${parts ? `Post ${index + 1} of the thread` : index ? 'The first comment' : 'The text'} has ${links} links; Threads takes ${maxLinks}`,
+          { ...(parts ? { part: index + 1 } : {}), links, maxLinks })
       }
     }
     if (media.length > maxCarouselItems) throw invalid('too_many_media', `Threads takes at most ${maxCarouselItems} images and videos`)
@@ -276,8 +291,9 @@ export class ThreadsAdapter implements PlatformAdapter {
       form = { ...(input.media[0] ? source(input.media[0]) : { media_type: 'TEXT' }), ...text }
     }
     // On the container that is published, never on a carousel's items: what Threads refuses fails here, with nothing visible yet.
-    const { replyAudience, topic } = settingsSchema.parse(input.settings)
-    const container = await this.create(call, user, { ...form, ...(replyAudience ? { reply_control: replyControls[replyAudience] } : {}), ...(topic ? { topic_tag: topic } : {}) })
+    const { replyAudience, topic, poll: answers, aiGenerated } = settingsSchema.parse(input.settings)
+    const container = await this.create(call, user, { ...form, ...(replyAudience ? { reply_control: replyControls[replyAudience] } : {}), ...(topic ? { topic_tag: topic } : {}),
+      ...(answers ? { poll_attachment: pollAttachment(answers) } : {}), ...(aiGenerated ? madeWithAi : {}) })
     return await this.waitFor(call, container, poll, input.heartbeat) ?? container
   }
 
@@ -353,6 +369,16 @@ export class ThreadsAdapter implements PlatformAdapter {
       return { values: { ...(followers === undefined ? {} : { followers }), ...(views === undefined ? {} : { views }) },
         unavailable: [...(followers === undefined ? ['followers' as const] : []), ...(views === undefined ? ['views' as const] : [])] }
     })
+  }
+
+  /**
+   * Who follows the profile: `follower_demographics`, one breakdown per request,
+   * none under 100 followers (threads/insights, read 2026-12-28). The page
+   * shows no answer; it is read as Instagram's, which has the same metric.
+   */
+  async audience(_app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token'>) {
+    return guardRateLimit(() => followerAudience(breakdown => this.graph.request('GET', `/${input.channel.externalId}/threads_insights`,
+      { token: input.token, query: { metric: 'follower_demographics', breakdown } }), insightsPermission))
   }
 
   /** The numbers Threads gives, by its own names; none without `threads_manage_insights`. Of a series, the newest day that ended by `now`. */
@@ -470,14 +496,14 @@ export class ThreadsAdapter implements PlatformAdapter {
 
   /** The next post of a thread: the profile's own reply to the one before it. */
   async threadPost(_app: ResolvedProviderApp | null, input: ThreadPostInput): Promise<ReplyOutcome> {
-    return this.answer({ token: input.token }, input.channel.externalId, input.afterExternalId, input.text)
+    return this.answer({ token: input.token }, input.channel.externalId, input.afterExternalId, input.text, input.aiGenerated ? madeWithAi : {})
   }
 
   /** A text post with `reply_to_id`: made unseen first, so every failure before `threads_publish` is a definite one. */
-  private async answer(call: GraphCall, user: string, target: string, text: string): Promise<ReplyOutcome> {
+  private async answer(call: GraphCall, user: string, target: string, text: string, extra: Record<string, string> = {}): Promise<ReplyOutcome> {
     let container: string
     try {
-      container = await this.create(call, user, { media_type: 'TEXT', text, reply_to_id: target })
+      container = await this.create(call, user, { media_type: 'TEXT', text, reply_to_id: target, ...extra })
       const failed = await this.waitFor(call, container, this.options.containerPoll ?? textPoll)
       if (failed) return failed
     } catch (error) {
@@ -569,6 +595,8 @@ export function withBrowser(api: ThreadsAdapter, browser: PlatformAdapter): Plat
     reconcile: (app, input) => of(input.channel.kind).reconcile(app, input),
     metrics: (app, input) => api.metrics(app, input),
     accountMetrics: (app, input) => api.accountMetrics(app, input),
+    // Only a profile says `showsAudience`.
+    audience: (app, input) => api.audience(app, input),
     accountActivity: (app, input) => of(input.channel.kind).accountActivity!(app, input),
     // Only a profile with a provider app is read (src/mentions.ts).
     mentions: (app, input) => api.mentions(app, input),

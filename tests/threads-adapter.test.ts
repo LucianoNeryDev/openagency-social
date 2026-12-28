@@ -3,7 +3,8 @@ import type { ChannelKind } from '../src/db/schema.js'
 import { BrowserAdapter } from '../src/platforms/browser/adapter.js'
 import { browserRules } from '../src/platforms/browser/rules.js'
 import type { RunnerClient } from '../src/platforms/browser/runner-client.js'
-import { ThreadsAdapter, threadsLength, withBrowser } from '../src/platforms/threads/adapter.js'
+import { ThreadsAdapter, withBrowser } from '../src/platforms/threads/adapter.js'
+import { threadsLength } from '../src/platforms/threads/length.js'
 import { PostGone, RateLimited, ReauthRequired, type FindReplyInput, type MediaInfo, type PublishInput, type ReplyInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { mediaFile } from './fixtures/media.js'
 
@@ -90,6 +91,42 @@ describe('Threads posts', () => {
     expect((await adapter.publish(app, post({ media: [{ ...image('i'), description: 'Il banco' }, video('v')] }))).kind).toBe('published')
     expect(calls[0]!.form).toEqual({ media_type: 'IMAGE', image_url: 'https://dash-api.example.com/media/i', alt_text: 'Il banco', is_carousel_item: 'true' })
     expect(calls[4]!.form).toEqual({ media_type: 'CAROUSEL', children: '1,2', text: 'Buongiorno' })
+  })
+
+  it('asks with a poll under a text, and nowhere else', async () => {
+    const { adapter, calls } = threads([json({ id: '10' }), ready, json({ id: '100' }), json({})])
+    expect((await adapter.publish(app, post({ content: 'Quale torta domani?', settings: { poll: [' Pasticciotto ', 'Crostata', 'Sacher'], replyAudience: 'followers' } }))).kind).toBe('published')
+    expect(calls[0]!.form).toMatchObject({ media_type: 'TEXT', text: 'Quale torta domani?', reply_control: 'followers_only' })
+    expect(JSON.parse(calls[0]!.form.poll_attachment!)).toEqual({ option_a: 'Pasticciotto', option_b: 'Crostata', option_c: 'Sacher' })
+    const check = (settings: Record<string, unknown>, media: MediaInfo[] = [], content = 'Quale?') => () => adapter.validateSettings('threads_profile', settings, media, content)
+    expect(check({ poll: ['a'.repeat(25), 'b', 'c', 'd'] })).not.toThrow()
+    for (const poll of [['a'], ['a', 'b', 'c', 'd', 'e'], ['a', ' '], ['a', 'b'.repeat(26)], ['Sì', 'sì'], ['a', '👋'.repeat(7)], 'a,b']) expect(check({ poll }), JSON.stringify(poll)).toThrow('2 to 4 different answers')
+    expect(check({ poll: ['a', 'b'] }, [info('image/jpeg')])).toThrow('no images')
+    expect(check({ poll: ['a', 'b'], format: 'thread' }, [], 'Uno\n---\nDue')).toThrow('no poll')
+    expect(check({ poll: ['a', 'b'] }, [], ' ')).toThrow('needs the text')
+    expect(adapter.limits()).toMatchObject({ poll: { minOptions: 2, maxOptions: 4, optionMaxLength: 25 }, labels: ['aiGenerated'] })
+  })
+
+  it('refuses more than five different links before the post is made', () => {
+    const { adapter } = threads([])
+    const check = (content: string, settings: Record<string, unknown> = {}) => () => adapter.validateSettings('threads_profile', settings, [], content)
+    const five = 'a.it https://b.it www.c.it d.it/menu e.it'
+    // The same address again is one link, with or without its ending slash.
+    for (const text of [five, `${five} a.it https://b.it/`]) expect(check(text)).not.toThrow()
+    expect(check(`${five} f.it`)).toThrow('The text has 6 links; Threads takes 5')
+    expect(check('Ciao', { firstComment: `${five} f.it` })).toThrow('The first comment has 6 links')
+    expect(check(`Uno a.it\n---\n${five} f.it`, { format: 'thread' })).toThrow('Post 2 of the thread has 6 links')
+    expect(check(`${five}\n---\nf.it g.it`, { format: 'thread' })).not.toThrow()
+  })
+
+  it('labels what was made with AI: a carousel once, a thread on every post', async () => {
+    const { adapter, calls } = threads([json({ id: '1' }), json({ id: '2' }), ready, ready, json({ id: '10' }), ready, json({ id: '100' }), json({}), json({ id: '11' }), ready, json({ id: '101' })])
+    expect((await adapter.publish(app, post({ media: [image('i'), image('j')], settings: { aiGenerated: true } }))).kind).toBe('published')
+    expect(calls.slice(0, 2).some(call => 'is_made_with_ai' in call.form)).toBe(false)
+    expect(calls[4]!.form).toMatchObject({ media_type: 'CAROUSEL', is_made_with_ai: 'true' })
+    await adapter.threadPost(app, { channel, token, afterExternalId: '100', text: 'Due', aiGenerated: true })
+    expect(calls[8]!.form).toEqual({ media_type: 'TEXT', text: 'Due', reply_to_id: '100', is_made_with_ai: 'true' })
+    expect(() => adapter.validateSettings('threads_profile', { paidPartnership: true }, [], 'Ciao')).toThrow('poll and aiGenerated')
   })
 
   it('says who can reply and the topic on the container that is published', async () => {
@@ -301,6 +338,33 @@ describe('Threads numbers', () => {
   })
 })
 
+describe('Threads followers', () => {
+  const groups = (key: string, results: Array<[string, number]>) => json({ data: [{ name: 'follower_demographics', total_value: { breakdowns: [
+    { dimension_keys: [key], results: results.map(([value, people]) => ({ dimension_values: [value], value: people })) }] } }] })
+
+  it('reads who follows the profile, one breakdown at a time', async () => {
+    const { adapter, calls } = threads([groups('age', [['25-34', 90], ['18-24', 30]]), groups('gender', [['M', 40], ['female', 80], ['U', 4]]),
+      groups('country', [['CH', 5], ['IT', 119]]), groups('city', [['Lecce, Puglia', 60]])])
+    expect(adapter.limits()).toMatchObject({ showsAudience: true })
+    expect(await adapter.audience(app, { channel, token })).toEqual({ of: 'followers', days: null,
+      ages: { unit: 'people', groups: [{ key: '18-24', value: 30 }, { key: '25-34', value: 90 }] },
+      genders: { unit: 'people', groups: [{ key: 'female', value: 80 }, { key: 'male', value: 40 }, { key: 'other', value: 4 }] },
+      countries: { unit: 'people', groups: [{ key: 'IT', value: 119 }, { key: 'CH', value: 5 }] },
+      cities: { unit: 'people', groups: [{ key: 'Lecce, Puglia', value: 60 }] } })
+    expect(calls.map(call => [call.request, call.url.searchParams.get('metric'), call.url.searchParams.get('breakdown')]))
+      .toEqual(['age', 'gender', 'country', 'city'].map(breakdown => [`GET /v1.0/${user}/threads_insights`, 'follower_demographics', breakdown]))
+  })
+
+  it('says there are none for a small profile, names a missing permission, and guesses nothing from an answer it does not know', async () => {
+    const four = (answer: Answer) => threads(Array.from({ length: 4 }, () => answer)).adapter.audience(app, { channel, token })
+    const none = { of: 'followers', days: null, ages: null, genders: null, countries: null, cities: null }
+    expect(await four(json({ data: [] }))).toEqual(none)
+    expect(await four(refused(100))).toEqual(none)
+    expect(await four(refused(10))).toEqual({ refused: 'threads_manage_insights' })
+    await expect(four(json({ data: [{ name: 'follower_demographics', total_value: { breakdowns: [{ by: 'age' }] } }] }))).rejects.toThrow()
+  })
+})
+
 describe('Threads both ways', () => {
   it('sends each kind of channel its own way, and offers only what it can do', async () => {
     const submit = vi.fn(async () => ({ id: 'r1', state: 'succeeded', receipt: { externalId: 'abc' } }))
@@ -316,6 +380,7 @@ describe('Threads both ways', () => {
 
     expect(both.limits('threads_profile').formats).toEqual(['post', 'thread'])
     expect(both.limits('threads_account').formats).toEqual(['post', 'thread'])
+    expect([both.limits('threads_profile').showsAudience, both.limits('threads_account').showsAudience]).toEqual([true, undefined])
     expect([both.moderates!('threads_profile'), both.moderates!('threads_account')]).toEqual([true, false])
     expect([both.replyRules!('threads_profile')?.permission, both.replyRules!('threads_account')?.permission]).toEqual(['threads_manage_replies', 'browser'])
     expect([both.mentionAnswerRules!('threads_profile', 'mention')?.maxLength, both.mentionAnswerRules!('threads_account', 'mention')]).toEqual([500, null])
