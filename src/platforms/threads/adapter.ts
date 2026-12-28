@@ -6,6 +6,7 @@ import { checkFormat, firstCommentSchema, formatOf, formatsOf, splitThread, thre
 import { classify, guardRateLimit, watchUsage } from '../meta/classify.js'
 import { GraphClient, GraphError, graphTime, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
 import type { ContainerPoll } from '../meta/instagram.js'
+import { linksIn } from '../links.js'
 import { pollAttachment, pollProblem, pollRules, pollSchema } from '../poll.js'
 import { threadsLength } from './length.js'
 import { followerAudience, orGone } from '../meta/metrics.js'
@@ -37,6 +38,8 @@ const mentionsPerRead = '50'
 
 /** "500 characters, with emojis being counted as the number of UTF-8 bytes they use" (threads/overview, read 2026-12-26). */
 export const threadsMaxLength = 500
+/** "All unique URLs found in the text field are counted as links", `www.example.com` too; more fail the post (threads/posts, read 2026-12-28). */
+const maxLinks = 5
 /** Threads takes 20; ten is what the engine's other carousels and the browser channel take. */
 const maxCarouselItems = 10
 const maxImageBytes = 8 * 1024 * 1024
@@ -216,6 +219,12 @@ export class ThreadsAdapter implements PlatformAdapter {
       if (length > threadsMaxLength) {
         throw invalid('content_too_long', `${parts ? `Post ${index + 1} of the thread` : 'The text'} is too long for Threads, which counts an emoji as several characters`,
           { ...(parts ? { part: index + 1 } : {}), length, maxLength: threadsMaxLength })
+      }
+      // The page does not say whether replies have the limit too: a thread that stops halfway is worse than one refused.
+      const links = new Set(linksIn(text ?? '').map(({ uri }) => uri.replace(/\/$/, ''))).size
+      if (links > maxLinks) {
+        throw invalid('too_many_links', `${parts ? `Post ${index + 1} of the thread` : index ? 'The first comment' : 'The text'} has ${links} links; Threads takes ${maxLinks}`,
+          { ...(parts ? { part: index + 1 } : {}), links, maxLinks })
       }
     }
     if (media.length > maxCarouselItems) throw invalid('too_many_media', `Threads takes at most ${maxCarouselItems} images and videos`)

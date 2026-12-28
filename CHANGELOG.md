@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A Threads text with more than 5 links is refused before it is approved**
+  (`too_many_links`): Threads fails such a post
+  ([docs](docs/api.md#text-length)). In a thread it would have stopped halfway.
 - **Comments can be liked on Instagram**, by an account linked to a Facebook Page
   ([docs](docs/api.md#liking-a-comment)). It takes a new Meta permission,
   `instagram_manage_engagement`, which the operator adds

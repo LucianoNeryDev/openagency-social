@@ -177,7 +177,7 @@ channels for that revision is `409 revision_conflict`. Other refusals:
 (`detail`: `channelId`, `length`, `maxLength`, `lengthUnit`),
 `too_many_media`, `invalid_settings`, `daily_limit`,
 `instagram_publishing_limit` (below), `unsupported_format` (`detail.formats`
-lists the kind's), `content_required`, `invalid_thread`,
+lists the kind's), `content_required`, `invalid_thread`, `too_many_links`,
 `media_required`, `unsupported_media`, `aspect_ratio`, `not_found`, and for
 videos `video_too_large`, `video_too_short`, `video_too_long` and
 `unsupported_codec`. Videos stored before their length and codecs were read
@@ -632,6 +632,10 @@ A Threads profile connected with Threads' own login (`threads_profile`, on a
 characters (Threads counts an emoji as its UTF-8 bytes, so a text full of them
 is refused as `content_too_long` sooner), and up to 10 JPEG or PNG images (8 MB)
 and MP4 videos (H.264 or HEVC, 5 minutes, 1 GB), several making a carousel.
+A text has at most 5 different links, bare addresses included, or Threads fails it
+([Posts](https://developers.facebook.com/docs/threads/posts), read 2026-12-28): more are
+refused as `too_many_links` (`detail`: `links`, `maxLinks`, and `part` in a thread),
+in a first comment and in each post of a thread too.
 Settings: `format` (`post` or `thread`), `firstComment` (500 characters, on a post),
 [`replyAudience`](#who-can-reply), [`topic`](#the-topic-of-a-threads-post),
 [`poll`](#polls-on-threads-and-instagram) and [`aiGenerated`](#ai-and-paid-partnership-labels). Its replies
@@ -946,7 +950,10 @@ read 2026-12-24); a story is not asked for them. A post published without a
 `reel` reports reactions and comments from the video, and views and reach from `video_insights`
 (`total_video_views` and `total_video_impressions_unique`; a reel's
 `blue_reels_play_count` and `post_impressions_unique`, with `read_insights`);
-shares are unavailable. A Facebook `story` reports nothing (all
+shares are unavailable. Meta's changelog says the two reach metrics ended with v26.0 (July
+2026) and names nothing in their place for a video, while its reference still lists them
+(read 2026-12-28): when Meta refuses one, the reach is unavailable and the views are still
+read. A Facebook `story` reports nothing (all
 unavailable). Stories are not read for comments.
 
 ### YouTube's daily read share

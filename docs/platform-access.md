@@ -126,7 +126,9 @@ does not ask for them. LinkedIn names 150 requests a day for each member and
 A Google Cloud project whose OAuth consent screen is in **Testing** limits
 sign-in to listed test users, and its **refresh tokens expire after 7 days**,
 so every channel needs a new login each week. Videos uploaded through an
-**unverified** project are locked to **private**. For clients: move the
+**unverified** project are no longer locked to **private** (YouTube's
+[revision history](https://developers.google.com/youtube/v3/revision_history), 2 November
+2026). For clients: move the
 consent screen to **In production** and complete **verification** for the
 sensitive and restricted scopes above (privacy policy and terms on a domain
 you own and have verified in Search Console, a demo video of the scopes in
