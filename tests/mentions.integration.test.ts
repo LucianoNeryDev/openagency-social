@@ -277,6 +277,23 @@ describe.skipIf(!required)('mentions by others', () => {
       expect(await listed()).toMatchObject({ deletesAnswer: true, answer: { requestKey: next.requestKey } })
     })
 
+    it('is deleted only with the permission that takes, and one refused stops no answer', async () => {
+      const { id } = await named()
+      Object.assign(adapter, { deletePermission: () => 'delete_posts' })
+      await answerMention(context, org, id, submission(id))
+      const remove = () => deleteMentionAnswer(context, org, id, { byUserId: 'user-2' })
+      // Not known to be missing.
+      expect(await listed()).toMatchObject({ deletesAnswer: true })
+      adapter.removal = async () => ({ kind: 'failed', retryable: false, code: 'missing_permission', permission: 'delete_posts', detail: 'HTTP 403' })
+      await expect(remove()).rejects.toMatchObject({ code: 'missing_permission' })
+      expect(await listed()).not.toHaveProperty('deletesAnswer')
+      expect(await listed()).toMatchObject({ answers: { available: true } })
+      await db.update(channels).set({ refusedScopes: [], grantedScopes: ['manage_comments'] })
+      expect(await listed()).not.toHaveProperty('deletesAnswer')
+      await expect(remove()).rejects.toMatchObject({ code: 'missing_permission', detail: { permission: 'delete_posts' } })
+      expect(adapter.removed).toHaveLength(1)
+    })
+
     it('is kept when the platform refuses to delete it, or the engine cannot', async () => {
       const { id } = await named()
       const remove = (organization = org) => deleteMentionAnswer(context, organization, id, { byUserId: 'user-2' })

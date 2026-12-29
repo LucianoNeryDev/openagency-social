@@ -1452,7 +1452,8 @@ answer is `{answer}`, with `201`: `answerId`, `requestKey`, `state`, `errorCode`
   (`mention_answer.accepted`, `.sent`, `.failed`, `.uncertain`, `.deleted`), not the text.
 
 `POST /v1/tenants/:org/mentions/:mention/answer/delete` with `{byUserId}` deletes on the
-platform the answer sent from here; nothing brings it back. `deletesAnswer: true` on the
+platform the answer sent from here; nothing brings it back. One already gone there counts
+as deleted. `deletesAnswer: true` on the
 mention says that it can: on Bluesky, on Threads
 ([with `threads_delete`](https://developers.facebook.com/docs/threads/posts/delete-posts)) and,
 for a review, on Google
@@ -1670,7 +1671,7 @@ permission replies need, and `DELETE /{reply-id}` with `threads_delete` on
 Threads. A reply
 is named by its request key, so nothing else can be deleted. Other platforms
 answer `409 not_supported`, and a channel says in `deletesReplies` whether it
-can.
+can: not while the login is known to lack `threads_delete`, which stops no reply.
 
 The reply stays `sent`, with `deletedAt`; its [response](#responses) goes, a
 read begun before does not bring it back, and what it taught the [learned

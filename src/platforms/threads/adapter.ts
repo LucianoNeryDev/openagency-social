@@ -12,7 +12,7 @@ import { threadsLength } from './length.js'
 import { followerAudience, orGone } from '../meta/metrics.js'
 import { tokenExpiry, tokenExpiryFields } from '../meta/token-expiry.js'
 import { mentionsOrRefused } from '../meta/mentions.js'
-import { classifyReply, switched } from '../meta/replies.js'
+import { classifyReply, postMissing, switched } from '../meta/replies.js'
 import { maxResponsesPerRead, refusal } from '../meta/responses.js'
 import { pickPost } from '../post-match.js'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
@@ -466,8 +466,11 @@ export class ThreadsAdapter implements PlatformAdapter {
     return this.answer({ token: input.token }, input.channel.externalId, input.mentionExternalId, input.text)
   }
 
+  /** One already gone, deleted on Threads or by a request whose answer was lost, counts as deleted. */
   async deleteMentionAnswer(app: ResolvedProviderApp | null, input: DeleteMentionAnswerInput): Promise<DeleteReplyOutcome> {
-    return this.deleteReply(app, { channel: input.channel, token: input.token, replyExternalId: input.answerExternalId })
+    const outcome = await this.deleteReply(app, { channel: input.channel, token: input.token, replyExternalId: input.answerExternalId })
+    if (outcome.kind !== 'failed' || outcome.code !== 'comment_gone') return outcome
+    return await postMissing(this.graph, { token: input.token }, `/${input.channel.externalId}/threads`, input.answerExternalId, defaultThreadsScopes[0]!) ? { kind: 'done' } : outcome
   }
 
   mentionRepostPermission(kind: ChannelKind) {
@@ -587,6 +590,10 @@ export class ThreadsAdapter implements PlatformAdapter {
     return switched(replyPermission, () => this.graph.request('POST', `/${input.commentExternalId}/manage_reply`, { token: input.token, form: { hide: String(input.hidden) } }))
   }
 
+  deletePermission(kind: ChannelKind) {
+    return kind === 'threads_profile' ? deletePermission : null
+  }
+
   async deleteReply(_app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome> {
     return switched(deletePermission, () => this.graph.request('DELETE', `/${input.replyExternalId}`, { token: input.token }))
   }
@@ -656,6 +663,7 @@ export function withBrowser(api: ThreadsAdapter, browser: PlatformAdapter): Plat
       : { kind: 'failed', retryable: false, code: 'not_supported', detail: 'The browser writes a whole thread at once' },
     moderates: kind => kind === 'threads_profile',
     hideComment: (app, input) => api.hideComment(app, input),
+    deletePermission: kind => api.deletePermission(kind),
     deleteReply: (app, input) => api.deleteReply(app, input),
     postChangeRules: kind => api.postChangeRules(kind),
     deletePost: (app, input) => api.deletePost(app, input),

@@ -36,7 +36,22 @@ function availability(channel: AvailabilityChannel, rules: { permission: string,
 export function replyAvailability(context: EngineContext, channel: AvailabilityChannel): ReplyAvailability {
   const adapter = context.adapters.get(channel.platform)
   const rules = (channel.providerAppId || channel.browserAccountId) && adapter?.reply ? adapter.replyRules?.(channel.kind) ?? null : null
-  return availability(channel, rules, [adapter?.messageRules?.(channel.kind)?.permission, adapter?.likePermission?.(channel.kind)])
+  return availability(channel, rules, [adapter?.messageRules?.(channel.kind)?.permission, adapter?.likePermission?.(channel.kind), adapter?.deletePermission?.(channel.kind)])
+}
+
+/** What was written can be deleted while more could be written, with the deletion's own permission where there is one. */
+function deletion(context: EngineContext, channel: AvailabilityChannel, writing: ReplyAvailability): ReplyAvailability {
+  const permission = context.adapters.get(channel.platform)?.deletePermission?.(channel.kind)
+  if (!writing.available || !permission) return writing
+  const missing = channel.refusedScopes.includes(permission) || (channel.grantedScopes && !channel.grantedScopes.includes(permission))
+  return missing ? { available: false, reason: 'missing_permission', permission: permissionName(permission) } : writing
+}
+
+/** Whether a reply sent on a channel can be deleted from here. */
+export function replyDeletion(context: EngineContext, channel: AvailabilityChannel): ReplyAvailability {
+  const adapter = context.adapters.get(channel.platform)
+  if (!adapter?.deleteReply || adapter.moderates?.(channel.kind) === false) return { available: false, reason: 'not_supported' }
+  return deletion(context, channel, replyAvailability(context, channel))
 }
 
 /** Whether the text of a reply sent on a channel can be changed: where the platform has it, while replies are available. */
@@ -81,13 +96,13 @@ export function missingReads(context: EngineContext, channel: AvailabilityChanne
 export function mentionAnswerAvailability(context: EngineContext, channel: AvailabilityChannel, mention: MentionKind): ReplyAvailability {
   const adapter = context.adapters.get(channel.platform)
   const rules = channel.providerAppId && adapter?.answerMention ? adapter.mentionAnswerRules?.(channel.kind, mention) ?? null : null
-  return availability(channel, rules, [adapter?.messageRules?.(channel.kind)?.permission, adapter?.likePermission?.(channel.kind)])
+  return availability(channel, rules, [adapter?.messageRules?.(channel.kind)?.permission, adapter?.likePermission?.(channel.kind), adapter?.deletePermission?.(channel.kind)])
 }
 
 /** Whether an answer to a mention of this kind can be deleted from here: where the platform has it, while mentions can be answered. */
 export function mentionAnswerDeletion(context: EngineContext, channel: AvailabilityChannel, mention: MentionKind): ReplyAvailability {
   if (!context.adapters.get(channel.platform)?.deleteMentionAnswer) return { available: false, reason: 'not_supported' }
-  return mentionAnswerAvailability(context, channel, mention)
+  return deletion(context, channel, mentionAnswerAvailability(context, channel, mention))
 }
 
 /** Whether people can repost a mention of this kind on a channel (src/mention-reposts.ts). */
@@ -95,7 +110,7 @@ export function mentionRepostAvailability(context: EngineContext, channel: Avail
   const adapter = context.adapters.get(channel.platform)
   const permission = channel.providerAppId && adapter?.repostMention ? adapter.mentionRepostPermission?.(channel.kind, mention) ?? null : null
   const result = availability(channel, permission ? { permission, maxLength: 0 } : null,
-    [adapter?.replyRules?.(channel.kind)?.permission, adapter?.messageRules?.(channel.kind)?.permission, adapter?.likePermission?.(channel.kind)])
+    [adapter?.replyRules?.(channel.kind)?.permission, adapter?.messageRules?.(channel.kind)?.permission, adapter?.likePermission?.(channel.kind), adapter?.deletePermission?.(channel.kind)])
   return result.available ? { available: true } : result
 }
 

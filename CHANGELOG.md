@@ -7,6 +7,9 @@
   [docs](docs/api.md#answering-a-mention)), and the mention answered again; `deletesAnswer`
   on a mention says when. Not on Instagram, where it is under somebody else's post. No
   migration and no new permission. Not yet tried on a live account.
+- **A Threads login without `threads_delete` can still reply.** A deletion refused for that
+  permission stopped the channel's replies until it was connected again; now it stops
+  deletions only (`deletesReplies: false`).
 - **How a Threads poll goes is read with the post's numbers** (`poll`, [docs](docs/api.md)):
   each answer's share, the votes and when it closes. Migration 0067 adds a nullable
   column. Instagram documents no way to read a poll's results. Not yet tried on a live

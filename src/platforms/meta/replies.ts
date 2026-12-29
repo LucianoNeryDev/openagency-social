@@ -201,26 +201,31 @@ export async function editFacebookReply(graph: GraphClient, call: GraphCall, inp
 }
 
 /**
- * Deletes a Page's post: `DELETE /{page-post-id}`. Graph answers the same for
- * a post that is gone and for one the token may not touch, so a post counts
- * as gone only when the Page's posts can be read and this one cannot.
+ * Whether a post is really gone. Graph answers the same for one that is and
+ * for one the token may not touch, so it counts as gone only when the
+ * account's posts can be read (`list`) and this one cannot.
  */
+export async function postMissing(graph: GraphClient, call: GraphCall, list: string, postExternalId: string, permission: string): Promise<boolean> {
+  try {
+    await graph.request('GET', list, { ...call, query: { fields: 'id', limit: '1' } })
+  } catch {
+    return false
+  }
+  try {
+    await graph.request('GET', `/${postExternalId}`, { ...call, query: { fields: 'id' } })
+    return false
+  } catch (error) {
+    const read = classifyReply(error, permission)
+    return read.kind === 'failed' && read.code === 'comment_gone'
+  }
+}
+
+/** Deletes a Page's post: `DELETE /{page-post-id}`. One already gone counts as deleted (`postMissing`). */
 export async function deletePagePost(graph: GraphClient, call: GraphCall, input: DeletePostInput, permission: string): Promise<DeletePostOutcome> {
   const outcome = await switched(permission, () => graph.request('DELETE', `/${input.postExternalId}`, call))
   if (outcome.kind !== 'failed' || outcome.code !== 'comment_gone') return outcome
-  const gone: DeletePostOutcome = { ...outcome, code: 'post_gone' }
-  try {
-    await graph.request('GET', `/${input.channel.externalId}/published_posts`, { ...call, query: { fields: 'id', limit: '1' } })
-  } catch {
-    return gone
-  }
-  try {
-    await graph.request('GET', `/${input.postExternalId}`, { ...call, query: { fields: 'id' } })
-    return gone
-  } catch (error) {
-    const read = classifyReply(error, 'pages_read_engagement')
-    return read.kind === 'failed' && read.code === 'comment_gone' ? { kind: 'done' } : gone
-  }
+  return await postMissing(graph, call, `/${input.channel.externalId}/published_posts`, input.postExternalId, 'pages_read_engagement')
+    ? { kind: 'done' } : { ...outcome, code: 'post_gone' }
 }
 
 /** Replaces the text of a Page's post: `POST /{page-post-id}` with `message`. */
