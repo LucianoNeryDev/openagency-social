@@ -7,7 +7,7 @@ import {
   answeringSettings, attempts, brandDayRollups, browserAccounts, browserPacing, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
   conversationChecks, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, mentionChecks, mentions, oauthStates, outgoingMessageCancellations,
   outgoingMessages, postMetrics, postMetricDays, postMetricSamples, postResponses, providerApps, publishingControls, replies, replyCancellations, responseChecks,
-  runnerProfileRemovals, webhookDeliveries, webhooks, whatsappLinkKeys, youtubeAppQuotaDays,
+  runnerProfileRemovals, telegramComments, telegramPosts, webhookDeliveries, webhooks, whatsappLinkKeys, youtubeAppQuotaDays,
 } from './db/schema.js'
 import { conflict } from './errors.js'
 import { errorFields, log } from './log.js'
@@ -22,7 +22,7 @@ import { RunnerError } from './platforms/browser/runner-client.js'
 export const erasedTables = [
   'webhook_deliveries', 'webhooks', 'inbound_drafts', 'learned_answers', 'outgoing_messages', 'outgoing_message_cancellations', 'direct_messages',
   'conversations', 'conversation_checks', 'replies', 'reply_cancellations', 'post_responses', 'response_checks', 'post_metric_days', 'post_metric_samples', 'post_metrics',
-  'brand_day_rollups', 'channel_metric_samples', 'channel_metrics', 'channel_activity', 'mentions', 'mention_checks', 'attempts', 'jobs', 'media_chunks', 'media', 'channel_credentials', 'whatsapp_link_keys', 'channels',
+  'brand_day_rollups', 'channel_metric_samples', 'channel_metrics', 'channel_activity', 'mentions', 'mention_checks', 'attempts', 'jobs', 'media_chunks', 'media', 'channel_credentials', 'telegram_comments', 'telegram_posts', 'whatsapp_link_keys', 'channels',
   'browser_pacing', 'browser_accounts', 'oauth_states', 'youtube_app_quota_days', 'provider_apps', 'answering_settings', 'publishing_controls', 'control_events', 'events',
 ] as const
 export type ErasedTable = typeof erasedTables[number]
@@ -102,6 +102,7 @@ export async function eraseTenant(context: EngineContext, organizationId: string
   for (const channelId of linkedIds) {
     await context.whatsappLinks?.unlink(channelId).catch((error: unknown) => log('error', 'whatsapp unlink after erasure failed', { organizationId, ...errorFields(error) }))
   }
+  await context.telegramUpdates?.refresh()
   // The erasure is committed: a failure here leaves the removals queued for the worker, not a failed answer.
   const removed = accountIds.length ? await removeRunnerProfiles(context, accountIds).then(result => result.removed, (error: unknown) => {
     log('error', 'runner profile removal after erasure failed', { organizationId, ...errorFields(error) })
@@ -153,6 +154,8 @@ async function deleteTenantRows(transaction: Executor, organizationId: string) {
     media_chunks: () => transaction.delete(mediaChunks).where(inArray(mediaChunks.mediaId, tenantMedia)),
     media: () => transaction.delete(media).where(ofTenant(media.organizationId)),
     channel_credentials: () => transaction.delete(channelCredentials).where(inArray(channelCredentials.channelId, tenantChannels)),
+    telegram_comments: () => transaction.delete(telegramComments).where(ofTenant(telegramComments.organizationId)),
+    telegram_posts: () => transaction.delete(telegramPosts).where(ofTenant(telegramPosts.organizationId)),
     whatsapp_link_keys: () => transaction.delete(whatsappLinkKeys).where(inArray(whatsappLinkKeys.channelId, tenantChannels)),
     channels: () => transaction.delete(channels).where(ofTenant(channels.organizationId)),
     browser_pacing: () => transaction.delete(browserPacing).where(ofTenant(browserPacing.organizationId)),

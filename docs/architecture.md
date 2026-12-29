@@ -55,9 +55,12 @@ flowchart LR
   log.
 - **Platform adapters** (`src/platforms/*`). Meta (Pages, Instagram through
   a Page, WhatsApp Cloud API), Instagram's own login, Threads, LinkedIn,
-  YouTube, Google Business Profile, Bluesky, and the browser adapter. Each implements one interface (`PlatformAdapter` in
+  YouTube, Google Business Profile, Bluesky, Telegram, and the browser adapter. Each implements one interface (`PlatformAdapter` in
   `src/platforms/types.ts`): publish, reconcile, limits, metrics, comments,
   token refresh.
+- **Telegram's news** (`src/telegram-updates.ts`). Telegram tells a bot each post, comment and
+  message once. The engine keeps one waiting request open per connected bot, so no public address is
+  needed, and confirms an update only after storing it; storing one twice changes nothing.
 - **Browser runner** (`src/runner`, `deploy/runner`). A separate process
   with headed Chromium, one persistent profile per account. It holds the
   only key that opens the logins the engine stores. Experimental: see

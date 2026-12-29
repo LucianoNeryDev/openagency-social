@@ -22,6 +22,7 @@ import { webhookCreateSchema, webhookUpdateSchema } from '../webhooks.js'
 import { whatsappConnectSchema } from '../whatsapp.js'
 import { pairingStartSchema } from '../whatsapp-links.js'
 import { blueskyConnectSchema } from '../bluesky.js'
+import { telegramConnectSchema } from '../telegram.js'
 import { bodies, checkPostSchema, organizationId, queries, requestKey, submitSchema } from './schemas.js'
 
 // The engine's routes as OpenAPI 3.1, built from the zod schemas the routes
@@ -56,6 +57,7 @@ export const operations: Operation[] = [
   { method: 'post', path: '/v1/connect/finish', tag: 'Channels', summary: 'Finish an OAuth connection and store its channels', body: bodies.connectFinish },
   { method: 'post', path: '/v1/connect/choice', tag: 'Channels', summary: 'What a sign-in that gave several accounts offers to pick from', body: bodies.connectChoice },
   { method: 'delete', path: '/v1/tenants/:org', tag: 'Tenants', summary: 'Erase everything the engine holds for a tenant', body: bodies.eraseTenant },
+  { method: 'post', path: '/v1/tenants/:org/telegram/channels', tag: 'Channels', summary: 'Connect a Telegram channel with its bot\'s token', body: telegramConnectSchema, status: 201 },
   { method: 'post', path: '/v1/tenants/:org/bluesky/accounts', tag: 'Channels', summary: 'Connect a Bluesky account with an app password', body: blueskyConnectSchema, status: 201 },
   { method: 'get', path: '/v1/tenants/:org/channels', tag: 'Channels', summary: 'List the tenant\'s channels' },
   { method: 'post', path: '/v1/tenants/:org/channels/:channel/disable', tag: 'Channels', summary: 'Disable a channel and delete its credential and third-party data' },

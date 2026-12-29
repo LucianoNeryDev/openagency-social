@@ -477,6 +477,13 @@
       "when": 1798499874180,
       "tag": "0067_poll_results",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1798552292976,
+      "tag": "0068_telegram",
+      "breakpoints": true
     }
   ]
 }

@@ -379,6 +379,8 @@ export type ResponsesResult =
 export interface ChannelLimits {
   /** The longest post text, counted in `lengthUnit`. */
   maxLength: number
+  /** The longest text beside photos or videos, where it is shorter than `maxLength`; absent where it is the same. */
+  captionMaxLength?: number
   maxMedia: number
   /** How `maxLength` counts (src/text-length.ts); `characters` when absent. */
   lengthUnit?: LengthUnit
@@ -479,6 +481,8 @@ export interface PollRules {
   maxOptions: number
   /** Characters of one answer. */
   optionMaxLength: number
+  /** Characters of the post's text, which is the question, where a poll takes fewer than a post. */
+  questionMaxLength?: number
 }
 
 export const postLabels = ['aiGenerated', 'paidPartnership'] as const

@@ -99,6 +99,31 @@ only when asked to.
 Only accounts on Bluesky's own servers (`bsky.social`, whatever their handle)
 can be connected: the engine sends an account's token to no other host.
 
+## Telegram
+
+Telegram's [Bot API](https://core.telegram.org/bots/api) (10.5, read 2026-12-29), for a
+`telegram_channel`. There is no app to register, no review and no price. The channel's owner:
+
+1. writes `/newbot` to [@BotFather](https://t.me/BotFather) and copies the token it answers with;
+2. adds the bot to the channel as an administrator who can **post messages**; **delete messages** and
+   **manage direct messages** too, for those;
+3. for comments, adds it as an administrator to the channel's discussion group as well (Channel settings >
+   Discussion). Only an administrator is told of everything written in a group.
+
+| `grantedScopes` | Meaning |
+| --- | --- |
+| `channel_posts` | The bot is an administrator of the channel who can post |
+| `discussion_group` | It is an administrator of the channel's discussion group |
+| `bot_messages` | People can write to it |
+
+They are looked at when the channel is connected and whenever Telegram says that the bot's rights changed.
+One bot for one channel, and for nothing else: Telegram hands its messages to one reader, so a bot with a
+webhook, or that another program reads, is refused. The token has no end; `/revoke` in @BotFather ends it.
+
+[Telegram's terms for developers](https://telegram.org/tos/bot-developers) ask whoever runs a bot for a privacy
+policy (set with `/setprivacypolicy` in @BotFather), to delete a person's data when asked or no longer needed, and to
+write to nobody who did not write first; and they allow no collection of data to train models or build datasets.
+
 ## LinkedIn
 
 LinkedIn's own API, for a `linkedin_member` channel. Its self-serve products
