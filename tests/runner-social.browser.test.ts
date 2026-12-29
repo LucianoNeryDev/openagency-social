@@ -305,6 +305,11 @@ describe.skipIf(!executablePath)('runner comments and messages against fake page
       expect(ids).not.toContain('cliente10')
     })
 
+    it('reads an empty inbox that says so in its own words', async () => {
+      const empty = await run('tiktok', { 'https://www.tiktok.com/messages': page('<p>Le tue chat si troveranno qui</p>') }, 'read_conversations', { request: {} })
+      expect(empty.outcome).toEqual({ result: { kind: 'conversations', conversations: [] } })
+    })
+
     it('sends nothing to a conversation it cannot find', async () => {
       const done = await run('tiktok', inbox, 'send_message', { ...answer, request: { conversationId: 'h_00000000000000000000000000000000' } })
       expect(done).toMatchObject({ code: 'target_unconfirmed', visible: false })
