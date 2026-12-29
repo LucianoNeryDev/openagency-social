@@ -485,9 +485,9 @@ export async function claimNextMessage(context: EngineContext, scope?: SendScope
  * cancelled here: a claim left by a crash may have reached the person, and
  * becomes uncertain like any other (`sweepMessages`).
  */
-export async function cancelForBlocked(transaction: Transaction, conversationId: string, now: Date) {
+export async function cancelForBlocked(transaction: Transaction, conversationIds: readonly string[], now: Date) {
   const waiting = await transaction.select().from(outgoingMessages)
-    .where(and(eq(outgoingMessages.conversationId, conversationId), inArray(outgoingMessages.state, ['queued', 'sending']))).orderBy(outgoingMessages.id).for('update')
+    .where(and(inArray(outgoingMessages.conversationId, conversationIds), inArray(outgoingMessages.state, ['queued', 'sending']))).orderBy(outgoingMessages.id).for('update')
   for (const message of waiting) {
     if (message.state === 'sending') {
       await transaction.update(outgoingMessages).set({ errorCode: 'person_blocked', updatedAt: now }).where(eq(outgoingMessages.id, message.id))

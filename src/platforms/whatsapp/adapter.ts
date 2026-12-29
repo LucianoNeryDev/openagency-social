@@ -9,7 +9,7 @@ import { reactionRefusal } from '../meta/messages.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from '../meta/token-expiry.js'
 import { h264 } from '../video.js'
 import type {
-  ChannelLimits, ChannelTarget, ConnectedAccount, FindReplyOutcome, BlockPersonInput, BlockPersonOutcome, DeleteMessageInput, DeleteMessageOutcome, EditMessageInput, EditMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, MessageRules, MessageVideoRules, PlatformAdapter,
+  ChannelLimits, ChannelTarget, ConnectedAccount, FindReplyOutcome, BlockPersonInput, BlockPersonOutcome, DeleteMessageInput, DeleteMessageOutcome, EditMessageInput, EditMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, PersonAddressesInput, MessageRules, MessageVideoRules, PlatformAdapter,
   PublishOutcome, ReconcileOutcome, ResolvedProviderApp, SendMessageInput, SendMessageOutcome,
 } from '../types.js'
 import { bsuidPattern, waIdPattern, whatsappErrorCode } from './webhook.js'
@@ -121,7 +121,7 @@ export class WhatsAppAdapter implements PlatformAdapter {
   private readonly graph: GraphClient
   private readonly fetcher: typeof fetch
 
-  /** `sendLinked`, `reactLinked`, `deleteLinked`, `editLinked`, `blockLinked` and `downloadLinked` act from an account linked by QR code (src/whatsapp-links.ts), which has no provider app. */
+  /** `sendLinked`, `reactLinked`, `deleteLinked`, `editLinked`, `blockLinked`, `addressesLinked` and `downloadLinked` act from an account linked by QR code (src/whatsapp-links.ts), which has no provider app. */
   constructor(private readonly options: GraphOptions & {
     redirectUri: string
     sendLinked?: (input: SendMessageInput) => Promise<SendMessageOutcome>
@@ -129,6 +129,7 @@ export class WhatsAppAdapter implements PlatformAdapter {
     deleteLinked?: (input: DeleteMessageInput) => Promise<DeleteMessageOutcome>
     editLinked?: (input: EditMessageInput) => Promise<EditMessageOutcome>
     blockLinked?: (input: BlockPersonInput) => Promise<BlockPersonOutcome>
+    addressesLinked?: (input: PersonAddressesInput) => Promise<string[]>
     downloadLinked?: (input: MediaDownloadInput) => Promise<MediaDownloadResult>
   }) {
     this.graph = new GraphClient(options)
@@ -377,6 +378,11 @@ export class WhatsAppAdapter implements PlatformAdapter {
       const refused = told(blockedSchema.safeParse(errorBody).data?.block_users)
       return refused?.kind === 'failed' ? refused : reactionRefusal(classifyWhatsAppSend(error))
     }
+  }
+
+  /** A linked account's own list of who is who; Meta tells it with each message, which the conversation keeps. */
+  async personAddresses(input: PersonAddressesInput): Promise<string[]> {
+    return input.channel.kind === 'whatsapp_linked' && this.options.addressesLinked ? this.options.addressesLinked(input) : []
   }
 
   /** `GET /{media-id}` for a short-lived URL, then the bytes from Meta's CDN with the same token. */

@@ -57,8 +57,11 @@ offers to third parties.
 - Received files are read from WhatsApp when someone opens them. The engine
   keeps where each is and its key, sealed with a secret of the session, for as
   long as the message; one WhatsApp no longer has is gone.
-- Sends are one text or one photo. An uncertain one is left to a person: there is no
-  conversation to read back.
+- Sends are one text or one photo. An uncertain one is left to a person, as there is no
+  conversation to read back, unless the other phone says that it came.
 - The last check before a send runs when Baileys reads the message's extra nodes, its
   only hook after its own lookups. `tests/whatsapp-write.test.ts` runs the library itself
   and fails if an update moves that.
+- Baileys is done with a message once it is written to the connection. The engine waits for
+  the server's `ack` of that message (also of a reaction, a correction and a deletion): with
+  an error it was refused and reached nobody, and without an answer it stays uncertain.

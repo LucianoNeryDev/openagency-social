@@ -13,6 +13,7 @@ import {
   parseWhatsAppNotification, verifyWhatsAppSignature, type WhatsAppChange, type WhatsAppCustomer, type WhatsAppInbound, type WhatsAppStatus,
 } from './platforms/whatsapp/webhook.js'
 import { messagesRetentionMs } from './retention.js'
+import { holdPerson } from './same-person.js'
 import { emitWebhookEvents } from './webhooks.js'
 
 // WhatsApp, inbound side (ADR 0006). The control plane's public Meta webhook
@@ -23,6 +24,8 @@ import { emitWebhookEvents } from './webhooks.js'
 // untrusted content and holds no sending code.
 
 type Channel = typeof channels.$inferSelect
+
+const blockMarginMs = 60_000
 
 export interface WhatsAppNotificationResult {
   /** Inbound messages stored for the first time. */
@@ -104,6 +107,7 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
     stored += await context.db.transaction(async transaction => {
       const customer = mergedCustomer(messages)
       const newest = new Date(Math.max(...messages.map(message => message.sentAt.getTime())))
+      const theirs = await holdPerson(transaction, channel.id, [customer.userId, customer.phone])
       const existing = await findConversation(transaction, channel.id, customer)
       const participant = {
         // The phone number is what a send addresses first; the user ID when Meta gives no number.
@@ -124,12 +128,16 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
         .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning()
       if (!inserted.length) return 0
       const latest = new Date(Math.max(...inserted.map(message => message.sentAt.getTime())))
+      // Whoever is blocked cannot write: they were unblocked on the phone, or in WhatsApp's own tools.
+      // A minute's margin: WhatsApp's clock is not ours, and one written just before the block can come just after it.
+      // It goes for each of the person's conversations, also one that only this message shows to be theirs.
+      const marked = Math.max(0, ...[...theirs, conversation!].map(row => row.blockedAt?.getTime() ?? 0))
+      const blockedAt = marked && marked + blockMarginMs >= latest.getTime() ? new Date(marked) : null
+      const others = theirs.filter(row => row.id !== conversation!.id && row.blockedAt?.getTime() !== blockedAt?.getTime()).map(row => row.id)
+      if (others.length) await transaction.update(conversations).set({ blockedAt, updatedAt: now }).where(inArray(conversations.id, others))
       const [updated] = await transaction.update(conversations).set({
         lastInboundAt: sql`greatest(${conversations.lastInboundAt}, ${latest}::timestamptz)`,
-        lastMessageAt: sql`greatest(${conversations.lastMessageAt}, ${latest}::timestamptz)`, updatedAt: now,
-        // Whoever is blocked cannot write: they were unblocked on the phone, or in WhatsApp's own tools.
-        // A minute's margin: WhatsApp's clock is not ours, and one written just before the block can come just after it.
-        blockedAt: sql`case when ${conversations.blockedAt} + interval '1 minute' < ${latest}::timestamptz then null else ${conversations.blockedAt} end`,
+        lastMessageAt: sql`greatest(${conversations.lastMessageAt}, ${latest}::timestamptz)`, updatedAt: now, blockedAt,
       }).where(eq(conversations.id, conversation!.id)).returning()
       const received = [...inserted].sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime())
       await emitWebhookEvents(transaction, { organizationId: channel.organizationId, type: 'message.received', channelId: channel.id, occurredAt: now,

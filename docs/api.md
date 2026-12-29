@@ -2195,12 +2195,20 @@ whose worker vanished stays `uncertain`, since it may have reached them). A bloc
 answers `503` when that takes longer. What a linked account gave up on while WhatsApp's
 library was still preparing it (30 seconds for a message, 10 for a reaction or a correction)
 is never written afterwards: the last look, also at the 24 hours of an automatic answer, is
-in the same turn as the write. Such a message is tried again (`unreachable`); only one that
-was written and not answered is `uncertain`. A sent message can still be deleted for everyone, and a reaction taken
+in the same turn as the write. Such a message is tried again (`unreachable`); one that was
+written counts as `sent` once WhatsApp's server says that it took it, is `failed` with
+`rejected` when the server refuses it, and `uncertain` when no answer comes. A sent message can still be deleted for everyone, and a reaction taken
 back. The list is WhatsApp's: somebody blocked on the phone is not marked here,
 and a message written more than a minute after `blockedAt` clears it, since they
 must have been unblocked elsewhere (the minute is for clocks that disagree and
 messages under way).
+
+One person can have two conversations on a channel, under their phone number and under
+WhatsApp's private ID, from before a message named both. A block or an unblock is about
+every conversation that reaches the same person: those that name the same address, and for
+a linked account those that WhatsApp's own list of who is who puts together, asked for each
+time. All of them get the `blockedAt`, what waits in any of them is cancelled, and what is
+leaving from any of them is waited for.
 
 A business number can block only a person who wrote in the last 24 hours
 (`409 outside_window`). Unblocking may be refused for the same reason: Meta states no

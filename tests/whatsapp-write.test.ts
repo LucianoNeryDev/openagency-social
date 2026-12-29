@@ -5,9 +5,11 @@ import type { Duplex } from 'node:stream'
 import makeWASocket, { initAuthCreds, type SignalKeyStore, type SignalRepositoryWithLIDStore, type WASocket } from 'baileys'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { relay } from '../src/platforms/whatsapp/baileys.js'
+import { WriteRefusedError } from '../src/platforms/whatsapp/linked.js'
 
 // Baileys itself, connected to a server that only listens: `relay` counts on
-// when the library reads a message's extra parts, which an update could change.
+// when the library reads a message's extra parts, which an update could change,
+// and on the event with which it hears the server's answer.
 
 const recipient = '393401234567@s.whatsapp.net'
 let server: Server
@@ -65,7 +67,7 @@ afterEach(async () => {
 })
 
 /** Hands over a text whose encryption waits, and says how many frames had left by then. */
-async function sending(look: () => void, edit = false) {
+async function sending(look: () => void, edit?: '1' | '7') {
   const work = relay(socket, recipient, { conversation: 'Ciao' }, '3EB0ABC', () => {
     looking = true
     queueMicrotask(() => { looking = false })
@@ -76,11 +78,18 @@ async function sending(look: () => void, edit = false) {
   return { work, before: frames.length }
 }
 
-it.each([['a message', false], ['a correction', true]])('looks for the last time once %s is prepared, in the same turn as the write', async (_name, edit) => {
+/** WhatsApp's server answers a message. */
+const answer = (attrs: Record<string, string>) => socket.ws.emit(answered, { tag: 'ack', attrs: { class: 'message', from: recipient, ...attrs } })
+const answered = 'CB:ack,class:message'
+const kinds = [['a message', undefined], ['a correction', '1'], ['a deletion', '7']] as const
+
+it.each(kinds)('looks for the last time once %s is prepared, in the same turn as the write', async (_name, edit) => {
   const look = vi.fn()
   const { work, before } = await sending(look, edit)
   expect(look).not.toHaveBeenCalled()
   encrypted()
+  await vi.waitFor(() => expect(frames.length).toBeGreaterThan(before))
+  answer({ id: '3EB0ABC' })
   await work
   expect(look).toHaveBeenCalledOnce()
   expect(frames[before]).toEqual({ sameTurn: true })
@@ -92,4 +101,37 @@ it('writes nothing when that look says no', async () => {
   await expect(work).rejects.toThrow('Given up on')
   await new Promise(resolve => setTimeout(resolve, 100))
   expect(frames).toHaveLength(before)
+})
+
+it.each(kinds)('is done with %s once the server took it, not once it was written', async (_name, edit) => {
+  // The library listens for the same thing.
+  const listening = socket.ws.listenerCount(answered)
+  expect(listening).toBeGreaterThan(0)
+  const { work, before } = await sending(() => {}, edit)
+  let done = false
+  void work.then(() => { done = true })
+  encrypted()
+  await vi.waitFor(() => expect(frames.length).toBeGreaterThan(before))
+  answer({ id: 'another' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+  expect(done).toBe(false)
+  answer({ id: '3EB0ABC' })
+  await work
+  expect(socket.ws.listenerCount(answered)).toBe(listening)
+})
+
+it('tells a refusal of the server from an answer that never came', async () => {
+  const { work } = await sending(() => {})
+  encrypted()
+  await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0))
+  answer({ id: '3EB0ABC', error: '463' })
+  await expect(work).rejects.toThrow(WriteRefusedError)
+
+  const lost = relay(socket, recipient, { conversation: 'Ciao' }, '3EB0ABD', () => {})
+  lost.catch(() => {})
+  const written = frames.length
+  await vi.waitFor(() => expect(frames.length).toBeGreaterThan(written))
+  wire?.destroy()
+  await expect(lost).rejects.toThrow('The connection ended')
+  await expect(lost).rejects.not.toBeInstanceOf(WriteRefusedError)
 })

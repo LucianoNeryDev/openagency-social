@@ -38,15 +38,16 @@ export async function whileReachable<T>(conversationId: string, run: () => Promi
   }
 }
 
-/** Runs a block or an unblock while nothing is on its way to the person; one at a time. */
-export async function whileNothingLeaves<T>(conversationId: string, run: () => Promise<T>, drainMs = reachDrainMs): Promise<T> {
-  const key = conversationId.toLowerCase()
-  if (changing.has(key)) throw tryAgain('This person is being blocked or unblocked now')
+/** Runs a block or an unblock while nothing is on its way to the person, in any of their conversations; one at a time. */
+export async function whileNothingLeaves<T>(conversationIds: readonly string[], run: () => Promise<T>, drainMs = reachDrainMs): Promise<T> {
+  const keys = conversationIds.map(id => id.toLowerCase())
+  // All of them or none, in one turn: two of these never wait for each other.
+  if (keys.some(key => changing.has(key))) throw tryAgain('This person is being blocked or unblocked now')
   const { ended, end } = signal()
-  changing.set(key, ended)
+  for (const key of keys) changing.set(key, ended)
   try {
-    const under = reaching.get(key)
-    if (under) {
+    const under = keys.flatMap(key => [...reaching.get(key) ?? []])
+    if (under.length) {
       let timer: NodeJS.Timeout | undefined
       const late = new Promise<true>((done) => { timer = setTimeout(() => done(true), drainMs) })
       const timedOut = await Promise.race([Promise.all(under), late])
@@ -55,7 +56,7 @@ export async function whileNothingLeaves<T>(conversationId: string, run: () => P
     }
     return await run()
   } finally {
-    changing.delete(key)
+    for (const key of keys) changing.delete(key)
     end()
   }
 }

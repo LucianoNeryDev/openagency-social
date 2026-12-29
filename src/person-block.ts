@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
 import { channelTarget } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
@@ -12,11 +12,14 @@ import { cancelForBlocked, safeErrorDetail, windowOpenAt } from './messages.js'
 import { driverFor, failure, recordRefusal, refusal } from './moderation.js'
 import { isSyntheticId } from './platforms/browser/protocol.js'
 import { messageAvailability } from './reply-availability.js'
+import { holdPerson, samePerson } from './same-person.js'
 
 // Blocking the person of a conversation, as on the phone (docs/api.md#blocking-a-person):
 // they can no longer write to the account, and nothing new leaves for them:
 // what waited is cancelled for good, even if they are unblocked a moment later.
 // What went out before can still be taken back (a message, a reaction).
+// Somebody with two conversations on the channel, under their number and under
+// WhatsApp's private ID, is blocked in both.
 // The platform keeps the list; the conversation only remembers what was done
 // from here. A message they wrote later says they were unblocked elsewhere
 // (`storeChange`, src/whatsapp.ts).
@@ -35,12 +38,20 @@ export async function setPersonBlocked(context: EngineContext, organizationId: s
   if (!availability.blocks || !adapter.blockPerson) throw conflict('not_supported', 'People cannot be blocked on this channel')
   const recipientExternalId = conversation.participantExternalId
   if (!recipientExternalId || isSyntheticId(conversation.externalId)) throw conflict('recipient_unknown', 'The platform did not say who is in this conversation')
+  let others: string[]
+  try {
+    others = await adapter.personAddresses?.({ channel: channelTarget(channel), recipientExternalId }) ?? []
+  } catch (error) {
+    throw failure({ kind: 'failed', retryable: true, code: 'response_lost', detail: error instanceof Error ? error.message : 'No answer' })
+  }
+  const addresses = [conversation.externalId, recipientExternalId, ...others]
+  const known = await samePerson(context.db, channel.id, addresses)
   // Meta: "You can only block users that have messaged your business in the last 24 hours."
-  if (input.blocked && adapter.messageRules?.(channel.kind)?.window !== false && !windowOpenAt(conversation.lastInboundAt, clock(context))) throw tooLate()
+  if (input.blocked && adapter.messageRules?.(channel.kind)?.window !== false && !known.some(row => windowOpenAt(row.lastInboundAt, clock(context)))) throw tooLate()
 
   // Two opposite requests at once could leave the conversation saying what the platform does not.
   const act = adapter.blockPerson.bind(adapter)
-  return whileNothingLeaves(conversation.id, async () => {
+  return whileNothingLeaves(known.map(row => row.id), async () => {
     const driver = await driverFor(context, channel)
     const outcome = await act(driver.app, { channel: channelTarget(channel), token: driver.token, recipientExternalId, blocked: input.blocked })
     if (outcome.kind === 'failed') {
@@ -56,11 +67,13 @@ export async function setPersonBlocked(context: EngineContext, organizationId: s
     const now = clock(context)
     const blockedAt = input.blocked ? now : null
     await context.db.transaction(async transaction => {
-      await transaction.update(conversations).set({ blockedAt, updatedAt: now }).where(eq(conversations.id, conversation.id))
+      // Looked up again: a message that came meanwhile may have added one.
+      const theirs = (await holdPerson(transaction, channel.id, addresses)).map(row => row.id)
+      await transaction.update(conversations).set({ blockedAt, updatedAt: now }).where(inArray(conversations.id, theirs))
       // IDs only: never who it is.
       await recordEvent(transaction, { organizationId, kind: input.blocked ? 'person.blocked' : 'person.unblocked', channelId: channel.id,
         detail: { conversationId: conversation.id, byUserId: input.byUserId } })
-      if (input.blocked) await cancelForBlocked(transaction, conversation.id, now)
+      if (input.blocked) await cancelForBlocked(transaction, theirs, now)
       await queueControlEvent(transaction, 'messages.changed', organizationId, now)
     })
     return { conversation: { id: conversation.id, blockedAt: blockedAt?.toISOString() ?? null } }

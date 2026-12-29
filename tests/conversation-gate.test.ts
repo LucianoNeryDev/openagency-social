@@ -14,9 +14,9 @@ describe('what reaches a person, and blocking them', () => {
     const [sending, blocking] = [held(), held()]
     const first = whileReachable('c1', async () => { order.push('send'); await sending.until; order.push('sent') })
     const other = whileReachable('c1', async () => { order.push('react') })
-    const block = whileNothingLeaves('C1', async () => { order.push('block'); await blocking.until; order.push('blocked') })
+    const block = whileNothingLeaves(['C1'], async () => { order.push('block'); await blocking.until; order.push('blocked') })
     const later = whileReachable('c1', async () => { order.push('later') })
-    await expect(whileNothingLeaves('c1', async () => {})).rejects.toMatchObject({ status: 503 })
+    await expect(whileNothingLeaves(['c1'], async () => {})).rejects.toMatchObject({ status: 503 })
     // Another conversation is not held up.
     await whileReachable('c2', async () => { order.push('elsewhere') })
     await settled()
@@ -29,14 +29,32 @@ describe('what reaches a person, and blocking them', () => {
     expect(order.slice(5)).toEqual(['blocked', 'later'])
   })
 
+  it('hold back every conversation of the person', async () => {
+    const order: string[] = []
+    const [sending, blocking] = [held(), held()]
+    const send = whileReachable('c2', async () => { await sending.until; order.push('sent') })
+    const block = whileNothingLeaves(['c1', 'c2'], async () => { order.push('block'); await blocking.until })
+    const later = whileReachable('c1', async () => { order.push('later') })
+    await expect(whileNothingLeaves(['c3', 'c2'], async () => {})).rejects.toMatchObject({ status: 503 })
+    await whileReachable('c3', async () => { order.push('free') })
+    await settled()
+    expect(order).toEqual(['free'])
+    sending.open()
+    await settled()
+    expect(order).toEqual(['free', 'sent', 'block'])
+    blocking.open()
+    await Promise.all([send, block, later])
+    expect(order.at(-1)).toBe('later')
+  })
+
   it('give up in time, and are free again after a failure', async () => {
     const sending = held()
     const send = whileReachable('c1', () => sending.until)
-    await expect(whileNothingLeaves('c1', async () => 'done', 10)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    await expect(whileNothingLeaves(['c1'], async () => 'done', 10)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
     sending.open()
     await send
     await expect(whileReachable('c1', async () => { throw new Error('lost') })).rejects.toThrow('lost')
-    await expect(whileNothingLeaves('c1', async () => { throw new Error('refused') })).rejects.toThrow('refused')
-    expect(await whileNothingLeaves('c1', async () => 'done')).toBe('done')
+    await expect(whileNothingLeaves(['c1'], async () => { throw new Error('refused') })).rejects.toThrow('refused')
+    expect(await whileNothingLeaves(['c1'], async () => 'done')).toBe('done')
   })
 })

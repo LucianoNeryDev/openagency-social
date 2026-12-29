@@ -79,6 +79,9 @@ export interface LinkedEvents {
  */
 export type BeforeWrite = () => void
 
+/** WhatsApp's server answered that it does not take what was written: it reached nobody, and the library does not try it again. */
+export class WriteRefusedError extends Error {}
+
 /** An uploaded photo or video, ready to go out once. */
 export interface LinkedUpload {
   /** As `send`: resolves once WhatsApp's server took the message. */
@@ -86,7 +89,11 @@ export interface LinkedUpload {
 }
 
 export interface LinkedSocket {
-  /** `recipient`: a phone number in digits, or an `…@lid` address; `quoted`: the message it answers. Resolves once WhatsApp's server took the message. */
+  /**
+   * `recipient`: a phone number in digits, or an `…@lid` address; `quoted`: the message it answers.
+   * Resolves once WhatsApp's server took the message, and rejects with `WriteRefusedError` when it says
+   * that it does not; so do `react`, `revoke` and `edit`. Any other error after `beforeWrite` leaves it open.
+   */
   send(recipient: string, text: string, messageId: string, beforeWrite: BeforeWrite, quoted?: QuotedMessage): Promise<void>
   /** Uploads a photo, video, sound or PDF to WhatsApp, encrypted; nobody sees it until `deliver` sends it. */
   upload(file: MessageFile): Promise<LinkedUpload>
@@ -97,9 +104,11 @@ export interface LinkedSocket {
   /** Puts an emoji on a message the person sent, in place of an earlier one; null takes it away. */
   react(recipient: string, messageId: string, emoji: string | null, beforeWrite: BeforeWrite): Promise<void>
   /** Deletes for everyone a message the account sent. */
-  revoke(recipient: string, messageId: string): Promise<void>
+  revoke(recipient: string, messageId: string, beforeWrite: BeforeWrite): Promise<void>
   /** Changes what a text the account sent says, on the person's phone too. */
   edit(recipient: string, messageId: string, text: string, beforeWrite: BeforeWrite): Promise<void>
+  /** The person's other address, as `recipient` is written; none when WhatsApp does not say. */
+  addresses(recipient: string): Promise<string[]>
   /** Blocks the person, or lets them write to the account again: the account's own list, as on the phone. */
   block(recipient: string, blocked: boolean, beforeWrite: BeforeWrite): Promise<void>
   /**

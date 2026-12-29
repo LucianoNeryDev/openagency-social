@@ -8,12 +8,14 @@ import type { DeliveryStatus, MessageAttachment } from '../../db/schema.js'
 import { errorFields, log } from '../../log.js'
 import { contactsAttachment, placeAttachment, vcardPhones } from '../message-labels.js'
 import { emojiOf, type MessageFile, type QuotedMessage } from '../types.js'
-import { linkedMediaId, NumberRefusedError, type BeforeWrite, type LinkAuthStore, type LinkCloseReason, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedReaction, type LinkedStatus, type LinkedTransport } from './linked.js'
+import { linkedMediaId, NumberRefusedError, WriteRefusedError, type BeforeWrite, type LinkAuthStore, type LinkCloseReason, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedReaction, type LinkedStatus, type LinkedTransport } from './linked.js'
 
 // The linked-device protocol, through Baileys. It is not an official WhatsApp
 // API (ADR 0007). Everything received here is untrusted third-party content.
 
 const maxTextLength = 5_000
+/** Longer than anything waits for a message to be taken (src/whatsapp-links.ts), its preparation included: only so that nothing listens for ever. */
+const answerTimeoutMs = 5 * 60_000
 const maxNameLength = 200
 /** Sent texts kept so WhatsApp can ask for one again when the other phone could not decrypt it. */
 const maxRemembered = 200
@@ -244,13 +246,49 @@ const address = (recipient: string) => recipient.includes('@') ? recipient : `${
  * their being read is the moment (tests/whatsapp-write.test.ts holds the
  * library to it). `socket.sendMessage` does not take them, so the message is
  * made here as it does.
+ *
+ * The library is done once the message is on the wire; this waits until
+ * WhatsApp's server says that it took it. `edit`: the mark of a correction
+ * (1) or of a deletion (7), whose answer the library itself never waits for.
  */
-export async function relay(socket: Pick<WASocket, 'relayMessage'>, jid: string, message: proto.IMessage, messageId: string, beforeWrite: BeforeWrite, edit = false) {
+export async function relay(socket: Pick<WASocket, 'relayMessage' | 'ws'>, jid: string, message: proto.IMessage, messageId: string, beforeWrite: BeforeWrite, edit?: '1' | '7') {
+  const answer = serverAnswer(socket, messageId)
   const moment = { length: 1, [Symbol.iterator]() {
     beforeWrite()
     return [][Symbol.iterator]()
   } } as unknown as BinaryNode[]
-  await socket.relayMessage(jid, message, { messageId, additionalNodes: moment, ...(edit ? { additionalAttributes: { edit: '1' } } : {}) })
+  try {
+    await socket.relayMessage(jid, message, { messageId, additionalNodes: moment, ...(edit ? { additionalAttributes: { edit } } : {}) })
+    await answer.taken
+  } finally {
+    answer.forget()
+  }
+}
+
+/** What WhatsApp's server says of a message, listened for from before it is written. */
+function serverAnswer({ ws }: Pick<WASocket, 'ws'>, messageId: string) {
+  const event = 'CB:ack,class:message'
+  let forget = () => {}
+  const taken = new Promise<void>((resolve, reject) => {
+    const answered = ({ attrs }: BinaryNode) => {
+      if (attrs.id !== messageId) return
+      if (attrs.error) reject(new WriteRefusedError(`WhatsApp answered ${attrs.error}`))
+      else resolve()
+    }
+    const closed = () => reject(new Error('The connection ended before WhatsApp answered'))
+    const timer = setTimeout(() => reject(new Error('No answer from WhatsApp')), answerTimeoutMs)
+    timer.unref()
+    ws.on(event, answered)
+    ws.on('close', closed)
+    forget = () => {
+      clearTimeout(timer)
+      ws.off(event, answered)
+      ws.off('close', closed)
+    }
+  })
+  // Nobody waits for it when the message is not written after all.
+  taken.catch(() => undefined)
+  return { taken, forget }
 }
 
 export const baileysTransport: LinkedTransport = async (store, events) => {
@@ -305,7 +343,7 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
     if (sent.size > maxRemembered) sent.delete(sent.keys().next().value!)
   }
   /** Sends it, and keeps it for a device that missed it and asks again: a text with its quote, a correction as the message of its own that it is. */
-  const write = (jid: string, message: proto.IMessage, messageId: string, beforeWrite: BeforeWrite, edit = false) => relay(socket, jid, message, messageId, () => {
+  const write = (jid: string, message: proto.IMessage, messageId: string, beforeWrite: BeforeWrite, edit?: '1' | '7') => relay(socket, jid, message, messageId, () => {
     beforeWrite()
     remember(messageId, message)
   }, edit)
@@ -313,6 +351,10 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
   const made = async (jid: string, content: AnyMessageContent, options: { messageId?: string, quoted?: WAMessage } = {}) => {
     const { key, message } = await generateWAMessage(jid, content, { userJid: creds.me!.id, logger: quiet, upload: socket.waUploadToServer, messageId: generateMessageIDV2(socket.user?.id), ...options })
     return { id: key.id!, message: message! }
+  }
+  const otherAddress = (jid: string) => {
+    const { lidMapping } = socket.signalRepository
+    return isLidUser(jid) ? lidMapping.getPNForLID(jid) : lidMapping.getLIDForPN(jid)
   }
   return {
     async send(recipient, text, messageId, beforeWrite, quoted) {
@@ -349,20 +391,24 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
       const { id, message } = await made(jid, { react: { text: emoji ?? '', key: { remoteJid: jid, id: messageId, fromMe: false } } })
       await relay(socket, jid, message, id, beforeWrite)
     },
-    async revoke(recipient, messageId) {
+    async revoke(recipient, messageId, beforeWrite) {
       const jid = address(recipient)
-      await socket.sendMessage(jid, { delete: { remoteJid: jid, id: messageId, fromMe: true } })
+      const { id, message } = await made(jid, { delete: { remoteJid: jid, id: messageId, fromMe: true } })
+      await write(jid, message, id, beforeWrite, '7')
     },
     async edit(recipient, messageId, text, beforeWrite) {
       const jid = address(recipient)
       const { id, message } = await made(jid, { text, edit: { remoteJid: jid, id: messageId, fromMe: true } })
-      await write(jid, message, id, beforeWrite, true)
+      await write(jid, message, id, beforeWrite, '1')
+    },
+    async addresses(recipient) {
+      const other = jidDecode(await otherAddress(address(recipient)) ?? undefined)
+      return other ? [other.server === 's.whatsapp.net' ? other.user : `${other.user}@lid`] : []
     },
     async block(recipient, blocked, beforeWrite) {
       const jid = address(recipient)
       // The library asks for the person's other address first: asked for here, it is at hand when the request is made.
-      const { lidMapping } = socket.signalRepository
-      const other = await (isLidUser(jid) ? lidMapping.getPNForLID(jid) : lidMapping.getLIDForPN(jid))
+      const other = await otherAddress(jid)
       if (!other && (blocked || !isLidUser(jid))) throw new Error('WhatsApp gave no other address for this person')
       beforeWrite()
       await socket.updateBlockStatus(jid, blocked ? 'block' : 'unblock')

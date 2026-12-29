@@ -739,6 +739,7 @@ export interface BlockPersonInput {
   /** False: they can write to the channel again. */
   blocked: boolean
 }
+export type PersonAddressesInput = Pick<BlockPersonInput, 'channel' | 'recipientExternalId'>
 /** The same twice changes nothing: never `uncertain`. `outside_window`: they wrote too long ago for the platform to block them. */
 export type BlockPersonOutcome = Exclude<HideCommentOutcome, { kind: 'failed' }> | Extract<HideCommentOutcome, { kind: 'failed' }> & {
   /** The platform's own number for the refusal, for the log: its words may name the person. */
@@ -1160,6 +1161,8 @@ export interface PlatformAdapter {
   editMessage?(app: ResolvedProviderApp | null, input: EditMessageInput): Promise<EditMessageOutcome>
   /** Blocks the person, so they cannot write to the channel, or takes it back. */
   blockPerson?(app: ResolvedProviderApp | null, input: BlockPersonInput): Promise<BlockPersonOutcome>
+  /** The person's other addresses on the platform, where it says that two are the same person's; throws when it does not answer. */
+  personAddresses?(input: PersonAddressesInput): Promise<string[]>
   /** Looks in the conversation for a message the channel's own account sent with this text, for an uncertain send. */
   findMessage?(app: ResolvedProviderApp | null, input: FindMessageInput): Promise<FindReplyOutcome>
   /** Reads a received attachment's bytes, where attachments keep a media ID (WhatsApp, Messenger, Instagram). Reads only. */
