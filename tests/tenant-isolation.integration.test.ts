@@ -164,6 +164,8 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     await notFound('GET /v1/tenants/:org/channels/:channel/place', tenantB(`/channels/${ids.channel}/place`))
     await notFound('GET /v1/tenants/:org/channels/:channel/audio', tenantB(`/channels/${ids.channel}/audio?q=x`))
     await notFound('GET /v1/tenants/:org/channels/:channel/audience', tenantB(`/channels/${ids.channel}/audience`))
+    await notFound('GET /v1/tenants/:org/channels/:channel/invites', tenantB(`/channels/${ids.channel}/invites`))
+    await notFound('PUT /v1/tenants/:org/channels/:channel/invites/:media', tenantB(`/channels/${ids.channel}/invites/900`), { body: { accept: true, byUserId: 'user-b' } })
     await notFound('POST /v1/tenants/:org/channels/:channel/disable', tenantB(`/channels/${ids.channel}/disable`))
     await notFound('GET /v1/tenants/:org/media/:media', tenantB(`/media/${ids.media}`))
     expect(await call('GET /v1/tenants/:org/media', tenantB(`/media?ids=${ids.media}`))).toMatchObject({ status: 200, body: { media: [] } })

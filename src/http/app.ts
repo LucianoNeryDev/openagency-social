@@ -8,6 +8,7 @@ import {
   setResponseHeader, setResponseHeaders, setResponseStatus, type EventHandlerRequest, type H3Event,
 } from 'h3'
 import { channelAudience } from '../audience.js'
+import { answerInvite, answerInviteSchema, inviteMediaId, listInvites } from '../collaboration-invites.js'
 import { channelAudio } from '../audio.js'
 import { z, ZodError } from 'zod'
 import { bodies, checkPostSchema, organizationId, queries, requestKey, submitSchema } from './schemas.js'
@@ -106,6 +107,11 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
   router.get('/v1/tenants/:org/channels/:channel/audience', authed(async event => channelAudience(context,
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
+  // Invitations to be co-author of somebody else's post, asked of the platform now.
+  router.get('/v1/tenants/:org/channels/:channel/invites', authed(async event => listInvites(context,
+    organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
+  router.put('/v1/tenants/:org/channels/:channel/invites/:media', authed(async event => answerInvite(context, organizationId.parse(getRouterParam(event, 'org')),
+    z.uuid().parse(getRouterParam(event, 'channel')), inviteMediaId.parse(getRouterParam(event, 'media')), answerInviteSchema.parse(await readJson(event)))))
   router.get('/v1/tenants/:org/channels/:channel/audio', authed(async (event) => {
     const organization = organizationId.parse(getRouterParam(event, 'org'))
     return channelAudio(context, organization, z.uuid().parse(getRouterParam(event, 'channel')), queries.audio.parse(getQuery(event)))

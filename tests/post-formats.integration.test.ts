@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, like } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { finishConnect, listChannels, setPublishing, startConnect } from '../src/channels.js'
 import type { EngineContext } from '../src/context.js'
@@ -13,9 +13,10 @@ import { storeMedia } from '../src/media.js'
 import { collectDueMetrics, metricsWindowMs } from '../src/metrics.js'
 import { channelAudience } from '../src/audience.js'
 import { channelAudio } from '../src/audio.js'
+import { answerInvite, listInvites } from '../src/collaboration-invites.js'
 import { channelPlace } from '../src/places.js'
 import type {
-  AudioInput, AudioTrack, ConnectedAccount, FirstCommentInput, MetricsInput, MetricsResult, Place, PlaceInput, PlatformAdapter, PlatformAudience, PublishOutcome, ReconcileOutcome, ReplyOutcome,
+  AnswerInviteInput, AudioInput, AudioTrack, CollaborationInvites, ConnectedAccount, FirstCommentInput, HideCommentOutcome, MetricsInput, MetricsResult, Place, PlaceInput, PlatformAdapter, PlatformAudience, PublishOutcome, ReconcileOutcome, ReplyOutcome,
 } from '../src/platforms/types.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
@@ -158,6 +159,42 @@ describe.skipIf(!required)('post formats on PostgreSQL 17', () => {
     await expect(read('org-other')).rejects.toMatchObject({ status: 404 })
     await db.update(channels).set({ status: 'needs_reauth' }).where(eq(channels.id, channel.id))
     await expect(read()).rejects.toMatchObject({ status: 409, code: 'channel_inactive' })
+  })
+
+  it('lists and answers invitations to be co-author for its own tenant, and accepts none while paused', async () => {
+    const channel = await connect()
+    const answer = (accept: boolean, organizationId = org) => answerInvite(context, organizationId, channel.id, '900', { accept, byUserId: 'user-1' })
+    await expect(listInvites(context, org, channel.id)).rejects.toMatchObject({ status: 409, code: 'not_supported' })
+    await expect(answer(true)).rejects.toMatchObject({ status: 409, code: 'not_supported' })
+    const invites = [{ mediaExternalId: '900', authorHandle: 'anna', text: 'Insieme', media: null }]
+    let read = async (): Promise<CollaborationInvites | { refused: string | null }> => ({ invites, more: false })
+    let outcome: HideCommentOutcome = { kind: 'done' }
+    const asked: AnswerInviteInput[] = []
+    Object.assign(adapter, { limits: () => ({ maxLength: 100, maxMedia: 2, takesInvites: true as const }), collaborationInvites: () => read(),
+      answerCollaborationInvite: async (_app: unknown, input: AnswerInviteInput) => { asked.push(input); return outcome } })
+    expect((await listChannels(context, org))[0]).toMatchObject({ takesInvites: true })
+    expect(await listInvites(context, org, channel.id)).toEqual({ invites, more: false })
+    await setPublishing(context, org, true, [])
+    await expect(answer(true)).rejects.toMatchObject({ status: 409, code: 'paused' })
+    expect(await answer(false)).toEqual({ invite: { mediaExternalId: '900', accepted: false } })
+    await setPublishing(context, org, false, [])
+    expect(await answer(true)).toEqual({ invite: { mediaExternalId: '900', accepted: true } })
+    expect(asked).toMatchObject([{ token: 'token-secret', mediaExternalId: '900', accept: false }, { accept: true }])
+    const log = await db.select({ kind: events.kind, detail: events.detail }).from(events).where(like(events.kind, 'collaboration_invite.%')).orderBy(events.id)
+    expect(log).toEqual(['declined', 'accepted'].map(kind => ({ kind: `collaboration_invite.${kind}`, detail: { mediaExternalId: '900', byUserId: 'user-1' } })))
+
+    outcome = { kind: 'failed', retryable: false, code: 'comment_gone', detail: 'Gone' }
+    await expect(answer(true)).rejects.toMatchObject({ status: 409, code: 'invite_gone' })
+    outcome = { kind: 'failed', retryable: true, code: 'platform_error', detail: 'Lost' }
+    await expect(answer(true)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    read = async () => ({ refused: 'instagram_basic' })
+    await expect(listInvites(context, org, channel.id)).rejects.toMatchObject({ code: 'missing_permission', detail: { permission: 'instagram_basic' } })
+    read = async () => { throw new Error('boom') }
+    await expect(listInvites(context, org, channel.id)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    await expect(answer(true, 'org-other')).rejects.toMatchObject({ status: 404 })
+    await expect(listInvites(context, 'org-other', channel.id)).rejects.toMatchObject({ status: 404 })
+    await db.update(channels).set({ status: 'needs_reauth' }).where(eq(channels.id, channel.id))
+    await expect(answer(false)).rejects.toMatchObject({ status: 409, code: 'channel_inactive' })
   })
 
   it('posts the first comment once, after the post, and never again', async () => {

@@ -49,6 +49,8 @@ export interface ChannelView {
   takesMusic?: true
   /** The platform says who follows or watches it (src/audience.ts); absent where not. */
   showsAudience?: true
+  /** Others can invite it to be co-author of their post, and it can answer (src/collaboration-invites.ts); absent where not. */
+  takesInvites?: true
   /** A reel can be tried on people who do not follow the account first (`settings.trial`); absent where not. */
   takesTrial?: true
   /** A post can go out without telling the subscribers (`settings.notifySubscribers`); absent where it cannot say. */

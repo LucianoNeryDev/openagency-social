@@ -396,6 +396,8 @@ export interface ChannelLimits {
   takesMusic?: true
   /** The platform says who follows or watches the account (`audience`); absent where not. */
   showsAudience?: true
+  /** Others can invite the account to be co-author of their post, and it can answer (`collaborationInvites`); absent where not. */
+  takesInvites?: true
   /** A reel can be tried on people who do not follow the account first (`settings.trial`); absent where not. */
   takesTrial?: true
   /** A post can go out without telling the subscribers (`settings.notifySubscribers: false`); absent where it cannot say. */
@@ -442,6 +444,22 @@ export interface AudiencePart {
   /** `percent` of all who were counted. */
   unit: 'people' | 'percent' | 'views'
   groups: AudienceGroup[]
+}
+
+/** An invitation to be co-author of somebody else's post, still to be answered. `text`: the post's; `media`: its file, at an address that ends. */
+export interface CollaborationInvite {
+  mediaExternalId: string
+  authorHandle: string | null
+  text: string
+  media: { url: string, kind: 'photo' | 'video' } | null
+}
+/** `more`: there are others the read did not reach. */
+export interface CollaborationInvites { invites: CollaborationInvite[], more: boolean }
+export interface AnswerInviteInput {
+  channel: ChannelTarget
+  token: string
+  mediaExternalId: string
+  accept: boolean
 }
 
 /** Who follows a channel now, or who watched it in the last `days`. A part the platform does not give, or not for so few people, is null. */
@@ -1080,6 +1098,10 @@ export interface PlatformAdapter {
    * throws as `metrics` does.
    */
   audience?(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token'>): Promise<PlatformAudience | { refused: string | null }>
+  /** Invitations waiting for the account (only kinds that say `ChannelLimits.takesInvites`); `refused` as `audience` says it. Reads only; throws as `metrics` does. */
+  collaborationInvites?(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token'>): Promise<CollaborationInvites | { refused: string | null }>
+  /** Accepts one, which puts the post on the account's profile, or declines it. `comment_gone`: the platform does not find it. */
+  answerCollaborationInvite?(app: ResolvedProviderApp | null, input: AnswerInviteInput): Promise<HideCommentOutcome>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
   findReply?(app: ResolvedProviderApp | null, input: FindReplyInput): Promise<FindReplyOutcome>
   /** Reads up a deep thread to its top-level comment (where `ReplyRules.deepThreads`). Reads only. */

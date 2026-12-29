@@ -11,6 +11,7 @@ import { editPostSchema } from '../post-editing.js'
 import { messageSubmissionSchema } from '../messages.js'
 import { replySubmissionSchema } from '../replies.js'
 import { engagementCommentSchema } from '../engagement.js'
+import { answerInviteSchema } from '../collaboration-invites.js'
 import { deleteMentionAnswerSchema, mentionAnswerSchema } from '../mention-answers.js'
 import { mentionRepostSchema } from '../mention-reposts.js'
 import { deleteMessageSchema } from '../message-changes.js'
@@ -89,6 +90,8 @@ export const operations: Operation[] = [
   { method: 'get', path: '/v1/tenants/:org/channel-metrics', tag: 'Analytics', summary: 'Account numbers and their history', query: queries.channelMetrics },
   { method: 'get', path: '/v1/tenants/:org/metrics/rollups', tag: 'Analytics', summary: 'Stored per-channel daily rollups', query: queries.metricsRollups },
   { method: 'get', path: '/v1/tenants/:org/outside-posts', tag: 'Comments', summary: 'Posts made outside the engine whose comments it reads' },
+  { method: 'get', path: '/v1/tenants/:org/channels/:channel/invites', tag: 'Comments', summary: 'Invitations to be co-author of a post of others, still to be answered' },
+  { method: 'put', path: '/v1/tenants/:org/channels/:channel/invites/:media', tag: 'Comments', summary: 'Accept or decline an invitation to be co-author', body: answerInviteSchema },
   { method: 'get', path: '/v1/tenants/:org/mentions', tag: 'Comments', summary: 'Posts of others that tag, mention or quote the accounts, newest first', query: queries.mentions },
   { method: 'post', path: '/v1/tenants/:org/mentions/:mention/answer', tag: 'Comments', summary: 'Answer a mention as the account', body: mentionAnswerSchema, status: 201, repeat: 200 },
   { method: 'post', path: '/v1/tenants/:org/mentions/:mention/answer/delete', tag: 'Comments', summary: 'Delete the answer sent to a mention', body: deleteMentionAnswerSchema },
