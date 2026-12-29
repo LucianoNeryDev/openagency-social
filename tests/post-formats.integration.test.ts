@@ -14,9 +14,10 @@ import { collectDueMetrics, metricsWindowMs } from '../src/metrics.js'
 import { channelAudience } from '../src/audience.js'
 import { channelAudio } from '../src/audio.js'
 import { answerInvite, listInvites } from '../src/collaboration-invites.js'
+import { readCollaborators } from '../src/collaborators.js'
 import { channelPlace } from '../src/places.js'
 import type {
-  AnswerInviteInput, AudioInput, AudioTrack, CollaborationInvites, ConnectedAccount, FirstCommentInput, HideCommentOutcome, MetricsInput, MetricsResult, Place, PlaceInput, PlatformAdapter, PlatformAudience, PublishOutcome, ReconcileOutcome, ReplyOutcome,
+  AnswerInviteInput, AudioInput, AudioTrack, CollaborationInvites, CollaboratorsOutcome, ConnectedAccount, DeletePostInput, FirstCommentInput, HideCommentOutcome, MetricsInput, MetricsResult, Place, PlaceInput, PlatformAdapter, PlatformAudience, PublishOutcome, ReconcileOutcome, ReplyOutcome,
 } from '../src/platforms/types.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
@@ -195,6 +196,33 @@ describe.skipIf(!required)('post formats on PostgreSQL 17', () => {
     await expect(listInvites(context, 'org-other', channel.id)).rejects.toMatchObject({ status: 404 })
     await db.update(channels).set({ status: 'needs_reauth' }).where(eq(channels.id, channel.id))
     await expect(answer(false)).rejects.toMatchObject({ status: 409, code: 'channel_inactive' })
+  })
+
+  it('says which of the co-authors a post invited accepted, for its own tenant', async () => {
+    const id = await published({ collaborators: ['Anna', 'bruno', 'carla'] })
+    const ask = (jobId = id, organizationId = org) => readCollaborators(context, jobId, { organizationId })
+    await expect(ask()).rejects.toMatchObject({ status: 409, code: 'not_supported' })
+    let outcome: CollaboratorsOutcome = { kind: 'ok', collaborators: [{ username: 'anna', status: 'accepted' }, { username: 'bruno', status: 'pending' }, { username: 'dario', status: 'accepted' }] }
+    const asked: DeletePostInput[] = []
+    Object.assign(adapter, { limits: () => ({ maxLength: 100, maxMedia: 2, maxCollaborators: 3, tellsCollaborators: true as const }), collaborators: async (_app: unknown, input: DeletePostInput) => { asked.push(input); return outcome } })
+    expect((await listChannels(context, org))[0]).toMatchObject({ tellsCollaborators: true })
+    // Only those this post invited, as they were written; one the platform leaves out is not called a refusal.
+    expect(await ask()).toEqual({ collaborators: [{ username: 'Anna', status: 'accepted' }, { username: 'bruno', status: 'pending' }, { username: 'carla', status: 'unlisted' }] })
+    expect(asked).toMatchObject([{ token: 'token-secret', postExternalId: (await read(id)).receipt!.externalId }])
+    outcome = { kind: 'failed', retryable: false, code: 'post_gone', detail: 'Gone' }
+    await expect(ask()).rejects.toMatchObject({ status: 409, code: 'post_gone' })
+    outcome = { kind: 'failed', retryable: true, code: 'platform_error', detail: 'Lost' }
+    await expect(ask()).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    // A permission this read alone misses does not stop the rest of what the channel does.
+    outcome = { kind: 'failed', retryable: false, code: 'missing_permission', permission: 'pages_read_engagement', detail: 'No' }
+    await expect(ask()).rejects.toMatchObject({ status: 409, code: 'missing_permission' })
+    expect((await db.select({ status: channels.status, refused: channels.refusedScopes }).from(channels).where(eq(channels.organizationId, org)))[0]).toEqual({ status: 'active', refused: [] })
+    await expect(ask(id, 'org-other')).rejects.toMatchObject({ status: 404 })
+    await expect(ask(await published({}))).rejects.toMatchObject({ status: 409, code: 'not_supported' })
+    await db.update(channels).set({ status: 'needs_reauth' }).where(eq(channels.organizationId, org))
+    await expect(ask()).rejects.toMatchObject({ status: 409, code: 'channel_inactive' })
+    await db.update(jobs).set({ deletedAt: now }).where(eq(jobs.id, id))
+    await expect(ask()).rejects.toMatchObject({ status: 409, code: 'post_gone' })
   })
 
   it('posts the first comment once, after the post, and never again', async () => {

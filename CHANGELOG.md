@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Which of the co-authors an Instagram post invited accepted** can be read
+  (`GET /v1/jobs/:id/collaborators`, `tellsCollaborators`,
+  [docs](docs/api.md#collaborators-on-instagram)), for accounts connected through a Facebook
+  Page. Read when asked, never stored. No migration and no new permission.
 - **An invitation to be co-author of somebody else's Instagram post can be accepted or
   declined** (`GET` and `PUT …/channels/:channel/invites`,
   [docs](docs/api.md#invitations-to-be-co-author)), for accounts connected through a

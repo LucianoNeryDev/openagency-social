@@ -982,12 +982,13 @@ describe('Instagram invitations to be co-author', () => {
   it('lists them with the post as it can be shown', async () => {
     const { adapter, calls } = fakeGraph([json({ data: [
       { media_id: '900', media_owner_username: 'anna', caption: 'Insieme', media_url: 'https://scontent.cdninstagram.com/v/a.mp4?x=1' },
-      { media_id: '901', media_url: 'http://scontent.cdninstagram.com/b.jpg' }, { media_id: '902', media_url: 'https://scontent.cdninstagram.com/c.jpg?x=1' }],
+      { media_id: '901', media_url: 'http://scontent.cdninstagram.com/b.jpg' }, { media_id: '902', media_url: 'https://scontent.cdninstagram.com/c.jpg?x=1' }, { media_id: '903', media_url: 'https://elsewhere.example/d.jpg' }],
     paging: { cursors: { after: 'c' }, next: 'https://graph.facebook.com/next' } })])
     expect(await adapter.collaborationInvites(app, { channel: account, token })).toEqual({ more: true, invites: [
       { mediaExternalId: '900', authorHandle: 'anna', text: 'Insieme', media: { url: 'https://scontent.cdninstagram.com/v/a.mp4?x=1', kind: 'video' } },
       { mediaExternalId: '901', authorHandle: null, text: '', media: null },
-      { mediaExternalId: '902', authorHandle: null, text: '', media: { url: 'https://scontent.cdninstagram.com/c.jpg?x=1', kind: 'photo' } }] })
+      { mediaExternalId: '902', authorHandle: null, text: '', media: { url: 'https://scontent.cdninstagram.com/c.jpg?x=1', kind: 'photo' } },
+      { mediaExternalId: '903', authorHandle: null, text: '', media: null }] })
     expect(calls[0]!.url.pathname).toMatch(new RegExp(`/${account.externalId}/collaboration_invites$`))
     expect(await fakeGraph([json({ data: [] })]).adapter.collaborationInvites(app, { channel: account, token })).toEqual({ invites: [], more: false })
     // A refusal is not an empty list; a Page is never asked.
@@ -1006,5 +1007,17 @@ describe('Instagram invitations to be co-author', () => {
     expect(await fakeGraph([() => { throw new Error('socket hang up') }]).adapter.answerCollaborationInvite(app, answer(true))).toMatchObject({ kind: 'failed', retryable: true })
     expect(await fakeGraph([json({ success: false })]).adapter.answerCollaborationInvite(app, answer(true))).toMatchObject({ kind: 'failed' })
     expect(await fakeGraph([graphError(400, 100, { error_subcode: 33 })]).adapter.answerCollaborationInvite(app, answer(true))).toMatchObject({ kind: 'failed', code: 'comment_gone' })
+  })
+  it('says which of the co-authors a post invited accepted', async () => {
+    const input = { channel: account, token, postExternalId: '900' }
+    // The second is written as in the example of Meta's own page.
+    const { adapter, calls } = fakeGraph([json({ data: [{ id: '1', username: 'anna', invite_status: 'Accepted' }, { id: '2', username: 'bruno', invite_status: 'Accpeted' }, { id: '3', username: 'carla', invite_status: 'Pending' },
+      { id: '4', username: 'dario', invite_status: 'Declined' }] })])
+    expect(await adapter.collaborators(app, input)).toEqual({ kind: 'ok', collaborators: [{ username: 'anna', status: 'accepted' }, { username: 'bruno', status: 'accepted' }, { username: 'carla', status: 'pending' }] })
+    expect([calls[0]!.method, calls[0]!.url.pathname.endsWith('/900/collaborators')]).toEqual(['GET', true])
+    expect(await fakeGraph([graphError(400, 100, { error_subcode: 33 })]).adapter.collaborators(app, input)).toMatchObject({ kind: 'failed', code: 'post_gone' })
+    expect(await fakeGraph([graphError(500, 2)]).adapter.collaborators(app, input)).toMatchObject({ kind: 'failed', retryable: true })
+    expect(await adapter.collaborators(app, { ...input, channel: page })).toMatchObject({ kind: 'failed', code: 'not_supported' })
+    expect([adapter.limits('instagram_account').tellsCollaborators, adapter.limits('facebook_page').tellsCollaborators]).toEqual([true, undefined])
   })
 })

@@ -6,6 +6,7 @@ import { learnedListQuery, learnedScopeQuery, learnedUpdateSchema } from '../ans
 import { retryFollowUpSchema } from '../jobs/follow-ups.js'
 import { resolveJobSchema, retryJobSchema } from '../jobs/service.js'
 import { deletePostSchema } from '../post-deletion.js'
+import { readCollaboratorsSchema } from '../collaborators.js'
 import { readPostCommentsSchema, setPostCommentsSchema } from '../post-comments.js'
 import { editPostSchema } from '../post-editing.js'
 import { messageSubmissionSchema } from '../messages.js'
@@ -157,6 +158,7 @@ export const operations: Operation[] = [
   { method: 'post', path: '/v1/jobs/:id/edit', tag: 'Jobs', summary: 'Replace the text of a published post on the platform', body: editPostSchema },
   { method: 'get', path: '/v1/jobs/:id/comments', tag: 'Jobs', summary: 'Whether people can comment on a published post', query: readPostCommentsSchema },
   { method: 'put', path: '/v1/jobs/:id/comments', tag: 'Jobs', summary: 'Turn the comments of a published post off or on', body: setPostCommentsSchema },
+  { method: 'get', path: '/v1/jobs/:id/collaborators', tag: 'Jobs', summary: 'Which co-authors a published post invited accepted', query: readCollaboratorsSchema },
 ]
 
 function jsonSchema(schema: Schema) {

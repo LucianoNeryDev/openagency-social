@@ -8,6 +8,7 @@ import {
   setResponseHeader, setResponseHeaders, setResponseStatus, type EventHandlerRequest, type H3Event,
 } from 'h3'
 import { channelAudience } from '../audience.js'
+import { readCollaborators, readCollaboratorsSchema } from '../collaborators.js'
 import { answerInvite, answerInviteSchema, inviteMediaId, listInvites } from '../collaboration-invites.js'
 import { channelAudio } from '../audio.js'
 import { z, ZodError } from 'zod'
@@ -477,6 +478,9 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     readPostCommentsSchema.parse(getQuery(event)))))
   router.put('/v1/jobs/:id/comments', authed(async event => setPostComments(context, z.uuid().parse(getRouterParam(event, 'id')),
     setPostCommentsSchema.parse(await readJson(event)))))
+  // Which of the accounts invited as co-authors accepted: read from the platform.
+  router.get('/v1/jobs/:id/collaborators', authed(async event => readCollaborators(context, z.uuid().parse(getRouterParam(event, 'id')),
+    readCollaboratorsSchema.parse(getQuery(event)))))
   router.post('/v1/jobs/:id/follow-up/retry', authed(async event => retryFollowUp(context, z.uuid().parse(getRouterParam(event, 'id')),
     retryFollowUpSchema.parse(await readJson(event)))))
   router.post('/v1/jobs/:id/retry', authed(async event => retryJob(context, z.uuid().parse(getRouterParam(event, 'id')),

@@ -1,7 +1,8 @@
 import { z } from 'zod'
-import type { AnswerInviteInput, CollaborationInvite, CollaborationInvites, HideCommentOutcome } from '../types.js'
+import type { AnswerInviteInput, CollaborationInvite, CollaborationInvites, CollaboratorsOutcome, DeletePostInput, HideCommentOutcome } from '../types.js'
 import type { GraphCall, GraphClient } from './graph.js'
-import { classifyReply, switched } from './replies.js'
+import { isMessageMedia } from './media.js'
+import { classifyReply, ofPost, switched } from './replies.js'
 
 // Invitations to be co-author of somebody else's post
 // (https://developers.facebook.com/docs/instagram-platform/instagram-api-with-facebook-login/collaboration
@@ -16,11 +17,10 @@ const invitesSchema = z.object({
   paging: z.object({ next: optionalText }).nullish(),
 })
 
-/** The file as it can be shown: a reel's is a video. */
+/** The file as it can be shown, from Meta's own media hosts alone: a reel's is a video. */
 function media(value: string | null | undefined): CollaborationInvite['media'] {
-  if (!value || value.length > 4_000 || !URL.canParse(value)) return null
-  const url = new URL(value)
-  return url.protocol === 'https:' ? { url: value, kind: /\.(?:mp4|mov)$/i.test(url.pathname) ? 'video' : 'photo' } : null
+  if (!value || value.length > 4_000 || !isMessageMedia(value)) return null
+  return { url: value, kind: /\.(?:mp4|mov)$/i.test(new URL(value).pathname) ? 'video' : 'photo' }
 }
 
 export async function instagramInvites(graph: GraphClient, call: GraphCall, userId: string, permission: string): Promise<CollaborationInvites | { refused: string | null }> {
@@ -41,4 +41,22 @@ export async function instagramInvites(graph: GraphClient, call: GraphCall, user
 /** Said twice, the same answer ends the same way as once: whether Instagram refuses the second is not documented. */
 export function answerInstagramInvite(graph: GraphClient, call: GraphCall, input: AnswerInviteInput, permission: string): Promise<HideCommentOutcome> {
   return switched(permission, () => graph.request('POST', `/${input.channel.externalId}/collaboration_invites`, { ...call, form: { media_id: input.mediaExternalId, accept: String(input.accept) } }))
+}
+
+const collaboratorsSchema = z.object({ data: z.array(z.object({ username: z.string().max(200), invite_status: z.string().max(50) })).max(100) })
+
+/**
+ * Who a post of the account's own invited as co-authors, and who accepted
+ * (https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/collaborators,
+ * read 2026-12-29). The page names two statuses, `Accepted` and `Pending`, and
+ * its own example writes `Accpeted`; it does not say what becomes of who declined.
+ */
+export async function instagramCollaborators(graph: GraphClient, call: GraphCall, input: DeletePostInput, permission: string): Promise<CollaboratorsOutcome> {
+  let collaborators: Extract<CollaboratorsOutcome, { kind: 'ok' }>['collaborators'] = []
+  const outcome = await switched(permission, async () => {
+    const { data } = collaboratorsSchema.parse(await graph.request('GET', `/${input.postExternalId}/collaborators`, call))
+    collaborators = data.flatMap(({ username, invite_status: status }) => /^(?:acc|pend)/i.test(status) ? [{ username, status: /^acc/i.test(status) ? 'accepted' as const : 'pending' as const }] : [])
+    return { success: true }
+  })
+  return outcome.kind === 'done' ? { kind: 'ok', collaborators } : ofPost(outcome)
 }

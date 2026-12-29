@@ -388,6 +388,8 @@ export interface ChannelLimits {
   firstCommentMaxLength?: number
   /** How many accounts a post can invite as co-authors (`settings.collaborators`); absent where none. */
   maxCollaborators?: number
+  /** The platform says which of them accepted (`collaborators`); absent where not. */
+  tellsCollaborators?: true
   /** How many people a single photo, a reel or a story can tag (`settings.userTags`); absent where none. */
   maxUserTags?: number
   /** A post can say the place it is at (`settings.location`), which `place` names; absent where not. */
@@ -685,6 +687,8 @@ export type LikeCommentOutcome = HideCommentOutcome
 
 /** Whether people can comment on a post now; `post_gone`: the platform does not find it. */
 export type CommentsOpenOutcome = { kind: 'ok', open: boolean } | Extract<HideCommentOutcome, { kind: 'failed' }>
+/** The co-authors of a post the platform names, and whether each accepted; `post_gone`: it does not find the post. */
+export type CollaboratorsOutcome = { kind: 'ok', collaborators: Array<{ username: string, status: 'accepted' | 'pending' }> } | Extract<HideCommentOutcome, { kind: 'failed' }>
 export interface SetCommentsOpenInput extends DeletePostInput {
   open: boolean
   /** Whom the post was published for (`replyAudience`): opening it again goes back to them. Absent: everybody. */
@@ -1100,6 +1104,8 @@ export interface PlatformAdapter {
   audience?(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token'>): Promise<PlatformAudience | { refused: string | null }>
   /** Invitations waiting for the account (only kinds that say `ChannelLimits.takesInvites`); `refused` as `audience` says it. Reads only; throws as `metrics` does. */
   collaborationInvites?(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token'>): Promise<CollaborationInvites | { refused: string | null }>
+  /** The accounts a post of the channel's invited as co-authors (only kinds that say `ChannelLimits.tellsCollaborators`). Reads only. */
+  collaborators?(app: ResolvedProviderApp | null, input: DeletePostInput): Promise<CollaboratorsOutcome>
   /** Accepts one, which puts the post on the account's profile, or declines it. `comment_gone`: the platform does not find it. */
   answerCollaborationInvite?(app: ResolvedProviderApp | null, input: AnswerInviteInput): Promise<HideCommentOutcome>
   /** Looks under the comment for a reply the channel's own account wrote with this text, for an uncertain send. */
