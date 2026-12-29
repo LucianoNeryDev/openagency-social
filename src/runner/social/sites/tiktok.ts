@@ -159,6 +159,8 @@ export const tiktokMessages: MessageSite = {
   inboxUrl: () => 'https://www.tiktok.com/messages',
   path: () => '/messages',
   inbox: '[data-e2e="dm-new-conversation-item"], [data-e2e="chat-list-item"]',
+  // An account with no messages shows a paragraph in place of the list.
+  empty: /le tue chat si troveranno qui|your chats will appear here/i,
   conversation: {
     item: '[data-e2e="dm-new-conversation-item"], [data-e2e="chat-list-item"]',
     openToIdentify: 10,
