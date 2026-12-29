@@ -340,6 +340,36 @@ describe('Threads numbers', () => {
     await expect(threads([refused(100, 'gone', 400, { error_subcode: 33 }), json({ data: [{ id: '101' }] })]).adapter.metrics(app, input)).rejects.toBeInstanceOf(PostGone)
   })
 
+  it('reads how a post\'s poll goes, and only then asks for it', async () => {
+    const numbers = json({ data: [{ name: 'views', period: 'lifetime', values: [{ value: 90 }] }] })
+    const rest = { values: { views: 90 }, unavailable: ['likes', 'comments', 'shares'] }
+    const input = { channel, token, externalId: '100', poll: true }
+    const attached = (over: object = {}) => json({ id: '100', poll_attachment: { option_a: 'Pizza', option_b: 'Pane', option_a_votes_percentage: 0.3, option_b_votes_percentage: 0.7,
+      total_votes: 10, expiration_timestamp: '2026-12-29T10:00:00+0000', ...over } })
+    const { adapter, calls } = threads([numbers, attached()])
+    expect(await adapter.metrics(app, input)).toEqual({ ...rest, poll: { options: [{ text: 'Pizza', share: 0.3 }, { text: 'Pane', share: 0.7 }], votes: 10, closesAt: '2026-12-29T10:00:00.000Z' } })
+    expect(calls[1]!.request).toBe('GET /v1.0/100')
+    expect(calls[1]!.url.searchParams.get('fields')).toMatch(/^id,poll_attachment\{option_a,.*option_d_votes_percentage,total_votes,expiration_timestamp\}$/)
+    // Parts of 100, should Threads send them; what it leaves out is not made up.
+    expect((await threads([numbers, attached({ option_a_votes_percentage: 30, option_b_votes_percentage: 70, total_votes: undefined, expiration_timestamp: 'soon' })]).adapter.metrics(app, input)).poll)
+      .toEqual({ options: [{ text: 'Pizza', share: 0.3 }, { text: 'Pane', share: 0.7 }], votes: null, closesAt: null })
+    expect((await threads([numbers, attached({ option_a_votes_percentage: 1, option_b_votes_percentage: 0 })]).adapter.metrics(app, input)).poll!.options.map(option => option.share)).toEqual([1, 0])
+    // A share left out is not a 0%, unless nobody voted.
+    expect(await threads([numbers, attached({ option_b_votes_percentage: undefined })]).adapter.metrics(app, input)).toEqual(rest)
+    expect(await threads([numbers, attached({ option_a_votes_percentage: null, option_b_votes_percentage: null, total_votes: null })]).adapter.metrics(app, input)).toEqual(rest)
+    expect((await threads([numbers, attached({ option_a_votes_percentage: undefined, option_b_votes_percentage: undefined, total_votes: 0 })]).adapter.metrics(app, input)).poll)
+      .toMatchObject({ options: [{ share: 0 }, { share: 0 }], votes: 0 })
+    // Without results the numbers stay; a limit is still the reader's to wait for.
+    for (const answer of [json({ id: '100' }), refused(10), new Error('socket hang up')]) expect(await threads([numbers, answer]).adapter.metrics(app, input)).toEqual(rest)
+    await expect(threads([numbers, refused(4)]).adapter.metrics(app, input)).rejects.toBeInstanceOf(RateLimited)
+    // A login refused after the numbers does not throw them away, and is told.
+    for (const code of [190, 102]) expect(await threads([numbers, refused(code)]).adapter.metrics(app, input)).toEqual({ ...rest, loginEnded: true })
+    await expect(threads([refused(190)]).adapter.metrics(app, input)).rejects.toBeInstanceOf(ReauthRequired)
+    const plain = threads([numbers])
+    expect(await plain.adapter.metrics(app, { ...input, poll: false })).toEqual(rest)
+    expect(plain.calls).toHaveLength(1)
+  })
+
   it('reads the account\'s followers and its last full day', async () => {
     const { adapter, calls } = threads([json({ data: [{ name: 'followers_count', total_value: { value: 1_200 } }] }),
       json({ data: [{ name: 'views', values: [{ value: 40, end_time: '2026-12-25T08:00:00+0000' }, { value: 55, end_time: '2026-12-26T08:00:00+0000' }, { value: 3, end_time: '2026-12-27T08:00:00+0000' }] }] })])

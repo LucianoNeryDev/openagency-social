@@ -1,6 +1,6 @@
 import type { LengthUnit } from '../text-length.js'
 import type {
-  AttemptUpload, ChannelKind, ChannelMetricName, ChannelMetricValues, DayMetricValues, MentionKind, MessageAttachment, MessagingPlatform, MetricName, MetricValues, Platform, ProviderAppSettings,
+  AttemptUpload, ChannelKind, ChannelMetricName, ChannelMetricValues, DayMetricValues, MentionKind, MessageAttachment, MessagingPlatform, MetricName, MetricValues, Platform, PollResults, ProviderAppSettings,
 } from '../db/schema.js'
 
 /** A provider app with its secret resolved from the environment. */
@@ -221,6 +221,8 @@ export interface MetricsInput {
   slowDown?: (limit: RateLimited) => void
   /** The job's `settings.format`, when it named one (a story's numbers are read differently, and only for a day). */
   format?: string
+  /** Whether the post carries a poll (`settings.poll`): its results are read too, where the platform tells them. */
+  poll?: boolean
   /** When the post was due: a story's numbers end 24 hours after it. */
   publishedAt?: Date
   /** First complete day (YYYY-MM-DD) the platform's day numbers are requested from: the day after the last one held, else the publish day. */
@@ -231,6 +233,10 @@ export interface MetricsResult {
   values: MetricValues
   /** Metrics the grant may not read (a missing permission), or that the platform does not report for this post. */
   unavailable: MetricName[]
+  /** How its poll goes; absent when it has none, and when this read could not tell. */
+  poll?: PollResults
+  /** The platform refused the login itself after the numbers were read: they are kept, and the channel needs a new login. */
+  loginEnded?: true
   /**
    * The platform reports nothing more for this post (a story after 24 hours):
    * the numbers read so far stay, and the post is not read again.
@@ -702,6 +708,13 @@ export interface DeleteReplyInput {
 /** `comment_gone`: the platform no longer knows the reply, or does not say so apart from another refusal; the caller looks. */
 export type DeleteReplyOutcome = HideCommentOutcome
 
+export interface EditReplyInput extends DeleteReplyInput {
+  /** What it says from now on. */
+  text: string
+}
+/** `comment_gone`: the platform does not find the reply. */
+export type EditReplyOutcome = HideCommentOutcome
+
 export interface DeletePostInput {
   channel: ChannelTarget
   token: string
@@ -1026,6 +1039,10 @@ export interface PlatformAdapter {
    * permission as `replyRules`. Absent where the engine cannot.
    */
   deleteReply?(app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome>
+  /** Whether `editReply` works on this kind, on a platform whose kinds differ; absent: on every kind. */
+  editsReplies?(kind: ChannelKind): boolean
+  /** Replaces the text of a reply sent from the channel, with the permission replies need. The same text twice is the same as once. Absent where a reply cannot be changed. */
+  editReply?(app: ResolvedProviderApp | null, input: EditReplyInput): Promise<EditReplyOutcome>
   /** Which posts `deletePost` and `editPost` take on this channel kind; null when none. */
   postChangeRules?(kind: ChannelKind): PostChangeRules | null
   /** Deletes a post the engine published on the channel; nothing brings it back. Absent where the engine cannot. */

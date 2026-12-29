@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **How a Threads poll goes is read with the post's numbers** (`poll`, [docs](docs/api.md)):
+  each answer's share, the votes and when it closes. Migration 0067 adds a nullable
+  column. Instagram documents no way to read a poll's results. Not yet tried on a live
+  account.
 - **A YouTube video can go out without telling the subscribers**, as in YouTube Studio
   (`settings.notifySubscribers: false`, [docs](docs/api.md)): for a channel that uploads
   several at once. `choosesNotification` says which channels take it. No migration. Not yet
@@ -12,6 +16,10 @@
   No migration and no new permission. Not yet tried on a live account.
 - A channel says which permission liking comments still needs (`likesPermission`,
   [docs](docs/api.md)), so a dashboard can tell it from a platform without likes. No migration.
+- **The text of a sent reply can be changed** on Facebook Pages and YouTube
+  (`POST /v1/tenants/:org/replies/:requestKey/edit`, [docs](docs/api.md#editing-a-reply)),
+  as with a comment of one's own; `editsReplies` says which channels take it. No migration
+  and no new permission. Not yet tried on a live account.
 - **A channel says which permissions its login left out** of those reading its statistics
   and comments takes (`missingReads`, [docs](docs/api.md)), so a dashboard can say why
   numbers or comments are missing. No migration and no new permission.

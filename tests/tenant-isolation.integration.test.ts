@@ -191,6 +191,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
       sendAt: now.toISOString() } })
     await notFound('POST /v1/tenants/:org/replies/:key/cancel', tenantB(`/replies/${ids.replyKey}/cancel`))
     await notFound('POST /v1/tenants/:org/replies/:key/resolve', tenantB(`/replies/${ids.replyKey}/resolve`), { body: { outcome: 'sent' } })
+    await notFound('POST /v1/tenants/:org/replies/:key/edit', tenantB(`/replies/${ids.replyKey}/edit`), { body: { text: 'Ciao', byUserId: 'user-b' } })
     await notFound('POST /v1/tenants/:org/replies/:key/delete', tenantB(`/replies/${ids.replyKey}/delete`), { body: { byUserId: 'user-b' } })
     const [mentionA] = await db.select({ id: mentions.id }).from(mentions).where(eq(mentions.externalId, 'mention-a'))
     const answerDigestB = mentionAnswerDigest(mentionA!.id, replyText)

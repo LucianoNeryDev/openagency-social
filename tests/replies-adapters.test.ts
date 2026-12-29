@@ -233,6 +233,22 @@ describe('Meta replies', () => {
     }
   })
 
+  it('replaces the text of a Page\'s reply, and of no other', async () => {
+    const input = { channel: page, token: 'token-abc', replyExternalId: '1_2_3', text: 'Grazie, a presto!' }
+    const { calls, adapter } = meta([json({ success: true })])
+    expect(await adapter.editReply(metaApp, input)).toEqual({ kind: 'done' })
+    expect(calls.map(call => [call.method, call.url.pathname])).toEqual([['POST', '/v26.0/1_2_3']])
+    expect(String(calls[0]!.body)).toContain('message=Grazie')
+    const cases: Array<[Reply, Record<string, unknown>]> = [
+      [timeout, { retryable: true, code: 'platform_error' }],
+      [graphError(403, 200), { retryable: false, code: 'not_allowed' }],
+      [graphError(400, 100, { error_subcode: 33 }), { retryable: false, code: 'comment_gone' }],
+    ]
+    for (const [answer, expected] of cases) expect(await meta([answer]).adapter.editReply(metaApp, input)).toMatchObject({ kind: 'failed', ...expected })
+    expect(adapter.editsReplies('instagram_account')).toBe(false)
+    expect(await meta([]).adapter.editReply(metaApp, { ...input, channel: igAccount })).toMatchObject({ code: 'not_supported' })
+  })
+
   it('deletes a Page\'s post, and counts one it does not find as gone only when it can read the Page\'s others', async () => {
     const input = { channel: page, token: 'token-abc', postExternalId: `${page.externalId}_77` }
     const { calls, adapter } = meta([json({ success: true })])
@@ -518,6 +534,21 @@ describe('YouTube replies', () => {
       [googleError(403, 'quotaExceeded'), { retryable: false, code: 'quota_exceeded' }],
     ]
     for (const [answer, expected] of cases) expect(await youtube([answer]).adapter.deleteReply(googleApp, input)).toMatchObject({ kind: 'failed', ...expected })
+  })
+
+  it('replaces the text of a reply of the channel', async () => {
+    const { adapter, calls } = youtube([json({ id: 'Ug1.r1' })])
+    const input = { channel: ytChannel, token: 'token-abc', replyExternalId: 'Ug1.r1', text: 'Grazie, a presto!' }
+    expect(await adapter.editReply(googleApp, input)).toEqual({ kind: 'done' })
+    expect([calls[0]!.method, calls[0]!.url.href]).toEqual(['PUT', 'https://www.googleapis.com/youtube/v3/comments?part=snippet'])
+    expect(JSON.parse(String(calls[0]!.body))).toEqual({ id: 'Ug1.r1', snippet: { textOriginal: 'Grazie, a presto!' } })
+    const cases: Array<[Reply, Record<string, unknown>]> = [
+      [timeout, { retryable: true, code: 'platform_error' }],
+      [googleError(404, 'commentNotFound'), { retryable: false, code: 'comment_gone' }],
+      [googleError(403, 'forbidden'), { retryable: false, code: 'not_allowed' }],
+      [googleError(403, 'quotaExceeded'), { retryable: false, code: 'quota_exceeded' }],
+    ]
+    for (const [answer, expected] of cases) expect(await youtube([answer]).adapter.editReply(googleApp, input)).toMatchObject({ kind: 'failed', ...expected })
   })
 
   it('deletes a video of the channel, one already gone included', async () => {

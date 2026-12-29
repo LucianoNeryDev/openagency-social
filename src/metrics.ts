@@ -88,6 +88,7 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
         spendCall: () => budget?.spend(channel), slowDown: slowDown.note, publishedAt: job.publishAt,
         dayFrom: lastDay ? nextDay(lastDay) : pacificDay(job.publishAt),
         ...(formatOf(job.payload.settings) ? { format: formatOf(job.payload.settings)! } : {}),
+        ...(Array.isArray(job.payload.settings?.poll) ? { poll: true } : {}),
       })
       const finished = clock(context)
       if (result.final) {
@@ -105,6 +106,7 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
       await context.db.transaction(async transaction => {
         const watched = await webhookWatches(transaction, job.organizationId, channel.id, 'post.metrics.changed')
         const values = { values: result.values, unavailable: [...new Set(result.unavailable)], collectedAt: finished,
+          ...(result.poll ? { poll: { ...result.poll, readAt: finished.toISOString() } } : {}),
           nextCollectAt: (watched ? nextWatchedCollection : nextCollection)(job.publishAt, finished), failureCount: 0, lastError: null, updatedAt: finished }
         await transaction.insert(postMetrics).values({ ...base, ...values }).onConflictDoUpdate({ target: postMetrics.jobId, set: values })
         await transaction.insert(postMetricSamples).values({ ...base, collectedAt: finished, values: result.values })
@@ -120,6 +122,7 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
       })
       // The read worked, but the platform's usage says to slow down: the channel waits before Meta starts refusing.
       await slowDown.apply(context.db, channel, finished)
+      if (result.loginEnded) await markNeedsReauth(context, channel, 'read_refused')
       collected++
     } catch (error) {
       if (error instanceof RateLimited) {
@@ -151,7 +154,7 @@ export async function readMetrics(context: EngineContext, organizationId: string
   const rows = await context.db.select().from(postMetrics)
     .where(and(eq(postMetrics.organizationId, organizationId), inArray(postMetrics.jobId, jobIds), isNotNull(postMetrics.collectedAt)))
   return rows.map(row => ({ jobId: row.jobId, channelId: row.channelId, values: row.values, unavailable: row.unavailable,
-    collectedAt: row.collectedAt!.toISOString() }))
+    ...(row.poll ? { poll: row.poll } : {}), collectedAt: row.collectedAt!.toISOString() }))
 }
 
 /** Samples of each job, oldest first; jobs of other tenants are left out. */
