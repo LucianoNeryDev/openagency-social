@@ -316,6 +316,9 @@ describe('Threads mentions', () => {
     expect(calls[0]!.form).toMatchObject({ media_type: 'TEXT', text: 'Grazie!', reply_to_id: '900' })
     expect(calls.map(call => call.request)).toEqual([`POST /v1.0/${user}/threads`, 'GET /v1.0/10', `POST /v1.0/${user}/threads_publish`])
     const lost = threads([json({ id: '10' }), ready, new Error('socket hang up')])
+    const deleting = threads([json({ success: true, deleted_id: '100' })])
+    expect(await deleting.adapter.deleteMentionAnswer(app, { channel: named, token, mentionExternalId: '900', answerExternalId: '100' })).toEqual({ kind: 'done' })
+    expect(deleting.calls.map(call => call.request)).toEqual(['DELETE /v1.0/100'])
     expect(await lost.adapter.answerMention(app, { channel: named, token, mentionExternalId: '900', text: 'Grazie!' })).toMatchObject({ kind: 'uncertain' })
   })
 

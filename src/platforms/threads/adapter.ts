@@ -21,7 +21,7 @@ import {
   ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelCredential,
   type ChannelLimits, type ChannelTarget, type ConnectedAccount, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome,
   type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo,
-  type MentionAnswerInput, type MentionRepostInput, type MentionsResult, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformPostType, type PlatformResponse, type PublishingQuota, type PublishInput,
+  type DeleteMentionAnswerInput, type MentionAnswerInput, type MentionRepostInput, type MentionsResult, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformPostType, type PlatformResponse, type PublishingQuota, type PublishInput,
   type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyAudience, type ReplyInput, type ReplyOutcome, type ReadPermissions, type ResolvedProviderApp, type ResponsesInput,
   type ResponsesResult, type ThreadPostInput,
 } from '../types.js'
@@ -466,6 +466,10 @@ export class ThreadsAdapter implements PlatformAdapter {
     return this.answer({ token: input.token }, input.channel.externalId, input.mentionExternalId, input.text)
   }
 
+  async deleteMentionAnswer(app: ResolvedProviderApp | null, input: DeleteMentionAnswerInput): Promise<DeleteReplyOutcome> {
+    return this.deleteReply(app, { channel: input.channel, token: input.token, replyExternalId: input.answerExternalId })
+  }
+
   mentionRepostPermission(kind: ChannelKind) {
     return kind === 'threads_profile' ? publishPermission : null
   }
@@ -639,6 +643,7 @@ export function withBrowser(api: ThreadsAdapter, browser: PlatformAdapter): Plat
     mentions: (app, input) => api.mentions(app, input),
     mentionAnswerRules: kind => api.mentionAnswerRules(kind),
     answerMention: (app, input) => api.answerMention(app, input),
+    deleteMentionAnswer: (app, input) => api.deleteMentionAnswer(app, input),
     mentionRepostPermission: kind => api.mentionRepostPermission(kind),
     repostMention: (app, input) => api.repostMention(app, input),
     responses: (app, input) => of(input.channel.kind).responses!(app, input),

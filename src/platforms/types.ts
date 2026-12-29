@@ -708,6 +708,14 @@ export interface DeleteReplyInput {
 /** `comment_gone`: the platform no longer knows the reply, or does not say so apart from another refusal; the caller looks. */
 export type DeleteReplyOutcome = HideCommentOutcome
 
+export interface DeleteMentionAnswerInput {
+  channel: ChannelTarget
+  token: string
+  mentionExternalId: string
+  /** The answer, which this engine wrote under it. */
+  answerExternalId: string
+}
+
 export interface EditReplyInput extends DeleteReplyInput {
   /** What it says from now on. */
   text: string
@@ -976,6 +984,8 @@ export interface PlatformAdapter {
   mentionAnswerRules?(kind: ChannelKind, mention: MentionKind): ReplyRules | null
   /** Answers a mention under it, as the account: a single write. */
   answerMention?(app: ResolvedProviderApp | null, input: MentionAnswerInput): Promise<ReplyOutcome>
+  /** Deletes an answer `answerMention` wrote; nothing brings it back. Same permission as the answer. Absent where the engine cannot: Instagram, where it is under a post of somebody else's. */
+  deleteMentionAnswer?(app: ResolvedProviderApp | null, input: DeleteMentionAnswerInput): Promise<DeleteReplyOutcome>
   /** The permission reposting this kind of mention needs; null where it cannot be. Absent, with `repostMention`, where none can. */
   mentionRepostPermission?(kind: ChannelKind, mention: MentionKind): string | null
   /** Reposts a mention as the account: a single write. */

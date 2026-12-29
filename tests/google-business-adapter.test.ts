@@ -179,6 +179,24 @@ describe('reviews', () => {
     }
   })
 
+  it('lose the answer given from here, and nothing else', async () => {
+    const taking = { channel: answer.channel, token: answer.token, mentionExternalId: 'AbC-1', answerExternalId: 'AbC-1/reply' }
+    const answered = json(review({ reviewReply: { comment: 'Grazie, Ada!' } }))
+    const { adapter, calls } = google([answered, json({})])
+    expect(await adapter.deleteMentionAnswer(app, taking)).toEqual({ kind: 'done' })
+    expect(calls).toMatchObject([{ request: `GET ${path}/AbC-1` }, { request: `DELETE ${path}/AbC-1/reply` }])
+    // Already gone: nothing is asked. A lost answer is looked into.
+    const gone = google([json(review())])
+    expect(await gone.adapter.deleteMentionAnswer(app, taking)).toEqual({ kind: 'done' })
+    expect(gone.calls).toHaveLength(1)
+    expect(await google([json(review({ reviewReply: { comment: 'x' } })), new Error('reset'), json(review())]).adapter.deleteMentionAnswer(app, taking)).toEqual({ kind: 'done' })
+    expect(await google([json(review({ reviewReply: { comment: 'x' } })), new Error('reset'), json(review({ reviewReply: { comment: 'x' } }))]).adapter.deleteMentionAnswer(app, taking))
+      .toMatchObject({ kind: 'failed', retryable: true })
+    expect(await google([refused(404)]).adapter.deleteMentionAnswer(app, taking)).toMatchObject({ code: 'comment_gone' })
+    expect(await google([json(review({ reviewReply: { comment: 'x' } })), refused(403)]).adapter.deleteMentionAnswer(app, taking)).toMatchObject({ code: 'not_allowed', retryable: false })
+    expect(await google([]).adapter.deleteMentionAnswer(app, { ...taking, mentionExternalId: '../x' })).toMatchObject({ code: 'not_supported' })
+  })
+
   it('are read again when the answer got lost, and stay in doubt without it', async () => {
     expect(await google([json(review()), refused(503), json(review({ reviewReply: { comment: 'Grazie, Ada!' } }))]).adapter.answerMention(app, answer)).toMatchObject({ kind: 'sent' })
     expect(await google([json(review()), new Error('reset'), json(review())]).adapter.answerMention(app, answer)).toMatchObject({ kind: 'uncertain', code: 'response_lost' })

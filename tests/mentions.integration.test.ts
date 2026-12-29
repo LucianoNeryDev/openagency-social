@@ -11,10 +11,10 @@ import { GraphError, type GraphFailure } from '../src/platforms/meta/graph.js'
 import type { DraftInput } from '../src/answering/drafting.js'
 import { reviseDraft, reviseSchema } from '../src/answering/revise.js'
 import { answeringSettingsSchema, putAnswering } from '../src/answering/settings.js'
-import { answerMention, mentionAnswerDigest, mentionAnswerRequestKey } from '../src/mention-answers.js'
+import { answerMention, deleteMentionAnswer, mentionAnswerDigest, mentionAnswerRequestKey } from '../src/mention-answers.js'
 import { repostMention } from '../src/mention-reposts.js'
 import { collectDueMentions, listMentions, mentionReadIntervalMs, mentionsRetentionMs, reviewsUnreadMs, unavailableMentionRetryMs } from '../src/mentions.js'
-import { RateLimited, type ConnectedAccount, type MentionAnswerInput, type MentionPlace, type MentionsResult, type PlatformAdapter, type PlatformMention, type ReplyOutcome } from '../src/platforms/types.js'
+import { RateLimited, type ConnectedAccount, type DeleteMentionAnswerInput, type DeleteReplyOutcome, type MentionAnswerInput, type MentionPlace, type MentionsResult, type PlatformAdapter, type PlatformMention, type ReplyOutcome } from '../src/platforms/types.js'
 import { applyRetention } from '../src/retention.js'
 import { postgresFixture } from './fixtures/postgres.js'
 
@@ -49,6 +49,12 @@ class FakeAdapter implements PlatformAdapter {
   async answerMention(_app: unknown, input: MentionAnswerInput) {
     this.written.push(input)
     return this.outcome()
+  }
+  removed: DeleteMentionAnswerInput[] = []
+  removal: () => Promise<DeleteReplyOutcome> = async () => ({ kind: 'done' })
+  async deleteMentionAnswer(_app: unknown, input: DeleteMentionAnswerInput) {
+    this.removed.push(input)
+    return this.removal()
   }
   reposted: string[] = []
   mentionRepostPermission(_kind: string, mention: string): string | null { return mention === 'mention' ? 'publish' : null }
@@ -244,6 +250,46 @@ describe.skipIf(!required)('mentions by others', () => {
       await answerMention(context, org, other.id, submission(other.id))
       expect(await db.select({ status: channels.status }).from(channels)).toEqual([{ status: 'needs_reauth' }])
       await expect(answerMention(context, org, other.id, submission(other.id))).rejects.toMatchObject({ code: 'channel_inactive' })
+    })
+
+    it('can be deleted, once, and then answered again', async () => {
+      const { channel, id } = await named('review')
+      const remove = () => deleteMentionAnswer(context, org, id, { byUserId: 'user-2' })
+      await expect(remove()).rejects.toMatchObject({ code: 'not_sent' })
+      const input = submission(id)
+      await answerMention(context, org, id, input)
+      // Read back from the platform meanwhile, as answered.
+      await db.update(mentions).set({ answeredAt: now })
+      expect(await listed()).toMatchObject({ deletesAnswer: true, answer: { state: 'sent', deletedAt: null } })
+      const both = await Promise.all([remove(), remove()])
+      for (const { answer } of [...both, await remove()]) expect(answer).toMatchObject({ requestKey: input.requestKey, state: 'sent', deletedAt: expect.any(String) })
+      expect(adapter.removed[0]).toMatchObject({ channel: { externalId: channel.externalId }, mentionExternalId: 'a', answerExternalId: 'mine' })
+      const log = await db.select({ detail: events.detail }).from(events).where(eq(events.kind, 'mention_answer.deleted'))
+      expect(log).toEqual([{ detail: { mentionId: id, requestKey: input.requestKey, byUserId: 'user-2' } }])
+      const after = await listed()
+      expect(after).toMatchObject({ answeredAt: null, answers: { available: true }, answer: { deletedAt: expect.any(String) } })
+      expect(after).not.toHaveProperty('deletesAnswer')
+      // The same answer is not sent again; another one is.
+      expect(await answerMention(context, org, id, input)).toMatchObject({ created: false })
+      const next = submission(id, 'Grazie davvero')
+      expect(await answerMention(context, org, id, next)).toMatchObject({ created: true, answer: { requestKey: next.requestKey, state: 'sent', deletedAt: null } })
+      await expect(answerMention(context, org, id, submission(id))).rejects.toMatchObject({ code: 'already_answered' })
+      expect(await listed()).toMatchObject({ deletesAnswer: true, answer: { requestKey: next.requestKey } })
+    })
+
+    it('is kept when the platform refuses to delete it, or the engine cannot', async () => {
+      const { id } = await named()
+      const remove = (organization = org) => deleteMentionAnswer(context, organization, id, { byUserId: 'user-2' })
+      await answerMention(context, org, id, submission(id))
+      await expect(remove('org-b')).rejects.toMatchObject({ code: 'not_found' })
+      adapter.removal = async () => ({ kind: 'failed', retryable: false, code: 'comment_gone', detail: 'Gone' })
+      await expect(remove()).rejects.toMatchObject({ code: 'comment_gone' })
+      adapter.removal = async () => ({ kind: 'failed', retryable: true, code: 'platform_error', detail: 'HTTP 503' })
+      await expect(remove()).rejects.toMatchObject({ code: 'platform_unavailable' })
+      expect(await listed()).toMatchObject({ deletesAnswer: true, answer: { state: 'sent', deletedAt: null } })
+      adapter.deleteMentionAnswer = undefined as never
+      expect(await listed()).not.toHaveProperty('deletesAnswer')
+      await expect(remove()).rejects.toMatchObject({ code: 'not_supported' })
     })
 
     it('is in doubt when the engine stopped before it knew', async () => {

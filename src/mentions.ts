@@ -8,14 +8,14 @@ import type { Executor } from './db/client.js'
 import { channelMetrics, channels, mentionChecks, mentions } from './db/schema.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
-import { mentionAnswers } from './mention-answers.js'
+import { deletable, mentionAnswers } from './mention-answers.js'
 import { mentionReposts } from './mention-reposts.js'
 import { metricsRetryDelayMs } from './metrics.js'
 import { notPaused, pauseForRateLimit, SlowDown } from './pause.js'
 import { EngineError } from './errors.js'
 import { GraphError } from './platforms/meta/graph.js'
 import { RateLimited, ReauthRequired, type MentionPlace, type PlatformMention } from './platforms/types.js'
-import { mentionAnswerAvailability, mentionRepostAvailability } from './reply-availability.js'
+import { mentionAnswerAvailability, mentionAnswerDeletion, mentionRepostAvailability } from './reply-availability.js'
 import { decodeCursor, encodeCursor } from './responses.js'
 import { markNeedsReauth } from './token-check.js'
 
@@ -200,6 +200,7 @@ export async function listMentions(context: EngineContext, organizationId: strin
       rating: mention.rating, answeredAt: mention.answeredAt?.toISOString() ?? null,
       publishedAt: mention.publishedAt.toISOString(), firstSeenAt: mention.firstSeenAt.toISOString(),
       answers: mentionAnswerAvailability(context, channel, mention.kind), answer: answers.get(mention.id) ?? null,
+      ...(deletable(answers.get(mention.id)) && mentionAnswerDeletion(context, channel, mention.kind).available ? { deletesAnswer: true as const } : {}),
       reposts: mentionRepostAvailability(context, channel, mention.kind), repost: reposts.get(mention.id) ?? null })),
     channels: checks.map(({ check }) => ({ channelId: check.channelId, state: check.state, reason: check.reason, checkedAt: check.checkedAt?.toISOString() ?? null })),
     next: end && rows.length === options.limit ? encodeCursor(end.publishedAt, end.id) : null,

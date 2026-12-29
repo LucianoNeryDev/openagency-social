@@ -5,7 +5,7 @@ import { checkFormat, formatsOf } from '../formats.js'
 import { pickPost } from '../post-match.js'
 import {
   RateLimited, ReauthRequired, type ChannelCredential, type ChannelLimits, type ChannelTarget, type ConnectedAccount, type DeletePostInput, type DeletePostOutcome,
-  type EditPostInput, type EditPostOutcome, type MediaInfo, type MentionAnswerInput, type MentionsResult, type PlatformAdapter, type PlatformMention,
+  type EditPostInput, type EditPostOutcome, type MediaInfo, type DeleteMentionAnswerInput, type DeleteReplyOutcome, type MentionAnswerInput, type MentionsResult, type PlatformAdapter, type PlatformMention,
   type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyOutcome, type ResolvedProviderApp,
 } from '../types.js'
 import { classifyWrite, GoogleBusinessClient, GoogleBusinessError, type GoogleBusinessOptions } from './client.js'
@@ -340,6 +340,28 @@ export class GoogleBusinessAdapter implements PlatformAdapter {
       if (outcome.kind === 'failed') return this.refusal(error, 'reply_not_allowed')
       const there = await answered().catch(() => null)
       return there?.comment?.trim() === input.text ? sent : outcome
+    }
+  }
+
+  /**
+   * Takes the answer away. Google does not document what it says of a review
+   * that has none, so the review is read first, and once more after an answer
+   * that was lost.
+   */
+  async deleteMentionAnswer(_app: ResolvedProviderApp | null, input: DeleteMentionAnswerInput): Promise<DeleteReplyOutcome> {
+    if (!reviewId.test(input.mentionExternalId)) return { kind: 'failed', retryable: false, code: 'not_supported', detail: 'Not a review' }
+    const path = `${locationPath(input.channel)}/reviews/${input.mentionExternalId}`
+    const answered = async () => Boolean(z.object({ reviewReply: reviewReplySchema.optional() }).parse(await this.client.request('GET', business, path, { token: input.token })).reviewReply)
+    try {
+      if (await answered()) await this.client.request('DELETE', business, `${path}/reply`, { token: input.token })
+      return { kind: 'done' }
+    } catch (error) {
+      if (error instanceof GoogleBusinessError && error.failure.kind === 'http') {
+        if (error.failure.status === 404) return { kind: 'failed', retryable: false, code: 'comment_gone', detail: 'Google does not find the review' }
+      } else if (!await answered().catch(() => true)) {
+        return { kind: 'done' }
+      }
+      return this.refusal(error, 'not_allowed')
     }
   }
 

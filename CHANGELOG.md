@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The answer sent to a mention or a review can be deleted** on Bluesky, Threads and Google
+  (`POST /v1/tenants/:org/mentions/:mention/answer/delete`,
+  [docs](docs/api.md#answering-a-mention)), and the mention answered again; `deletesAnswer`
+  on a mention says when. Not on Instagram, where it is under somebody else's post. No
+  migration and no new permission. Not yet tried on a live account.
 - **How a Threads poll goes is read with the post's numbers** (`poll`, [docs](docs/api.md)):
   each answer's share, the votes and when it closes. Migration 0067 adds a nullable
   column. Instagram documents no way to read a poll's results. Not yet tried on a live

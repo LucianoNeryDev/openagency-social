@@ -84,6 +84,12 @@ export function mentionAnswerAvailability(context: EngineContext, channel: Avail
   return availability(channel, rules, [adapter?.messageRules?.(channel.kind)?.permission, adapter?.likePermission?.(channel.kind)])
 }
 
+/** Whether an answer to a mention of this kind can be deleted from here: where the platform has it, while mentions can be answered. */
+export function mentionAnswerDeletion(context: EngineContext, channel: AvailabilityChannel, mention: MentionKind): ReplyAvailability {
+  if (!context.adapters.get(channel.platform)?.deleteMentionAnswer) return { available: false, reason: 'not_supported' }
+  return mentionAnswerAvailability(context, channel, mention)
+}
+
 /** Whether people can repost a mention of this kind on a channel (src/mention-reposts.ts). */
 export function mentionRepostAvailability(context: EngineContext, channel: AvailabilityChannel, mention: MentionKind): { available: true } | Extract<ReplyAvailability, { available: false }> {
   const adapter = context.adapters.get(channel.platform)
