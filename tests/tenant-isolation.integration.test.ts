@@ -297,6 +297,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
       'POST /v1/drafts/outbox/ack': 'acknowledges outbox IDs the control plane was given',
       'POST /v1/tenants/:org/drafts/revise': 'needs a drafting model; its lookup filters by organization: src/answering/revise.ts',
       'POST /v1/tenants/:org/bluesky/accounts': 'connects an account to the calling tenant only, and names no row: tests/bluesky.integration.test.ts',
+      'POST /v1/tenants/:org/telegram/channels': 'connects a channel to the calling tenant only, and names no row; a bot another tenant uses is refused: tests/telegram.integration.test.ts',
       'POST /v1/tenants/:org/whatsapp/links': 'starts a pairing for the calling tenant only',
       'GET /v1/tenants/:org/whatsapp/links/:link': 'in-memory pairing checked by organization: tests/whatsapp-linked.integration.test.ts',
       'DELETE /v1/tenants/:org/whatsapp/links/:link': 'same lookup as the GET',

@@ -216,12 +216,12 @@ async function changedSince(executor: Executor, draft: DraftRow) {
 
 /**
  * Whether a person answered the drafted message from a linked WhatsApp's own
- * phone: an outgoing message after it that the engine did not send.
+ * phone, or in Telegram's app for the channel: an outgoing message after it that the engine did not send.
  */
 async function answeredOnPhone(executor: Executor, draft: DraftRow) {
   if (!draft.conversationId) return false
   const result = await executor.execute(sql`select 1 from ${directMessages} inbound
-    join ${channels} channel on channel.id = inbound.channel_id and channel.kind = 'whatsapp_linked'
+    join ${channels} channel on channel.id = inbound.channel_id and channel.kind in ('whatsapp_linked', 'telegram_channel')
     join ${directMessages} answer on answer.conversation_id = inbound.conversation_id and answer.direction = 'out' and answer.sent_at > inbound.sent_at
     where inbound.conversation_id = ${draft.conversationId} and inbound.external_id = ${draft.inboundExternalId}
       and not exists (select 1 from ${outgoingMessages} engine where engine.channel_id = answer.channel_id and engine.platform_message_id = answer.external_id)

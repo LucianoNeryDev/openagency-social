@@ -72,6 +72,7 @@ platform's terms ([risks](docs/architecture.md#official-apis-and-the-browser-run
 | LinkedIn profiles (LinkedIn's own login) | Text, images, videos | — | — | — | — |
 | Google Business Profile (not yet tried on a real account) | Updates with a photo and a button | — | — | Reviews, read and answered | — |
 | Bluesky (its own API, with an app password) | Text, images, videos, threads | Account and posts, no views | Read, reply and like | Read and answered | Yes |
+| Telegram channels (Telegram's Bot API, with a bot of one's own; not yet tried on a real channel) | Text, photos, videos, albums, polls | Subscribers, reactions and votes, no views | Read and reply | — | Yes |
 | WhatsApp business numbers (Cloud API) | — | — | — | — | Yes |
 | WhatsApp accounts linked by QR code (experimental, unofficial) | — | — | — | — | Yes |
 | TikTok, LinkedIn (profiles and Pages), Threads, Pinterest, Reddit, through the browser runner (experimental, unofficial) | Posts; threads on Threads, photo posts on TikTok | — (TikTok's through its Display API) | Read and reply | — | Yes |

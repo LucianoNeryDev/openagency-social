@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { bigint, bigserial, boolean, check, customType, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
-import type { MessageReaction } from '../platforms/types.js'
+import type { MessageReaction, PlatformPostType } from '../platforms/types.js'
 
 const bytea = customType<{ data: Buffer, driverData: Buffer }>({ dataType: () => 'bytea' })
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
@@ -11,11 +11,12 @@ const updatedAt = () => timestamp('updated_at', { withTimezone: true }).notNull(
 // `whatsapp` is WhatsApp: the Business Platform (Cloud API, `whatsapp_number`), connected through a Meta app of its own record,
 // or an account linked as a companion device by QR code (`whatsapp_linked`, ADR 0007), which has no provider app.
 // `bluesky` is connected with an app password; all its channels share one built-in provider app, which has no secret (src/bluesky.ts).
+// `telegram` is a channel, through a bot its owner made; as Bluesky, one built-in provider app without a secret (src/telegram.ts).
 // `google_business` is a business's place on Google Search and Maps, apart from `youtube`: another Google project, permission and quota.
-export const platforms = ['meta', 'tiktok', 'youtube', 'instagram', 'x', 'linkedin', 'threads', 'pinterest', 'reddit', 'whatsapp', 'bluesky', 'google_business'] as const
+export const platforms = ['meta', 'tiktok', 'youtube', 'instagram', 'x', 'linkedin', 'threads', 'pinterest', 'reddit', 'whatsapp', 'bluesky', 'google_business', 'telegram'] as const
 export type Platform = typeof platforms[number]
 export const channelKinds = ['facebook_page', 'instagram_account', 'tiktok_account', 'youtube_channel', 'x_account',
-  'linkedin_profile', 'linkedin_page', 'threads_account', 'pinterest_account', 'reddit_account', 'whatsapp_number', 'whatsapp_linked', 'threads_profile', 'linkedin_member', 'bluesky_account', 'tiktok_display', 'google_location'] as const
+  'linkedin_profile', 'linkedin_page', 'threads_account', 'pinterest_account', 'reddit_account', 'whatsapp_number', 'whatsapp_linked', 'threads_profile', 'linkedin_member', 'bluesky_account', 'tiktok_display', 'google_location', 'telegram_channel'] as const
 export type ChannelKind = typeof channelKinds[number]
 export const channelStatuses = ['active', 'needs_reauth', 'disabled'] as const
 export type ChannelStatus = typeof channelStatuses[number]
@@ -100,6 +101,8 @@ export const channels = pgTable('channels', {
     else (provider_app_id is null) <> (browser_account_id is null) end`),
   // A WhatsApp account is linked to one channel at a time.
   uniqueIndex('channels_linked_number').on(table.externalId).where(sql`kind = 'whatsapp_linked' and status <> 'disabled'`),
+  // Telegram tells each thing to a bot once, so a bot serves one channel at a time.
+  uniqueIndex('channels_telegram_bot').on(table.parentExternalId).where(sql`kind = 'telegram_channel' and status <> 'disabled'`),
   unique('channels_app_external_organization').on(table.providerAppId, table.externalId, table.organizationId),
   unique('channels_browser_account').on(table.browserAccountId),
   index('channels_organization').on(table.organizationId),
@@ -130,6 +133,56 @@ export const whatsappLinkKeys = pgTable('whatsapp_link_keys', {
   updatedAt: updatedAt(),
 }, table => [
   primaryKey({ columns: [table.channelId, table.name] }),
+])
+
+/**
+ * The posts of a Telegram channel its bot was told of, or made. Telegram gives
+ * nothing back when asked, so what the other platforms are read for is kept
+ * here: which posts there are, where their comments go, and their numbers.
+ */
+export const telegramPosts = pgTable('telegram_posts', {
+  channelId: uuid('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  messageId: bigint('message_id', { mode: 'number' }).notNull(),
+  organizationId: text('organization_id').notNull(),
+  mediaGroupId: text('media_group_id'),
+  type: text('type').$type<PlatformPostType>().notNull(),
+  // Its first 500 characters.
+  text: text('text'),
+  url: text('url').notNull(),
+  publishedAt: timestamp('published_at', { withTimezone: true }).notNull(),
+  // The copy Telegram makes in the discussion group: comments answer it.
+  groupChatId: text('group_chat_id'),
+  groupMessageId: bigint('group_message_id', { mode: 'number' }),
+  reactions: integer('reactions').notNull().default(0),
+  pollId: text('poll_id'),
+  poll: jsonb('poll').$type<PollResults>(),
+}, table => [
+  primaryKey({ columns: [table.channelId, table.messageId] }),
+  uniqueIndex('telegram_posts_thread').on(table.channelId, table.groupChatId, table.groupMessageId),
+  index('telegram_posts_poll').on(table.channelId, table.pollId).where(sql`poll_id is not null`),
+  index('telegram_posts_organization').on(table.organizationId),
+  index('telegram_posts_published').on(table.publishedAt),
+])
+
+/** The comments of those posts: `post_responses` is filled from here, as it is from a read elsewhere, once the post has a job. */
+export const telegramComments = pgTable('telegram_comments', {
+  channelId: uuid('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  // The group and the message in it, as `<chat>:<message>`.
+  externalId: text('external_id').notNull(),
+  organizationId: text('organization_id').notNull(),
+  postMessageId: bigint('post_message_id', { mode: 'number' }).notNull(),
+  parentExternalId: text('parent_external_id'),
+  authorName: text('author_name'),
+  authorHandle: text('author_handle'),
+  text: text('text').notNull(),
+  url: text('url'),
+  fromChannel: boolean('from_channel').notNull(),
+  publishedAt: timestamp('published_at', { withTimezone: true }).notNull(),
+}, table => [
+  primaryKey({ columns: [table.channelId, table.externalId] }),
+  index('telegram_comments_post').on(table.channelId, table.postMessageId, table.publishedAt),
+  index('telegram_comments_organization').on(table.organizationId),
+  index('telegram_comments_published').on(table.publishedAt),
 ])
 
 /** One account a person can pick; `detail` tells it from another of the same name (an address). */
@@ -789,7 +842,7 @@ export const conversationChecks = pgTable('conversation_checks', {
 ])
 
 // The browser platforms name their conversations after themselves; X has none the runner can open.
-export const messagingPlatforms = ['messenger', 'instagram', 'whatsapp', 'tiktok', 'linkedin', 'threads', 'pinterest', 'reddit', 'bluesky'] as const
+export const messagingPlatforms = ['messenger', 'instagram', 'whatsapp', 'tiktok', 'linkedin', 'threads', 'pinterest', 'reddit', 'bluesky', 'telegram'] as const
 export type MessagingPlatform = typeof messagingPlatforms[number]
 
 /**

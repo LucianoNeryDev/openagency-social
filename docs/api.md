@@ -23,7 +23,7 @@ request cannot succeed later: it also answers `detail.restart: true`, and
 | `POST /v1/connect/start` | `{organizationId, providerAppId, accountIds?}` → `{authorizeUrl, state}`. The state is single-use, bound to the tenant and expires in 10 minutes. `accountIds` is for [Google Business Profile](#google-business-profile) alone (`400 not_supported` elsewhere). |
 | `POST /v1/connect/finish` | `{organizationId, state, code}` → `{channels, saved}`. Called by the dashboard's OAuth callback. The state is spent before the code is exchanged, so the same callback cannot be tried again whatever the answer. `saved: true` with the channels stored. A grant that names no channel (a Facebook login with no Page, a Google account without a YouTube channel) stores nothing and answers `200` with `{"channels": [], "saved": false}`, on every platform; its state is spent all the same, so connecting means a new `connect/start`. Every failure before the channels are saved says to start again and that nothing was saved, with `detail.restart: true`: `429 rate_limited` with `Retry-After` when a platform limit refused the channel lookup (YouTube's daily share, or Google's own `quotaExceeded`; see above), `409 connect_not_saved` for any other failure (the platform unreachable, the database down), and an engine refusal with its own status, code and detail (`no_whatsapp_account`; `400 missing_permission` when the person did not approve, on Google's page, what a YouTube channel cannot do without: publishing videos and reading itself; `404 not_found` or `503 provider_secret_missing` when the provider app or its secret went away after the start; …). A failure after the channels were saved (reading them back, when the database connection drops after the commit) is `503 connect_saved_reload` with `detail: {saved: true, restart: false}`: the connection stands, so the dashboard reloads its channel list (`GET /v1/tenants/:org/channels`) and never starts again. A commit that got no answer (it failed, or the connection dropped during it) may or may not have saved them: `503 connect_saved_reload` with `detail: {saved: "unknown", restart: false}`, and the dashboard reloads its channel list before connecting again. Only a failure that provably saved nothing (before the transaction, or in one of its statements, so before its commit was sent) says to start again. |
 | `POST /v1/connect/choice` | `{organizationId, state}` → `{providerAppId, accounts}`: what a login that answered `409 choose_account` [offers to pick from](#google-business-profile). |
-| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, maxCollaborators?, tellsCollaborators?, maxUserTags?, takesLocation?, takesMusic?, takesInvites?, takesTrial?, choosesNotification?, showsAudience?, labels?, replyAudiences?, topicMaxLength?, poll?, formats?, describesPhotos, replies, privateReplies, hidesComments, likesComments, likesPermission?, missingReads?, switchesComments, deletesReplies, editsReplies?, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `maxCollaborators`: how many accounts a post can [invite as co-authors](#collaborators-on-instagram); absent where none; `tellsCollaborators`: which of them accepted [can be read](#collaborators-on-instagram). `maxUserTags`: how many [people](#people-tagged-on-instagram) a photo, reel or story can tag; absent where none. `takesLocation`: a post can say the [place](#the-place-of-an-instagram-post) it is at. `takesMusic`: a reel can play a [track](#music-under-a-reel) of the platform's library; `takesTrial`: a reel can be [tried](#trial-reels) on people who do not follow the account first; `choosesNotification`: a video can go out without YouTube telling the subscribers (`settings.notifySubscribers: false`); `labels`: what a post can [declare](#ai-and-paid-partnership-labels), `aiGenerated` or `paidPartnership`; each absent where not. `showsAudience`: the platform says [who follows or watches](#who-follows-or-watches-a-channel) it; absent where not. `replyAudiences`: who a post can leave its [replies](#who-can-reply) to; `topicMaxLength`: the longest [topic](#the-topic-of-a-threads-post) it can carry; `poll`: `{minOptions, maxOptions, optionMaxLength}` of the [poll](#polls-on-threads-and-instagram) a post can carry; each absent where it takes none. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one, and `likesPermission` the permission that alone is missing for it, on a channel that can reply; `missingReads`: `{statistics?, comments?}`, the permissions the provider app asks for and the login is known to have left out that reading all its statistics, or its comments, takes, so that connecting again can bring them; absent when none; `deletesReplies`: whether a reply sent from it can be deleted; `editsReplies`: its text can be [changed](#editing-a-reply), absent where not; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
+| `GET /v1/tenants/:org/channels` | `{channels: [{id, platform, kind, name, externalId, status, maxLength, captionMaxLength?, maxMedia, lengthUnit, titleMaxLength?, firstCommentMaxLength?, maxCollaborators?, tellsCollaborators?, maxUserTags?, takesLocation?, takesMusic?, takesInvites?, takesTrial?, choosesNotification?, showsAudience?, labels?, replyAudiences?, topicMaxLength?, poll?, formats?, describesPhotos, replies, privateReplies, hidesComments, likesComments, likesPermission?, missingReads?, switchesComments, deletesReplies, editsReplies?, deletesPosts, editsPosts, messages, access}]}`. Tokens are never returned. `maxLength` is the longest post text counted in `lengthUnit` (see "Text length" under Jobs); `captionMaxLength` is the longest beside photos or videos where that is shorter (Telegram); `titleMaxLength` is the longest `title` setting, in characters, for the kinds that take one (YouTube, Pinterest, Reddit, a Facebook Page's video). `formats` lists the post formats the kind publishes, the values `settings.format` takes (see "Post formats" under Jobs); absent for kinds that publish nothing. `maxCollaborators`: how many accounts a post can [invite as co-authors](#collaborators-on-instagram); absent where none; `tellsCollaborators`: which of them accepted [can be read](#collaborators-on-instagram). `maxUserTags`: how many [people](#people-tagged-on-instagram) a photo, reel or story can tag; absent where none. `takesLocation`: a post can say the [place](#the-place-of-an-instagram-post) it is at. `takesMusic`: a reel can play a [track](#music-under-a-reel) of the platform's library; `takesTrial`: a reel can be [tried](#trial-reels) on people who do not follow the account first; `choosesNotification`: a video on YouTube, or a post on Telegram, can go out without telling the subscribers (`settings.notifySubscribers: false`); `labels`: what a post can [declare](#ai-and-paid-partnership-labels), `aiGenerated` or `paidPartnership`; each absent where not. `showsAudience`: the platform says [who follows or watches](#who-follows-or-watches-a-channel) it; absent where not. `replyAudiences`: who a post can leave its [replies](#who-can-reply) to; `topicMaxLength`: the longest [topic](#the-topic-of-a-threads-post) it can carry; `poll`: `{minOptions, maxOptions, optionMaxLength, questionMaxLength?}` of the [poll](#polls-on-threads-and-instagram) a post can carry; each absent where it takes none. `describesPhotos`: whether `mediaDescriptions` go with its posts. `replies` and `messages` are `{available, maxLength?, reason?, permission?}`; see "Replies" and "Direct messages". `hidesComments`: whether a comment on its posts can be hidden now; `likesComments`: whether the account can [like](#liking-a-comment) one, and `likesPermission` the permission that alone is missing for it, on a channel that can reply; `missingReads`: `{statistics?, comments?}`, the permissions the provider app asks for and the login is known to have left out that reading all its statistics, or its comments, takes, so that connecting again can bring them; absent when none; `deletesReplies`: whether a reply sent from it can be deleted; `editsReplies`: its text can be [changed](#editing-a-reply), absent where not; `deletesPosts` and `editsPosts`: the formats of the posts published from here that can be [deleted](#deleting-a-post) and [edited](#editing-a-post) now. `access` is `{expiresAt, dataAccessExpiresAt, state, checkedAt}`; see "Access expiry" below. |
 | `POST /v1/tenants/:org/channels/:id/disable` | Removes the credential, and the channel's responses, replies and conversations. `409 channel_busy` while a job, a reply or a message on the channel is unsettled. |
 | `DELETE /v1/tenants/:org` | `{confirm}` → every row of the tenant deleted; see "Erasing a tenant". |
 | `GET`/`PUT /v1/tenants/:org/publishing` | `{paused, pausedChannelIds, maxPostsPerChannelPerDay?, timeZone?}`. A paused tenant or channel accepts no new jobs, and due jobs are cancelled instead of run (`lastError` `paused`; `POST /v1/jobs/restore` brings them back once the pause is lifted). The daily limit (default 10, at most 100) counts non-cancelled, non-failed jobs per channel per calendar day in the organization's `timeZone`: an IANA name such as `America/New_York`, written exactly as the database lists it, `Europe/Rome` until one is set. A `PUT` without `maxPostsPerChannelPerDay` or `timeZone` keeps the stored one; `GET` and `PUT` answer both. Any other name, a UTC offset included, is refused (`invalid_time_zone`). The zone cannot change while any job of the tenant is `queued`, `running` or `uncertain` (`409 time_zone_has_queued_jobs`, nothing in the request is stored); a `PUT` that omits or repeats the stored zone still works. |
@@ -278,6 +278,7 @@ again when the job runs. The channel list gives each kind's `formats`.
 | `pinterest_account` | `pin` | as without a format | |
 | `reddit_account` | `post` | as without a format | |
 | `bluesky_account` | `post` (the default), `thread` | text, up to 4 JPEG or PNG images, or one MP4; with a thread, they go with its first post | the post, or a thread: see below |
+| `telegram_channel` | `post` (the default) | text, up to 10 JPEG or PNG images and MP4 videos | the post, or with files its caption |
 | `google_location` | `update` (the default) | text, with one JPEG or PNG photo at most; [`button`](#google-business-profile) | the post |
 
 - **Instagram** (both the Page-linked and the Instagram-login kind) publishes
@@ -538,6 +539,10 @@ connected with Instagram's own login. It stays open for three days. Instagram's
 changelog does not name the parameter yet, so some accounts may not have it: a refusal
 fails the job before anything is visible. Not yet tried on a live account.
 
+A `telegram_channel` `post` takes 2 to 12 answers of 1 to 100 characters; the text is the
+question, 1 to 300 characters (`poll.questionMaxLength`), without images or videos. Votes are
+anonymous, and are read with the post's numbers. Not yet tried on a live account.
+
 ### First comment
 
 `settings.firstComment` (optional, 1 to 2,200 characters, trimmed) on an
@@ -551,7 +556,7 @@ It needs the comment permission replies need (`instagram_manage_comments`,
 `instagram_business_manage_comments`, `pages_manage_engagement`). Threads and
 Bluesky profiles connected through their own APIs (`threads_profile`,
 `bluesky_account`) take one on a `post`, up to the channel's
-`firstCommentMaxLength`. Stories, threads and every other kind refuse it as
+`firstCommentMaxLength`; so does a [Telegram channel](#telegram) with a discussion group. Stories, threads and every other kind refuse it as
 `invalid_settings`.
 
 A first comment never fails or retries the post: the job is `published`
@@ -703,6 +708,45 @@ deleted, not edited. Bluesky counts no views: `views` is always in
 `unavailable`; `shares` are reposts and quotes, `saves` bookmarks. Direct
 messages need an app password that allows them, take 1,000 characters and no
 photo, and have no answering window.
+
+<a id="telegram"></a>
+A Telegram channel (`telegram_channel`) is connected with
+`POST /v1/tenants/:org/telegram/channels` `{botToken, channel?}` → `201 {channels}`.
+`botToken` is what [@BotFather](https://t.me/BotFather) gives with a bot the owner makes and
+adds to the channel as an administrator who can post
+([platform-access.md](platform-access.md#telegram)); it is kept sealed. `channel` is the
+channel's public name, its link or its number; without it, the one the bot was added to in the
+last day, or the one it served here before. One bot serves one channel. Refusals: `400 login_refused` (not a bot's token),
+`bot_not_admin`, `not_a_channel`, `channel_not_found`, `several_channels` with
+`detail.channels` (`{id, name}`) to choose from, `400` or `409 bot_in_use` (another program
+receives its messages, or another channel here has it), `503 platform_unavailable`.
+
+Posts take 4,096 characters, or 1,024 (`captionMaxLength`) with up to 10 JPEG or PNG images
+(10 MB each; width and height up to 10,000 pixels together) and MP4 videos, 50 MB in all, sent as one
+request. Settings: `format` (`post`), `firstComment`, `notifySubscribers` (false: without a sound) and
+[`poll`](#polls-on-threads-and-instagram). A post is written by the channel; answers to
+comments and messages are written by the bot, under its own name.
+
+Telegram gives nothing back when asked: it tells a bot each post, comment and message once, and
+the engine waits for them (`getUpdates`), one open request per bot. What happened before the bot was there is not
+known, and what happens while the engine is off for more than a day is lost.
+
+- **Comments** are the answers to a post in the channel's discussion group, told only to
+  a bot that is an administrator there too (`discussion_group`). Without it, or without
+  such a group, `replies` is not available and the read says why. They are answered, and
+  the answers corrected and deleted; Telegram does not tell a bot of a comment somebody deleted,
+  which stays here for up to 90 days.
+- **A first comment** waits until Telegram has copied the post to the group, and fails when there is none.
+- **Numbers**: subscribers, a post's reactions as `likes`, its comments, and a poll's votes. `views` and `shares` are
+  always in `unavailable`: Telegram tells a bot neither.
+- **Messages** are what people write to the bot, and to the channel when its messages are open and the bot
+  may manage them. They take text, photos, MP4 videos, M4A sounds and PDFs, quote, and have no answering
+  window; the bot can write only to who wrote first. Files over 20 MB cannot be fetched.
+- **A post whose answer was lost** is found by its copy in the discussion group. Without one the job stays
+  `uncertain` for a person to settle: Telegram cannot be asked.
+- **Deleting**: Telegram lets a bot delete a message for 48 hours; later the answer is `409 platform_refused`.
+
+Nothing of it is tried on a live channel yet.
 
 <a id="google-business-profile"></a>
 A business's place on Google Search and Maps (`google_location`, on a
@@ -860,8 +904,8 @@ takes now (a post that names no format is of the first): `post` on a Facebook
 Page (`DELETE /{page-post-id}`, `pages_manage_posts`), `video` and `short` on
 YouTube (`videos.delete`, `youtube.force-ssl`), `post` and `thread`, whole, on
 Bluesky and on a `threads_profile` (`threads_delete`), `post` on a
-`linkedin_member` (`w_member_social`) and `update` on Google
-(`business.manage`). Meta documents no deletion of
+`linkedin_member` (`w_member_social`), `post` on a `telegram_channel` (for 48 hours, as Telegram has it)
+and `update` on Google (`business.manage`). Meta documents no deletion of
 a Page's videos, reels and stories, and on Instagram it takes
 `instagram_manage_contents`, which the engine does not ask for; those, TikTok
 and the browser accounts answer `409 not_supported`.
@@ -902,7 +946,7 @@ formats it takes now: `post` on a Facebook Page (`POST /{page-post-id}`,
 `pages_manage_posts`; `content` cannot be empty and there is no title),
 `video` and `short` on YouTube (`videos.update`, `youtube.force-ssl`;
 `content` is the description, and the video keeps its title without `title`),
-`post` on a `linkedin_member` and `update` on Google, the text of each.
+`post` on a `linkedin_member` and on a `telegram_channel`, and `update` on Google, the text of each.
 Meta documents no editing of a Page's videos, reels and stories, and an
 Instagram caption cannot be changed; those, Threads, Bluesky, TikTok and the
 browser accounts answer
@@ -1337,7 +1381,7 @@ answer: drafts and automatic answers go on. The event log records
 
 With `OUTSIDE_POSTS=true` (off by default) the engine also reads the comments
 of posts made on the platform's own app or website, or before the account was
-connected: Instagram, YouTube, Facebook Pages, Threads, Bluesky, TikTok
+connected: Instagram, YouTube, Facebook Pages, Threads, Bluesky, Telegram (from when the bot is there, every five minutes), TikTok
 (Display API channels) and browser channels. It lists an account's newest posts with the account's numbers, every
 six hours (every half hour while a webhook watches the account; browser
 channels at their own pace), and takes those of the last 30 days, from a
@@ -1901,8 +1945,8 @@ channel is disabled.
 A conversation: `{id, channelId, platform, participant: {name, username,
 phone?}, lastMessageAt, lastInboundAt, windowOpenUntil, window?, lastMessage:
 {direction, text, sentAt, personReaction?, deletedAt?} | null}`. `platform` is `messenger`, `instagram`,
-`whatsapp`, `tiktok`, `linkedin`, `threads`, `pinterest`, `reddit` or `bluesky`
-(the last six with `window: false`); Messenger gives a name, Instagram a username, WhatsApp the
+`whatsapp`, `tiktok`, `linkedin`, `threads`, `pinterest`, `reddit`, `bluesky` or `telegram`
+(the last seven with `window: false`); Messenger gives a name, Instagram a username, WhatsApp the
 profile name, a username when the person has one, and `phone` (`+<digits>`)
 when Meta gives the number. `windowOpenUntil` is `lastInboundAt` plus 24
 hours, or null when the person never wrote.
@@ -1972,9 +2016,9 @@ became, once a read saw it.
 #### Answering one message
 
 On a channel whose `messages` has `quotes: true` (Messenger, Instagram, WhatsApp
-numbers and linked accounts, Bluesky; no browser account) a text can quote one
+numbers and linked accounts, Bluesky, Telegram; no browser account) a text can quote one
 message of the conversation, written by either side: `replyToId` is that one's
-`id`. Meta gets it as `reply_to`, WhatsApp as `context`, Bluesky as `replyTo`; a
+`id`. Meta gets it as `reply_to`, WhatsApp as `context`, Bluesky as `replyTo`, Telegram as `reply_parameters`; a
 linked WhatsApp account carries the quoted words along, as the app does. Only a
 text approved by a person quotes: not a file, nor an automatic
 answer (`400`). `409 quote_not_supported` where the channel cannot, and
@@ -1984,7 +2028,7 @@ alone may read otherwise.
 
 `replyTo` on a stored message is `{id, direction, text, attachmentType}` of the
 one it answers, its text cut at 300 characters, or null when that one is not
-stored or was deleted; absent when it answers none. WhatsApp and Bluesky say it
+stored or was deleted; absent when it answers none. WhatsApp, Bluesky and Telegram say it
 of every message; on Messenger and Instagram it is known only of what the engine
 sent. An answer to a WhatsApp status has none.
 
@@ -1996,7 +2040,7 @@ JPEG, PNG, MP4, M4A or PDF from `POST /v1/tenants/:org/media`, and `text` is the
 Messenger and Instagram photos up to 8 MB and videos up to 25 MB, WhatsApp
 photos up to 5 MB and videos up to 16 MB, H.264 with AAC sound or none
 (`videoCodecs`, `audioCodecs`), PDFs up to 25 MB on all of them, and sounds up to 25 MB, 16 MB
-on WhatsApp; browser accounts and Bluesky do not. Messenger,
+on WhatsApp, and on Telegram videos up to 50 MB in any codec; browser accounts and Bluesky do not. Messenger,
 Instagram and WhatsApp business numbers do not without `PUBLIC_MEDIA_URL`
 either, since the platform fetches the file from a signed link that lasts an
 hour; a linked WhatsApp account uploads the file itself. An upload that fails
@@ -2089,6 +2133,7 @@ follows what they change until the message is past the newest 20 that are read.
   (`message_reactions`): the dashboard passes on the message's ID in `reactedTo`,
   and the engine reads that conversation again.
 - **Bluesky**: read with the messages; of several, the one put last.
+- **Telegram**: as it happens, in the bot's own chat.
 - **Linked WhatsApp accounts**: as it happens. On WhatsApp business numbers a
   reaction arrives as a message of its own, with a `reaction` attachment.
 

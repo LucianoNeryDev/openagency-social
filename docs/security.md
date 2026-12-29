@@ -57,7 +57,7 @@ all-tenant token.
 
 | Secret | Where | Protection |
 | --- | --- | --- |
-| Channel tokens and refresh tokens | `channel_credentials` | AES-256-GCM under `TOKEN_KEYS`, 96-bit random nonce; the associated data binds each value to its key ID and its channel, so a row copied to another channel does not open |
+| Channel tokens and refresh tokens, and the token of a Telegram channel's bot | `channel_credentials` | AES-256-GCM under `TOKEN_KEYS`, 96-bit random nonce; the associated data binds each value to its key ID and its channel, so a row copied to another channel does not open |
 | Webhook signing secrets (current and, for 24 h after a rotation, previous) | `webhooks` | Same keyring, bound to the webhook ID |
 | Sessions of WhatsApp accounts linked by QR code | `whatsapp_link_keys` | Same keyring, bound to channel and key name |
 | Browser-runner logins | `browser_accounts` | Sealed to the runner's X25519 public key (ephemeral X25519, HKDF-SHA256, AES-256-GCM, bound to the account ID). The engine can store them but not open them |
@@ -104,6 +104,14 @@ The control plane receives Meta's webhooks and forwards them.
   are not stored again, a conversation's window never moves back, and
   delivery statuses only move forward. `tests/whatsapp.integration.test.ts`
   covers a repeated message and a late status.
+
+### Inbound: Telegram
+
+- Nothing comes in: the engine asks Telegram, over TLS, for each bot's news
+  (`src/telegram-updates.ts`). Every request to Telegram has the bot's token in its address, so
+  no address is logged and an error's text is cleaned of the token (`src/platforms/telegram/client.ts`).
+- A bot can be added by anyone to any group: only the connected channel, its discussion group's threads
+  under its posts, and private messages are stored.
 
 ### Outbound: tenant webhooks
 
@@ -176,6 +184,7 @@ Personal data from third parties is kept 180 days; operational history
 longer, with defaults you can change. The table and the settings are in
 [deploy.md](deploy.md#retention). In short:
 
+- What Telegram told of a channel's posts and comments (`telegram_posts`, `telegram_comments`): 90 days.
 - Comments and direct messages: 180 days. AI decisions, drafts and learned
   answers go with them.
 - Media: 7 days if no post used it, 30 days after its last post settled.

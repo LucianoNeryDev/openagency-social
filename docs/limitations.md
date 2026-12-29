@@ -38,6 +38,11 @@ limit comes from.
   comments is not read whole: Bluesky lists a few hundred. Reading is checked
   against the live service; publishing, answering and messages are not yet
   proven on a real account.
+- **Telegram** has not been tried on a real channel: it is written from the Bot API's
+  documentation. A bot learns only what happens while it is there: earlier posts, comments and
+  messages are not read, and more than a day without the engine leaves a gap. Telegram tells a bot no
+  views, nor that somebody deleted a comment. An outgoing post whose answer is lost can be found only
+  in a channel with a discussion group. Answers carry the bot's name, not the channel's.
 - **Google Business Profile** has not been tried on a real account: it is
   written from Google's documentation, and Google must first let the project in.
   Posts are plain updates, without events or offers, and take no video. Google

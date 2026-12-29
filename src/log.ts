@@ -14,8 +14,11 @@ export function log(level: 'info' | 'warn' | 'error', message: string, fields: R
   else process.stdout.write(`${line}\n`)
 }
 
+/** Drizzle repeats a failed query's values after the query: what a person wrote may be among them, so they are left out. */
+const withoutValues = (message: string) => message.startsWith('Failed query: ') ? message.replace(/\nparams: [\s\S]*$/, '') : message
+
 /** The error's name and message, and a PostgreSQL error's SQLSTATE (`sqlState`, e.g. 57014 for a statement timeout). */
 export function errorFields(error: unknown) {
   const sqlState = sqlStateOf(error)
-  return error instanceof Error ? { error: error.name, detail: error.message, ...(sqlState ? { sqlState } : {}) } : { error: String(error) }
+  return error instanceof Error ? { error: error.name, detail: withoutValues(error.message), ...(sqlState ? { sqlState } : {}) } : { error: String(error) }
 }

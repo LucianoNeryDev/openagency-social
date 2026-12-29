@@ -10,6 +10,7 @@ import type { PlatformAdapter, ResolvedProviderApp } from './platforms/types.js'
 import type { WebhookSender } from './webhook-sender.js'
 import type { DecisionModel } from './answering/decision.js'
 import type { DraftModel } from './answering/drafting.js'
+import type { TelegramUpdates } from './telegram-updates.js'
 import type { WhatsAppLinks } from './whatsapp-links.js'
 
 export interface EngineContext {
@@ -33,6 +34,8 @@ export interface EngineContext {
   draftModel?: DraftModel
   /** WhatsApp accounts linked by QR code (ADR 0007). */
   whatsappLinks?: WhatsAppLinks
+  /** What the bots of Telegram channels are told (src/telegram-updates.ts). */
+  telegramUpdates?: TelegramUpdates
   /** X owned reads for our own posts (src/x-metrics.ts); absent without X_METRICS_TOKEN_FILE. */
   xMetrics?: { tokenFile: string }
   now?: () => Date
@@ -53,11 +56,15 @@ export function adapterFor(context: EngineContext, platform: Platform) {
 /** Bluesky has no apps to register: its channels share this one, made with the first of them. */
 export const blueskyApp = { id: 'bluesky', platform: 'bluesky', externalAppId: 'bsky.social', ownerKind: 'agency', secretRef: 'none', mode: 'live' } as const
 
+/** Nor has Telegram: a channel's bot is its owner's own (src/telegram.ts). */
+export const telegramApp = { id: 'telegram', platform: 'telegram', externalAppId: 'api.telegram.org', ownerKind: 'agency', secretRef: 'none', mode: 'live' } as const
+const withoutSecret: readonly Platform[] = [blueskyApp.platform, telegramApp.platform]
+
 export async function resolveProviderApp(context: EngineContext, executor: Executor, id: string): Promise<ResolvedProviderApp & { ownerKind: 'agency' | 'tenant', ownerOrganizationId: string | null }> {
   const [app] = await executor.select().from(providerApps).where(eq(providerApps.id, id)).limit(1)
   if (!app) throw new EngineError(404, 'not_found', 'Provider app not found')
   const secret = context.providerSecrets.get(app.secretRef) ?? ''
-  if (!secret && app.platform !== 'bluesky') throw new EngineError(503, 'provider_secret_missing', `Secret for provider app ${app.id} is not configured`)
+  if (!secret && !withoutSecret.includes(app.platform)) throw new EngineError(503, 'provider_secret_missing', `Secret for provider app ${app.id} is not configured`)
   return { id: app.id, platform: app.platform, externalAppId: app.externalAppId, secret, settings: app.settings,
     ownerKind: app.ownerKind, ownerOrganizationId: app.ownerOrganizationId }
 }

@@ -10,7 +10,7 @@ import {
   answeringSettings, attempts, brandDayRollups, browserAccounts, browserPacing, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
   conversationChecks, conversations, directMessages, events, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, mentionChecks, mentions, oauthStates,
   outgoingMessageCancellations, outgoingMessages, postMetrics, postMetricDays, postMetricSamples, postResponses, providerApps, publishingControls, replies,
-  replyCancellations, responseChecks, runnerProfileRemovals, webhookDeliveries, webhooks, whatsappLinkKeys, youtubeAppQuotaDays,
+  replyCancellations, responseChecks, runnerProfileRemovals, webhookDeliveries, webhooks, telegramComments, telegramPosts, whatsappLinkKeys, youtubeAppQuotaDays,
 } from '../src/db/schema.js'
 import { eraseTenant, erasedTables, removeRunnerProfiles } from '../src/erasure.js'
 import { createEngineApp } from '../src/http/app.js'
@@ -79,6 +79,8 @@ describe.skipIf(!required)('tenant erasure on PostgreSQL 17', () => {
       state: options.replyState ?? 'sent' })
     await db.insert(replyCancellations).values({ requestKey: hex(`reply-cancel-${org}`), organizationId: org })
     await db.insert(mentions).values({ organizationId: org, channelId, externalId: 'tagged-1', kind: 'tag', text: 'Che buono', publishedAt: now, firstSeenAt: now })
+    await db.insert(telegramPosts).values({ channelId, organizationId: org, messageId: 1, type: 'text', text: 'Novità', url: 'https://t.me/bottega/1', publishedAt: now })
+    await db.insert(telegramComments).values({ channelId, organizationId: org, externalId: '-1:2', postMessageId: 1, text: 'Bello', fromChannel: false, publishedAt: now })
     await db.insert(mentionChecks).values({ channelId, organizationId: org, state: 'ok', nextCheckAt: now })
     await db.insert(conversationChecks).values({ channelId, organizationId: org, nextCheckAt: now })
     const [conversation] = await db.insert(conversations).values({ organizationId: org, channelId, platform: 'messenger', externalId: 't1',
