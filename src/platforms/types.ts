@@ -702,6 +702,13 @@ export interface DeleteReplyInput {
 /** `comment_gone`: the platform no longer knows the reply, or does not say so apart from another refusal; the caller looks. */
 export type DeleteReplyOutcome = HideCommentOutcome
 
+export interface EditReplyInput extends DeleteReplyInput {
+  /** What it says from now on. */
+  text: string
+}
+/** `comment_gone`: the platform does not find the reply. */
+export type EditReplyOutcome = HideCommentOutcome
+
 export interface DeletePostInput {
   channel: ChannelTarget
   token: string
@@ -1026,6 +1033,10 @@ export interface PlatformAdapter {
    * permission as `replyRules`. Absent where the engine cannot.
    */
   deleteReply?(app: ResolvedProviderApp | null, input: DeleteReplyInput): Promise<DeleteReplyOutcome>
+  /** Whether `editReply` works on this kind, on a platform whose kinds differ; absent: on every kind. */
+  editsReplies?(kind: ChannelKind): boolean
+  /** Replaces the text of a reply sent from the channel, with the permission replies need. The same text twice is the same as once. Absent where a reply cannot be changed. */
+  editReply?(app: ResolvedProviderApp | null, input: EditReplyInput): Promise<EditReplyOutcome>
   /** Which posts `deletePost` and `editPost` take on this channel kind; null when none. */
   postChangeRules?(kind: ChannelKind): PostChangeRules | null
   /** Deletes a post the engine published on the channel; nothing brings it back. Absent where the engine cannot. */

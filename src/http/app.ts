@@ -37,7 +37,7 @@ import { deleteMessageSchema, deleteSentMessage } from '../message-changes.js'
 import { signedByInstagramApp } from '../meta-signature.js'
 import { likeCommentSchema, messageReactionSchema, setCommentLiked, setMessageReaction } from '../reactions.js'
 import { channelPlace } from '../places.js'
-import { deleteReplySchema, deleteSentReply, hideCommentSchema, setCommentHidden } from '../moderation.js'
+import { deleteReplySchema, deleteSentReply, editReplySchema, editSentReply, hideCommentSchema, setCommentHidden } from '../moderation.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
 import { answerMention, mentionAnswerSchema } from '../mention-answers.js'
@@ -291,6 +291,12 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     const org = organizationId.parse(getRouterParam(event, 'org'))
     const key = requestKey.parse(getRouterParam(event, 'key'))
     return deleteSentReply(context, org, key, deleteReplySchema.parse(await readJson(event)))
+  }))
+  // Replaces on the platform the text of a reply this engine sent. The same text twice is the same as once.
+  router.post('/v1/tenants/:org/replies/:key/edit', authed(async event => {
+    const org = organizationId.parse(getRouterParam(event, 'org'))
+    const key = requestKey.parse(getRouterParam(event, 'key'))
+    return editSentReply(context, org, key, editReplySchema.parse(await readJson(event)))
   }))
   // An approved comment on a video the tenant does not own, sent at once; a known request key returns what became of it.
   router.post('/v1/tenants/:org/engagement-comments', authed(async event => {

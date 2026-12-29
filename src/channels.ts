@@ -13,7 +13,7 @@ import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import { retryAfterSeconds } from './pause.js'
 import { RateLimited, type ChannelTarget, type ConnectedAccount, type PollRules, type PostLabel, type ReplyAudience } from './platforms/types.js'
-import { likeAvailability, messageAvailability, missingReads, privateReplyAvailability, replyAvailability, type MessageAvailability, type MissingReads, type PrivateReplyRules, type ReplyAvailability } from './reply-availability.js'
+import { likeAvailability, messageAvailability, missingReads, privateReplyAvailability, replyAvailability, replyEditAvailability, type MessageAvailability, type MissingReads, type PrivateReplyRules, type ReplyAvailability } from './reply-availability.js'
 import { askedScopes } from './provider-scopes.js'
 import type { LengthUnit } from './text-length.js'
 import { forgetChannelMentions } from './mentions.js'
@@ -79,6 +79,8 @@ export interface ChannelView {
   switchesComments: boolean
   /** Whether a reply sent from it can be deleted again (src/moderation.ts), under the same conditions. */
   deletesReplies: boolean
+  /** The text of a reply sent from it can be changed on the platform (src/moderation.ts), under the same conditions; absent where not. */
+  editsReplies?: true
   /** The formats of the posts the engine published on it that can be deleted again (src/post-deletion.ts); empty when none can, or not now. */
   deletesPosts: string[]
   /** Those whose text can be replaced (src/post-editing.ts). */
@@ -339,7 +341,7 @@ export async function listChannels(context: EngineContext, organizationId: strin
       replies: replying, privateReplies: answersPrivately ? privateRules as PrivateReplyRules : null, hidesComments: Boolean(adapter.hideComment && moderates) && replying.available,
       likesComments: liking.available, ...(replying.available && !liking.available && liking.permission ? { likesPermission: liking.permission } : {}), ...(unread ? { missingReads: unread } : {}),
       switchesComments: Boolean(adapter.setCommentsOpen && (adapter.switchesComments?.(row.kind) ?? true)) && replying.available,
-      deletesReplies: Boolean(adapter.deleteReply && moderates) && replying.available, deletesPosts: [...changeablePosts(context, row, 'deletePost')?.formats ?? []],
+      deletesReplies: Boolean(adapter.deleteReply && moderates) && replying.available, ...(replyEditAvailability(context, row).available ? { editsReplies: true as const } : {}), deletesPosts: [...changeablePosts(context, row, 'deletePost')?.formats ?? []],
       editsPosts: [...changeablePosts(context, row, 'editPost')?.formats ?? []], messages: messageAvailability(context, row), access: accessView(row, now) }
   })
 }

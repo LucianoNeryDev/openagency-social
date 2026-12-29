@@ -18,10 +18,10 @@ import { pickOwnReply } from '../src/platforms/reply-match.js'
 import { replyAvailability } from '../src/reply-availability.js'
 import { deletePost } from '../src/post-deletion.js'
 import { editPost } from '../src/post-editing.js'
-import { deleteSentReply, setCommentHidden, youtubeModerationsPerDay } from '../src/moderation.js'
+import { deleteSentReply, editSentReply, setCommentHidden, youtubeModerationsPerDay } from '../src/moderation.js'
 import { reconcileDueMessages } from '../src/messages.js'
 import type {
-  ConnectedAccount, DeletePostInput, EditPostInput, DeleteReplyInput, FindMessageInput, FindReplyInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, SetCommentsOpenInput, PlatformAdapter, PlatformResponse, PrivateReplyInput, PublishInput, ReplyInput, ReplyOutcome, ReplyTargetInput,
+  ConnectedAccount, DeletePostInput, EditPostInput, DeleteReplyInput, EditReplyInput, FindMessageInput, FindReplyInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, SetCommentsOpenInput, PlatformAdapter, PlatformResponse, PrivateReplyInput, PublishInput, ReplyInput, ReplyOutcome, ReplyTargetInput,
 } from '../src/platforms/types.js'
 import { pinProviderScopes, providerScopes } from '../src/provider-scopes.js'
 import {
@@ -62,6 +62,10 @@ class FakeReplyPlatform implements PlatformAdapter {
   deleteCalls: DeleteReplyInput[] = []
   deleteWith?: () => Promise<HideCommentOutcome>
   deleteReply?: (app: unknown, input: DeleteReplyInput) => Promise<HideCommentOutcome>
+  replyEdits: EditReplyInput[] = []
+  editReplyWith: () => Promise<HideCommentOutcome> = async () => ({ kind: 'done' })
+  editsReplies = () => true
+  editReply?: (app: unknown, input: EditReplyInput) => Promise<HideCommentOutcome> = async (_app, input) => { this.replyEdits.push(input); return this.editReplyWith() }
   postDeletes: DeletePostInput[] = []
   deletePostWith: () => Promise<HideCommentOutcome> = async () => ({ kind: 'done' })
   postEdits: EditPostInput[] = []
@@ -1508,6 +1512,108 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
       expect(youtube.deleteCalls).toHaveLength(0)
       await fixture.migrator.query(`update events set created_at = now() - interval '25 hours' where kind = 'comment.hide_requested'`)
       expect(await remove(input.requestKey)).toMatchObject({ reply: { state: 'sent', deletedAt: now.toISOString() } })
+    })
+  })
+
+  describe('editing a sent reply', () => {
+    const edit = (requestKey: string, text = 'Grazie, a presto!', organizationId = org) => editSentReply(context, organizationId, requestKey, { text, byUserId: 'user-1' })
+    async function sentReply(platform = meta) {
+      const published = await publishedPost(platform)
+      const input = replyFor(published.job.id, 'c1')
+      await submitReply(context, org, input)
+      advance(minute)
+      await runReplies(context)
+      return { ...published, input, id: platform.created.at(-1)!.id }
+    }
+    const stored = async (id: string) => (await readResponses(context, org, { limit: 50 })).responses.find(response => response.externalId === id)
+
+    it('replaces the text on the platform and in the thread, also while publishing is paused', async () => {
+      const { input, id, channel } = await sentReply()
+      meta.comments.push(comment(id, { parentExternalId: 'c1', fromChannel: true, text: input.text }))
+      advance(hour)
+      await collectDueResponses(context)
+      expect((await listChannels(context, org))[0]).toMatchObject({ editsReplies: true })
+      await setPublishing(context, org, true, [])
+      expect(await edit(input.requestKey)).toMatchObject({ reply: { state: 'sent', deletedAt: null, responseId: (await stored(id))!.id } })
+      expect(meta.replyEdits).toEqual([{ channel: expect.objectContaining({ id: channel.id }), token: 'token-secret', replyExternalId: id, text: 'Grazie, a presto!' }])
+      expect(await stored(id)).toMatchObject({ text: 'Grazie, a presto!' })
+      // What was approved stays on record, and the same approval sends nothing again.
+      expect((await db.select().from(replies).where(eq(replies.requestKey, input.requestKey)))[0]!.text).toBe(input.text)
+      await setPublishing(context, org, false, [])
+      expect(await submitReply(context, org, input)).toMatchObject({ created: false, reply: { state: 'sent' } })
+      const logged = (await db.select().from(events)).filter(event => event.kind === 'reply.edited')
+      expect(logged).toHaveLength(1)
+      expect(JSON.stringify(logged)).not.toContain('Grazie')
+      // A deleted one has no text to change.
+      await deleteSentReply(context, org, input.requestKey, { byUserId: 'user-1' })
+      await expect(edit(input.requestKey)).rejects.toMatchObject({ code: 'comment_gone' })
+      expect(meta.replyEdits).toHaveLength(1)
+    })
+
+    it('changes only what was sent, within the rules of a reply, and nothing when the platform refuses', async () => {
+      const { input, id, job } = await sentReply()
+      meta.comments.push(comment(id, { parentExternalId: 'c1', fromChannel: true, text: input.text }))
+      advance(hour)
+      await collectDueResponses(context)
+      await expect(edit(input.requestKey, 'Ciao', 'other-org')).rejects.toMatchObject({ status: 404 })
+      await expect(edit(input.requestKey, 'x'.repeat(meta.replyRules().maxLength + 1))).rejects.toMatchObject({ status: 400, code: 'text_too_long' })
+      const waiting = replyFor(job.id, 'c1-r1', { text: 'Un\'altra risposta' })
+      await submitReply(context, org, waiting)
+      await expect(edit(waiting.requestKey)).rejects.toMatchObject({ code: 'not_sent', detail: { state: 'queued' } })
+      await db.update(replies).set({ platformReplyId: null }).where(eq(replies.requestKey, input.requestKey))
+      await expect(edit(input.requestKey)).rejects.toMatchObject({ code: 'reply_unknown' })
+      await db.update(replies).set({ platformReplyId: id }).where(eq(replies.requestKey, input.requestKey))
+      expect(meta.replyEdits).toHaveLength(0)
+
+      const refusals: Array<[HideCommentOutcome, Record<string, unknown>]> = [
+        [{ kind: 'failed', retryable: true, code: 'platform_error', detail: 'lost' }, { status: 503, code: 'platform_unavailable' }],
+        [{ kind: 'failed', retryable: false, code: 'comment_gone', detail: 'gone' }, { status: 409, code: 'comment_gone' }],
+        [{ kind: 'failed', retryable: false, code: 'not_allowed', detail: 'no' }, { status: 409, code: 'platform_refused' }],
+      ]
+      for (const [outcome, refused] of refusals) {
+        meta.editReplyWith = async () => outcome
+        await expect(edit(input.requestKey)).rejects.toMatchObject(refused)
+      }
+      expect(await stored(id)).toMatchObject({ text: input.text })
+      meta.editsReplies = () => false
+      expect((await listChannels(context, org))[0]).not.toHaveProperty('editsReplies')
+      await expect(edit(input.requestKey)).rejects.toMatchObject({ code: 'not_supported' })
+    })
+
+    it('keeps a text longer than a stored comment cut, as a read would', async () => {
+      const { input, id } = await sentReply()
+      meta.comments.push(comment(id, { parentExternalId: 'c1', fromChannel: true, text: input.text }))
+      advance(hour)
+      await collectDueResponses(context)
+      const rules = { ...meta.replyRules(), maxLength: 8_000 }
+      meta.replyRules = () => rules
+      const long = `${'è'.repeat(5_999)}!`
+      expect(await edit(input.requestKey, long)).toMatchObject({ reply: { state: 'sent' } })
+      expect(meta.replyEdits[0]!.text).toBe(long)
+      expect((await stored(id))!.text).toBe('è'.repeat(5_000))
+    })
+
+    it('takes no text another public reply was approved with, or was given since', async () => {
+      const { input, id, job } = await sentReply(youtube)
+      youtube.comments.push(comment(id, { parentExternalId: 'c1', fromChannel: true, text: input.text }))
+      advance(hour)
+      await collectDueResponses(context)
+      const other = replyFor(job.id, 'c1-r1', { text: 'Un\'altra risposta' })
+      await submitReply(context, org, other)
+      await expect(edit(input.requestKey, other.text)).rejects.toMatchObject({ code: 'duplicate_text' })
+      expect(youtube.replyEdits).toHaveLength(0)
+      await edit(input.requestKey, 'Corretta')
+      await expect(submitReply(context, org, replyFor(job.id, 'c1-r1', { text: 'Corretta' }))).rejects.toMatchObject({ code: 'duplicate_text' })
+      // Its own text is no repeat.
+      await edit(input.requestKey, 'Corretta')
+      expect(youtube.replyEdits).toHaveLength(2)
+    })
+
+    it('counts with the hidden comments on YouTube', async () => {
+      const { input } = await sentReply(youtube)
+      for (let turn = 0; turn < youtubeModerationsPerDay; turn++) await edit(input.requestKey, `Grazie ${turn}`)
+      await expect(edit(input.requestKey)).rejects.toMatchObject({ status: 409, code: 'daily_limit' })
+      expect(youtube.replyEdits).toHaveLength(youtubeModerationsPerDay)
     })
   })
 

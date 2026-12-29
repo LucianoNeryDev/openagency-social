@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
-import type { CommentsOpenOutcome, DeletePostInput, DeletePostOutcome, DeleteReplyInput, EditPostInput, EditPostOutcome, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome, ReplyInput, ReplyOutcome, ReplyTargetInput, ReplyTargetOutcome, SetCommentsOpenInput } from '../types.js'
+import type { CommentsOpenOutcome, DeletePostInput, DeletePostOutcome, DeleteReplyInput, EditPostInput, EditPostOutcome, DeleteReplyOutcome, EditReplyInput, EditReplyOutcome, FindReplyInput, FindReplyOutcome, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome, ReplyInput, ReplyOutcome, ReplyTargetInput, ReplyTargetOutcome, SetCommentsOpenInput } from '../types.js'
 import { rateLimited } from './classify.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
 
@@ -189,6 +189,15 @@ export async function likeInstagramComment(graph: GraphClient, call: GraphCall, 
  */
 export async function deleteReply(graph: GraphClient, call: GraphCall, input: DeleteReplyInput, permission: string): Promise<DeleteReplyOutcome> {
   return switched(permission, () => graph.request('DELETE', `/${input.replyExternalId}`, call))
+}
+
+/**
+ * Replaces the text of a Page's own comment: `POST /{comment-id}` with
+ * `message` (https://developers.facebook.com/docs/graph-api/reference/comment,
+ * "Updating", read 2026-12-29). Instagram documents no such thing.
+ */
+export async function editFacebookReply(graph: GraphClient, call: GraphCall, input: EditReplyInput, permission: string): Promise<EditReplyOutcome> {
+  return switched(permission, () => graph.request('POST', `/${input.replyExternalId}`, { ...call, form: { message: input.text } }))
 }
 
 /**

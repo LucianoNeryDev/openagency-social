@@ -6,7 +6,7 @@ import { mediaFileBytes } from '../../media.js'
 import {
   AttemptClosedError, PostGone, postLabels, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
   type AudienceGroup, type AudiencePart, type PlatformAudience, type PlatformPost, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
-  type CommentInput, type CommentOutcome, type DeletePostInput, type DeletePostOutcome, type PostChangeRules, type EditPostInput, type EditPostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindReplyInput, type FindReplyOutcome, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
+  type CommentInput, type CommentOutcome, type DeletePostInput, type DeletePostOutcome, type PostChangeRules, type EditPostInput, type EditPostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type EditReplyInput, type EditReplyOutcome, type FindReplyInput, type FindReplyOutcome, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
   type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ReadPermissions, type ResolvedProviderApp,
   type ResponsesInput, type ResponsesResult,
 } from '../types.js'
@@ -656,6 +656,20 @@ export class YoutubeAdapter implements PlatformAdapter {
       // One reason for a comment that is not there and for one that is not the channel's.
       return error instanceof GoogleError && error.failure.kind === 'http' && error.failure.reason === 'processingFailure' && !outcome.retryable
         ? { ...outcome, code: 'comment_gone' } : outcome
+    }
+    return { kind: 'done' }
+  }
+
+  /**
+   * `comments.update` of the text: 50 units, reserved like a reply's
+   * (https://developers.google.com/youtube/v3/docs/comments/update, read 2026-12-29).
+   */
+  async editReply(app: ResolvedProviderApp | null, input: EditReplyInput): Promise<EditReplyOutcome> {
+    try {
+      await this.google.request('PUT', `${api}/comments`, { app, token: input.token, query: { part: 'snippet' },
+        json: { id: input.replyExternalId, snippet: { textOriginal: input.text } } })
+    } catch (error) {
+      return switchRefusal(error)
     }
     return { kind: 'done' }
   }

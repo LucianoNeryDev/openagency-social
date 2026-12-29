@@ -8,7 +8,7 @@ import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import type {
   AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, AudioInput, AudioTrack, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome,
   MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome,
-  ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MentionAnswerInput, MentionPlace, MentionsResult, PlatformMention, MessageRules, Place, PlaceInput, PrivateReplyInput, MetricsInput, MetricsResult, PlatformAdapter, PlatformAudience, PlatformMessage,
+  ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, EditReplyInput, EditReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MentionAnswerInput, MentionPlace, MentionsResult, PlatformMention, MessageRules, Place, PlaceInput, PrivateReplyInput, MetricsInput, MetricsResult, PlatformAdapter, PlatformAudience, PlatformMessage,
   PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyInput, ReplyOutcome, ReplyRules, ReplyTargetInput, ReplyTargetOutcome, ReadPermissions, ResolvedProviderApp,
   ResponsesInput, ResponsesResult, SendMessageInput, SendMessageOutcome, CommentsOpenOutcome, SetCommentsOpenInput,
 } from '../types.js'
@@ -22,7 +22,7 @@ import { InstagramPublisher, maxCarouselItems, maxCollaborators, maxUserTags, va
 import { answerInstagramMention, facebookTags, instagramMention, instagramTags } from './mentions.js'
 import { downloadAttachment, findDirectMessage, metaMessageAudio, metaMessageDocument, metaMessagePhoto, metaMessageVideo, privateReplyDays, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage, sendPrivateReply } from './messages.js'
 import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramAudience, instagramMediaMetrics, instagramStoryMetrics, orGone } from './metrics.js'
-import { deletePagePost, deleteReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramCommentsOpen, instagramFindReply, instagramReply, likeComment, likeInstagramComment, setInstagramCommentsOpen } from './replies.js'
+import { deletePagePost, deleteReply, editFacebookReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramCommentsOpen, instagramFindReply, instagramReply, likeComment, likeInstagramComment, setInstagramCommentsOpen } from './replies.js'
 import { facebookResponses, instagramResponses } from './responses.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from './token-expiry.js'
 
@@ -604,6 +604,15 @@ export class MetaAdapter implements PlatformAdapter {
     const rules = metaReplyRules[input.channel.kind]
     if (!app || !rules) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
     return deleteReply(this.graph, { token: input.token, appSecret: app.secret }, input, rules.permission)
+  }
+
+  editsReplies(kind: ChannelKind) {
+    return kind === 'facebook_page'
+  }
+
+  async editReply(app: ResolvedProviderApp | null, input: EditReplyInput): Promise<EditReplyOutcome> {
+    if (!app || !this.editsReplies(input.channel.kind)) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    return editFacebookReply(this.graph, { token: input.token, appSecret: app.secret }, input, metaReplyRules.facebook_page!.permission)
   }
 
   /** A Page's posts only: Meta documents neither the deletion nor the editing of its videos, reels and stories; on Instagram a deletion takes a permission the engine does not ask for, and a caption cannot be changed. */

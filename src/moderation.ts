@@ -11,12 +11,14 @@ import { advisoryLock, dashboardIdentifier } from './exactly-once.js'
 import { channelDriver } from './jobs/driver.js'
 import { log } from './log.js'
 import type { DeleteReplyOutcome, HideCommentOutcome } from './platforms/types.js'
-import { replyReconcileSkewMs, replyView } from './replies.js'
-import { replyAvailability } from './reply-availability.js'
+import { checkReplyLength, refuseRepeated, replyReconcileSkewMs, replyTextSchema, replyView } from './replies.js'
+import { replyAvailability, replyEditAvailability } from './reply-availability.js'
+import { storedText } from './responses.js'
 import { changeChannelStatus } from './webhooks.js'
 
 // Hiding a comment (docs/api.md#hiding-a-comment) and deleting a reply sent
-// from here (docs/api.md#deleting-a-reply): a person's decision about what
+// from here (docs/api.md#deleting-a-reply), or changing its text
+// (docs/api.md#editing-a-reply): a person's decision about what
 // stands under the tenant's own post, carried out at once. Doing either twice
 // changes nothing, so unlike a reply they need no request key and a lost
 // answer is simply tried again. A paused tenant can still do both: a pause
@@ -25,13 +27,14 @@ import { changeChannelStatus } from './webhooks.js'
 /**
  * On YouTube each one takes 50 units of the daily share that all the channels
  * of a Google project read their comments with (src/budget.ts), so a project
- * gets this many a Pacific day, with the posts deleted and edited (src/published-posts.ts), whatever became of them.
+ * gets this many a Pacific day, with the replies and posts deleted and edited (src/published-posts.ts), whatever became of them.
  */
 export const youtubeModerationsPerDay = 10
-const moderationRequests = ['comment.hide_requested', 'reply.delete_requested', 'job.delete_requested', 'job.edit_requested']
+const moderationRequests = ['comment.hide_requested', 'reply.delete_requested', 'reply.edit_requested', 'job.delete_requested', 'job.edit_requested']
 
 export const hideCommentSchema = z.strictObject({ hidden: z.boolean(), byUserId: dashboardIdentifier })
 export const deleteReplySchema = z.strictObject({ byUserId: dashboardIdentifier })
+export const editReplySchema = z.strictObject({ text: replyTextSchema, byUserId: dashboardIdentifier })
 
 export async function setCommentHidden(context: EngineContext, organizationId: string, responseId: string, input: z.infer<typeof hideCommentSchema>) {
   const [row] = await context.db.select({ response: postResponses, channel: channels }).from(postResponses)
@@ -123,6 +126,56 @@ export async function deleteSentReply(context: EngineContext, organizationId: st
       detail: { replyId: reply.replyId, byUserId: input.byUserId } })
     await queueControlEvent(transaction, 'replies.changed', organizationId, now)
     return { reply: replyView(deleted) }
+  })
+}
+
+/**
+ * Replaces on the platform the text of a reply this engine sent, known by
+ * its request key. What was approved stays as the reply's text; the
+ * read-back response says what stands there now. What the reply taught is
+ * forgotten: it was not right. The same text twice is the same as once, so a
+ * lost answer is tried again.
+ */
+export async function editSentReply(context: EngineContext, organizationId: string, requestKey: string, input: z.infer<typeof editReplySchema>) {
+  const [row] = await context.db.select({ reply: replies, channel: channels, job: jobs }).from(replies)
+    .innerJoin(channels, eq(channels.id, replies.channelId)).innerJoin(jobs, eq(jobs.id, replies.jobId))
+    .where(and(eq(replies.requestKey, requestKey), eq(replies.organizationId, organizationId))).limit(1)
+  if (!row) throw notFound('Reply')
+  const { reply, channel, job } = row
+  if (reply.deletedAt || job.deletedAt) throw conflict('comment_gone', 'The reply was deleted')
+  if (reply.state !== 'sent') throw conflict('not_sent', 'Only a sent reply can be edited', { state: reply.state })
+  if (reply.private) throw conflict('not_supported', 'A private reply is a direct message, which is not edited here')
+  const adapter = adapterFor(context, channel.platform)
+  const editing = replyEditAvailability(context, channel)
+  if (!adapter.editReply || (!editing.available && editing.reason === 'not_supported')) throw conflict('not_supported', 'Replies cannot be edited on this platform')
+  // A person said it went out, and the platform never told which it is.
+  if (!reply.platformReplyId) throw conflict('reply_unknown', 'The platform did not say which reply this is; edit it there')
+  if (!editing.available) throw refusal(editing.reason, editing.permission)
+  checkReplyLength(adapter.replyRules!(channel.kind)!, input.text)
+  await refuseRepeated(context.db, organizationId, channel.platform, input.text, reply.id)
+
+  const driver = await driverFor(context, channel)
+  if (channel.platform === 'youtube') await takeYoutubeModeration(context, channel, 'reply.edit_requested', { replyId: reply.replyId })
+  const outcome = await adapter.editReply(driver.app, { channel: channelTarget(channel), token: driver.token, replyExternalId: reply.platformReplyId, text: input.text })
+  if (outcome.kind === 'failed') {
+    await recordRefusal(context, channel, outcome)
+    log('warn', 'reply not edited', { channelId: channel.id, replyId: reply.replyId, code: outcome.code })
+    if (outcome.code === 'comment_gone') throw conflict('comment_gone', 'The platform does not find the reply; it may have been deleted')
+    throw failure(outcome)
+  }
+  const now = clock(context)
+  return context.db.transaction(async transaction => {
+    const [edited] = await transaction.update(replies).set({ updatedAt: now }).where(and(eq(replies.id, reply.id), isNull(replies.deletedAt))).returning()
+    // Deleted by another request meanwhile.
+    if (!edited) throw conflict('comment_gone', 'The reply was deleted')
+    const [response] = await transaction.update(postResponses).set({ text: storedText(input.text), updatedAt: now })
+      .where(and(eq(postResponses.channelId, channel.id), eq(postResponses.externalId, reply.platformReplyId!))).returning({ id: postResponses.id })
+    await unlearnReply(transaction, reply)
+    // IDs only: never the text.
+    await recordEvent(transaction, { organizationId, kind: 'reply.edited', jobId: reply.jobId, channelId: channel.id,
+      detail: { replyId: reply.replyId, byUserId: input.byUserId } })
+    await queueControlEvent(transaction, 'replies.changed', organizationId, now)
+    return { reply: replyView(edited, response?.id ?? null) }
   })
 }
 

@@ -73,6 +73,8 @@ function supportedPlatforms(context: EngineContext) {
 }
 
 const clip = (value: string | null, length: number) => value === null ? null : Array.from(value).slice(0, length).join('')
+/** A comment's text as `post_responses` keeps it: a longer one is cut. */
+export const storedText = (text: string) => clip(text, maxTextLength)!
 
 /**
  * Inserts new responses and refreshes changed ones. A response missing from
@@ -87,7 +89,7 @@ export async function storeResponses(context: EngineContext, job: { id: string, 
   const rows = [...unique.values()].map(response => ({
     organizationId: job.organizationId, channelId: job.channelId, jobId: job.id, externalId: response.externalId,
     parentExternalId: response.parentExternalId, authorName: clip(response.authorName, 200), authorHandle: clip(response.authorHandle, 200),
-    text: clip(response.text, maxTextLength)!, likeCount: response.likeCount, replyCount: response.replyCount, publishedAt: response.publishedAt,
+    text: storedText(response.text), likeCount: response.likeCount, replyCount: response.replyCount, publishedAt: response.publishedAt,
     firstSeenAt: now, updatedAt: now, url: response.url, fromChannel: response.fromChannel ?? null, canReply: response.canReply ?? null,
   }))
   const changed = ['parent_external_id', 'author_name', 'author_handle', 'text', 'like_count', 'reply_count', 'url', 'from_channel', 'can_reply']
