@@ -1910,7 +1910,8 @@ configuration (with `pages_read_engagement` and `pages_manage_metadata`, or
 "Allow access to messages" setting, and Advanced Access (Business
 Verification and App Review) before people without a role on the app can be
 read or answered. A person can be answered only within 24 hours of their last
-message.
+message; that is Meta's rule for its APIs, so a linked WhatsApp account, like
+Bluesky, Telegram and the browser accounts, answers at any time.
 
 ### Reading
 
@@ -1946,7 +1947,7 @@ A conversation: `{id, channelId, platform, participant: {name, username,
 phone?}, lastMessageAt, lastInboundAt, windowOpenUntil, window?, lastMessage:
 {direction, text, sentAt, personReaction?, deletedAt?} | null}`. `platform` is `messenger`, `instagram`,
 `whatsapp`, `tiktok`, `linkedin`, `threads`, `pinterest`, `reddit`, `bluesky` or `telegram`
-(the last seven with `window: false`); Messenger gives a name, Instagram a username, WhatsApp the
+(the last seven, and a linked WhatsApp account's, with `window: false`); Messenger gives a name, Instagram a username, WhatsApp the
 profile name, a username when the person has one, and `phone` (`+<digits>`)
 when Meta gives the number. `windowOpenUntil` is `lastInboundAt` plus 24
 hours, or null when the person never wrote.

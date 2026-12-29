@@ -39,7 +39,8 @@ const whatsappAudio = { mimeTypes: ['audio/mp4'], maxBytes: 16 * 1024 * 1024 }
 const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: whatsappPhoto, video: whatsappVideo, audio: whatsappAudio, document: whatsappDocument, reactions: true, blocks: true, quotes: true }
 
 /** A linked account holds no permissions: the linked device can message or it is gone. */
-const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device', photo: whatsappPhoto, video: whatsappVideo, audio: whatsappAudio, document: whatsappDocument, fileBytes: true, quotes: true }
+// A linked account answers at any time, as on the phone: the 24 hours are the Cloud API's (docs/adr/0007).
+const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device', window: false, photo: whatsappPhoto, video: whatsappVideo, audio: whatsappAudio, document: whatsappDocument, fileBytes: true, quotes: true }
 
 /** WhatsApp lets a message be edited for 15 minutes; later the other phone would keep the first text without a word. */
 const linkedEditMinutes = 15

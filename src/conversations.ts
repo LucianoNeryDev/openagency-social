@@ -338,13 +338,14 @@ export async function listConversations(context: EngineContext, organizationId: 
   const { search } = options
   const phone = search ? phoneDigits(search) : null
   const written = search ? and(isNull(directMessages.deletedAt), contains(directMessages.text, search)) : undefined
-  const rows = await context.db.select().from(conversations)
+  const found = await context.db.select({ row: conversations, kind: channels.kind }).from(conversations).innerJoin(channels, eq(channels.id, conversations.channelId))
     .where(and(eq(conversations.organizationId, organizationId), options.channelId ? eq(conversations.channelId, options.channelId) : undefined,
       search ? or(contains(conversations.participantName, personWords(search)), contains(conversations.participantUsername, personWords(search)),
         phone ? and(eq(conversations.platform, 'whatsapp'), contains(conversations.participantExternalId, phone)) : undefined,
         exists(context.db.select({ one: sql`1` }).from(directMessages).where(and(eq(directMessages.conversationId, conversations.id), written)))) : undefined,
       after ? sql`(${conversations.lastMessageAt}, ${conversations.id}) < (${after.firstSeenAt}, ${after.id})` : undefined))
     .orderBy(desc(conversations.lastMessageAt), desc(conversations.id)).limit(options.limit)
+  const rows = found.map(({ row }) => row)
   const newest = rows.length ? await context.db.selectDistinctOn([directMessages.conversationId], {
     conversationId: directMessages.conversationId, direction: directMessages.direction, text: directMessages.text, sentAt: directMessages.sentAt,
     deletedAt: directMessages.deletedAt, personReaction: directMessages.personReaction,
@@ -359,7 +360,7 @@ export async function listConversations(context: EngineContext, organizationId: 
   const match = new Map(matching.map(({ conversationId, sentAt, ...message }) => [conversationId, { ...message, sentAt: sentAt.toISOString() }]))
   const end = rows.at(-1)
   return {
-    conversations: rows.map(row => ({ ...conversationView(row, last.get(row.id) ?? null), ...(search ? { match: match.get(row.id) ?? null } : {}) })),
+    conversations: found.map(({ row, kind }) => ({ ...conversationView(row, kind, last.get(row.id) ?? null), ...(search ? { match: match.get(row.id) ?? null } : {}) })),
     ...(search ? { search } : {}),
     next: end && rows.length === options.limit ? encodeCursor(end.lastMessageAt, end.id) : null,
   }
@@ -367,13 +368,14 @@ export async function listConversations(context: EngineContext, organizationId: 
 
 /** One of the tenant's conversations, as the list shows it: the dashboard reads its window before submitting. */
 export async function getConversation(context: EngineContext, organizationId: string, conversationId: string) {
-  const [row] = await context.db.select().from(conversations)
+  const [found] = await context.db.select({ row: conversations, kind: channels.kind }).from(conversations).innerJoin(channels, eq(channels.id, conversations.channelId))
     .where(and(eq(conversations.organizationId, organizationId), eq(conversations.id, conversationId))).limit(1)
-  if (!row) throw notFound('Conversation')
+  if (!found) throw notFound('Conversation')
+  const { row, kind } = found
   const [message] = await context.db.select({ direction: directMessages.direction, text: directMessages.text, sentAt: directMessages.sentAt, deletedAt: directMessages.deletedAt,
     personReaction: directMessages.personReaction }).from(directMessages)
     .where(eq(directMessages.conversationId, row.id)).orderBy(desc(directMessages.sentAt), desc(directMessages.id)).limit(1)
-  return { conversation: conversationView(row, message ?? null) }
+  return { conversation: conversationView(row, kind, message ?? null) }
 }
 
 /** A WhatsApp participant's phone number, as `+<digits>`, when Meta gave it; null elsewhere. */
@@ -381,10 +383,10 @@ export function participantPhone(row: Pick<typeof conversations.$inferSelect, 'p
   return row.platform === 'whatsapp' && row.participantExternalId && /^\d{5,20}$/.test(row.participantExternalId) ? `+${row.participantExternalId}` : null
 }
 
-function conversationView(row: typeof conversations.$inferSelect, message: Pick<typeof directMessages.$inferSelect, 'direction' | 'text' | 'sentAt' | 'deletedAt' | 'personReaction'> | null) {
+function conversationView(row: typeof conversations.$inferSelect, kind: typeof channels.$inferSelect['kind'], message: Pick<typeof directMessages.$inferSelect, 'direction' | 'text' | 'sentAt' | 'deletedAt' | 'personReaction'> | null) {
   const phone = participantPhone(row)
-  // Sites reached through a browser have no 24-hour answering window.
-  const window = ['messenger', 'instagram', 'whatsapp'].includes(row.platform)
+  // Only Meta's APIs have a 24-hour answering window: a linked WhatsApp account answers as the phone does.
+  const window = ['messenger', 'instagram', 'whatsapp'].includes(row.platform) && kind !== 'whatsapp_linked'
   return { id: row.id, channelId: row.channelId, platform: row.platform,
     participant: { name: row.participantName, username: row.participantUsername, ...(phone ? { phone } : {}) },
     lastMessageAt: row.lastMessageAt.toISOString(), lastInboundAt: row.lastInboundAt?.toISOString() ?? null,

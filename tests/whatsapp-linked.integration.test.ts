@@ -12,7 +12,7 @@ import { putAnswering } from '../src/answering/settings.js'
 import { disableChannel, listChannels } from '../src/channels.js'
 import type { EngineContext } from '../src/context.js'
 import { enableControlEvents } from '../src/control-events.js'
-import { listConversationMessages, listConversations } from '../src/conversations.js'
+import { getConversation, listConversationMessages, listConversations } from '../src/conversations.js'
 import type { Database } from '../src/db/client.js'
 import { channels, controlEvents, directMessages, events, inboundDrafts, learnedAnswers, outgoingMessages, whatsappLinkKeys, media as mediaTable } from '../src/db/schema.js'
 import { deleteSentMessage, editSentMessage } from '../src/message-changes.js'
@@ -426,6 +426,20 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
       socket.file = Buffer.from(wrong)
       await expect(read()).rejects.toThrow('than announced')
     }
+  })
+
+  it('answers whoever wrote days ago, as the phone does', async () => {
+    const { socket } = await link()
+    await deliver(socket, message('Mi fate sapere per giovedì?'))
+    const [stored] = await db.select().from(directMessages)
+    advance(3 * 86_400_000)
+    const { conversations: [conversation] } = await listConversations(context, org, { limit: 10 })
+    expect(conversation).toMatchObject({ window: false, windowOpenUntil: null, lastInboundAt: stored!.sentAt.toISOString() })
+    expect((await getConversation(context, org, conversation!.id)).conversation).toEqual(conversation)
+    await submitMessage(context, org, submission(conversation!.id, 'Certo, giovedì va bene'))
+    expect(await runMessages(context)).toMatchObject({ sent: 1 })
+    expect(await setMessageReaction(context, org, conversation!.id, stored!.id, { reaction: '👍', byUserId: 'user-1' })).toMatchObject({ message: { reaction: '👍' } })
+    expect(await setPersonBlocked(context, org, conversation!.id, { blocked: true, byUserId: 'user-1' })).toMatchObject({ conversation: { blockedAt: now.toISOString() } })
   })
 
   it('never sends twice a message whose fate is unknown', async () => {
