@@ -93,6 +93,8 @@ export function messageFits(rules: Pick<MessageRules, 'maxLength' | 'unit'>, tex
   return length <= rules.maxLength
 }
 
+export const personBlocked = () => conflict('person_blocked', 'This person is blocked; unblock them to write to them')
+
 /** Whether the person's window is still open at `at`: 24 hours from their newest stored message. */
 export function windowOpenAt(lastInboundAt: Date | null, at: Date) {
   const until = windowOpenUntil(lastInboundAt)
@@ -297,7 +299,7 @@ export async function submitMessage(context: EngineContext, organizationId: stri
       quoted = found
     }
     if (!conversation.participantExternalId) throw conflict('recipient_unknown', 'The platform did not say who is in this conversation')
-    if (conversation.blockedAt) throw conflict('person_blocked', 'This person is blocked; unblock them to write to them')
+    if (conversation.blockedAt) throw personBlocked()
     if (isSyntheticId(conversation.externalId)) {
       throw conflict('recipient_unconfirmed', 'The site gives nothing that identifies this person, so nothing is sent to them; answer on the site')
     }
@@ -447,7 +449,8 @@ export async function claimNextMessage(context: EngineContext, scope?: SendScope
               : context.adapters.get(channel.platform)?.messageRules?.(channel.kind)?.window !== false && !windowOpenAt(conversation?.lastInboundAt ?? null, now)
                 ? 'outside_window' : null
       if (refusal) {
-        const state: OutgoingMessageState = refusal === 'paused' || refusal === guard ? 'cancelled' : 'failed'
+        // Somebody here decided it should not leave; nothing went wrong.
+        const state: OutgoingMessageState = refusal === 'paused' || refusal === 'person_blocked' || refusal === guard ? 'cancelled' : 'failed'
         await transaction.update(outgoingMessages).set({ state, errorCode: refusal, settledAt: now, updatedAt: now }).where(eq(outgoingMessages.id, message.id))
         await recordEvent(transaction, { organizationId: message.organizationId, kind: `message.${state}`, channelId: message.channelId, detail: { reason: refusal } })
         await emitMessageOutcome(transaction, message.id, now)

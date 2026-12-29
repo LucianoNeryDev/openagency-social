@@ -13,7 +13,8 @@ import { isSyntheticId } from './platforms/browser/protocol.js'
 import { messageAvailability } from './reply-availability.js'
 
 // Blocking the person of a conversation, as on the phone (docs/api.md#blocking-a-person):
-// they can no longer write to the account, and the engine sends them nothing.
+// they can no longer write to the account, and nothing new leaves for them.
+// What went out before can still be taken back (a message, a reaction).
 // The platform keeps the list; the conversation only remembers what was done
 // from here. A message they wrote later says they were unblocked elsewhere
 // (`storeChange`, src/whatsapp.ts).

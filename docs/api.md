@@ -2083,8 +2083,9 @@ approved template may be sent then, which the engine does not do.
 
 States, retries, the sweep and resolution work as for replies: the worker
 claims a due message and checks the claim just before the one request; a
-paused tenant or channel, or an automatic send whose guards no longer pass
-(the `guard_*` code), cancels it, an inactive channel, more than an hour
+paused tenant or channel, a person [blocked](#blocking-a-person) meanwhile
+(`person_blocked`), or an automatic send whose guards no longer pass (the
+`guard_*` code), cancels it, an inactive channel, more than an hour
 past `sendAt` or a window closed by then fails it. A request that never left
 (never a failed request to Meta), or a platform rate limit, is tried again
 after 1, 2 and 4 minutes. A lost answer, a network failure, a timeout or a
@@ -2093,7 +2094,7 @@ conversation's newest 20 messages 1, 5 and 15 minutes and 1, 3, 6 and 24
 hours after the attempt, for one by the channel's own account with the same
 text. Failure codes include `outside_window`, `missing_permission`,
 `channel_inactive`, `channel_access_expired`, `recipient_unavailable` (the person cannot be reached),
-`recipient_unknown`, `person_blocked`, `message_not_allowed`, `rate_limited`, `too_late`,
+`recipient_unknown`, `message_not_allowed`, `rate_limited`, `too_late`,
 `rejected` and `resolved_not_sent`; on WhatsApp also `account_not_registered`,
 `account_locked` and `payment_required`. `errorDetail` keeps the platform's
 own code and a short message (`Meta 131047/2494010 (HTTP 400): …`), with
@@ -2113,10 +2114,11 @@ that can lists them in `messages.reactions`. Browser accounts cannot yet.
 
 A message holds one reaction of the account's, so asking twice changes
 nothing: no request key, and `503 platform_unavailable` can be asked again.
-Refusals are `409`: `own_message`, `outside_window` (24 hours from the
+Refusals are `409`: `own_message`, `person_blocked`, `outside_window` (24 hours from the
 person's last message, as for a message), `paused`, `recipient_unknown`,
 `recipient_unavailable`, `missing_permission`, `channel_inactive`,
-`not_supported`, `platform_refused`; taking one away is not stopped by a pause.
+`not_supported`, `platform_refused`; taking one away is stopped by neither a pause
+nor a block.
 `reaction` on a stored message is what was last done here, never one put in
 the platform's app. The event log records `message.reacted` and
 `message.unreacted` with IDs only.
@@ -2162,7 +2164,7 @@ approved, and what the answer taught is forgotten. The same text twice is the
 same as once, so a `503` can be asked again; it is also the answer while the
 message is already being changed. A message that quoted another may lose the
 quote on the other phone. Refusals are those above, with
-`too_late` after that time, `message_gone` for a deleted one, `not_text` for a
+`too_late` after that time, `person_blocked`, `message_gone` for a deleted one, `not_text` for a
 photo or another file, `platform_refused` (on Telegram, a message another
 administrator wrote) and `400 text_too_long`.
 
@@ -2180,13 +2182,16 @@ automatic answer to a message changed since its draft is refused
 byUserId}`) blocks the person of a conversation, as on the phone, or lets them
 write again: `{conversation: {id, blockedAt}}`. WhatsApp only, business numbers
 and linked accounts (channels say `messages.blocks`). They can no longer write
-to the account nor see it online.
+to the account.
 
-A conversation has `blockedAt` while its person is blocked from here. Nothing is
-sent to them meanwhile: a new message is refused with `409 person_blocked`, and
-one already waiting fails with that code. The list is WhatsApp's: somebody
-blocked on the phone is not marked here, and a message written after `blockedAt`
-clears it, since they must have been unblocked elsewhere.
+A conversation has `blockedAt` while its person is blocked from here. Nothing new
+is sent to them meanwhile: a message, a reaction and a correction are refused
+with `409 person_blocked`, and a message already waiting is `cancelled` with that
+code. A sent message can still be deleted for everyone, and a reaction taken
+back. The list is WhatsApp's: somebody blocked on the phone is not marked here,
+and a message written more than a minute after `blockedAt` clears it, since they
+must have been unblocked elsewhere (the minute is for clocks that disagree and
+messages under way).
 
 A business number can block only a person who wrote in the last 24 hours
 (`409 outside_window`); unblocking has no such limit. Asking twice changes

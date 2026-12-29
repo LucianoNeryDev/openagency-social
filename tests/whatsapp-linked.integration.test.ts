@@ -654,6 +654,11 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect(await conversation()).not.toHaveProperty('blockedAt')
     socket.sendFails = false
 
+    await submitMessage(context, org, submission(id, 'Non ci interessa'))
+    await runMessages(context)
+    const stored = async (direction: 'in' | 'out') => (await db.select().from(directMessages).where(eq(directMessages.direction, direction)))[0]!
+    const [received, sent] = [await stored('in'), await stored('out')]
+
     // One already on its way when they are blocked does not leave.
     const { message: queued } = await submitMessage(context, org, submission(id, 'No, grazie'))
     advance(1_000)
@@ -668,14 +673,24 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect(socket.blocked).toEqual([{ recipient: phone, blocked: true }])
     expect(await conversation()).toMatchObject({ blockedAt })
     await runMessages(context)
-    expect(socket.sent).toEqual([])
-    expect((await db.select().from(outgoingMessages).where(eq(outgoingMessages.id, queued.id!)))[0]).toMatchObject({ state: 'failed', errorCode: 'person_blocked' })
+    expect(socket.sent).toHaveLength(1)
+    expect((await db.select().from(outgoingMessages).where(eq(outgoingMessages.id, queued.id!)))[0]).toMatchObject({ state: 'cancelled', errorCode: 'person_blocked' })
     await expect(submitMessage(context, org, submission(id, 'Ancora no'))).rejects.toMatchObject({ status: 409, code: 'person_blocked' })
 
-    // Told late of what they wrote before: still blocked. Written since: they were unblocked on the phone.
-    await deliver(socket, message('Prima del blocco', { sentAt: new Date(now.getTime() - 60_000) }))
-    expect(await conversation()).toMatchObject({ blockedAt })
-    advance(60_000)
+    // What went out before can be taken back; nothing new leaves.
+    const react = (reaction: '❤️' | null) => setMessageReaction(context, org, id, received.id, { reaction, byUserId: 'user-1' })
+    await expect(react('❤️')).rejects.toMatchObject({ status: 409, code: 'person_blocked' })
+    expect(await react(null)).toMatchObject({ message: { reaction: null } })
+    await expect(editSentMessage(context, org, id, sent.id, { text: 'Anzi, no', byUserId: 'user-1' })).rejects.toMatchObject({ status: 409, code: 'person_blocked' })
+    expect(socket.edited).toEqual([])
+    expect(await deleteSentMessage(context, org, id, sent.id, { byUserId: 'user-1' })).toMatchObject({ message: { deletedAt: expect.any(String) } })
+
+    // Told late of what they wrote before, or by a clock a little ahead of ours: still blocked. Written since: they were unblocked on the phone.
+    for (const [text, after] of [['Prima del blocco', -60_000], ['Quasi insieme', 5_000]] as const) {
+      await deliver(socket, message(text, { sentAt: new Date(now.getTime() + after) }))
+      expect(await conversation()).toMatchObject({ blockedAt })
+    }
+    advance(61_000)
     await deliver(socket, message('Rieccomi'))
     expect(await conversation()).not.toHaveProperty('blockedAt')
 

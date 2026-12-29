@@ -7,7 +7,7 @@ import { channels, conversations, directMessages, postResponses } from './db/sch
 import { conflict, notFound } from './errors.js'
 import { dashboardIdentifier } from './exactly-once.js'
 import { log } from './log.js'
-import { windowOpenAt } from './messages.js'
+import { personBlocked, windowOpenAt } from './messages.js'
 import { driverFor, failure, recordRefusal, refusal } from './moderation.js'
 import { messageReactions } from './platforms/types.js'
 import { likeAvailability, messageAvailability } from './reply-availability.js'
@@ -73,6 +73,7 @@ export async function setMessageReaction(context: EngineContext, organizationId:
   const now = clock(context)
   if (input.reaction) {
     await refuseWhilePaused(context, organizationId, channel.id)
+    if (conversation.blockedAt) throw personBlocked()
     if (adapter.messageRules?.(channel.kind)?.window !== false && !windowOpenAt(conversation.lastInboundAt, now)) {
       throw conflict('outside_window', 'The person last wrote more than 24 hours ago', { windowOpenUntil: windowOpenUntil(conversation.lastInboundAt)?.toISOString() ?? null })
     }

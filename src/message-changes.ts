@@ -9,7 +9,7 @@ import { channels, conversations, directMessages, outgoingMessages } from './db/
 import { conflict, notFound } from './errors.js'
 import { dashboardIdentifier } from './exactly-once.js'
 import { log } from './log.js'
-import { checkMessageLength, messageTextSchema } from './messages.js'
+import { checkMessageLength, messageTextSchema, personBlocked } from './messages.js'
 import { driverFor, failure, recordRefusal, refusal, tryAgain } from './moderation.js'
 import type { PlatformAdapter } from './platforms/types.js'
 import type { LinkedChange, LinkedReaction } from './platforms/whatsapp/linked.js'
@@ -147,6 +147,7 @@ export async function editSentMessage(context: EngineContext, organizationId: st
   const { availability, recipientExternalId } = reachable(context, row)
   const adapter = adapterFor(context, channel.platform)
   if (!availability.editMinutes || !adapter.editMessage) throw conflict('not_supported', 'Messages cannot be changed on this channel')
+  if (row.conversation.blockedAt) throw personBlocked()
   if (message.attachments.length) throw conflict('not_text', 'Only a text can be changed, not a photo or another file')
   if (clock(context).getTime() - message.sentAt.getTime() >= availability.editMinutes * 60_000) {
     throw conflict('too_late', `A message on this channel can be changed for ${availability.editMinutes} minutes`)

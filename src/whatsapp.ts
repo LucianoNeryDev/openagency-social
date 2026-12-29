@@ -128,7 +128,8 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
         lastInboundAt: sql`greatest(${conversations.lastInboundAt}, ${latest}::timestamptz)`,
         lastMessageAt: sql`greatest(${conversations.lastMessageAt}, ${latest}::timestamptz)`, updatedAt: now,
         // Whoever is blocked cannot write: they were unblocked on the phone, or in WhatsApp's own tools.
-        blockedAt: sql`case when ${conversations.blockedAt} < ${latest}::timestamptz then null else ${conversations.blockedAt} end`,
+        // A minute's margin: WhatsApp's clock is not ours, and one written just before the block can come just after it.
+        blockedAt: sql`case when ${conversations.blockedAt} + interval '1 minute' < ${latest}::timestamptz then null else ${conversations.blockedAt} end`,
       }).where(eq(conversations.id, conversation!.id)).returning()
       const received = [...inserted].sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime())
       await emitWebhookEvents(transaction, { organizationId: channel.organizationId, type: 'message.received', channelId: channel.id, occurredAt: now,
