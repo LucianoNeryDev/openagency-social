@@ -242,6 +242,44 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect(messages.map(item => item.direction).sort()).toEqual(['in', 'out'])
   })
 
+  it('stores a photo sent in high definition once, and its copy when the first never came', async () => {
+    const { socket } = await link()
+    const photo = (options: Partial<LinkedMessage>) => message('', { attachments: [{ type: 'image' }], ...options })
+    const ids = async () => (await db.select({ id: directMessages.externalId }).from(directMessages)).map(row => row.id).sort()
+    await deliver(socket, photo({ externalId: 'A1' }))
+    await deliver(socket, photo({ externalId: 'A2', copyOf: 'A1' }))
+    // Both at once, and one whose first copy could not be read.
+    await deliver(socket, photo({ externalId: 'B1' }), photo({ externalId: 'B2', copyOf: 'B1' }), photo({ externalId: 'C2', copyOf: 'C1' }))
+    // One sent from the phone.
+    await deliver(socket, photo({ externalId: 'D1', fromMe: true }), photo({ externalId: 'D2', copyOf: 'D1', fromMe: true }))
+    expect(await ids()).toEqual(['A1', 'B1', 'C2', 'D1'])
+  })
+
+  it('stores a message that only says it is a copy: its sender wrote that', async () => {
+    const { socket } = await link()
+    const photo = (options: Partial<LinkedMessage>, text = '') => message(text, { attachments: [{ type: 'image' }], ...options })
+    const other = { userId: null, phone: '393339998877', name: 'Ada', username: null }
+    const [channel] = await db.select().from(channels)
+    await deliver(socket, photo({ externalId: 'A1' }), message('Ciao', { externalId: 'T1' }), photo({ externalId: 'O1', fromMe: true }))
+    const claims = (run: string) => [
+      photo({ externalId: `self${run}`, copyOf: `self${run}` }),
+      message('Vorrei ordinare', { externalId: `text${run}`, copyOf: 'A1' }),
+      photo({ externalId: `caption${run}`, copyOf: 'A1' }, 'Due di queste'),
+      photo({ externalId: `kind${run}`, copyOf: 'T1' }),
+      photo({ externalId: `video${run}`, copyOf: 'A1', attachments: [{ type: 'video' }] }),
+      photo({ externalId: `side${run}`, copyOf: 'O1' }),
+      photo({ externalId: `chat${run}`, copyOf: 'A1', customer: other }),
+    ]
+    // Against what is stored, and against what arrives with them.
+    await deliver(socket, ...claims('1'))
+    await deliver(socket, photo({ externalId: 'old', sentAt: new Date(channel!.createdAt.getTime() - 3_600_000) }), photo({ externalId: 'late', copyOf: 'old' }),
+      photo({ externalId: 'B1' }), ...claims('2').map(claim => claim.copyOf === 'A1' ? { ...claim, copyOf: 'B1' } : claim),
+      // Two that name each other: one of them stays.
+      photo({ externalId: 'X1', copyOf: 'X2' }), photo({ externalId: 'X2', copyOf: 'X1' }))
+    const ids = (await db.select({ id: directMessages.externalId }).from(directMessages)).map(row => row.id).sort()
+    expect(ids).toEqual(['A1', 'B1', 'O1', 'T1', 'X1', 'late', ...[...claims('1'), ...claims('2')].map(claim => claim.externalId)].sort())
+  })
+
   it('marks as read every message an answer is about, and none again that an earlier one answered', async () => {
     const { socket } = await link()
     /** The person writes `texts`, a minute apart. */

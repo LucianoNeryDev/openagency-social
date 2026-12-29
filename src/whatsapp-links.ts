@@ -5,7 +5,7 @@ import { recordAccess } from './access.js'
 import { clock, recordEvent, type EngineContext } from './context.js'
 import { openToken, sealToken } from './crypto/envelope.js'
 import type { Executor } from './db/client.js'
-import { channels, whatsappLinkKeys } from './db/schema.js'
+import { channels, directMessages, whatsappLinkKeys } from './db/schema.js'
 import { EngineError, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import {
@@ -16,7 +16,7 @@ import { byteLimit, exactLength } from './platforms/meta/media.js'
 import { applyChanges, applyPersonReactions } from './message-changes.js'
 import type { DeleteMessageInput, DeleteMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
-import { applyStatuses, storeChange, storeOwnMessage } from './whatsapp.js'
+import { applyStatuses, findConversation, storeChange, storeOwnMessage } from './whatsapp.js'
 
 // WhatsApp accounts linked by QR code or phone number (ADR 0007): the pairing a person
 // watches, one live connection per linked channel, and what arrives on it.
@@ -534,8 +534,10 @@ export class WhatsAppLinks {
     const channel = await this.channelOf(connection)
     if (!channel) return
     const recent: LinkedMessage[] = []
-    for (const { media, ...message } of found) {
+    // Copies last: what each is a copy of is then known.
+    for (const { media, copyOf, ...message } of [...found.filter(message => !message.copyOf), ...found.filter(message => message.copyOf)]) {
       if (message.sentAt.getTime() < channel.createdAt.getTime() - historySlackMs) continue
+      if (copyOf && await this.isCopy(channel.id, message, copyOf, recent)) continue
       recent.push({ ...message, ...(media ? { linkedMedia: await this.sealMedia(connection.store, media, message.externalId) } : {}) })
     }
     const inbound = recent.filter(message => !message.fromMe)
@@ -543,6 +545,28 @@ export class WhatsAppLinks {
       await storeChange(this.context, channel, { businessAccountId: '', phoneNumberId: channel.externalId, messages: inbound, statuses: [] })
     }
     for (const message of recent.filter(message => message.fromMe)) await storeOwnMessage(this.context, channel, message)
+  }
+
+  /**
+   * Whether `message` can be left out as a copy of `original`. Its sender wrote
+   * that mark, so it counts only when nothing is lost: the other is there (stored,
+   * or in `recent`), in the same chat, by the same side, a photo or video as this
+   * one, and this one has no words of its own.
+   */
+  private async isCopy(channelId: string, message: LinkedMessage, original: string, recent: LinkedMessage[]) {
+    const kind = message.attachments[0]?.type
+    if (message.attachments.length !== 1 || (kind !== 'image' && kind !== 'video')) return false
+    const same = (other: { text: string, attachments: { type: string }[] }) => other.attachments[0]?.type === kind && (!message.text || message.text === other.text)
+    const { userId, phone } = message.customer
+    const arrived = recent.find(({ externalId, fromMe, customer }) => externalId === original && fromMe === message.fromMe
+      && ((userId !== null && customer.userId === userId) || (phone !== null && customer.phone === phone)))
+    if (arrived) return same(arrived)
+    const conversation = await findConversation(this.context.db, channelId, message.customer)
+    if (!conversation) return false
+    const [stored] = await this.context.db.select({ text: directMessages.text, attachments: directMessages.attachments }).from(directMessages)
+      .where(and(eq(directMessages.channelId, channelId), eq(directMessages.externalId, original), eq(directMessages.conversationId, conversation.id),
+        eq(directMessages.direction, message.fromMe ? 'out' : 'in'))).limit(1)
+    return stored ? same(stored) : false
   }
 
   private async reported(connection: Connection, found: LinkedStatus[]) {

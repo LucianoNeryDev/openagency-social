@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Several photos sent together to a linked WhatsApp account no longer begin with an unknown
+  message**, and a photo or video sent in high definition is stored once. A poll, an event and
+  an invitation to a group are named (`poll`, `event`, `group_invite`) instead of `unsupported`.
 - **A place or a contact somebody sends says where and who**: from a linked WhatsApp account
   only its kind was kept; now the place's name, address and coordinates, and each contact's
   name and phone numbers. WhatsApp's official API gains the coordinates of a named place and

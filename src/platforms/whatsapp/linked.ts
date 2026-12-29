@@ -36,9 +36,10 @@ export const linkedMediaId = 'linked'
 
 /**
  * One message of a one-to-one chat. For `fromMe` (written on the phone or
- * another linked device) `customer` is the person it went to.
+ * another linked device) `customer` is the person it went to. `copyOf`: the
+ * message whose photo or video this is again, in high definition say.
  */
-export type LinkedMessage = WhatsAppInbound & { fromMe: boolean, media?: LinkedMedia }
+export type LinkedMessage = WhatsAppInbound & { fromMe: boolean, media?: LinkedMedia, copyOf?: string }
 
 /** An edit (`text`) or a deletion (`text` null) of an earlier message, by whoever wrote it. */
 export type LinkedChange = Pick<LinkedMessage, 'customer' | 'fromMe' | 'externalId'> & { text: string | null }

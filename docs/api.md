@@ -2198,8 +2198,12 @@ attachment that names them and no text, or the text the person chose:
 parentheses, or these alone), `contacts` (`name`: each one's name and phone
 numbers), `reaction` (the emoji), `interactive` (a button or list reply;
 the text is its title), `button` (a template's quick reply; the text is its
-label), `sticker`, `order`, `system` and `unsupported`. Any attachment flags
-the message, so it is never answered without a person.
+label), `sticker`, `order`, `system` and `unsupported`; on a linked account also
+`poll` (`name`: the question and its answers), `event` and `group_invite`
+(`name`: theirs). Several photos sent together there are a message each, and of
+one sent in high definition the second copy is kept only without the first, or
+with a caption of its own. Any
+attachment flags the message, so it is never answered without a person.
 
 Each send carries the outgoing message's `id` as `biz_opaque_callback_data`.
 Once Meta accepts it, the engine stores it in the conversation (as the sync

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { WAMessageStubType, type proto } from 'baileys'
+import { proto, WAMessageStubType } from 'baileys'
 import { linkedChange, linkedMessage, linkedReaction, quotedContent } from '../src/platforms/whatsapp/baileys.js'
 import { linkedMessageId, linkedRecipientPattern } from '../src/platforms/whatsapp/linked.js'
 
@@ -25,7 +25,7 @@ describe('messages of a linked WhatsApp', () => {
 
   it('flags media for a person, keeping the caption', () => {
     expect(linkedMessage({ ...base, message: { imageMessage: { caption: 'Questo?' } } }, own)).toMatchObject({ text: 'Questo?', attachments: [{ type: 'image' }] })
-    expect(linkedMessage({ ...base, message: { pollCreationMessage: { name: 'x' } } }, own)).toMatchObject({ text: '', attachments: [{ type: 'unsupported' }] })
+    expect(linkedMessage({ ...base, message: { invoiceMessage: { note: 'x' } } }, own)).toMatchObject({ text: '', attachments: [{ type: 'unsupported' }] })
   })
 
   it('keeps where a file is and its key apart from the attachment', () => {
@@ -64,6 +64,31 @@ describe('messages of a linked WhatsApp', () => {
     expect(quotedContent({ text: 'Questo?', attachmentType: 'image' })).toEqual({ imageMessage: { caption: 'Questo?' } })
     expect(quotedContent({ text: '', attachmentType: 'audio' })).toEqual({ audioMessage: {} })
     expect(quotedContent({ text: '', attachmentType: 'location' })).toEqual({ conversation: '' })
+  })
+
+  it('takes an album as its photos, and knows the copy of a photo sent in high definition', () => {
+    const read = (message: proto.IMessage) => linkedMessage({ ...base, message }, own)
+    const imageMessage = { mimetype: 'image/jpeg', directPath: '/v/t62/file', mediaKey: new Uint8Array(32) }
+    const { AssociationType } = proto.MessageAssociation
+    const associated = (associationType: number) => ({ messageContextInfo: { messageAssociation: { associationType, parentMessageKey: key } } })
+    expect(read({ albumMessage: { expectedImageCount: 5 } })).toBeNull()
+    expect(read({ imageMessage, ...associated(AssociationType.MEDIA_ALBUM) })).toMatchObject({ attachments: [{ type: 'image', mediaId: 'linked' }] })
+    expect(read({ imageMessage, ...associated(AssociationType.MEDIA_ALBUM) })).not.toHaveProperty('copyOf')
+    // The copy comes wrapped, or as it is, with the mark beside it or on the wrapper; whether it is stored depends on the first one.
+    for (const copy of [{ associatedChildMessage: { message: { imageMessage } }, ...associated(AssociationType.HD_IMAGE_DUAL_UPLOAD) },
+      { associatedChildMessage: { message: { imageMessage, ...associated(AssociationType.HD_IMAGE_DUAL_UPLOAD) } } },
+      { videoMessage: { mimetype: 'video/mp4' }, ...associated(AssociationType.HD_VIDEO_DUAL_UPLOAD) }]) expect(read(copy)).toMatchObject({ copyOf: 'ABC', attachments: [{}] })
+    expect(read({ pinInChatMessage: { key } })).toBeNull()
+  })
+
+  it('names a poll, an event and an invitation to a group', () => {
+    const read = (message: proto.IMessage) => linkedMessage({ ...base, message }, own)!.attachments
+    const poll = { name: 'Quando passi?', options: [{ optionName: 'Lunedì' }, { optionName: 'Martedì' }] }
+    expect(read({ pollCreationMessage: poll })).toEqual([{ type: 'poll', name: 'Quando passi? (Lunedì / Martedì)' }])
+    expect(read({ pollCreationMessageV3: { name: 'Quando?' } })).toEqual([{ type: 'poll', name: 'Quando?' }])
+    expect(read({ eventMessage: { name: 'Degustazione' } })).toEqual([{ type: 'event', name: 'Degustazione' }])
+    expect(read({ groupInviteMessage: {} })).toEqual([{ type: 'group_invite' }])
+    expect(read({ lottieStickerMessage: { message: { stickerMessage: {} } } })).toEqual([{ type: 'sticker' }])
   })
 
   it('says where a place is and how to reach a contact', () => {
