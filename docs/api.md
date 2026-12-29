@@ -1366,7 +1366,8 @@ default 50) answers `{mentions, channels, next, drafts}`, newest first by when e
 out: `id`, `channelId`, `platform`, `kind`, `externalId`, `author` (`name`,
 `handle`, either may be null), `text`, `url`, `rating`, `answeredAt`,
 `publishedAt`, `firstSeenAt`, `answers` and `answer`
-([below](#answering-a-mention)). `rating` is a review's stars, 1 to 5, and
+([below](#answering-a-mention)), `reposts` and `repost`
+([below](#reposting-a-mention)). `rating` is a review's stars, 1 to 5, and
 `answeredAt` when the business answered it, from here or on Google; both are
 null elsewhere.
 Send `next` as `after` for older ones. `drafts` says whether an answer can be
@@ -1438,6 +1439,31 @@ answer is `{answer}`, with `201`: `answerId`, `requestKey`, `state`, `errorCode`
   channel_inactive`, `409 paused` while publishing is paused, `404`.
 - The event log keeps who answered which mention and what became of it
   (`mention_answer.accepted`, `.sent`, `.failed`, `.uncertain`), not the text.
+
+#### Reposting a mention
+
+`reposts` on a mention says whether the account can repost it from here:
+`{available: true}`, or `{available: false, reason}` as for an answer. Today that is
+Bluesky, for mentions and quotes, and Threads
+([`POST /{threads-media-id}/repost`](https://developers.facebook.com/docs/threads/posts/reposts),
+with `threads_content_publish`). Instagram and Google document no way to do it.
+
+`POST /v1/tenants/:org/mentions/:mention/repost` with `{byUserId}` reposts it at once
+and answers `{repost}` with `201`: `state`, `errorCode`, `externalId`, `byUserId`,
+`acceptedAt` and `settledAt`, the states being those of an answer.
+
+- A mention is reposted once. While a repost is `sending`, `sent` or `uncertain`,
+  asking again sends nothing and returns it with `200`; after `failed` it is tried anew.
+- One made on Bluesky itself counts: the engine looks before it writes. Threads does not
+  say whether a post was reposted already, nor what a second one does.
+- Taking one back is left to the platform's own app: Threads documents no way.
+- Refused: `409 not_supported`, `409 missing_permission`, `409 channel_inactive`, `409
+  paused` while publishing is paused, `404`.
+- The event log keeps who reposted which mention and what became of it
+  (`mention_repost.accepted`, `.sent`, `.failed`, `.uncertain`).
+
+Not yet tried on a live account. Threads' page does not say whether every post that names
+the account can be reposted, nor whether reposts count among the 250 posts a day.
 
 ## Replies
 

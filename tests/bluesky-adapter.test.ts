@@ -363,6 +363,20 @@ describe('Bluesky comments', () => {
     expect(await bluesky([json({ records: [] })]).adapter.findReply(app, find)).toEqual({ kind: 'not_found' })
   })
 
+  it('reposts a mention, once', async () => {
+    const named = (viewer: object, answers: Answer[] = []) => bluesky([json({ posts: [view('post9', anna, { viewer })] }), ...answers])
+    const input = { channel, token, mentionExternalId: uri('post9', anna) }
+    const made = named({}, [json({ uri: `at://${me}/app.bsky.feed.repost/r1`, cid: 'r' })])
+    expect(await made.adapter.repostMention(app, input)).toEqual({ kind: 'sent', externalId: `at://${me}/app.bsky.feed.repost/r1` })
+    expect(made.calls[1]!.body).toMatchObject({ collection: 'app.bsky.feed.repost', record: { $type: 'app.bsky.feed.repost', subject: { uri: uri('post9', anna), cid: 'cid-post9' } } })
+    const already = named({ repost: `at://${me}/app.bsky.feed.repost/r0` })
+    expect(await already.adapter.repostMention(app, input)).toEqual({ kind: 'sent', externalId: `at://${me}/app.bsky.feed.repost/r0` })
+    expect(already.calls).toHaveLength(1)
+    expect(await bluesky([json({ posts: [] })]).adapter.repostMention(app, input)).toMatchObject({ kind: 'failed', code: 'comment_gone' })
+    expect(await named({}, [new Error('socket hang up')]).adapter.repostMention(app, input)).toMatchObject({ kind: 'uncertain' })
+    expect(await bluesky([new Error('socket hang up')]).adapter.repostMention(app, input)).toMatchObject({ kind: 'failed' })
+  })
+
   it('likes a comment once, and takes the like back', async () => {
     const like = (viewer: object, answers: Answer[] = []) => bluesky([json({ posts: [view('comment', anna, { viewer })] }), ...answers])
     const input = { channel, token, commentExternalId: uri('comment', anna) }

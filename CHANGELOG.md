@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A post that names the account can be reposted** on Bluesky and Threads
+  (`POST /v1/tenants/:org/mentions/:mention/repost`, [docs](docs/api.md#reposting-a-mention)):
+  once, at once, and never tried again by itself. Each mention says `reposts` and `repost`.
+  No migration and no new permission. Not yet tried on a live account.
 - A channel says which permission liking comments still needs (`likesPermission`,
   [docs](docs/api.md)), so a dashboard can tell it from a platform without likes. No migration.
 - **A YouTube video can go out without telling the subscribers**, as in YouTube Studio

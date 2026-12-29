@@ -12,6 +12,7 @@ import type { DraftInput } from '../src/answering/drafting.js'
 import { reviseDraft, reviseSchema } from '../src/answering/revise.js'
 import { answeringSettingsSchema, putAnswering } from '../src/answering/settings.js'
 import { answerMention, mentionAnswerDigest, mentionAnswerRequestKey } from '../src/mention-answers.js'
+import { repostMention } from '../src/mention-reposts.js'
 import { collectDueMentions, listMentions, mentionReadIntervalMs, mentionsRetentionMs, reviewsUnreadMs, unavailableMentionRetryMs } from '../src/mentions.js'
 import { RateLimited, type ConnectedAccount, type MentionAnswerInput, type MentionPlace, type MentionsResult, type PlatformAdapter, type PlatformMention, type ReplyOutcome } from '../src/platforms/types.js'
 import { applyRetention } from '../src/retention.js'
@@ -47,6 +48,12 @@ class FakeAdapter implements PlatformAdapter {
   mentionAnswerRules(_kind: string, mention: string) { return mention === 'tag' ? null : { permission: 'manage_comments', maxLength: 20, ...(mention === 'review' ? { lengthUnit: 'bytes' as const } : {}) } }
   async answerMention(_app: unknown, input: MentionAnswerInput) {
     this.written.push(input)
+    return this.outcome()
+  }
+  reposted: string[] = []
+  mentionRepostPermission(_kind: string, mention: string): string | null { return mention === 'mention' ? 'publish' : null }
+  async repostMention(_app: unknown, input: { mentionExternalId: string }) {
+    this.reposted.push(input.mentionExternalId)
     return this.outcome()
   }
 }
@@ -131,6 +138,67 @@ describe.skipIf(!required)('mentions by others', () => {
     expect(await collectDueMentions(context)).toEqual({ read: 0, failed: 1 })
     expect(await db.select().from(channelMetrics).where(eq(channelMetrics.channelId, channel.id))).toMatchObject([{ pausedUntil: new Date(now.getTime() + hour) }])
     expect(await collectDueMentions(context)).toEqual({ read: 0, failed: 0 })
+  })
+
+  describe('reposted from here', () => {
+    const by = { byUserId: 'user-1' }
+    async function named(kind: PlatformMention['kind'] = 'mention') {
+      const channel = await connect()
+      found(mention('a', hour, { kind }))
+      await collectDueMentions(context)
+      return { channel, id: (await listMentions(context, org, { limit: 1 })).mentions[0]!.id }
+    }
+    const listed = async () => (await listMentions(context, org, { limit: 1 })).mentions[0]!
+
+    it('goes out once, whoever asks again, and shows with the mention', async () => {
+      const { channel, id } = await named()
+      expect(await listed()).toMatchObject({ reposts: { available: true }, repost: null })
+      const both = await Promise.all([repostMention(context, org, id, by), repostMention(context, org, id, { byUserId: 'user-2' })])
+      expect(both.map(result => result.created).sort()).toEqual([false, true])
+      expect(adapter.reposted).toEqual(['a'])
+      expect(await repostMention(context, org, id, by)).toMatchObject({ created: false, repost: { state: 'sent', externalId: 'mine', errorCode: null } })
+      expect(await listed()).toMatchObject({ repost: { state: 'sent' }, answer: null, answers: { available: true } })
+      expect((await db.select().from(events).where(eq(events.channelId, channel.id))).map(event => event.kind)).toEqual(expect.arrayContaining(['mention_repost.accepted', 'mention_repost.sent']))
+      // An answer is its own thing.
+      expect(adapter.written).toEqual([])
+    })
+
+    it('can be asked for again after a refusal, not after a doubt', async () => {
+      const { id } = await named()
+      adapter.outcome = async () => ({ kind: 'failed', retryable: false, code: 'comment_gone', detail: 'Gone' })
+      expect((await repostMention(context, org, id, by)).repost).toMatchObject({ state: 'failed', errorCode: 'comment_gone' })
+      adapter.outcome = async () => { throw new Error('reset') }
+      expect(await repostMention(context, org, id, by)).toMatchObject({ created: true, repost: { state: 'uncertain', errorCode: 'internal' } })
+      adapter.outcome = async () => ({ kind: 'sent', externalId: 'mine' })
+      expect(await repostMention(context, org, id, by)).toMatchObject({ created: false, repost: { state: 'uncertain' } })
+      expect(adapter.reposted).toHaveLength(2)
+    })
+
+    it('is in doubt when the engine stopped before it knew', async () => {
+      const { channel, id } = await named()
+      await db.insert(events).values({ organizationId: org, channelId: channel.id, kind: 'mention_repost.accepted', detail: { mentionId: id, attemptId: randomUUID(), byUserId: 'user-1' },
+        createdAt: new Date(Date.now() - 11 * 60_000) })
+      expect(await repostMention(context, org, id, by)).toMatchObject({ created: false, repost: { state: 'uncertain', errorCode: 'interrupted' } })
+      expect(adapter.reposted).toEqual([])
+    })
+
+    it('needs the platform to take one, its permission, a live channel and no pause', async () => {
+      const { channel, id } = await named()
+      await expect(repostMention(context, 'other-org', id, by)).rejects.toMatchObject({ status: 404 })
+      await db.update(channels).set({ grantedScopes: ['manage_comments'] }).where(eq(channels.id, channel.id))
+      expect(await listed()).toMatchObject({ reposts: { available: false, reason: 'missing_permission', permission: 'publish' }, answers: { available: true } })
+      await expect(repostMention(context, org, id, by)).rejects.toMatchObject({ code: 'missing_permission', detail: { permission: 'publish' } })
+      await db.update(channels).set({ grantedScopes: null, status: 'needs_reauth' }).where(eq(channels.id, channel.id))
+      await expect(repostMention(context, org, id, by)).rejects.toMatchObject({ code: 'channel_inactive' })
+      await db.update(channels).set({ status: 'active' }).where(eq(channels.id, channel.id))
+      await setPublishing(context, org, true, [])
+      await expect(repostMention(context, org, id, by)).rejects.toMatchObject({ code: 'paused' })
+      await setPublishing(context, org, false, [])
+      await db.update(mentions).set({ kind: 'review' }).where(eq(mentions.id, id))
+      expect(await listed()).toMatchObject({ reposts: { available: false, reason: 'not_supported' } })
+      await expect(repostMention(context, org, id, by)).rejects.toMatchObject({ code: 'not_supported' })
+      expect(adapter.reposted).toEqual([])
+    })
   })
 
   describe('answered from here', () => {

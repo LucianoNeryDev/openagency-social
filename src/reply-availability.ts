@@ -57,6 +57,15 @@ export function mentionAnswerAvailability(context: EngineContext, channel: Avail
   return availability(channel, rules, [adapter?.messageRules?.(channel.kind)?.permission, adapter?.likePermission?.(channel.kind)])
 }
 
+/** Whether people can repost a mention of this kind on a channel (src/mention-reposts.ts). */
+export function mentionRepostAvailability(context: EngineContext, channel: AvailabilityChannel, mention: MentionKind): { available: true } | Extract<ReplyAvailability, { available: false }> {
+  const adapter = context.adapters.get(channel.platform)
+  const permission = channel.providerAppId && adapter?.repostMention ? adapter.mentionRepostPermission?.(channel.kind, mention) ?? null : null
+  const result = availability(channel, permission ? { permission, maxLength: 0 } : null,
+    [adapter?.replyRules?.(channel.kind)?.permission, adapter?.messageRules?.(channel.kind)?.permission, adapter?.likePermission?.(channel.kind)])
+  return result.available ? { available: true } : result
+}
+
 /** The one direct message that can answer a comment: its longest text, how that counts, and for how many days after the comment it can be sent. */
 export interface PrivateReplyRules { maxLength: number, unit: MessageRules['unit'], withinDays: number }
 

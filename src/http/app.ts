@@ -41,6 +41,7 @@ import { deleteReplySchema, deleteSentReply, hideCommentSchema, setCommentHidden
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
 import { answerMention, mentionAnswerSchema } from '../mention-answers.js'
+import { mentionRepostSchema, repostMention } from '../mention-reposts.js'
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
 import { cancelMessage, listOutgoingMessages, messageSubmissionSchema, resolveMessage, submitMessage } from '../messages.js'
 import { blueskyConnectSchema, connectBlueskyAccount } from '../bluesky.js'
@@ -241,6 +242,13 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
       mentionAnswerSchema.parse(await readJson(event)))
     setResponseStatus(event, result.created ? 201 : 200)
     return { answer: result.answer }
+  }))
+  // Reposts one of them as the account, once: asked again, it returns what became of the first.
+  router.post('/v1/tenants/:org/mentions/:mention/repost', authed(async event => {
+    const result = await repostMention(context, organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'mention')),
+      mentionRepostSchema.parse(await readJson(event)))
+    setResponseStatus(event, result.created ? 201 : 200)
+    return { repost: result.repost }
   }))
   router.post('/v1/tenants/:org/responses/watch', authed(async event => {
     const org = organizationId.parse(getRouterParam(event, 'org'))
