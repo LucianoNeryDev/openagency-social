@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A channel says which permission liking comments still needs (`likesPermission`,
+  [docs](docs/api.md)), so a dashboard can tell it from a platform without likes. No migration.
 - **A YouTube video can go out without telling the subscribers**, as in YouTube Studio
   (`settings.notifySubscribers: false`, [docs](docs/api.md)): for a channel that uploads
   several at once. `choosesNotification` says which channels take it. No migration. Not yet

@@ -1316,6 +1316,7 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     const like = (value: boolean, responseId = id, organizationId = org) => setCommentLiked(context, organizationId, responseId, { liked: value, byUserId: 'user-1' })
     // The platform's adapter says for which kinds.
     expect((await listChannels(context, org))[0]).toMatchObject({ likesComments: false })
+    expect((await listChannels(context, org))[0]).not.toHaveProperty('likesPermission')
     await expect(like(true)).rejects.toMatchObject({ code: 'not_supported' })
     meta.likesComments = () => true
     expect((await listChannels(context, org))[0]).toMatchObject({ likesComments: true })
@@ -1352,20 +1353,22 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     // Unknown is not granted: the login does not ask for it by itself.
     for (const scopes of [null, [replying]]) {
       await grant(scopes)
-      expect(await view()).toMatchObject({ likesComments: false, hidesComments: true, replies: { available: true } })
+      expect(await view()).toMatchObject({ likesComments: false, likesPermission: 'like_permission', hidesComments: true, replies: { available: true } })
       await expect(like()).rejects.toMatchObject({ status: 409, code: 'missing_permission', detail: { permission: 'like_permission' } })
     }
     expect(meta.likeCalls).toHaveLength(0)
     await grant([replying, 'like_permission'])
     expect(await view()).toMatchObject({ likesComments: true })
+    expect(await view()).not.toHaveProperty('likesPermission')
     expect(await like()).toEqual({ response: { id, liked: true } })
 
     meta.likeWith = async () => ({ kind: 'failed', retryable: false, code: 'missing_permission', detail: 'no', permission: 'like_permission' })
     await expect(like()).rejects.toMatchObject({ code: 'missing_permission' })
-    expect(await view()).toMatchObject({ likesComments: false, hidesComments: true, replies: { available: true } })
+    expect(await view()).toMatchObject({ likesComments: false, likesPermission: 'like_permission', hidesComments: true, replies: { available: true } })
     // It needs what replies need too.
     await grant(['like_permission'])
     expect(await view()).toMatchObject({ likesComments: false, replies: { reason: 'missing_permission' } })
+    expect(await view()).not.toHaveProperty('likesPermission')
   })
 
   it('does not call a comment hidden when the platform did not hide it', async () => {
