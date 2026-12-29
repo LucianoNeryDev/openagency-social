@@ -647,6 +647,9 @@ export type HideCommentOutcome =
   | { kind: 'done' }
   | Extract<ReplyOutcome, { kind: 'failed' }>
 
+/** Permissions by what they read (`readPermissions`). */
+export interface ReadPermissions { statistics?: readonly string[], comments?: readonly string[] }
+
 export interface LikeCommentInput {
   channel: ChannelTarget
   token: string
@@ -1003,6 +1006,13 @@ export interface PlatformAdapter {
    * not ask for it by itself. Absent or null: none.
    */
   likePermission?(kind: ChannelKind): string | null
+  /**
+   * What the login must have given to read all the statistics the engine
+   * reads, and the comments; without one, part of them or all are missing.
+   * Absent, or a key absent: that read needs no permission of its own, or the
+   * engine does not do it there.
+   */
+  readPermissions?(kind: ChannelKind): ReadPermissions
   /** Likes a comment as the account, or takes the like back. */
   likeComment?(app: ResolvedProviderApp | null, input: LikeCommentInput): Promise<LikeCommentOutcome>
   /** Whether people can comment on a post of the channel's; the permission is the one replies need. Absent, with `setCommentsOpen`, where the engine cannot switch them. */

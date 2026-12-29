@@ -14,7 +14,7 @@ import {
   ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
   type ConversationMessagesInput, type ConversationsInput, type ConversationsResult, type DeleteReplyInput, type DeleteReplyOutcome, type FindMessageInput, type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentInput, type HideCommentOutcome,
   type MediaInfo, type MediaDownloadInput, type MediaDownloadResult, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type PlatformAdapter, type PlatformMessage, type MetricsInput, type MetricsResult, type PublishInput,
-  type PrivateReplyInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput,
+  type PrivateReplyInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ReadPermissions, type ResolvedProviderApp, type ResponsesInput,
   type ResponsesResult, type SendMessageInput, type SendMessageOutcome, type ChannelTarget, type CommentsOpenOutcome, type DeletePostInput, type SetCommentsOpenInput,
 } from '../types.js'
 
@@ -158,6 +158,10 @@ export class InstagramLoginAdapter implements PlatformAdapter {
 
   async reconcile(_app: ResolvedProviderApp | null, input: ReconcileInput): Promise<ReconcileOutcome> {
     return this.publisher.reconcile({ token: input.token }, input)
+  }
+
+  readPermissions(): ReadPermissions {
+    return { statistics: ['instagram_business_manage_insights'], comments: ['instagram_business_manage_comments'] }
   }
 
   async metrics(_app: ResolvedProviderApp | null, input: MetricsInput): Promise<MetricsResult> {

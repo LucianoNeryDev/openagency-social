@@ -9,7 +9,7 @@ import type {
   AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, AudioInput, AudioTrack, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome,
   MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome,
   ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MentionAnswerInput, MentionPlace, MentionsResult, PlatformMention, MessageRules, Place, PlaceInput, PrivateReplyInput, MetricsInput, MetricsResult, PlatformAdapter, PlatformAudience, PlatformMessage,
-  PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyInput, ReplyOutcome, ReplyRules, ReplyTargetInput, ReplyTargetOutcome, ResolvedProviderApp,
+  PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyInput, ReplyOutcome, ReplyRules, ReplyTargetInput, ReplyTargetOutcome, ReadPermissions, ResolvedProviderApp,
   ResponsesInput, ResponsesResult, SendMessageInput, SendMessageOutcome, CommentsOpenOutcome, SetCommentsOpenInput,
 } from '../types.js'
 import { postLabels } from '../types.js'
@@ -582,6 +582,11 @@ export class MetaAdapter implements PlatformAdapter {
 
   likesComments(kind: ChannelKind) {
     return kind === 'facebook_page' || kind === 'instagram_account'
+  }
+
+  readPermissions(kind: ChannelKind): ReadPermissions {
+    return kind === 'instagram_account' ? { statistics: ['instagram_manage_insights'], comments: ['instagram_manage_comments'] }
+      : { statistics: ['pages_read_engagement', 'read_insights'], comments: ['pages_read_engagement', 'pages_read_user_content'] }
   }
 
   likePermission(kind: ChannelKind) {

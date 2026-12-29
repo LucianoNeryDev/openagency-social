@@ -12,6 +12,9 @@
   No migration and no new permission. Not yet tried on a live account.
 - A channel says which permission liking comments still needs (`likesPermission`,
   [docs](docs/api.md)), so a dashboard can tell it from a platform without likes. No migration.
+- **A channel says which permissions its login left out** of those reading its statistics
+  and comments takes (`missingReads`, [docs](docs/api.md)), so a dashboard can say why
+  numbers or comments are missing. No migration and no new permission.
 - `GET /v1/tenants/:org/media?ids=` says which files are still there, so a media
   library need not offer one that retention deleted ([docs](docs/api.md#media)). No
   migration.
