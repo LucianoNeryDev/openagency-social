@@ -5,7 +5,7 @@ import { clipText } from '../activity.js'
 import {
   PostGone, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult,
   type ChannelCredential, type ChannelLimits, type ChannelTarget, type ConnectedAccount, type MetricsInput, type MetricsResult,
-  type PlatformAdapter, type PlatformPost, type PublishOutcome, type ReconcileOutcome, type ResolvedProviderApp, type ResponsesResult,
+  type PlatformAdapter, type PlatformPost, type PublishOutcome, type ReconcileOutcome, type ReadPermissions, type ResolvedProviderApp, type ResponsesResult,
 } from '../types.js'
 import { apiError, oauthError, TikTokClient, TikTokError, type TikTokOptions } from './client.js'
 
@@ -170,6 +170,10 @@ export class TikTokAdapter implements PlatformAdapter {
     // The Display API gives no account-wide views or reach.
     unavailable.push('views', 'reach', 'profileViews', 'totalViews')
     return { values, unavailable }
+  }
+
+  readPermissions(): ReadPermissions {
+    return { statistics: ['user.info.stats', 'video.list'] }
   }
 
   /** The video's own numbers, read by ID; the engine's snapshots keep their history. */

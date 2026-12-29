@@ -21,6 +21,15 @@ export const defaultScopes: Partial<Record<Platform, readonly string[]>> = {
 }
 
 /**
+ * What a provider app asks for at a login. One that signs in through a Login
+ * for Business configuration sends no scopes, pinned or not, and the engine
+ * cannot read the configuration's: it counts as asking for the defaults,
+ * which docs/platform-access.md has it list.
+ */
+export const askedScopes = (platform: Platform, settings: Pick<typeof providerApps.$inferSelect.settings, 'scopes' | 'configId'>): readonly string[] =>
+  (settings.configId ? undefined : settings.scopes) ?? defaultScopes[platform] ?? []
+
+/**
  * Scopes the engine asks for only because of comment replies.
  * Until a provider's consent screen or app review grants them, pin the
  * provider app's scopes without them, so connecting keeps working.
