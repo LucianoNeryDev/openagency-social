@@ -11,8 +11,8 @@
   accounts and, for who wrote in the last 24 hours, on business numbers. `blockedAt` on a
   conversation, `messages.blocks` on a channel; nothing new is sent to a blocked person
   (`409 person_blocked`), and what waited for them is cancelled, even if they are unblocked a
-  moment later. Meta may refuse to unblock on a business number (`409 unblock_refused`). Migration `0069_blocked_people` (one column). Not yet tried on a live
-  account.
+  moment later. Meta may refuse to unblock on a business number (`409 unblock_refused`).
+  Migration `0069_blocked_people` (one column). Not yet tried on a live account.
 - **Telegram**: an album stays one post when its copy in the discussion group is told first;
   comments come back at once, not up to a day later, after another program stopped taking the
   bot's messages; a chat Telegram refuses to tell about no longer holds up the bot's other messages.

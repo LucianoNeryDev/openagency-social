@@ -475,10 +475,15 @@ export async function claimNextMessage(context: EngineContext, scope?: SendScope
   return null
 }
 
-/** Cancels for good what waits for a person who is now blocked. What was claimed already finds the block before it leaves (`sendClaimed`). */
+/**
+ * Cancels for good what waits for a person who is now blocked. What was
+ * claimed already finds the block before it leaves (`sendClaimed`): a claim is
+ * executed at once (`runMessages`), so no unblock fits in between. It is not
+ * cancelled here, since a claim left by a crash may have reached the person.
+ */
 export async function cancelForBlocked(transaction: Transaction, conversationId: string, now: Date) {
   const waiting = await transaction.select().from(outgoingMessages)
-    .where(and(eq(outgoingMessages.conversationId, conversationId), eq(outgoingMessages.state, 'queued'))).for('update')
+    .where(and(eq(outgoingMessages.conversationId, conversationId), eq(outgoingMessages.state, 'queued'))).orderBy(outgoingMessages.id).for('update')
   for (const message of waiting) {
     await transaction.update(outgoingMessages).set({ state: 'cancelled', errorCode: 'person_blocked', settledAt: now, updatedAt: now }).where(eq(outgoingMessages.id, message.id))
     await recordEvent(transaction, { organizationId: message.organizationId, kind: 'message.cancelled', channelId: message.channelId, detail: { reason: 'person_blocked' } })

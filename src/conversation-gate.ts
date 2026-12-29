@@ -4,7 +4,8 @@ import { EngineError } from './errors.js'
 // whatever reaches them (a message, a reaction, a correction) runs inside
 // `whileReachable` and looks there whether they are blocked, and a block waits
 // for what is already on its way. The engine runs once per database, so this
-// lives in memory.
+// lives in memory. Never one of the two inside the other for the same
+// conversation: it would wait for itself.
 
 const reaching = new Map<string, Set<Promise<unknown>>>()
 const changing = new Map<string, Promise<unknown>>()
