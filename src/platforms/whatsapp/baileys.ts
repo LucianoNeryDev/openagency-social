@@ -6,6 +6,7 @@ import makeWASocket, {
 } from 'baileys'
 import type { DeliveryStatus, MessageAttachment } from '../../db/schema.js'
 import { errorFields, log } from '../../log.js'
+import { contactsAttachment, placeAttachment, vcardPhones } from '../message-labels.js'
 import { emojiOf, type MessageFile, type QuotedMessage } from '../types.js'
 import { linkedMediaId, NumberRefusedError, type LinkAuthStore, type LinkCloseReason, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedReaction, type LinkedStatus, type LinkedTransport } from './linked.js'
 
@@ -104,8 +105,11 @@ export function messageContent(message: WAMessage['message']): { text: string, a
   if (content.audioMessage) attach('audio', 'audio', content.audioMessage)
   if (content.documentMessage) attach('file', 'document', content.documentMessage, content.documentMessage.fileName)
   if (content.stickerMessage) attach('sticker', 'sticker', content.stickerMessage)
-  if (content.locationMessage || content.liveLocationMessage) attachments.push({ type: 'location' })
-  if (content.contactMessage || content.contactsArrayMessage) attachments.push({ type: 'contacts' })
+  // A live location says where the person was when they began to share it.
+  const place = content.locationMessage ?? content.liveLocationMessage
+  if (place) attachments.push(placeAttachment({ ...'name' in place ? { name: place.name, address: place.address } : {}, latitude: place.degreesLatitude, longitude: place.degreesLongitude }))
+  const contacts = content.contactMessage ? [content.contactMessage] : content.contactsArrayMessage?.contacts
+  if (contacts) attachments.push(contactsAttachment(contacts.map(contact => ({ name: contact.displayName, phones: vcardPhones(contact.vcard) }))))
   // Anything unrecognised is shown as such, and flags the message for a person.
   if (!text && !attachments.length) attachments.push({ type: 'unsupported' })
   return { text: clip(text, maxTextLength), attachments, ...(media ? { media } : {}) }

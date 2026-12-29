@@ -66,6 +66,23 @@ describe('messages of a linked WhatsApp', () => {
     expect(quotedContent({ text: '', attachmentType: 'location' })).toEqual({ conversation: '' })
   })
 
+  it('says where a place is and how to reach a contact', () => {
+    const read = (message: proto.IMessage) => linkedMessage({ ...base, message }, own)!.attachments
+    const at = { degreesLatitude: 45.46421234, degreesLongitude: 9.19 }
+    expect(read({ locationMessage: { ...at, name: 'Bottega', address: 'Via Roma 1, Milano' } })).toEqual([{ type: 'location', name: 'Bottega, Via Roma 1, Milano (45.464212, 9.19)' }])
+    expect(read({ liveLocationMessage: at })).toEqual([{ type: 'location', name: '45.464212, 9.19' }])
+    expect(read({ locationMessage: { degreesLatitude: 0, degreesLongitude: 0 } })).toEqual([{ type: 'location' }])
+    const vcard = (...lines: string[]) => ['BEGIN:VCARD', 'VERSION:3.0', ...lines, 'END:VCARD'].join('\r\n')
+    const anna = { displayName: 'Anna Rossi', vcard: vcard('FN:Anna Rossi', 'item1.TEL;type=CELL;waid=393401234567:+39 340 123 4567', 'item1.X-ABLabel:Cellulare', 'TEL:+393401234567', 'NOTE:TEL 000', 'TELEX:123456') }
+    expect(read({ contactMessage: anna })).toEqual([{ type: 'contacts', name: 'Anna Rossi, +39 340 123 4567' }])
+    expect(read({ contactsArrayMessage: { contacts: [anna, { displayName: 'Piero', vcard: vcard('FN:Piero') }] } })).toEqual([{ type: 'contacts', name: 'Anna Rossi, +39 340 123 4567; Piero' }])
+    expect(read({ contactMessage: {} })).toEqual([{ type: 'contacts' }])
+    // Many contacts: whole ones, as many as fit.
+    const many = read({ contactsArrayMessage: { contacts: Array.from({ length: 30 }, () => anna) } })[0]!.name!
+    expect(many.length).toBeLessThanOrEqual(200)
+    expect(many).toMatch(/4567$/)
+  })
+
   it('shows only the kind of what may be opened once', () => {
     const imageMessage = { mimetype: 'image/jpeg', directPath: '/v/t62/file', mediaKey: new Uint8Array(32) }
     for (const message of [{ viewOnceMessage: { message: { imageMessage } } }, { viewOnceMessageV2: { message: { imageMessage } } },

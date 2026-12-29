@@ -288,6 +288,8 @@ describe('what Telegram tells a bot', () => {
     [{ video: file({ file_size: 30_000_000 }) }, { text: '', attachments: [{ type: 'video' }] }],
     [{ voice: file({ mime_type: 'audio/ogg' }) }, { text: '', attachments: [{ type: 'audio', mimeType: 'audio/ogg', mediaId: 'BQACAgIAAxkBAAIC' }] }],
     [{ location: { latitude: 45.5, longitude: 10.2 } }, { text: '', attachments: [{ type: 'location', name: '45.5, 10.2' }] }],
+    [{ venue: { title: 'Bottega', address: 'Via Roma 1', location: { latitude: 45.5, longitude: 10.2 } }, location: { latitude: 45.5, longitude: 10.2 } }, { text: '', attachments: [{ type: 'location', name: 'Bottega, Via Roma 1 (45.5, 10.2)' }] }],
+    [{ contact: { first_name: 'Anna', last_name: 'Rossi', phone_number: '393401234567' } }, { text: '', attachments: [{ type: 'contacts', name: 'Anna Rossi, 393401234567' }] }],
     [{ dice: { value: 3 } }, { text: '', attachments: [{ type: 'unsupported' }] }], [{ poll: 'not a poll' }, { text: '', attachments: [{ type: 'unsupported' }] }],
     [{ new_chat_members: [{ id: 1 }] }, null], [{ pinned_message: {} }, null],
   ] as Array<[object, object | null]>)('reads a message (%#)', (over, content) => {

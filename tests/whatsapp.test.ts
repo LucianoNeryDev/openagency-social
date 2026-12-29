@@ -97,10 +97,10 @@ describe('WhatsApp webhook payloads', () => {
   it('stores the kinds it does not answer with a readable placeholder, flagged by an attachment', () => {
     const read = (message: Record<string, unknown>) => parseWhatsAppNotification(inbound(message))[0]!.messages[0]!
     expect(read({ type: 'location', location: { latitude: 45.4642, longitude: 9.19, name: 'Duomo', address: 'Piazza del Duomo, Milano' } }))
-      .toMatchObject({ text: '', attachments: [{ type: 'location', name: 'Duomo, Piazza del Duomo, Milano' }] })
+      .toMatchObject({ text: '', attachments: [{ type: 'location', name: 'Duomo, Piazza del Duomo, Milano (45.4642, 9.19)' }] })
     expect(read({ type: 'location', location: { latitude: 45.4642, longitude: 9.19 } }).attachments).toEqual([{ type: 'location', name: '45.4642, 9.19' }])
     expect(read({ type: 'contacts', contacts: [{ name: { formatted_name: 'Mario Rossi', first_name: 'Mario' }, phones: [{ phone: '+39 340 000' }] }] }))
-      .toMatchObject({ text: '', attachments: [{ type: 'contacts', name: 'Mario Rossi' }] })
+      .toMatchObject({ text: '', attachments: [{ type: 'contacts', name: 'Mario Rossi, +39 340 000' }] })
     expect(read({ type: 'reaction', reaction: { message_id: 'wamid.X', emoji: '👍' } })).toMatchObject({ text: '', attachments: [{ type: 'reaction', name: '👍' }] })
     expect(read({ type: 'interactive', interactive: { type: 'button_reply', button_reply: { id: 'b1', title: 'Sì, confermo' } } }))
       .toMatchObject({ text: 'Sì, confermo', attachments: [{ type: 'interactive', name: 'button_reply' }] })

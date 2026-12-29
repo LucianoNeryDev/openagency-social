@@ -2194,8 +2194,9 @@ secret of that session, and never returned. Linking the account again makes
 earlier files unreadable (`410 media_gone`); a file that may be opened once
 has its kind only. Messages of other types are stored with an
 attachment that names them and no text, or the text the person chose:
-`location` (its name and address, or coordinates, as `name`), `contacts`
-(the names), `reaction` (the emoji), `interactive` (a button or list reply;
+`location` (`name`: its name and address, then the coordinates in
+parentheses, or these alone), `contacts` (`name`: each one's name and phone
+numbers), `reaction` (the emoji), `interactive` (a button or list reply;
 the text is its title), `button` (a template's quick reply; the text is its
 label), `sticker`, `order`, `system` and `unsupported`. Any attachment flags
 the message, so it is never answered without a person.
@@ -2727,7 +2728,7 @@ happens. At most 10 webhooks per tenant.
 | `channel.access.changed` | A channel's access state changed: learned, `expiring`, `expired`, or back after a new login (see "Access expiry"). | `channelId, platform, kind, name, access: {expiresAt, dataAccessExpiresAt, state, checkedAt}, previousState` |
 | `reply.sent` | A comment reply from the dashboard went out (sent by the worker, confirmed by a look, or marked sent by a person). | `replyId, revision, requestKey, jobId, postId, channelId, parentExternalId, platformReplyId, url, errorCode, settledBy`; `private: true` for [one in private](#answering-a-comment-in-private), whose `platformReplyId` is a direct message's |
 | `reply.failed` | A comment reply failed for good, or a person said it did not go out. | as `reply.sent` |
-| `message.received` | A person's direct message is stored for the first time, oldest first. | `channelId, conversationId, messageId, platform, participant: {name, username}, text, attachments, sentAt` |
+| `message.received` | A person's direct message is stored for the first time, oldest first. An attachment's `name` is the sender's words too: of a contact it holds somebody else's name and phone numbers. | `channelId, conversationId, messageId, platform, participant: {name, username}, text, attachments, sentAt` |
 | `message.sent` | A direct message from the dashboard went out (sent by the worker, confirmed by a look, or marked sent by a person). | `messageId, revision, requestKey, conversationId, channelId, platform, platformMessageId, errorCode, settledBy` |
 | `message.failed` | A direct message failed for good, or a person said it did not go out. | as `message.sent` |
 | `webhook.test` | Asked for with the test route; sent whatever events the webhook takes. | `webhookId` |

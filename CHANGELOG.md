@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A place or a contact somebody sends says where and who**: from a linked WhatsApp account
+  only its kind was kept; now the place's name, address and coordinates, and each contact's
+  name and phone numbers. WhatsApp's official API gains the coordinates of a named place and
+  the numbers, and so does Telegram. For messages received from now on.
 - **An answer from a linked WhatsApp account marks as read every message it answers**, not only
   the newest: the earlier ones stayed unread on the owner's phone and on the person's.
 - **A channel whose direct messages are not being read says so** (`messagesFailing` in

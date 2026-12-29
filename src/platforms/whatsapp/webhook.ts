@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
 import type { DeliveryStatus, MessageAttachment } from '../../db/schema.js'
+import { contactsAttachment, placeAttachment } from '../message-labels.js'
 
 // WhatsApp Cloud API webhooks (the `messages` field of a
 // `whatsapp_business_account` object). WhatsApp has no conversation API: the
@@ -53,7 +54,8 @@ const messageSchema = z.object({
   document: mediaSchema.optional(),
   sticker: mediaSchema.optional(),
   location: z.object({ name: optionalText, address: optionalText, latitude: z.number().optional(), longitude: z.number().optional() }).loose().optional(),
-  contacts: z.array(z.object({ name: z.object({ formatted_name: optionalText }).loose().optional() }).loose()).max(100).optional(),
+  contacts: z.array(z.object({ name: z.object({ formatted_name: optionalText }).loose().optional(),
+    phones: z.array(z.object({ phone: optionalText }).loose()).max(100).optional().catch(undefined) }).loose()).max(100).optional(),
   interactive: z.object({
     type: z.string().max(50).optional(),
     button_reply: z.object({ title: optionalText }).loose().optional(),
@@ -176,16 +178,8 @@ export function inboundContent(message: z.infer<typeof messageSchema>): { text: 
     }
     case 'document': return { text: clip(message.document?.caption, maxTextLength) ?? '', attachments: [mediaAttachment('file', message.document ?? {})] }
     case 'sticker': return { text: '', attachments: [mediaAttachment('sticker', message.sticker ?? {})] }
-    case 'location': {
-      const place = [message.location?.name, message.location?.address].filter(Boolean).join(', ')
-      const coordinates = message.location?.latitude !== undefined && message.location.longitude !== undefined
-        ? `${message.location.latitude}, ${message.location.longitude}` : ''
-      return { text: '', attachments: [label('location', clip(place || coordinates, maxNameLength))] }
-    }
-    case 'contacts': {
-      const names = (message.contacts ?? []).map(contact => contact.name?.formatted_name).filter(Boolean).join(', ')
-      return { text: '', attachments: [label('contacts', clip(names, maxNameLength))] }
-    }
+    case 'location': return { text: '', attachments: [placeAttachment(message.location ?? {})] }
+    case 'contacts': return { text: '', attachments: [contactsAttachment((message.contacts ?? []).map(contact => ({ name: contact.name?.formatted_name, phones: (contact.phones ?? []).map(item => item.phone) })))] }
     case 'reaction': return { text: '', attachments: [label('reaction', clip(message.reaction?.emoji, 20))] }
     case 'interactive': {
       const reply = message.interactive?.button_reply ?? message.interactive?.list_reply
