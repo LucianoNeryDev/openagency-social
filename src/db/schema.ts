@@ -882,7 +882,8 @@ export const conversations = pgTable('conversations', {
 export interface MessageAttachment {
   /**
    * `image`, `video`, `audio`, `file`, `sticker`, `share`, `story` or `other`; on WhatsApp also
-   * `location`, `contacts`, `reaction`, `interactive`, `button`, `order` and `unsupported`.
+   * `location`, `contacts`, `reaction`, `interactive`, `button`, `order`, `poll`, `event`,
+   * `group_invite` and `unsupported`.
    */
   type: string
   name?: string

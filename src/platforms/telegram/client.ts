@@ -125,6 +125,8 @@ export const refusedWith = (error: unknown, words: RegExp) => words.test(said(er
 
 /** The token was replaced or the bot deleted: only its owner can give another. */
 export const tokenEnded = (error: unknown) => [401, 404].includes(said(error)?.status ?? 0)
+/** Telegram's own no to a chat the bot is not in, or may not ask about. */
+export const chatRefused = (error: unknown) => [400, 403].includes(said(error)?.status ?? 0)
 /** The bot is no longer in the channel, or lost its administrator rights there. */
 export const outOfChannel = (error: unknown) => refusedWith(error, /not a member|was kicked|chat not found|have no rights|not enough rights|need administrator rights|CHAT_ADMIN_REQUIRED|CHAT_WRITE_FORBIDDEN/i)
 

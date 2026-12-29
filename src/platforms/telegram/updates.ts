@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { MessageAttachment, PollResults } from '../../db/schema.js'
 import { clipText } from '../activity.js'
+import { contactsAttachment, placeAttachment } from '../message-labels.js'
 import { emojiOf, type PlatformPostType } from '../types.js'
 
 // What a bot is told (`getUpdates`, https://core.telegram.org/bots/api#update).
@@ -36,8 +37,8 @@ const base = {
   photo: z.array(fileSchema).optional().catch(undefined), video: file, animation: file, video_note: file, audio: file, voice: file, document: file,
   sticker: fileSchema.extend({ emoji: optionalText }).optional().catch(undefined),
   location: z.looseObject({ latitude: z.number(), longitude: z.number() }).optional().catch(undefined),
-  venue: z.looseObject({ title: optionalText, address: optionalText }).optional().catch(undefined),
-  contact: z.looseObject({ first_name: optionalText, last_name: optionalText }).optional().catch(undefined),
+  venue: z.looseObject({ title: optionalText, address: optionalText, location: z.looseObject({ latitude: z.number(), longitude: z.number() }).optional().catch(undefined) }).optional().catch(undefined),
+  contact: z.looseObject({ first_name: optionalText, last_name: optionalText, phone_number: optionalText }).optional().catch(undefined),
   poll: pollSchema.optional().catch(undefined),
   direct_messages_topic: z.looseObject({ topic_id: id, user: userSchema.optional() }).optional().catch(undefined),
 }
@@ -89,7 +90,6 @@ export function contentOf(message: Content): { text: string, attachments: Messag
     const readable = fileIdPattern.test(value.file_id) && (value.file_size ?? 0) <= maxDownloadBytes
     return { type, ...(label ? { name: label } : {}), ...(readable ? { mediaId: value.file_id } : {}), ...(mimeType ? { mimeType } : {}) }
   }
-  const label = (type: string, name: string | null): MessageAttachment => name ? { type, name } : { type }
   const attachments: MessageAttachment[] = []
   // The sizes of one photo, the largest last.
   const photo = message.photo?.at(-1)
@@ -99,9 +99,9 @@ export function contentOf(message: Content): { text: string, attachments: Messag
   else if (message.audio ?? message.voice) attachments.push(media('audio', (message.audio ?? message.voice)!))
   else if (message.document) attachments.push(media('file', message.document))
   else if (message.sticker) attachments.push(media('sticker', message.sticker, message.sticker.emoji))
-  else if (message.venue) attachments.push(label('location', clip([message.venue.title, message.venue.address].filter(Boolean).join(', '), maxNameLength)))
-  else if (message.location) attachments.push(label('location', `${message.location.latitude}, ${message.location.longitude}`))
-  else if (message.contact) attachments.push(label('contacts', clip([message.contact.first_name, message.contact.last_name].filter(Boolean).join(' '), maxNameLength)))
+  else if (message.venue) attachments.push(placeAttachment({ name: message.venue.title, address: message.venue.address, ...message.venue.location }))
+  else if (message.location) attachments.push(placeAttachment(message.location))
+  else if (message.contact) attachments.push(contactsAttachment([{ name: [message.contact.first_name, message.contact.last_name].filter(Boolean).join(' '), phones: [message.contact.phone_number] }]))
   else if (unread.some(kind => kind in message)) attachments.push({ type: 'unsupported' })
   return text || attachments.length ? { text, attachments } : null
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { WAMessageStubType, type proto } from 'baileys'
+import { proto, WAMessageStubType } from 'baileys'
 import { linkedChange, linkedMessage, linkedReaction, quotedContent } from '../src/platforms/whatsapp/baileys.js'
 import { linkedMessageId, linkedRecipientPattern } from '../src/platforms/whatsapp/linked.js'
 
@@ -25,7 +25,7 @@ describe('messages of a linked WhatsApp', () => {
 
   it('flags media for a person, keeping the caption', () => {
     expect(linkedMessage({ ...base, message: { imageMessage: { caption: 'Questo?' } } }, own)).toMatchObject({ text: 'Questo?', attachments: [{ type: 'image' }] })
-    expect(linkedMessage({ ...base, message: { pollCreationMessage: { name: 'x' } } }, own)).toMatchObject({ text: '', attachments: [{ type: 'unsupported' }] })
+    expect(linkedMessage({ ...base, message: { invoiceMessage: { note: 'x' } } }, own)).toMatchObject({ text: '', attachments: [{ type: 'unsupported' }] })
   })
 
   it('keeps where a file is and its key apart from the attachment', () => {
@@ -64,6 +64,48 @@ describe('messages of a linked WhatsApp', () => {
     expect(quotedContent({ text: 'Questo?', attachmentType: 'image' })).toEqual({ imageMessage: { caption: 'Questo?' } })
     expect(quotedContent({ text: '', attachmentType: 'audio' })).toEqual({ audioMessage: {} })
     expect(quotedContent({ text: '', attachmentType: 'location' })).toEqual({ conversation: '' })
+  })
+
+  it('takes an album as its photos, and knows the copy of a photo sent in high definition', () => {
+    const read = (message: proto.IMessage) => linkedMessage({ ...base, message }, own)
+    const imageMessage = { mimetype: 'image/jpeg', directPath: '/v/t62/file', mediaKey: new Uint8Array(32) }
+    const { AssociationType } = proto.MessageAssociation
+    const associated = (associationType: number) => ({ messageContextInfo: { messageAssociation: { associationType, parentMessageKey: key } } })
+    expect(read({ albumMessage: { expectedImageCount: 5 } })).toBeNull()
+    expect(read({ imageMessage, ...associated(AssociationType.MEDIA_ALBUM) })).toMatchObject({ attachments: [{ type: 'image', mediaId: 'linked' }] })
+    expect(read({ imageMessage, ...associated(AssociationType.MEDIA_ALBUM) })).not.toHaveProperty('copyOf')
+    // The copy comes wrapped, or as it is, with the mark beside it or on the wrapper; whether it is stored depends on the first one.
+    for (const copy of [{ associatedChildMessage: { message: { imageMessage } }, ...associated(AssociationType.HD_IMAGE_DUAL_UPLOAD) },
+      { associatedChildMessage: { message: { imageMessage, ...associated(AssociationType.HD_IMAGE_DUAL_UPLOAD) } } },
+      { videoMessage: { mimetype: 'video/mp4' }, ...associated(AssociationType.HD_VIDEO_DUAL_UPLOAD) }]) expect(read(copy)).toMatchObject({ copyOf: 'ABC', attachments: [{}] })
+    expect(read({ pinInChatMessage: { key } })).toBeNull()
+  })
+
+  it('names a poll, an event and an invitation to a group', () => {
+    const read = (message: proto.IMessage) => linkedMessage({ ...base, message }, own)!.attachments
+    const poll = { name: 'Quando passi?', options: [{ optionName: 'Lunedì' }, { optionName: 'Martedì' }] }
+    expect(read({ pollCreationMessage: poll })).toEqual([{ type: 'poll', name: 'Quando passi? (Lunedì / Martedì)' }])
+    expect(read({ pollCreationMessageV3: { name: 'Quando?' } })).toEqual([{ type: 'poll', name: 'Quando?' }])
+    expect(read({ eventMessage: { name: 'Degustazione' } })).toEqual([{ type: 'event', name: 'Degustazione' }])
+    expect(read({ groupInviteMessage: {} })).toEqual([{ type: 'group_invite' }])
+    expect(read({ lottieStickerMessage: { message: { stickerMessage: {} } } })).toEqual([{ type: 'sticker' }])
+  })
+
+  it('says where a place is and how to reach a contact', () => {
+    const read = (message: proto.IMessage) => linkedMessage({ ...base, message }, own)!.attachments
+    const at = { degreesLatitude: 45.46421234, degreesLongitude: 9.19 }
+    expect(read({ locationMessage: { ...at, name: 'Bottega', address: 'Via Roma 1, Milano' } })).toEqual([{ type: 'location', name: 'Bottega, Via Roma 1, Milano (45.464212, 9.19)' }])
+    expect(read({ liveLocationMessage: at })).toEqual([{ type: 'location', name: '45.464212, 9.19' }])
+    expect(read({ locationMessage: { degreesLatitude: 0, degreesLongitude: 0 } })).toEqual([{ type: 'location' }])
+    const vcard = (...lines: string[]) => ['BEGIN:VCARD', 'VERSION:3.0', ...lines, 'END:VCARD'].join('\r\n')
+    const anna = { displayName: 'Anna Rossi', vcard: vcard('FN:Anna Rossi', 'item1.TEL;type=CELL;waid=393401234567:+39 340 123 4567', 'item1.X-ABLabel:Cellulare', 'TEL:+393401234567', 'NOTE:TEL 000', 'TELEX:123456') }
+    expect(read({ contactMessage: anna })).toEqual([{ type: 'contacts', name: 'Anna Rossi, +39 340 123 4567' }])
+    expect(read({ contactsArrayMessage: { contacts: [anna, { displayName: 'Piero', vcard: vcard('FN:Piero') }] } })).toEqual([{ type: 'contacts', name: 'Anna Rossi, +39 340 123 4567; Piero' }])
+    expect(read({ contactMessage: {} })).toEqual([{ type: 'contacts' }])
+    // Many contacts: whole ones, as many as fit.
+    const many = read({ contactsArrayMessage: { contacts: Array.from({ length: 30 }, () => anna) } })[0]!.name!
+    expect(many.length).toBeLessThanOrEqual(200)
+    expect(many).toMatch(/4567$/)
   })
 
   it('shows only the kind of what may be opened once', () => {

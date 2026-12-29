@@ -9,7 +9,7 @@ import { disableChannel, listChannels } from '../src/channels.js'
 import type { EngineContext } from '../src/context.js'
 import { listConversationMessages, listConversations } from '../src/conversations.js'
 import type { Database } from '../src/db/client.js'
-import { channels, events, jobs, providerApps, telegramComments, telegramPosts } from '../src/db/schema.js'
+import { channels, events, jobs, providerApps, responseChecks, telegramComments, telegramPosts } from '../src/db/schema.js'
 import { eraseTenant } from '../src/erasure.js'
 import { createEngineApp } from '../src/http/app.js'
 import { submitJobs } from '../src/jobs/service.js'
@@ -44,6 +44,8 @@ class FakeTelegram {
   webhook = ''
   /** Who else asks for the bot's news. */
   otherReader = false
+  /** A chat the bot was put out of. */
+  closed = 0
   sent: Array<{ method: string, body: any }> = []
   /** How many times the bot's news was asked for. */
   asked = 0
@@ -86,6 +88,7 @@ class FakeTelegram {
     if (asked !== botToken) return refused(401, 'Unauthorized')
     if (method === 'getMe') return ok(bot)
     if (method === 'getWebhookInfo') return ok({ url: this.webhook })
+    if (method === 'getChat' && body.chat_id === this.closed) return refused(403, 'Forbidden: bot was kicked from the supergroup chat')
     if (method === 'getChat' && directs.has(body.chat_id)) return ok({ id: body.chat_id, type: 'supergroup', is_direct_messages: true, parent_chat: { id: directs.get(body.chat_id), type: 'channel' } })
     if (method === 'getChat') return ['@bottega', String(chat.id)].includes(String(body.chat_id)) ? ok({ ...chat, linked_chat_id: group.id }) : refused(400, 'Bad Request: chat not found')
     if (method === 'getChatMember') return ok({ status: this.admin ? 'administrator' : 'left', can_post_messages: this.admin })
@@ -260,6 +263,19 @@ describe.skipIf(!required)('Telegram channels', () => {
     expect((await db.select().from(jobs).where(eq(jobs.channelId, channel.id))).map(job => [job.origin, job.state, job.receipt?.externalId])).toEqual([['platform', 'published', '71,72']])
   })
 
+  it('keeps an album one post, whose copy in the group is an album of its own', async () => {
+    const channel = await connect()
+    const part = (id: number) => ({ message_id: id, date: telegram.now(), chat, photo: [{ file_id: 'AgACAgIAAxkBAAIB' }] })
+    // The first copy is told before the channel's own message, the second after it.
+    telegram.forward({ ...part(81), media_group_id: 'copy' })
+    for (const id of [81, 82]) telegram.tell({ channel_post: { ...part(id), media_group_id: 'own' } })
+    telegram.forward({ ...part(82), media_group_id: 'copy' })
+    // One whose own messages the engine never saw.
+    for (const id of [91, 92]) telegram.forward({ ...part(id), media_group_id: 'copy 2' })
+    await telegram.settled()
+    expect((await new DatabaseTelegramStore(db).posts(channel.id)).map(found => found.externalId).sort()).toEqual(['81,82', '91,92'])
+  })
+
   it('takes a person\'s message, answers it, and sees another administrator\'s answer', async () => {
     const channel = await connect()
     const personal = { id: anna.id, type: 'private' }
@@ -299,6 +315,16 @@ describe.skipIf(!required)('Telegram channels', () => {
     expect(threads).toHaveLength(2)
     expect((await listConversationMessages(context, org, threads.find(thread => thread.id !== conversation!.id)!.id, { limit: 10 })).messages.map(message => message.direction).sort()).toEqual(['in', 'out'])
     expect(channel.id).toBe(conversation!.channelId)
+
+    // Of a chat Telegram will not tell about: left out, and the ones after it still arrive.
+    telegram.closed = -1_009
+    telegram.tell({ message: telegram.message({ ...direct, chat: { ...direct.chat, id: telegram.closed }, from: anna, text: 'Da una chat chiusa' }) })
+    telegram.tell({ message: telegram.message({ ...direct, from: anna, text: 'Grazie' }) })
+    await telegram.settled()
+    const after = (await listConversations(context, org, { limit: 10 })).conversations
+    expect(after).toHaveLength(2)
+    const direct77 = await listConversationMessages(context, org, after.find(thread => thread.id !== conversation!.id)!.id, { limit: 10 })
+    expect(direct77.messages.map(message => message.text).sort()).toEqual(['Fate spedizioni?', 'Grazie', 'Sì, in tutta Italia'])
   })
 
   it('stores what is told twice once, and is told again of what could not be stored', async () => {
@@ -352,9 +378,18 @@ describe.skipIf(!required)('Telegram channels', () => {
     telegram.otherReader = true
     telegram.tell({})
     await expect.poll(() => updates.problem(channel.id)).toContain('Another program')
+    expect(await listChannels(context, org)).toMatchObject([{ messagesFailing: true }])
+    await publish(channel.id)
+    ahead += 60_000
+    await collectDueResponses(context)
+    const check = async () => (await db.select().from(responseChecks).where(eq(responseChecks.channelId, channel.id)))[0]!
+    expect((await check()).state).toBe('unavailable')
+    expect((await check()).nextCheckAt!.getTime()).toBeGreaterThan(context.now!().getTime() + 3_600_000)
     telegram.otherReader = false
     telegram.tell({})
     await expect.poll(() => updates.problem(channel.id)).toBeNull()
+    // The comments are looked at again now, not a day later.
+    expect((await check()).nextCheckAt!.getTime()).toBeLessThanOrEqual(context.now!().getTime())
     telegram.admin = false
     telegram.tell({ my_chat_member: { chat, new_chat_member: { status: 'left' } } })
     await expect.poll(async () => (await listChannels(context, org))[0]!.status).toBe('needs_reauth')
