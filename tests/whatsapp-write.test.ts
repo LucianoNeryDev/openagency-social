@@ -65,20 +65,20 @@ afterEach(async () => {
 })
 
 /** Hands over a text whose encryption waits, and says how many frames had left by then. */
-async function sending(look: () => void) {
+async function sending(look: () => void, edit = false) {
   const work = relay(socket, recipient, { conversation: 'Ciao' }, '3EB0ABC', () => {
     looking = true
     queueMicrotask(() => { looking = false })
     look()
-  })
+  }, edit)
   work.catch(() => {})
   await vi.waitFor(() => expect(asked).toBeGreaterThan(0))
   return { work, before: frames.length }
 }
 
-it('looks for the last time once everything is prepared, in the same turn as the write', async () => {
+it.each([['a message', false], ['a correction', true]])('looks for the last time once %s is prepared, in the same turn as the write', async (_name, edit) => {
   const look = vi.fn()
-  const { work, before } = await sending(look)
+  const { work, before } = await sending(look, edit)
   expect(look).not.toHaveBeenCalled()
   encrypted()
   await work

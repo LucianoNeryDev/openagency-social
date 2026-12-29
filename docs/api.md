@@ -2207,7 +2207,7 @@ A business number can block only a person who wrote in the last 24 hours
 limit for it, but its own example refuses one with 131047, and says nothing of what to
 do then. That is `409 unblock_refused`, with Meta's code and words in
 `detail.platformDetail`; the person stays blocked, and cannot write to open the 24 hours
-again. Meta's own trouble (139103, a rate limit) is a `503` instead. The reason is read from
+again. Meta's own trouble (139103, or a rate limit, 130429) is a `503` instead. The reason is read from
 what Meta says of that person (`failed_users`), whatever the HTTP status. The log keeps the
 codes, not the words, which may name the person. A linked account has neither limit. A block counts as done only when Meta's answer
 names the person (else `503`). Asking twice changes

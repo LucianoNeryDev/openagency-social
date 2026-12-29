@@ -246,7 +246,10 @@ const address = (recipient: string) => recipient.includes('@') ? recipient : `${
  * made here as it does.
  */
 export async function relay(socket: Pick<WASocket, 'relayMessage'>, jid: string, message: proto.IMessage, messageId: string, beforeWrite: BeforeWrite, edit = false) {
-  const moment = { length: 1, * [Symbol.iterator]() { beforeWrite() } } as unknown as BinaryNode[]
+  const moment = { length: 1, [Symbol.iterator]() {
+    beforeWrite()
+    return [][Symbol.iterator]()
+  } } as unknown as BinaryNode[]
   await socket.relayMessage(jid, message, { messageId, additionalNodes: moment, ...(edit ? { additionalAttributes: { edit: '1' } } : {}) })
 }
 
@@ -301,7 +304,12 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
     sent.set(messageId, message)
     if (sent.size > maxRemembered) sent.delete(sent.keys().next().value!)
   }
-  /** The message as `socket.sendMessage` makes it. */
+  /** Sends it, and keeps it for a device that missed it and asks again: a text with its quote, a correction as the message of its own that it is. */
+  const write = (jid: string, message: proto.IMessage, messageId: string, beforeWrite: BeforeWrite, edit = false) => relay(socket, jid, message, messageId, () => {
+    beforeWrite()
+    remember(messageId, message)
+  }, edit)
+  /** The message as `socket.sendMessage` makes it. Links have no preview either way: that takes `link-preview-js`, which the engine does not install. */
   const made = async (jid: string, content: AnyMessageContent, options: { messageId?: string, quoted?: WAMessage } = {}) => {
     const { key, message } = await generateWAMessage(jid, content, { userJid: creds.me!.id, logger: quiet, upload: socket.waUploadToServer, messageId: generateMessageIDV2(socket.user?.id), ...options })
     return { id: key.id!, message: message! }
@@ -310,17 +318,14 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
     async send(recipient, text, messageId, beforeWrite, quoted) {
       const jid = address(recipient)
       const { message } = await made(jid, { text }, { messageId, ...(quoted ? { quoted: { key: { remoteJid: jid, id: quoted.externalId, fromMe: quoted.fromChannel }, message: quotedContent(quoted) } } : {}) })
-      // What a device that missed it asks for again: the message with its quote.
-      remember(messageId, message)
-      await relay(socket, jid, message, messageId, beforeWrite)
+      await write(jid, message, messageId, beforeWrite)
     },
     async upload(file) {
       const message = await prepareWAMessageMedia({ ...uploadContent(file), mimetype: file.mimeType,
         ...(file.width && file.height ? { width: file.width, height: file.height } : {}) }, { upload: socket.waUploadToServer, logger: quiet })
       return {
         async deliver(recipient, messageId, beforeWrite) {
-          remember(messageId, message)
-          await relay(socket, address(recipient), message, messageId, beforeWrite)
+          await write(address(recipient), message, messageId, beforeWrite)
         },
       }
     },
@@ -351,15 +356,14 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
     async edit(recipient, messageId, text, beforeWrite) {
       const jid = address(recipient)
       const { id, message } = await made(jid, { text, edit: { remoteJid: jid, id: messageId, fromMe: true } })
-      // The correction is a message of its own to a device that missed it.
-      remember(id, message)
-      await relay(socket, jid, message, id, beforeWrite, true)
+      await write(jid, message, id, beforeWrite, true)
     },
     async block(recipient, blocked, beforeWrite) {
       const jid = address(recipient)
       // The library asks for the person's other address first: asked for here, it is at hand when the request is made.
       const { lidMapping } = socket.signalRepository
-      await (isLidUser(jid) ? lidMapping.getPNForLID(jid) : lidMapping.getLIDForPN(jid))
+      const other = await (isLidUser(jid) ? lidMapping.getPNForLID(jid) : lidMapping.getLIDForPN(jid))
+      if (!other && (blocked || !isLidUser(jid))) throw new Error('WhatsApp gave no other address for this person')
       beforeWrite()
       await socket.updateBlockStatus(jid, blocked ? 'block' : 'unblock')
     },
