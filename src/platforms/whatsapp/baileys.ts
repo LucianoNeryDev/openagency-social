@@ -277,8 +277,8 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
         throw error
       }
     },
-    async markRead(recipient, messageId) {
-      await socket.readMessages([{ remoteJid: address(recipient), id: messageId, fromMe: false }])
+    async markRead(recipient, messageIds) {
+      await socket.readMessages(messageIds.map(id => ({ remoteJid: address(recipient), id, fromMe: false })))
     },
     async react(recipient, messageId, emoji) {
       const jid = address(recipient)

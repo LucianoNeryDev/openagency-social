@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **An answer from a linked WhatsApp account marks as read every message it answers**, not only
+  the newest: the earlier ones stayed unread on the owner's phone and on the person's.
 - **A channel whose direct messages are not being read says so** (`messagesFailing` in
   `GET /v1/tenants/:org/channels`), so an empty inbox is not taken for a quiet one: the site's page changed, the platform or the
   browser failed several times in a row, or another program takes a bot's messages. No migration.

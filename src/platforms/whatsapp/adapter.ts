@@ -277,8 +277,10 @@ export class WhatsAppAdapter implements PlatformAdapter {
     } catch (error) {
       return classifyWhatsAppSend(error)
     }
-    if (input.readExternalId) {
-      await this.graph.request('POST', path, { ...call, json: { messaging_product: 'whatsapp', status: 'read', message_id: input.readExternalId } }).catch(() => undefined)
+    // Marking one marks those before it too.
+    const newest = input.readExternalIds?.[0]
+    if (newest) {
+      await this.graph.request('POST', path, { ...call, json: { messaging_product: 'whatsapp', status: 'read', message_id: newest } }).catch(() => undefined)
     }
     return { kind: 'sent', externalId: sent.messages[0]!.id }
   }

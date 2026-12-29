@@ -263,7 +263,7 @@ export class WhatsAppLinks {
       // It may have left: never sent again by itself.
       return { kind: 'uncertain', code: 'response_lost', detail: error instanceof Error ? error.message : 'Send failed' }
     }
-    if (input.readExternalId) await socket.markRead(input.recipientExternalId, input.readExternalId).catch(() => undefined)
+    if (input.readExternalIds?.length) await socket.markRead(input.recipientExternalId, input.readExternalIds).catch(() => undefined)
     return { kind: 'sent', externalId: messageId }
   }
 

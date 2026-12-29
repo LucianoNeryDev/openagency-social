@@ -2202,8 +2202,8 @@ the message, so it is never answered without a person.
 
 Each send carries the outgoing message's `id` as `biz_opaque_callback_data`.
 Once Meta accepts it, the engine stores it in the conversation (as the sync
-does on Messenger) and marks the person's newest message as read; a failed
-read receipt changes nothing. Status notifications then set
+does on Messenger) and marks as read what the person wrote since the account's
+last message (at most 50 messages); a failed read receipt changes nothing. Status notifications then set
 `deliveryStatus`. An uncertain send is settled by a status that names it;
 until one arrives, the reconciliation's looks find nothing, and a person
 decides after the 15-minute look as elsewhere. Errors: 131047 is

@@ -76,7 +76,7 @@ function fakeTransport() {
         if (socket.file instanceof Error) throw socket.file
         return socket.file && new Blob([new Uint8Array(socket.file)]).stream()
       },
-      async markRead(_recipient, id) { socket.reads.push(id) },
+      async markRead(_recipient, ids) { socket.reads.push(...ids) },
       async react(recipient, id, emoji) {
         if (socket.sendFails) throw new Error('connection closed')
         socket.reactions.push({ recipient, id, emoji })
@@ -240,6 +240,31 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect((await db.select().from(outgoingMessages))[0]).toMatchObject({ state: 'sent', deliveryStatus: 'read' })
     const { messages } = await listConversationMessages(context, org, conversation!.id, { limit: 10 })
     expect(messages.map(item => item.direction).sort()).toEqual(['in', 'out'])
+  })
+
+  it('marks as read every message an answer is about, and none again that an earlier one answered', async () => {
+    const { socket } = await link()
+    /** The person writes `texts`, a minute apart. */
+    const writes = async (...texts: string[]) => {
+      const written = texts.map((text) => { advance(60_000); return message(text) })
+      await deliver(socket, ...written)
+      return written.map(value => value.externalId).reverse()
+    }
+    const answers = async () => {
+      advance(60_000)
+      const { conversations: [conversation] } = await listConversations(context, org, { limit: 10 })
+      socket.reads.length = 0
+      await submitMessage(context, org, submission(conversation!.id))
+      expect(await runMessages(context)).toMatchObject({ sent: 1 })
+      return [...socket.reads]
+    }
+    const first = await writes('Buongiorno', 'Siete aperti domenica?', 'E lunedì?')
+    expect(first).toHaveLength(3)
+    expect(await answers()).toEqual(first)
+    const second = await writes('Grazie', 'Prenoto per due')
+    expect(await answers()).toEqual(second)
+    // Nothing new was written: the newest again, which changes nothing.
+    expect(await answers()).toEqual(second.slice(0, 1))
   })
 
   it('sends a photo as its bytes, tries a failed upload again, and never a lost send', async () => {

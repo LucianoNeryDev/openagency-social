@@ -54,6 +54,8 @@ export const messagesPerChannelDay = 500
 export const messagesIntervalMs = 5_000
 const messagesPerPass = 10
 const reconcilesPerPass = 5
+/** The most messages of the person's one answer marks as read. */
+const maxMarkedRead = 50
 /** As replies (src/replies.ts): browser sends go out apart, one at a time. */
 const browserLookWindowMs = 2 * 24 * hourMs
 /** `texts` and `files` are the two halves of `api`, whose sends the worker runs side by side. */
@@ -563,19 +565,27 @@ async function sendClaimed(context: EngineContext, claimed: ClaimedMessage): Pro
     .where(and(eq(outgoingMessages.id, claimed.id), eq(outgoingMessages.state, 'sending'), eq(outgoingMessages.attemptedAt, claimed.attemptedAt),
       gt(outgoingMessages.leaseUntil, now))).returning({ id: outgoingMessages.id })
   if (!held) return null
-  // Where only notifications bring messages (WhatsApp), the person's newest one is marked as read once the answer is accepted.
-  const [newest] = webhookOnly(context, channel) ? await context.db.select({ externalId: directMessages.externalId }).from(directMessages)
-    .where(and(eq(directMessages.conversationId, conversation.id), eq(directMessages.direction, 'in'))).orderBy(desc(directMessages.sentAt)).limit(1) : []
+  // Where only notifications bring messages (WhatsApp), what the person wrote is marked as read once the answer is accepted.
+  // Not knowing which costs the mark alone, never the answer.
+  const answered = webhookOnly(context, channel) ? await answeredMessages(context, conversation.id).catch(() => []) : []
   // A browser send can outlast the lease while the runner is busy: the wait keeps the claim.
   const heartbeat = async () => {
     await context.db.update(outgoingMessages).set({ leaseUntil: new Date(clock(context).getTime() + messageLeaseMs), updatedAt: clock(context) })
       .where(and(eq(outgoingMessages.id, claimed.id), eq(outgoingMessages.state, 'sending'), eq(outgoingMessages.attemptedAt, claimed.attemptedAt)))
   }
   return adapter.sendMessage(driver.app, { channel: channelTarget(channel), token: driver.token, recipientExternalId: conversation.participantExternalId,
-    text: message.text, ...content, ...(quoted ? { quoted } : {}), outgoingId: message.id, ...(newest ? { readExternalId: newest.externalId } : {}),
+    text: message.text, ...content, ...(quoted ? { quoted } : {}), outgoingId: message.id, ...(answered.length ? { readExternalIds: answered } : {}),
     ...(driver.browserAccount ? { browserAccount: driver.browserAccount, conversationExternalId: conversation.externalId,
       attemptId: `${message.id}-${message.attemptCount}`, heartbeat,
       deadlineInMs: () => message.sendAt.getTime() + maxMessageLatenessMs - clock(context).getTime() } : {}) })
+}
+
+/** What the person wrote since the account's last message, newest first; always their newest, which may have arrived after it with an earlier time. */
+async function answeredMessages(context: EngineContext, conversationId: string) {
+  const newest = (direction: 'in' | 'out', limit: number) => context.db.select({ externalId: directMessages.externalId, sentAt: directMessages.sentAt }).from(directMessages)
+    .where(and(eq(directMessages.conversationId, conversationId), eq(directMessages.direction, direction))).orderBy(desc(directMessages.sentAt), desc(directMessages.id)).limit(limit)
+  const [last] = await newest('out', 1)
+  return (await newest('in', maxMarkedRead)).filter((message, index) => !index || !last || message.sentAt >= last.sentAt).map(message => message.externalId)
 }
 
 /** Whether a channel's conversations come only from notifications, never read back (WhatsApp). */

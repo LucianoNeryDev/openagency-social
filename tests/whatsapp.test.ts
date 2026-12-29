@@ -159,7 +159,7 @@ describe('WhatsApp sends', () => {
   it('posts one tagged text message as JSON, then marks the person\'s message as read', async () => {
     const { calls, adapter } = whatsapp([json({ messaging_product: 'whatsapp', contacts: [{ input: '393401234567', wa_id: '393401234567' }],
       messages: [{ id: 'wamid.OUT1', message_status: 'accepted' }] }), json({ success: true })])
-    expect(await adapter.sendMessage(app, sendInput({ readExternalId: 'wamid.IN1' }))).toEqual({ kind: 'sent', externalId: 'wamid.OUT1' })
+    expect(await adapter.sendMessage(app, sendInput({ readExternalIds: ['wamid.IN1', 'wamid.IN0'] }))).toEqual({ kind: 'sent', externalId: 'wamid.OUT1' })
     expect(calls[0]!.method).toBe('POST')
     expect(calls[0]!.url.pathname).toBe('/v26.0/106540352242922/messages')
     expect(calls[0]!.url.searchParams.get('appsecret_proof')).toMatch(/^[0-9a-f]{64}$/)
@@ -201,7 +201,7 @@ describe('WhatsApp sends', () => {
 
   it('never lets a failed read receipt change a sent message', async () => {
     const { adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT3' }] }), graphError(500, 131000)])
-    expect(await adapter.sendMessage(app, sendInput({ readExternalId: 'wamid.IN1' }))).toEqual({ kind: 'sent', externalId: 'wamid.OUT3' })
+    expect(await adapter.sendMessage(app, sendInput({ readExternalIds: ['wamid.IN1', 'wamid.IN0'] }))).toEqual({ kind: 'sent', externalId: 'wamid.OUT3' })
   })
 
   it('classifies the Cloud API\'s refusals', async () => {

@@ -83,7 +83,8 @@ export interface LinkedSocket {
   upload(file: MessageFile): Promise<LinkedUpload>
   /** The file, decrypted as it is read; null when WhatsApp no longer has it. */
   download(media: LinkedMedia, signal: AbortSignal): Promise<ReadableStream<Uint8Array> | null>
-  markRead(recipient: string, messageId: string): Promise<void>
+  /** Each message is named: marking one leaves those before it unread. Whether the person is told is the account's own setting. */
+  markRead(recipient: string, messageIds: readonly string[]): Promise<void>
   /** Puts an emoji on a message the person sent, in place of an earlier one; null takes it away. */
   react(recipient: string, messageId: string, emoji: string | null): Promise<void>
   /** Deletes for everyone a message the account sent. */

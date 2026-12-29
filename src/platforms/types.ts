@@ -921,8 +921,8 @@ export interface SendMessageInput {
   quoted?: QuotedMessage
   /** The engine's outgoing message, for platforms that echo a tag in their status reports (WhatsApp's `biz_opaque_callback_data`). */
   outgoingId?: string
-  /** The person's newest stored message, which a platform with read receipts marks as read once the answer is accepted. */
-  readExternalId?: string
+  /** What the person wrote since the account's last message, newest first, which a platform with read receipts marks as read once the answer is accepted. */
+  readExternalIds?: readonly string[]
   /** Browser channels: the conversation on the site, and as for replies the account, try, deadline and heartbeat. */
   conversationExternalId?: string
   browserAccount?: BrowserAccountTarget
