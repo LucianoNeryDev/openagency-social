@@ -483,6 +483,7 @@ describe('Bluesky comments', () => {
     const { adapter, calls } = bluesky([json({}), json({})])
     expect(await adapter.deletePost(app, { channel, token, postExternalId: uri('post') })).toEqual({ kind: 'done' })
     expect(await adapter.deleteReply(app, { channel, token, replyExternalId: uri('r1') })).toEqual({ kind: 'done' })
+    expect(await adapter.deleteMentionAnswer(app, { channel, token, mentionExternalId: uri('a', anna), answerExternalId: uri('a1', anna) })).toMatchObject({ kind: 'failed', code: 'comment_gone' })
     expect(calls.map(call => call.body)).toEqual(['post', 'r1'].map(rkey => ({ repo: me, collection: 'app.bsky.feed.post', rkey })))
     expect(await adapter.deletePost(app, { channel, token, postExternalId: uri('post', anna) })).toMatchObject({ kind: 'failed', code: 'post_gone' })
     expect(await adapter.deletePost(app, { channel, token, postExternalId: `at://${me}/app.bsky.graph.follow/f1` })).toMatchObject({ kind: 'failed', code: 'post_gone' })

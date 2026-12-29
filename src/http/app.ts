@@ -40,7 +40,7 @@ import { channelPlace } from '../places.js'
 import { deleteReplySchema, deleteSentReply, editReplySchema, editSentReply, hideCommentSchema, setCommentHidden } from '../moderation.js'
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
-import { answerMention, mentionAnswerSchema } from '../mention-answers.js'
+import { answerMention, deleteMentionAnswer, deleteMentionAnswerSchema, mentionAnswerSchema } from '../mention-answers.js'
 import { mentionRepostSchema, repostMention } from '../mention-reposts.js'
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
 import { cancelMessage, listOutgoingMessages, messageSubmissionSchema, resolveMessage, submitMessage } from '../messages.js'
@@ -243,6 +243,9 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     setResponseStatus(event, result.created ? 201 : 200)
     return { answer: result.answer }
   }))
+  // Deletes that answer on the platform; the mention can then be answered again. Repeating it changes nothing.
+  router.post('/v1/tenants/:org/mentions/:mention/answer/delete', authed(async event => deleteMentionAnswer(context, organizationId.parse(getRouterParam(event, 'org')),
+    z.uuid().parse(getRouterParam(event, 'mention')), deleteMentionAnswerSchema.parse(await readJson(event)))))
   // Reposts one of them as the account, once: asked again, it returns what became of the first.
   router.post('/v1/tenants/:org/mentions/:mention/repost', authed(async event => {
     const result = await repostMention(context, organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'mention')),

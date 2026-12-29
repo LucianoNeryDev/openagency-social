@@ -9,16 +9,17 @@ import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { advisoryLock, dashboardIdentifier, hex64, sha256Json } from './exactly-once.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
-import { recordRefusal } from './moderation.js'
+import { driverFor, failure, recordRefusal, refusal } from './moderation.js'
 import type { ReplyOutcome } from './platforms/types.js'
-import { mentionAnswerAvailability } from './reply-availability.js'
+import { mentionAnswerAvailability, mentionAnswerDeletion } from './reply-availability.js'
 import { fitsLength } from './text-length.js'
 
 // Answers to posts of others that name the account (docs/api.md, "Answering a
 // mention"): what a person wrote, sent at once under the mention. As an
 // engagement comment: no queue, never retried, and what became of it is in the
 // event log, where it is accepted before the platform request. A mention is
-// answered once: after an answer that went out, or may have, there is no other.
+// answered once: after an answer that went out, or may have, there is no other,
+// unless a person deletes it.
 
 export const mentionAnswerSchema = z.strictObject({
   requestKey: hex64,
@@ -31,6 +32,9 @@ export const mentionAnswerSchema = z.strictObject({
   approvedAt: z.iso.datetime({ offset: true }),
 })
 export type MentionAnswerSubmission = z.infer<typeof mentionAnswerSchema>
+
+/** The person who deletes an answer. */
+export const deleteMentionAnswerSchema = z.strictObject({ byUserId: dashboardIdentifier })
 
 export const mentionAnswerDigest = (mentionId: string, text: string) => sha256Json(['social-mention-answer-v1', mentionId, text])
 export const mentionAnswerRequestKey = (organizationId: string, answerId: string, digest: string) => sha256Json(['social-mention-answer-send-v1', organizationId, answerId, digest])
@@ -47,6 +51,8 @@ export interface MentionAnswerView {
   approvedByUserId: string
   acceptedAt: string
   settledAt: string | null
+  /** When a person deleted it from here: the mention can be answered again. */
+  deletedAt: string | null
 }
 
 /** An accepted answer without an outcome after this long lost its engine midway: it may have gone out. */
@@ -54,17 +60,20 @@ const interruptedMs = 10 * 60_000
 
 const prefix = 'mention_answer.'
 const acceptedKind = `${prefix}accepted`
+const deletedKind = `${prefix}deleted`
 const settledKinds = ['sent', 'failed', 'uncertain'].map(state => `${prefix}${state}`)
 const acceptedDetail = z.object({ mentionId: z.string(), requestKey: z.string(), answerId: z.string(), approvedByUserId: z.string() })
+const deletedDetail = z.object({ requestKey: z.string() })
 const settledDetail = z.object({ requestKey: z.string(), code: z.string().optional(), externalId: z.string().optional(), url: z.string().optional() })
 
 /** Every answer to these mentions, newest first. */
 async function storedAnswers(executor: Executor, organizationId: string, mentionIds: string[]) {
   if (!mentionIds.length) return []
   const rows = await executor.select({ kind: events.kind, detail: events.detail, createdAt: events.createdAt }).from(events)
-    .where(and(eq(events.organizationId, organizationId), inArray(events.kind, [acceptedKind, ...settledKinds]), inArray(sql`${events.detail} ->> 'mentionId'`, mentionIds)))
+    .where(and(eq(events.organizationId, organizationId), inArray(events.kind, [acceptedKind, ...settledKinds, deletedKind]), inArray(sql`${events.detail} ->> 'mentionId'`, mentionIds)))
     .orderBy(desc(events.id))
-  const settled = new Map(rows.filter(row => row.kind !== acceptedKind).map(row => [settledDetail.parse(row.detail).requestKey, row]))
+  const settled = new Map(rows.filter(row => settledKinds.includes(row.kind)).map(row => [settledDetail.parse(row.detail).requestKey, row]))
+  const deleted = new Map(rows.filter(row => row.kind === deletedKind).map(row => [deletedDetail.parse(row.detail).requestKey, row.createdAt]))
   return rows.filter(row => row.kind === acceptedKind).map((row) => {
     const { mentionId, ...accepted } = acceptedDetail.parse(row.detail)
     const outcome = settled.get(accepted.requestKey)
@@ -73,7 +82,8 @@ async function storedAnswers(executor: Executor, organizationId: string, mention
     const interrupted = !outcome && Date.now() - row.createdAt.getTime() > interruptedMs
     const view: MentionAnswerView = { ...accepted, state: outcome ? outcome.kind.slice(prefix.length) as MentionAnswerState : interrupted ? 'uncertain' : 'sending',
       errorCode: interrupted ? 'interrupted' : detail?.code ?? null,
-      externalId: detail?.externalId ?? null, url: detail?.url ?? null, acceptedAt: row.createdAt.toISOString(), settledAt: outcome?.createdAt.toISOString() ?? null }
+      externalId: detail?.externalId ?? null, url: detail?.url ?? null, acceptedAt: row.createdAt.toISOString(), settledAt: outcome?.createdAt.toISOString() ?? null,
+      deletedAt: deleted.get(accepted.requestKey)?.toISOString() ?? null }
     return { mentionId, view }
   })
 }
@@ -103,7 +113,7 @@ export async function answerMention(context: EngineContext, organizationId: stri
     const answers = (await storedAnswers(transaction, organizationId, [mentionId])).map(({ view }) => view)
     const existing = answers.find(answer => answer.requestKey === input.requestKey)
     if (existing) return { existing }
-    if (answers.some(answer => answer.state !== 'failed')) throw conflict('already_answered', 'This mention already has an answer')
+    if (answers.some(answer => answer.state !== 'failed' && !answer.deletedAt)) throw conflict('already_answered', 'This mention already has an answer')
     const { mention, channel } = found
     if (mention.answeredAt) throw conflict('already_answered', 'This mention was answered on the platform')
     const availability = mentionAnswerAvailability(context, channel, mention.kind)
@@ -153,4 +163,47 @@ async function sendAccepted(context: EngineContext, channel: typeof channels.$in
     return { kind: 'failed', retryable: false, code: 'channel_inactive', detail: error instanceof Error ? error.message : 'Channel unavailable' }
   }
   return context.adapters.get(channel.platform)!.answerMention!(driver.app, { channel: channelTarget(channel), token: driver.token, mentionExternalId: mention.externalId, text })
+}
+
+/** An answer that is on the platform, as far as is known, and which one it is. */
+export const deletable = (answer: MentionAnswerView | undefined): answer is MentionAnswerView & { externalId: string } =>
+  answer?.state === 'sent' && Boolean(answer.externalId) && !answer.deletedAt
+
+/**
+ * Deletes on the platform the answer this engine sent to a mention: nothing
+ * anyone else wrote can be named. It stays `sent`, with `deletedAt`, and the
+ * mention can be answered again. Asked again, it changes nothing.
+ */
+export async function deleteMentionAnswer(context: EngineContext, organizationId: string, mentionId: string, input: z.infer<typeof deleteMentionAnswerSchema>): Promise<{ answer: MentionAnswerView }> {
+  const [found] = await context.db.select({ mention: mentions, channel: channels }).from(mentions).innerJoin(channels, eq(channels.id, mentions.channelId))
+    .where(and(eq(mentions.id, mentionId), eq(mentions.organizationId, organizationId))).limit(1)
+  if (!found) throw notFound('Mention')
+  const { mention, channel } = found
+  const newest = async (executor: Executor) => (await mentionAnswers(executor, organizationId, [mentionId])).get(mentionId)
+  const answer = await newest(context.db)
+  if (answer?.deletedAt) return { answer }
+  if (answer?.state !== 'sent') throw conflict('not_sent', 'Only a sent answer can be deleted', answer ? { state: answer.state } : undefined)
+  if (!deletable(answer)) throw conflict('reply_unknown', 'The platform did not say which answer this is; delete it there')
+  const availability = mentionAnswerDeletion(context, channel, mention.kind)
+  if (!availability.available) throw refusal(availability.reason, availability.permission)
+
+  const driver = await driverFor(context, channel)
+  const outcome = await context.adapters.get(channel.platform)!.deleteMentionAnswer!(driver.app,
+    { channel: channelTarget(channel), token: driver.token, mentionExternalId: mention.externalId, answerExternalId: answer.externalId })
+  if (outcome.kind === 'failed') {
+    await recordRefusal(context, channel, outcome)
+    log('warn', 'mention answer not deleted', { channelId: channel.id, code: outcome.code })
+    if (outcome.code === 'comment_gone') throw conflict('comment_gone', 'The platform does not find the answer; it may already be deleted')
+    throw failure(outcome)
+  }
+  return context.db.transaction(async (transaction) => {
+    await advisoryLock(transaction, `mention-answer:${mentionId}`)
+    const stored = (await storedAnswers(transaction, organizationId, [mentionId])).find(({ view }) => view.requestKey === answer.requestKey)!.view
+    // Another request for the same answer was first.
+    if (stored.deletedAt) return { answer: stored }
+    await recordEvent(transaction, { organizationId, kind: deletedKind, channelId: channel.id, detail: { mentionId, requestKey: answer.requestKey, byUserId: input.byUserId } })
+    // Google's own word that the review is answered, until it is read again.
+    await transaction.update(mentions).set({ answeredAt: null }).where(eq(mentions.id, mentionId))
+    return { answer: (await newest(transaction))! }
+  })
 }

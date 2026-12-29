@@ -13,7 +13,7 @@ import {
   type ChannelCredential, type ChannelLimits, type ChannelTarget, type CommentsOpenOutcome, type ConnectedAccount, type ConversationMessagesInput, type ConversationsInput,
   type ConversationsResult, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindMessageInput,
   type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentInput, type HideCommentOutcome, type LikeCommentInput, type LikeCommentOutcome, type MediaFile,
-  type MediaInfo, type MentionAnswerInput, type MentionRepostInput, type MentionsResult, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformMessage, type PlatformPostType,
+  type MediaInfo, type DeleteMentionAnswerInput, type MentionAnswerInput, type MentionRepostInput, type MentionsResult, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformMessage, type PlatformPostType,
   type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyAudience, type ReplyInput, type ReplyOutcome,
   type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome, type SetCommentsOpenInput,
 } from '../types.js'
@@ -496,6 +496,10 @@ export class BlueskyAdapter implements PlatformAdapter {
 
   async answerMention(_app: ResolvedProviderApp | null, input: MentionAnswerInput): Promise<ReplyOutcome> {
     return this.answer(input.token, input.channel, input.mentionExternalId, input.text)
+  }
+
+  async deleteMentionAnswer(_app: ResolvedProviderApp | null, input: DeleteMentionAnswerInput): Promise<DeleteReplyOutcome> {
+    return this.removePost(input.token, input.channel, input.answerExternalId, 'comment_gone')
   }
 
   mentionRepostPermission(kind: ChannelKind) {

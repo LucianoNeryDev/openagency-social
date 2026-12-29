@@ -12,7 +12,7 @@ import { channelDriver } from './jobs/driver.js'
 import { log } from './log.js'
 import type { DeleteReplyOutcome, HideCommentOutcome } from './platforms/types.js'
 import { checkReplyLength, refuseRepeated, replyReconcileSkewMs, replyTextSchema, replyView } from './replies.js'
-import { replyAvailability, replyEditAvailability } from './reply-availability.js'
+import { replyAvailability, replyDeletion, replyEditAvailability } from './reply-availability.js'
 import { storedText } from './responses.js'
 import { changeChannelStatus } from './webhooks.js'
 
@@ -89,7 +89,7 @@ export async function deleteSentReply(context: EngineContext, organizationId: st
   if (!adapter.deleteReply || adapter.moderates?.(channel.kind) === false) throw conflict('not_supported', 'Replies cannot be deleted on this platform')
   // A person said it went out, and the platform never told which it is.
   if (!reply.platformReplyId) throw conflict('reply_unknown', 'The platform did not say which reply this is; delete it there')
-  const availability = replyAvailability(context, channel)
+  const availability = replyDeletion(context, channel)
   if (!availability.available) throw refusal(availability.reason, availability.permission)
 
   const driver = await driverFor(context, channel)
