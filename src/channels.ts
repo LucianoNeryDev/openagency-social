@@ -41,6 +41,8 @@ export interface ChannelView {
   firstCommentMaxLength?: number
   /** How many accounts a post can invite as co-authors (`settings.collaborators`); absent where none. */
   maxCollaborators?: number
+  /** The platform says which of them accepted (src/collaborators.ts); absent where not. */
+  tellsCollaborators?: true
   /** How many people a single photo, a reel or a story can tag (`settings.userTags`); absent where none. */
   maxUserTags?: number
   /** A post can say the place it is at (`settings.location`, src/places.ts); absent where not. */
@@ -49,6 +51,8 @@ export interface ChannelView {
   takesMusic?: true
   /** The platform says who follows or watches it (src/audience.ts); absent where not. */
   showsAudience?: true
+  /** Others can invite it to be co-author of their post, and it can answer (src/collaboration-invites.ts); absent where not. */
+  takesInvites?: true
   /** A reel can be tried on people who do not follow the account first (`settings.trial`); absent where not. */
   takesTrial?: true
   /** A post can go out without telling the subscribers (`settings.notifySubscribers`); absent where it cannot say. */

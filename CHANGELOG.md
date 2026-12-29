@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Which of the co-authors an Instagram post invited accepted** can be read
+  (`GET /v1/jobs/:id/collaborators`, `tellsCollaborators`,
+  [docs](docs/api.md#collaborators-on-instagram)), for accounts connected through a Facebook
+  Page. Read when asked, never stored. No migration and no new permission.
+- **An invitation to be co-author of somebody else's Instagram post can be accepted or
+  declined** (`GET` and `PUT …/channels/:channel/invites`,
+  [docs](docs/api.md#invitations-to-be-co-author)), for accounts connected through a
+  Facebook Page (`takesInvites`). Read when asked, never stored. No migration and no new
+  permission. Not yet tried on a live account.
+- **Deleting a Threads post that was already deleted on Threads works**: it stayed
+  published here, refused with `post_gone`, until its numbers had failed to be read four
+  times. As on a Facebook Page, it counts as deleted when the profile's posts can be read
+  and this one cannot.
 - **The answer sent to a mention or a review can be deleted** on Bluesky, Threads and Google
   (`POST /v1/tenants/:org/mentions/:mention/answer/delete`,
   [docs](docs/api.md#answering-a-mention)), and the mention answered again; `deletesAnswer`
