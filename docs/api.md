@@ -1444,12 +1444,30 @@ answer is `{answer}`, with `201`: `answerId`, `requestKey`, `state`, `errorCode`
   `sending` while the request runs; after ten minutes without an outcome it is
   `uncertain` with `interrupted`.
 - A mention takes one answer: after one that is `sending`, `sent` or
-  `uncertain`, another is `409 already_answered`.
+  `uncertain`, another is `409 already_answered`, until that one is deleted.
 - Also refused: `400 digest_mismatch`, `400 request_key_mismatch`, `400
   text_too_long`, `409 not_supported`, `409 missing_permission`, `409
   channel_inactive`, `409 paused` while publishing is paused, `404`.
 - The event log keeps who answered which mention and what became of it
-  (`mention_answer.accepted`, `.sent`, `.failed`, `.uncertain`), not the text.
+  (`mention_answer.accepted`, `.sent`, `.failed`, `.uncertain`, `.deleted`), not the text.
+
+`POST /v1/tenants/:org/mentions/:mention/answer/delete` with `{byUserId}` deletes on the
+platform the answer sent from here; nothing brings it back. One already gone there counts
+as deleted. `deletesAnswer: true` on the
+mention says that it can: on Bluesky, on Threads
+([with `threads_delete`](https://developers.facebook.com/docs/threads/posts/delete-posts)) and,
+for a review, on Google
+([`reviews.deleteReply`](https://developers.google.com/my-business/reference/rest/v4/accounts.locations.reviews/deleteReply)).
+Not on Instagram, where the answer is under somebody else's post. The answer is `{answer}`:
+it stays `sent`, with `deletedAt`, and the mention can be answered again, with a new
+`answerId`. Repeating it changes nothing.
+
+- Refused: `409 not_sent` (there is none, or it is not known to be there), `409
+  reply_unknown`, `409 comment_gone` (the platform does not find it: it may already be
+  deleted there), `409 not_supported`, `409 missing_permission`, `409 channel_inactive`,
+  `409 platform_refused`, `503 platform_unavailable`, `404`.
+- On Google it takes away whatever answer the review has by then, also one changed on
+  Google itself.
 
 #### Reposting a mention
 
@@ -1653,7 +1671,7 @@ permission replies need, and `DELETE /{reply-id}` with `threads_delete` on
 Threads. A reply
 is named by its request key, so nothing else can be deleted. Other platforms
 answer `409 not_supported`, and a channel says in `deletesReplies` whether it
-can.
+can: not while the login is known to lack `threads_delete`, which stops no reply.
 
 The reply stays `sent`, with `deletedAt`; its [response](#responses) goes, a
 read begun before does not bring it back, and what it taught the [learned

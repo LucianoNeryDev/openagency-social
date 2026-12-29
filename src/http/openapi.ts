@@ -11,7 +11,7 @@ import { editPostSchema } from '../post-editing.js'
 import { messageSubmissionSchema } from '../messages.js'
 import { replySubmissionSchema } from '../replies.js'
 import { engagementCommentSchema } from '../engagement.js'
-import { mentionAnswerSchema } from '../mention-answers.js'
+import { deleteMentionAnswerSchema, mentionAnswerSchema } from '../mention-answers.js'
 import { mentionRepostSchema } from '../mention-reposts.js'
 import { deleteMessageSchema } from '../message-changes.js'
 import { likeCommentSchema, messageReactionSchema } from '../reactions.js'
@@ -91,6 +91,7 @@ export const operations: Operation[] = [
   { method: 'get', path: '/v1/tenants/:org/outside-posts', tag: 'Comments', summary: 'Posts made outside the engine whose comments it reads' },
   { method: 'get', path: '/v1/tenants/:org/mentions', tag: 'Comments', summary: 'Posts of others that tag, mention or quote the accounts, newest first', query: queries.mentions },
   { method: 'post', path: '/v1/tenants/:org/mentions/:mention/answer', tag: 'Comments', summary: 'Answer a mention as the account', body: mentionAnswerSchema, status: 201, repeat: 200 },
+  { method: 'post', path: '/v1/tenants/:org/mentions/:mention/answer/delete', tag: 'Comments', summary: 'Delete the answer sent to a mention', body: deleteMentionAnswerSchema },
   { method: 'post', path: '/v1/tenants/:org/mentions/:mention/repost', tag: 'Comments', summary: 'Repost a mention as the account, once', body: mentionRepostSchema, status: 201, repeat: 200 },
   { method: 'get', path: '/v1/tenants/:org/responses', tag: 'Comments', summary: 'Comments on published posts, and how reading them goes', query: queries.responses },
   { method: 'post', path: '/v1/tenants/:org/responses/watch', tag: 'Comments', summary: 'Read these posts\' comments every 30 seconds for five minutes', body: bodies.watchResponses },

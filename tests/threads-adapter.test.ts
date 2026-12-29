@@ -316,6 +316,20 @@ describe('Threads mentions', () => {
     expect(calls[0]!.form).toMatchObject({ media_type: 'TEXT', text: 'Grazie!', reply_to_id: '900' })
     expect(calls.map(call => call.request)).toEqual([`POST /v1.0/${user}/threads`, 'GET /v1.0/10', `POST /v1.0/${user}/threads_publish`])
     const lost = threads([json({ id: '10' }), ready, new Error('socket hang up')])
+    const deleting = threads([json({ success: true, deleted_id: '100' })])
+    expect(await deleting.adapter.deleteMentionAnswer(app, { channel: named, token, mentionExternalId: '900', answerExternalId: '100' })).toEqual({ kind: 'done' })
+    expect(deleting.calls.map(call => call.request)).toEqual(['DELETE /v1.0/100'])
+    // Deleted on Threads before: only a post that cannot be found among readable ones is gone.
+    const missing = refused(100, 'gone', 400, { error_subcode: 33 })
+    const deleted = async (...reads: Answer[]) => {
+      const { adapter, calls } = threads([missing, ...reads])
+      return { outcome: await adapter.deleteMentionAnswer(app, { channel: named, token, mentionExternalId: '900', answerExternalId: '100' }), requests: calls.map(call => call.request) }
+    }
+    expect(await deleted(json({ data: [] }), missing)).toEqual({ outcome: { kind: 'done' }, requests: ['DELETE /v1.0/100', `GET /v1.0/${user}/threads`, 'GET /v1.0/100'] })
+    for (const reads of [[json({ data: [] }), json({ id: '100' })], [refused(190)], [json({ data: [] }), refused(4)]]) {
+      expect((await deleted(...reads)).outcome).toMatchObject({ kind: 'failed', code: 'comment_gone' })
+    }
+    expect([adapter.deletePermission('threads_profile'), adapter.deletePermission('threads_account')]).toEqual(['threads_delete', null])
     expect(await lost.adapter.answerMention(app, { channel: named, token, mentionExternalId: '900', text: 'Grazie!' })).toMatchObject({ kind: 'uncertain' })
   })
 
