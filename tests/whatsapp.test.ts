@@ -221,6 +221,21 @@ describe('WhatsApp sends', () => {
     expect(calls).toHaveLength(10)
   })
 
+  it.each([200, 400, 500])('reads why one person was not blocked beside Meta\'s general error (HTTP %i)', async (status) => {
+    // Meta's own example: https://developers.facebook.com/documentation/business-messaging/whatsapp/block-users
+    const envelope = (failed: Array<Record<string, unknown>>) => json({ messaging_product: 'whatsapp', block_users: { removed_users: [], failed_users: failed },
+      error: { message: '(#139100) Failed to block/unblock users', type: 'OAuthException', code: 139100, error_data: { details: 'Failed to unblock some users, see the block_users response list for details' } } }, status)
+    const why = (code: number, message: string) => ({ errors: [{ message, code, error_data: { details: 'Details' } }] })
+    const other = { input: '+393409999999', wa_id: '393409999999', ...why(139101, 'Blocklist limit reached') }
+    const { adapter } = whatsapp([envelope([other, { input: '+393401234567', wa_id: '393401234567', ...why(131047, 'Re-engagement required') }]),
+      envelope([{ input: '+393401234567', ...why(139103, 'Internal error') }]), envelope([other])])
+    const unblock = () => adapter.blockPerson(app, { channel: sendInput().channel, token: 'token-abc', recipientExternalId: '393401234567', blocked: false })
+    expect(await unblock()).toEqual({ kind: 'failed', retryable: false, code: 'outside_window', detail: 'Meta 131047: Re-engagement required' })
+    expect(await unblock()).toMatchObject({ kind: 'failed', retryable: true, detail: 'Meta 139103: Internal error' })
+    // Somebody else's refusal says nothing of this person.
+    expect(await unblock()).toMatchObject({ kind: 'failed', detail: status === 200 ? 'Meta did not say that it was done' : expect.stringContaining('Meta 139100') })
+  })
+
   it('never lets a failed read receipt change a sent message', async () => {
     const { adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT3' }] }), graphError(500, 131000)])
     expect(await adapter.sendMessage(app, sendInput({ readExternalIds: ['wamid.IN1', 'wamid.IN0'] }))).toEqual({ kind: 'sent', externalId: 'wamid.OUT3' })

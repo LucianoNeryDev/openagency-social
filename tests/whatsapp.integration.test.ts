@@ -77,10 +77,11 @@ class FakeCloudApi {
     }
     if (path === `/${numberId}/block_users`) {
       const [person] = (JSON.parse(String(init?.body)) as { block_users: Array<{ user?: string, user_id?: string }> }).block_users
-      const named = { input: person!.user ?? person!.user_id }
+      const named = { input: `+${person!.user ?? person!.user_id}` }
       const code = this.blockFails
       this.blockFails = undefined
-      if (code) return reply({ messaging_product: 'whatsapp', block_users: { failed_users: [{ ...named, errors: [{ code, message: 'Re-engagement required' }] }] } })
+      if (code) return reply({ messaging_product: 'whatsapp', block_users: { failed_users: [{ ...named, errors: [{ code, message: 'Re-engagement required' }] }] },
+        error: { message: '(#139100) Failed to block/unblock users', type: 'OAuthException', code: 139100 } }, 400)
       return reply({ messaging_product: 'whatsapp', block_users: { [init?.method === 'DELETE' ? 'removed_users' : 'added_users']: [named] } })
     }
     const media = /^\/(\d+)$/.exec(path)
@@ -291,8 +292,11 @@ describe.skipIf(!required)('WhatsApp on PostgreSQL 17', { timeout: 60_000 }, () 
     expect(await block(true)).toMatchObject({ conversation: { blockedAt: now.toISOString() } })
     advance(25 * hour)
     api.blockFails = 131047
-    await expect(block(false)).rejects.toMatchObject({ status: 409, code: 'unblock_refused', detail: { platformDetail: expect.stringContaining('131047') } })
+    await expect(block(false)).rejects.toMatchObject({ status: 409, code: 'unblock_refused', detail: { platformDetail: 'Meta 131047: Re-engagement required' } })
     expect(await blockedAt()).not.toBeNull()
+    // Meta's own trouble is no refusal: it can be asked again.
+    api.blockFails = 139103
+    await expect(block(false)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
     // The try was made: where Meta allows it, it goes through.
     expect(await block(false)).toMatchObject({ conversation: { blockedAt: null } })
     await expect(block(true)).rejects.toMatchObject({ status: 409, code: 'outside_window' })

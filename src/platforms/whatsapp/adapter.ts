@@ -64,7 +64,7 @@ const numbersSchema = z.object({ data: z.array(numberSchema).max(maxNumbersPerAc
 const sentSchema = z.object({ messages: z.array(z.object({ id: z.string().min(1).max(400) })).min(1) })
 /** Meta takes many people at once and says of each how it went. */
 const blockedPersonSchema = z.object({ input: z.string().max(200).optional(), wa_id: z.string().max(200).optional(), user_id: z.string().max(200).optional() })
-const blockedSchema = z.object({ block_users: z.object({ added_users: z.array(blockedPersonSchema).max(10).optional(), removed_users: z.array(blockedPersonSchema).max(10).optional(), failed_users: z.array(z.object({
+const blockedSchema = z.object({ block_users: z.object({ added_users: z.array(blockedPersonSchema).max(10).optional(), removed_users: z.array(blockedPersonSchema).max(10).optional(), failed_users: z.array(blockedPersonSchema.extend({
   errors: z.array(z.object({ code: z.number().optional(), message: z.string().max(1_000).optional() })).max(20).optional(),
 })).max(10).optional() }).optional() })
 const mediaInfoSchema = z.object({ url: z.url(), mime_type: z.string().max(200).optional(), file_size: z.union([z.number(), z.string()]).optional() })
@@ -342,27 +342,35 @@ export class WhatsAppAdapter implements PlatformAdapter {
    * (https://developers.facebook.com/documentation/business-messaging/whatsapp/block-users,
    * read 2026-12-29): only a person who wrote in the last 24 hours can be blocked,
    * and Meta's own example refuses an unblock for the same reason (131047).
-   * Done only when the answer names the person asked about.
+   * Done only when the answer names the person asked about. A refusal says why
+   * for each person in `block_users.failed_users`, beside a general `error`
+   * (139100); the page gives no HTTP status, so both are read with any.
    */
   async blockPerson(app: ResolvedProviderApp | null, input: BlockPersonInput): Promise<BlockPersonOutcome> {
     if (input.channel.kind === 'whatsapp_linked' && this.options.blockLinked) return this.options.blockLinked(input)
     const recipient = recipientField(input.recipientExternalId)
     if (!app || input.channel.kind !== 'whatsapp_number' || !recipient) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
-    try {
-      const { block_users: result } = blockedSchema.parse(await this.graph.request(input.blocked ? 'POST' : 'DELETE', `/${input.channel.externalId}/block_users`, { token: input.token, appSecret: app.secret, json: {
-        messaging_product: 'whatsapp', block_users: ['to' in recipient ? { user: recipient.to } : { user_id: recipient.recipient }],
-      } }))
-      const [failed] = result?.failed_users ?? []
-      if (!failed) {
-        const asked = 'to' in recipient ? recipient.to : recipient.recipient
-        const named = (input.blocked ? result?.added_users : result?.removed_users)?.some(person => person.wa_id === asked || person.user_id === asked || person.input?.replace(/^\+/, '') === asked)
-        return named ? { kind: 'done' } : { kind: 'failed', retryable: true, code: 'unconfirmed', detail: 'Meta did not say that it was done' }
-      }
+    const asked = 'to' in recipient ? recipient.to : recipient.recipient
+    const names = (person: z.infer<typeof blockedPersonSchema>) => [person.wa_id, person.user_id, person.input?.replace(/^\+/, '')].includes(asked)
+    // Only one person is asked about, so an entry that names nobody is about them.
+    const refused = (result: z.infer<typeof blockedSchema>['block_users']): BlockPersonOutcome | null => {
+      const failed = result?.failed_users?.find(person => names(person) || !(person.input ?? person.wa_id ?? person.user_id))
+      if (!failed) return null
       const { code = 0, message = '' } = failed.errors?.[0] ?? {}
       const detail = `Meta ${code}: ${message}`.slice(0, 500)
       if (code === 131047) return { kind: 'failed', retryable: false, code: 'outside_window', detail }
-      return { kind: 'failed', retryable: code === 130429 || code === 131000, code: 'rejected', detail }
+      return { kind: 'failed', retryable: [130429, 131000, 139102, 139103].includes(code), code: 'rejected', detail }
+    }
+    let errorBody: unknown
+    try {
+      const { block_users: result } = blockedSchema.parse(await this.graph.request(input.blocked ? 'POST' : 'DELETE', `/${input.channel.externalId}/block_users`, { token: input.token, appSecret: app.secret,
+        onErrorBody: (payload) => { errorBody = payload },
+        json: { messaging_product: 'whatsapp', block_users: ['to' in recipient ? { user: recipient.to } : { user_id: recipient.recipient }] } }))
+      const named = (input.blocked ? result?.added_users : result?.removed_users)?.some(names)
+      return refused(result) ?? (named ? { kind: 'done' } : { kind: 'failed', retryable: true, code: 'unconfirmed', detail: 'Meta did not say that it was done' })
     } catch (error) {
+      const told = refused(blockedSchema.safeParse(errorBody).data?.block_users)
+      if (told) return told
       return reactionRefusal(classifyWhatsAppSend(error))
     }
   }

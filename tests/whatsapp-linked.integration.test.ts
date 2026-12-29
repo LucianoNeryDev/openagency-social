@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { toNodeListener } from 'h3'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DecisionModel } from '../src/answering/decision.js'
@@ -20,7 +20,7 @@ import { setPersonBlocked } from '../src/person-block.js'
 import { createEngineApp } from '../src/http/app.js'
 import { storeMedia } from '../src/media.js'
 import type { QuotedMessage } from '../src/platforms/types.js'
-import { claimNextMessage, executeMessage, messageDigest, messageRequestKey, runMessages, submitMessage, type MessageSubmission } from '../src/messages.js'
+import { claimNextMessage, executeMessage, messageDigest, messageRequestKey, runMessages, submitMessage, sweepMessages, type MessageSubmission } from '../src/messages.js'
 import { WhatsAppAdapter } from '../src/platforms/whatsapp/adapter.js'
 import { linkedMessageId, NumberRefusedError, type LinkAuthStore, type LinkedChange, type LinkedEvents, type LinkedMedia, type LinkedMessage, type LinkedTransport } from '../src/platforms/whatsapp/linked.js'
 import { readAttachment } from '../src/whatsapp.js'
@@ -42,6 +42,9 @@ interface FakeSocket {
   reads: string[]
   photos: Array<{ recipient: string, id: string, mimeType: string, bytes: Buffer, width: number | null, height: number | null }>
   uploadFails: boolean
+  /** How many uploads began, and what they wait for. */
+  uploads: number
+  uploading: Promise<void> | null
   /** What WhatsApp answers for a file: its bytes, null when it is gone, or an error. */
   file: Buffer | null | Error
   downloads: LinkedMedia[]
@@ -64,7 +67,7 @@ interface FakeSocket {
 function fakeTransport() {
   const sockets: FakeSocket[] = []
   const transport: LinkedTransport = async (store, events) => {
-    const socket: FakeSocket = { store, events, sent: [], reads: [], photos: [], uploadFails: false, file: null, downloads: [], reactions: [], revoked: [], blocked: [], edited: [], answered: null, sending: null, loggedOut: false, closed: false, sendFails: false, codesFor: [], code: 'ABCD2345' }
+    const socket: FakeSocket = { store, events, sent: [], reads: [], photos: [], uploadFails: false, uploads: 0, uploading: null, file: null, downloads: [], reactions: [], revoked: [], blocked: [], edited: [], answered: null, sending: null, loggedOut: false, closed: false, sendFails: false, codesFor: [], code: 'ABCD2345' }
     sockets.push(socket)
     return {
       async send(recipient, text, id, quoted) {
@@ -74,6 +77,8 @@ function fakeTransport() {
       },
       async upload(photo) {
         if (socket.uploadFails) throw new Error('media host unreachable')
+        socket.uploads++
+        await socket.uploading
         return { async deliver(recipient, id) {
           if (socket.sendFails) throw new Error('connection closed')
           socket.photos.push({ recipient, id, ...photo })
@@ -744,6 +749,25 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect(socket.sent).toEqual([])
     await block(false)
 
+    // The same, unblocked again before the claim is carried out.
+    const markedId = await queue('Un attimo')
+    const marked = (await claimNextMessage(context))!
+    await block()
+    await block(false)
+    expect(await stateOf(markedId)).toMatchObject({ state: 'sending' })
+    expect(await executeMessage(context, marked)).toMatchObject({ kind: 'failed', code: 'person_blocked' })
+    expect(await stateOf(markedId)).toMatchObject({ state: 'cancelled', errorCode: 'person_blocked' })
+    expect(socket.sent).toEqual([])
+
+    // A claim whose worker vanished may have reached them: it stays uncertain, block or not.
+    const lostId = await queue('Perso')
+    await claimNextMessage(context)
+    await block()
+    await block(false)
+    advance(24 * 60 * 60_000)
+    await sweepMessages(context)
+    expect(await stateOf(lostId)).toMatchObject({ state: 'uncertain', errorCode: 'abandoned' })
+
     // Already with WhatsApp: the block waits for it, and what is written or tapped meanwhile finds the person blocked.
     await queue('In viaggio')
     let answer = () => {}
@@ -857,6 +881,50 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     // A person may still answer then.
     await submitMessage(context, org, submission(send.conversationId, 'Rispondo io.'))
     expect(await runMessages(context)).toMatchObject({ sent: 1 })
+  })
+
+  it('sends no automatic answer whose 24 hours end while its claim is renewed', async () => {
+    const { socket } = await link()
+    const { draft, send } = await answered(socket)
+    advance(61_000)
+    const answer = { ...submission(send.conversationId, draft.draftText!), sendAt: send.sendAt.toISOString() }
+    const { message: queued } = await submitMessage(context, org, { ...answer, approvedVia: 'automation', draftId: draft.id })
+    advance(1_000)
+    await db.update(conversations).set({ lastInboundAt: new Date(now.getTime() - 24 * 60 * 60_000 + 1_000) }).where(eq(conversations.id, send.conversationId))
+    const claimed = (await claimNextMessage(context))!
+    // Another transaction holds the row; the clock runs on meanwhile.
+    let sending: ReturnType<typeof executeMessage>
+    await db.transaction(async transaction => {
+      await transaction.select().from(outgoingMessages).where(eq(outgoingMessages.id, queued.id!)).for('update')
+      sending = executeMessage(context, claimed)
+      await vi.waitFor(async () => {
+        const waiting = await db.execute<{ count: number }>(sql`select count(*)::int as count from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)
+        expect(waiting.rows[0]!.count).toBeGreaterThan(0)
+      })
+      advance(2_000)
+    })
+    expect(await sending!).toMatchObject({ kind: 'failed', code: 'outside_window' })
+    expect((await db.select().from(outgoingMessages))[0]).toMatchObject({ state: 'failed', errorCode: 'outside_window' })
+    expect(socket.sent).toEqual([])
+  })
+
+  it('looks at the 24 hours once more after a file is uploaded', async () => {
+    const { socket } = await link()
+    const { id } = (await listChannels(context, org))[0]!
+    const file = { name: 'menu.png', mimeType: 'image/png', bytes: png, width: 1, height: 1 }
+    let open = true
+    let uploaded = () => {}
+    socket.uploading = new Promise<void>((resolve) => { uploaded = resolve })
+    const send = () => links.send({ channel: { id, kind: 'whatsapp_linked', externalId: own }, token: '', recipientExternalId: phone, text: '', file, windowOpen: () => open })
+    const sending = send()
+    await vi.waitFor(() => expect(socket.uploads).toBe(1))
+    open = false
+    uploaded()
+    expect(await sending).toMatchObject({ kind: 'failed', retryable: false, code: 'outside_window' })
+    expect(socket.photos).toEqual([])
+    open = true
+    expect(await send()).toMatchObject({ kind: 'sent' })
+    expect(socket.photos).toHaveLength(1)
   })
 
   it('connects again after a restart of the engine, with the stored session', async () => {

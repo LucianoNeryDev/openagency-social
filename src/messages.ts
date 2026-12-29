@@ -99,6 +99,9 @@ export function insideWindow(rules: Pick<MessageRules, 'window' | 'automaticWind
   return (rules?.window === false && !(rules.automaticWindow && approvedVia === 'automation')) || windowOpenAt(lastInboundAt, at)
 }
 
+/** Why a message whose window closed after the claim did not leave. */
+export const windowEnded = 'The 24 hours ended before the request'
+
 export const personBlocked = () => conflict('person_blocked', 'This person is blocked; unblock them to write to them')
 
 /** Whether the person's window is still open at `at`: 24 hours from their newest stored message. */
@@ -477,14 +480,19 @@ export async function claimNextMessage(context: EngineContext, scope?: SendScope
 
 /**
  * Cancels for good what waits for a person who is now blocked. What was
- * claimed already finds the block before it leaves (`sendClaimed`): a claim is
- * executed at once (`runMessages`), so no unblock fits in between. It is not
- * cancelled here, since a claim left by a crash may have reached the person.
+ * claimed already is marked with the block's code and finds it just before it
+ * leaves (`sendClaimed`), even once the person is unblocked. It is not
+ * cancelled here: a claim left by a crash may have reached the person, and
+ * becomes uncertain like any other (`sweepMessages`).
  */
 export async function cancelForBlocked(transaction: Transaction, conversationId: string, now: Date) {
   const waiting = await transaction.select().from(outgoingMessages)
-    .where(and(eq(outgoingMessages.conversationId, conversationId), eq(outgoingMessages.state, 'queued'))).orderBy(outgoingMessages.id).for('update')
+    .where(and(eq(outgoingMessages.conversationId, conversationId), inArray(outgoingMessages.state, ['queued', 'sending']))).orderBy(outgoingMessages.id).for('update')
   for (const message of waiting) {
+    if (message.state === 'sending') {
+      await transaction.update(outgoingMessages).set({ errorCode: 'person_blocked', updatedAt: now }).where(eq(outgoingMessages.id, message.id))
+      continue
+    }
     await transaction.update(outgoingMessages).set({ state: 'cancelled', errorCode: 'person_blocked', settledAt: now, updatedAt: now }).where(eq(outgoingMessages.id, message.id))
     await recordEvent(transaction, { organizationId: message.organizationId, kind: 'message.cancelled', channelId: message.channelId, detail: { reason: 'person_blocked' } })
     await emitMessageOutcome(transaction, message.id, now)
@@ -607,25 +615,25 @@ async function sendClaimed(context: EngineContext, claimed: ClaimedMessage): Pro
   // Where only notifications bring messages (WhatsApp), what the person wrote is marked as read once the answer is accepted.
   // Not knowing which costs the mark alone, never the answer.
   const answered = webhookOnly(context, channel) ? await answeredMessages(context, conversation.id).catch(() => []) : []
-  // The person may have been blocked, or their window may have closed, since the claim.
   const now = clock(context)
-  const [person] = await context.db.select({ lastInboundAt: conversations.lastInboundAt, blockedAt: conversations.blockedAt }).from(conversations).where(eq(conversations.id, conversation.id)).limit(1)
-  if (person?.blockedAt) return { kind: 'failed', retryable: false, code: 'person_blocked', detail: 'The person was blocked before the request' }
-  if (!insideWindow(adapter.messageRules?.(channel.kind), message.approvedVia, person?.lastInboundAt ?? null, now)) {
-    return { kind: 'failed', retryable: false, code: 'outside_window', detail: 'The 24 hours ended before the request' }
-  }
   // The claim must still hold just before the request; a fresh lease covers the request itself.
   const [held] = await context.db.update(outgoingMessages).set({ leaseUntil: new Date(now.getTime() + messageLeaseMs), updatedAt: now })
     .where(and(eq(outgoingMessages.id, claimed.id), eq(outgoingMessages.state, 'sending'), eq(outgoingMessages.attemptedAt, claimed.attemptedAt),
-      gt(outgoingMessages.leaseUntil, now))).returning({ id: outgoingMessages.id })
+      gt(outgoingMessages.leaseUntil, now))).returning({ errorCode: outgoingMessages.errorCode })
   if (!held) return null
+  // The person may have been blocked since the claim (and unblocked again: the claim keeps the mark, `cancelForBlocked`), or their window may have closed.
+  const [person] = await context.db.select({ lastInboundAt: conversations.lastInboundAt, blockedAt: conversations.blockedAt }).from(conversations).where(eq(conversations.id, conversation.id)).limit(1)
+  if (person?.blockedAt || held.errorCode === 'person_blocked') return { kind: 'failed', retryable: false, code: 'person_blocked', detail: 'The person was blocked before the request' }
+  // Read after the last wait here, and by the transport after its own (an upload).
+  const windowOpen = () => insideWindow(adapter.messageRules?.(channel.kind), message.approvedVia, person?.lastInboundAt ?? null, clock(context))
+  if (!windowOpen()) return { kind: 'failed', retryable: false, code: 'outside_window', detail: windowEnded }
   // A browser send can outlast the lease while the runner is busy: the wait keeps the claim.
   const heartbeat = async () => {
     await context.db.update(outgoingMessages).set({ leaseUntil: new Date(clock(context).getTime() + messageLeaseMs), updatedAt: clock(context) })
       .where(and(eq(outgoingMessages.id, claimed.id), eq(outgoingMessages.state, 'sending'), eq(outgoingMessages.attemptedAt, claimed.attemptedAt)))
   }
   return adapter.sendMessage(driver.app, { channel: channelTarget(channel), token: driver.token, recipientExternalId: conversation.participantExternalId,
-    text: message.text, ...content, ...(quoted ? { quoted } : {}), outgoingId: message.id, ...(answered.length ? { readExternalIds: answered } : {}),
+    text: message.text, ...content, ...(quoted ? { quoted } : {}), outgoingId: message.id, windowOpen, ...(answered.length ? { readExternalIds: answered } : {}),
     ...(driver.browserAccount ? { browserAccount: driver.browserAccount, conversationExternalId: conversation.externalId,
       attemptId: `${message.id}-${message.attemptCount}`, heartbeat,
       deadlineInMs: () => message.sendAt.getTime() + maxMessageLatenessMs - clock(context).getTime() } : {}) })
