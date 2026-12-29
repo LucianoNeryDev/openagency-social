@@ -258,6 +258,18 @@ describe('messages on Telegram', () => {
     expect(await telegram([answer]).adapter.sendMessage(null, send({ quoted: { externalId: '42:3' } as SendMessageInput['quoted'] }))).toMatchObject({ kind: 'failed', retryable: false, code })
   })
 
+  it('corrects a message the bot wrote, and says when it cannot', async () => {
+    const edit = { channel, token, recipientExternalId: '-1005/77', messageExternalId: '-1005:6', text: 'Corretto' }
+    const { adapter, calls } = telegram([ok({ message_id: 6, date: 1, chat: { id: -100_5, type: 'supergroup' } })])
+    expect(await adapter.editMessage(null, edit)).toEqual({ kind: 'done' })
+    expect(calls).toMatchObject([{ name: 'editMessageText', body: { chat_id: -1005, message_id: 6, text: 'Corretto' } }])
+    for (const [answer, outcome] of [
+      [refused('Bad Request: message is not modified'), { kind: 'done' }], [refused('Bad Request: message to edit not found'), { retryable: false, code: 'message_gone' }],
+      // Another administrator's.
+      [refused('Bad Request: message can\'t be edited'), { retryable: false, code: 'rejected' }], [new Error('x'), { retryable: true }],
+    ] as const) expect(await telegram([answer]).adapter.editMessage(null, edit)).toMatchObject(outcome)
+  })
+
   it('hands over a file, and says when there is none', async () => {
     const input = { channel, token, mediaId: 'AgACAgIAAxkBAAIB', maxBytes: 1_000 }
     const { adapter, calls } = telegram([ok({ file_path: 'photos/file_1.jpg', file_size: 5 }), () => new Response('photo', { headers: { 'content-length': '5' } })])

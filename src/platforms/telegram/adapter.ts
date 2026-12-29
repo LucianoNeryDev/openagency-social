@@ -8,7 +8,7 @@ import { pickPost } from '../post-match.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import {
   ReauthRequired, type AccessExpiry, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelLimits, type ChannelTarget, type ConnectedAccount,
-  type DeleteMessageInput, type DeleteMessageOutcome, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type EditPostInput, type EditPostOutcome,
+  type DeleteMessageInput, type DeleteMessageOutcome, type EditMessageInput, type EditMessageOutcome, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type EditPostInput, type EditPostOutcome,
   type EditReplyInput, type EditReplyOutcome, type FindReplyOutcome, type FirstCommentInput, type MediaDownloadInput, type MediaDownloadResult, type MediaFile, type MediaInfo, type MessageRules,
   type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformPost, type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput,
   type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome,
@@ -372,7 +372,7 @@ export class TelegramAdapter implements PlatformAdapter {
     return outcome
   }
 
-  private async edit(request: () => Promise<unknown>, gone: 'post_gone' | 'comment_gone'): Promise<EditPostOutcome> {
+  private async edit(request: () => Promise<unknown>, gone: 'post_gone' | 'comment_gone' | 'message_gone'): Promise<EditPostOutcome> {
     try {
       await request()
       return { kind: 'done' }
@@ -418,6 +418,13 @@ export class TelegramAdapter implements PlatformAdapter {
     return this.remove(input.token, input.messageExternalId)
   }
 
+  /** A message the bot sent; one another administrator wrote stays theirs, and Telegram refuses it. */
+  async editMessage(_app: ResolvedProviderApp | null, input: EditMessageInput): Promise<EditMessageOutcome> {
+    const place = messagePlace(input.messageExternalId)
+    if (!place) return { kind: 'failed', retryable: false, code: 'message_gone', detail: 'Not a Telegram message' }
+    return this.edit(() => this.client.call(input.token, 'editMessageText', { json: { chat_id: place.chatId, message_id: place.messageId, text: input.text } }), 'message_gone')
+  }
+
   async downloadMedia(_app: ResolvedProviderApp | null, input: MediaDownloadInput): Promise<MediaDownloadResult> {
     if (!fileIdPattern.test(input.mediaId)) return { kind: 'unavailable', reason: 'gone' }
     const maxBytes = Math.min(input.maxBytes, maxDownloadBytes)
@@ -442,8 +449,9 @@ const noEnd: AccessExpiry = { expiresAt: null, dataAccessExpiresAt: null }
 
 const repliedGone = /message to be replied not found|replied message not found/i
 
+/** Telegram names no end for correcting a bot's own message: as long as deleting one (48 hours), since later a new message says it better. */
 const telegramMessageRules: MessageRules = {
-  platform: 'telegram', permission: messagePermission, maxLength: telegramMaxLength, unit: 'characters', inbound: 'webhook', window: false, fileBytes: true, deletes: true, quotes: true,
+  platform: 'telegram', permission: messagePermission, maxLength: telegramMaxLength, unit: 'characters', inbound: 'webhook', window: false, fileBytes: true, deletes: true, editMinutes: 48 * 60, quotes: true,
   photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: maxPhotoBytes }, video: { mimeTypes: ['video/mp4'], maxBytes: maxUploadBytes },
   audio: { mimeTypes: ['audio/mp4'], maxBytes: 25 * 1024 * 1024 }, document: { mimeTypes: ['application/pdf'], maxBytes: 25 * 1024 * 1024 },
 }

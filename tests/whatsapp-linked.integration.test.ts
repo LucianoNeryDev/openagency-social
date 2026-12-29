@@ -15,7 +15,7 @@ import { enableControlEvents } from '../src/control-events.js'
 import { listConversationMessages, listConversations } from '../src/conversations.js'
 import type { Database } from '../src/db/client.js'
 import { channels, controlEvents, directMessages, events, inboundDrafts, learnedAnswers, outgoingMessages, whatsappLinkKeys, media as mediaTable } from '../src/db/schema.js'
-import { deleteSentMessage } from '../src/message-changes.js'
+import { deleteSentMessage, editSentMessage } from '../src/message-changes.js'
 import { createEngineApp } from '../src/http/app.js'
 import { storeMedia } from '../src/media.js'
 import type { QuotedMessage } from '../src/platforms/types.js'
@@ -46,6 +46,9 @@ interface FakeSocket {
   downloads: LinkedMedia[]
   reactions: Array<{ recipient: string, id: string, emoji: string | null }>
   revoked: Array<{ recipient: string, id: string }>
+  edited: Array<{ recipient: string, id: string, text: string }>
+  /** An edit WhatsApp has taken is answered once this settles. */
+  answered: Promise<void> | null
   loggedOut: boolean
   closed: boolean
   sendFails: boolean
@@ -57,7 +60,7 @@ interface FakeSocket {
 function fakeTransport() {
   const sockets: FakeSocket[] = []
   const transport: LinkedTransport = async (store, events) => {
-    const socket: FakeSocket = { store, events, sent: [], reads: [], photos: [], uploadFails: false, file: null, downloads: [], reactions: [], revoked: [], loggedOut: false, closed: false, sendFails: false, codesFor: [], code: 'ABCD2345' }
+    const socket: FakeSocket = { store, events, sent: [], reads: [], photos: [], uploadFails: false, file: null, downloads: [], reactions: [], revoked: [], edited: [], answered: null, loggedOut: false, closed: false, sendFails: false, codesFor: [], code: 'ABCD2345' }
     sockets.push(socket)
     return {
       async send(recipient, text, id, quoted) {
@@ -84,6 +87,11 @@ function fakeTransport() {
       async revoke(recipient, id) {
         if (socket.sendFails) throw new Error('connection closed')
         socket.revoked.push({ recipient, id })
+      },
+      async edit(recipient, id, text) {
+        if (socket.sendFails) throw new Error('connection closed')
+        socket.edited.push({ recipient, id, text })
+        await socket.answered
       },
       async requestCode(number) {
         socket.codesFor.push(number)
@@ -120,7 +128,7 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     fake = fakeTransport()
     context = { db, providerSecrets: new Map(), keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) }, now: () => now,
       adapters: new Map([['whatsapp', new WhatsAppAdapter({ version: 'v26.0', redirectUri: 'https://dash-api.example.com/cb',
-        sendLinked: input => links.send(input), reactLinked: input => links.react(input), deleteLinked: input => links.revoke(input), downloadLinked: input => links.download(input) })]]) }
+        sendLinked: input => links.send(input), reactLinked: input => links.react(input), deleteLinked: input => links.revoke(input), editLinked: input => links.edit(input), downloadLinked: input => links.download(input) })]]) }
     links = new WhatsAppLinks(context, fake.transport)
     context.whatsappLinks = links
     enableControlEvents(true)
@@ -563,6 +571,67 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     await deliver(socket, message('Dal telefono', { fromMe: true, externalId: 'PHONE' }))
     advance(48 * 3_600_000)
     await expect(remove((await byExternal('PHONE')).id)).rejects.toMatchObject({ status: 409, code: 'too_late' })
+  })
+
+  it('corrects a text the account sent, for a quarter of an hour', async () => {
+    const { socket } = await link()
+    await answering()
+    const received = message('Quanto costa?')
+    await deliver(socket, received)
+    const { conversations: [conversation] } = await listConversations(context, org, { limit: 10 })
+    expect((await listChannels(context, org))[0]!.messages).toMatchObject({ editMinutes: 15 })
+    const { message: queued } = await submitMessage(context, org, submission(conversation!.id, '10 euro'))
+    await runMessages(context)
+    const byExternal = async (id: string) => (await db.select().from(directMessages).where(eq(directMessages.externalId, id)))[0]!
+    const id = linkedMessageId(queued.id!)
+    const sent = await byExternal(id)
+    const correct = (messageId: string, text = '12 euro') => editSentMessage(context, org, conversation!.id, messageId, { text, byUserId: 'user-1' })
+
+    await expect(correct((await byExternal(received.externalId)).id)).rejects.toMatchObject({ status: 409, code: 'not_own_message' })
+    await expect(editSentMessage(context, 'someone-else', conversation!.id, sent.id, { text: 'x', byUserId: 'user-1' })).rejects.toMatchObject({ status: 404 })
+    await expect(correct(sent.id, 'x'.repeat(4_097))).rejects.toMatchObject({ status: 400, code: 'text_too_long' })
+    socket.sendFails = true
+    await expect(correct(sent.id)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    expect(await byExternal(id)).toMatchObject({ text: '10 euro', editedAt: null })
+    expect(await db.select().from(learnedAnswers)).toHaveLength(1)
+    socket.sendFails = false
+
+    advance(60_000)
+    const editedAt = now
+    expect(await correct(sent.id)).toEqual({ message: { id: sent.id, text: '12 euro', editedAt: editedAt.toISOString() } })
+    expect(socket.edited).toEqual([{ recipient: phone, id, text: '12 euro' }])
+    expect(await byExternal(id)).toMatchObject({ text: '12 euro', editedAt })
+    // What was approved stays on record; what it taught does not.
+    expect((await db.select().from(outgoingMessages))[0]).toMatchObject({ state: 'sent', text: '10 euro' })
+    expect(await db.select().from(learnedAnswers)).toEqual([])
+    // Told of the same text again: nothing changed on the phone.
+    advance(1_000)
+    await alter(socket, { ...change(received, '12 euro'), externalId: id, fromMe: true })
+    expect((await byExternal(id)).editedAt).toEqual(editedAt)
+    const kinds = (await db.select({ kind: events.kind }).from(events)).map(event => event.kind)
+    expect(kinds).toContain('message.edited')
+    expect(kinds).not.toContain('message.edited_on_platform')
+
+    // A second one meanwhile is told to try again, so what is stored is what the person reads.
+    let answer = () => {}
+    socket.answered = new Promise<void>(resolve => { answer = resolve })
+    const first = correct(sent.id, '13 euro')
+    await vi.waitFor(() => expect(socket.edited).toHaveLength(2))
+    await expect(correct(sent.id, '14 euro')).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    answer()
+    await first
+    expect((await byExternal(id)).text).toBe('13 euro')
+
+    // A photo's words, one deleted since, and one sent a quarter of an hour ago.
+    await deliver(socket, message('Eccolo', { fromMe: true, externalId: 'PHOTO', attachments: [{ type: 'image' }] }), message('Dal telefono', { fromMe: true, externalId: 'PHONE' }))
+    await expect(correct((await byExternal('PHOTO')).id)).rejects.toMatchObject({ status: 409, code: 'not_text' })
+    const fromPhone = (await byExternal('PHONE')).id
+    await correct(fromPhone, 'Corretto')
+    advance(15 * 60_000)
+    await expect(correct(fromPhone)).rejects.toMatchObject({ status: 409, code: 'too_late' })
+    await deleteSentMessage(context, org, conversation!.id, fromPhone, { byUserId: 'user-1' })
+    await expect(correct(fromPhone)).rejects.toMatchObject({ status: 409, code: 'message_gone' })
+    expect(socket.edited.map(edit => edit.text)).toEqual(['12 euro', '13 euro', 'Corretto'])
   })
 
   it.each([

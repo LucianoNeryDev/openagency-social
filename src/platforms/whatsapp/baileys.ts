@@ -328,6 +328,12 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
       const jid = address(recipient)
       await socket.sendMessage(jid, { delete: { remoteJid: jid, id: messageId, fromMe: true } })
     },
+    async edit(recipient, messageId, text) {
+      const jid = address(recipient)
+      const sent = await socket.sendMessage(jid, { text, edit: { remoteJid: jid, id: messageId, fromMe: true } })
+      // The correction is a message of its own to a device that missed it.
+      if (sent?.key.id && sent.message) remember(sent.key.id, sent.message)
+    },
     async requestCode(phone) {
       try {
         return await socket.requestPairingCode(phone)

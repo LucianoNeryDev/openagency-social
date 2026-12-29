@@ -725,6 +725,13 @@ export interface DeleteMessageInput {
 /** Deleting it twice changes nothing: never `uncertain`. */
 export type DeleteMessageOutcome = HideCommentOutcome
 
+export interface EditMessageInput extends DeleteMessageInput {
+  /** What it says from now on. */
+  text: string
+}
+/** The same text twice changes nothing: never `uncertain`. `message_gone`: the platform does not find the message. */
+export type EditMessageOutcome = HideCommentOutcome
+
 export interface DeleteReplyInput {
   channel: ChannelTarget
   token: string
@@ -806,6 +813,8 @@ export interface MessageRules {
   reactions?: true
   /** The channel can delete a message it sent, for everyone (`deleteMessage`). */
   deletes?: true
+  /** The channel can change the text of a message it sent (`editMessage`), for this many minutes. */
+  editMinutes?: number
   /** A text can quote one message of the conversation (`SendMessageInput.quoted`). */
   quotes?: true
   /** One message can answer a comment in private (`replyPrivately`), for this many days after it was written. */
@@ -1128,6 +1137,8 @@ export interface PlatformAdapter {
   reactToMessage?(app: ResolvedProviderApp | null, input: MessageReactionInput): Promise<MessageReactionOutcome>
   /** Deletes for everyone a message the channel sent. */
   deleteMessage?(app: ResolvedProviderApp | null, input: DeleteMessageInput): Promise<DeleteMessageOutcome>
+  /** Changes the text of a message the channel sent, on the person's side too. */
+  editMessage?(app: ResolvedProviderApp | null, input: EditMessageInput): Promise<EditMessageOutcome>
   /** Looks in the conversation for a message the channel's own account sent with this text, for an uncertain send. */
   findMessage?(app: ResolvedProviderApp | null, input: FindMessageInput): Promise<FindReplyOutcome>
   /** Reads a received attachment's bytes, where attachments keep a media ID (WhatsApp, Messenger, Instagram). Reads only. */

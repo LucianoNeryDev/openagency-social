@@ -2144,8 +2144,8 @@ to no webhook. Browser accounts' are not read.
 
 `POST /v1/tenants/:org/conversations/:conversation/messages/:message/delete`
 (`{byUserId}`) deletes for everyone a message the account sent, from here or
-from the phone: `{message: {id, deletedAt}}`. Linked WhatsApp accounts only
-(channels say `messages.deletes`); no official API of Meta's takes a direct
+from the phone: `{message: {id, deletedAt}}`. Linked WhatsApp accounts and
+Telegram channels only (channels say `messages.deletes`); no official API of Meta's takes a direct
 message back. The stored text goes, and with it what the answer taught;
 the outgoing message stays `sent`. Asking twice changes nothing, and `503
 platform_unavailable` can be asked again. Refusals are `409`:
@@ -2153,12 +2153,25 @@ platform_unavailable` can be asked again. Refusals are `409`:
 leave it on the other phone), `recipient_unknown`, `channel_inactive`,
 `not_supported`.
 
-On those accounts an edit or a deletion made in WhatsApp is followed too,
+`POST …/messages/:message/edit` (`{text, byUserId}`) changes what a text the
+account sent says, on the person's side too: `{message: {id, text,
+editedAt}}`. Channels say for how long as `messages.editMinutes`: 15 on a
+linked WhatsApp account, where a later change would not reach the other phone,
+and two days on Telegram. The outgoing message keeps the text that was
+approved, and what the answer taught is forgotten. The same text twice is the
+same as once, so a `503` can be asked again; it is also the answer while the
+message is already being changed. A message that quoted another may lose the
+quote on the other phone. Refusals are those above, with
+`too_late` after that time, `message_gone` for a deleted one, `not_text` for a
+photo or another file, `platform_refused` (on Telegram, a message another
+administrator wrote) and `400 text_too_long`.
+
+On linked accounts an edit or a deletion made in WhatsApp is followed too,
 whoever wrote the message: `editedAt` with the new text, or `deletedAt` with
 the text and attachments gone. Drafts keep what they were written for; an
 automatic answer to a message changed since its draft is refused
 (`guard_superseded`), and a deleted message gets none. The event log records
-`message.deleted`, `message.edited_on_platform` and
+`message.deleted`, `message.edited`, `message.edited_on_platform` and
 `message.deleted_on_platform` with IDs only.
 
 ### WhatsApp

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A direct message already sent can be corrected** on a linked WhatsApp account, for 15
+  minutes, and on Telegram, for two days: `POST …/messages/:message/edit`. Channels say so as
+  `messages.editMinutes`.
 - **Several photos sent together to a linked WhatsApp account no longer begin with an unknown
   message**, and a photo or video sent in high definition is stored once. A poll, an event and
   an invitation to a group are named (`poll`, `event`, `group_invite`) instead of `unsupported`.

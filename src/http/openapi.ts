@@ -15,7 +15,7 @@ import { engagementCommentSchema } from '../engagement.js'
 import { answerInviteSchema } from '../collaboration-invites.js'
 import { deleteMentionAnswerSchema, mentionAnswerSchema } from '../mention-answers.js'
 import { mentionRepostSchema } from '../mention-reposts.js'
-import { deleteMessageSchema } from '../message-changes.js'
+import { deleteMessageSchema, editMessageSchema } from '../message-changes.js'
 import { likeCommentSchema, messageReactionSchema } from '../reactions.js'
 import { deleteReplySchema, editReplySchema, hideCommentSchema } from '../moderation.js'
 import { webhookCreateSchema, webhookUpdateSchema } from '../webhooks.js'
@@ -129,6 +129,8 @@ export const operations: Operation[] = [
     summary: 'React to a message the person sent, or take the reaction away', body: messageReactionSchema },
   { method: 'post', path: '/v1/tenants/:org/conversations/:conversation/messages/:message/delete', tag: 'Direct messages',
     summary: 'Delete for everyone a message the account sent', body: deleteMessageSchema },
+  { method: 'post', path: '/v1/tenants/:org/conversations/:conversation/messages/:message/edit', tag: 'Direct messages',
+    summary: 'Change the text of a message the account sent', body: editMessageSchema },
   { method: 'get', path: '/v1/tenants/:org/conversations/:conversation/messages/:message/attachments/:index', tag: 'Direct messages',
     summary: 'A received attachment\'s bytes, read from the platform', produces: 'application/octet-stream' },
   { method: 'post', path: '/v1/tenants/:org/messages', tag: 'Direct messages', summary: 'Submit an approved direct message', body: messageSubmissionSchema, status: 201, repeat: 200 },

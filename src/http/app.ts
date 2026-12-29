@@ -35,7 +35,7 @@ import { readResponses, watchResponses } from '../responses.js'
 import { deletePost, deletePostSchema, listDeletedPosts } from '../post-deletion.js'
 import { readPostComments, readPostCommentsSchema, setPostComments, setPostCommentsSchema } from '../post-comments.js'
 import { editPost, editPostSchema } from '../post-editing.js'
-import { deleteMessageSchema, deleteSentMessage } from '../message-changes.js'
+import { deleteMessageSchema, deleteSentMessage, editMessageSchema, editSentMessage } from '../message-changes.js'
 import { signedByInstagramApp } from '../meta-signature.js'
 import { likeCommentSchema, messageReactionSchema, setCommentLiked, setMessageReaction } from '../reactions.js'
 import { channelPlace } from '../places.js'
@@ -396,6 +396,12 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     const org = organizationId.parse(getRouterParam(event, 'org'))
     return deleteSentMessage(context, org, z.uuid().parse(getRouterParam(event, 'conversation')), z.uuid().parse(getRouterParam(event, 'message')),
       deleteMessageSchema.parse(await readJson(event)))
+  }))
+  // Changes the text of a message the account sent. The same text twice is the same as once.
+  router.post('/v1/tenants/:org/conversations/:conversation/messages/:message/edit', authed(async event => {
+    const org = organizationId.parse(getRouterParam(event, 'org'))
+    return editSentMessage(context, org, z.uuid().parse(getRouterParam(event, 'conversation')), z.uuid().parse(getRouterParam(event, 'message')),
+      editMessageSchema.parse(await readJson(event)))
   }))
   // A received attachment's bytes, read from the platform on request: a media ID is kept, never a URL.
   router.get('/v1/tenants/:org/conversations/:conversation/messages/:message/attachments/:index', authed(async event => {

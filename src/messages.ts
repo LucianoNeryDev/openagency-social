@@ -99,14 +99,24 @@ export function windowOpenAt(lastInboundAt: Date | null, at: Date) {
   return until !== null && at.getTime() <= until.getTime()
 }
 
+/** Already trimmed by the dashboard: the digest covers the exact text. */
+export const messageTextSchema = z.string().max(5_000).refine(value => value.trim() === value, 'must be trimmed')
+
+/** A message longer than the platform takes is refused before anything is sent. */
+export function checkMessageLength(rules: MessageRules, text: string) {
+  if (!messageFits(rules, text)) {
+    throw new EngineError(400, 'text_too_long', `Messages on this channel are at most ${rules.maxLength} ${rules.unit}`, { maxLength: rules.maxLength, unit: rules.unit })
+  }
+}
+
 export const messageSubmissionSchema = z.strictObject({
   requestKey: hex64,
   messageId: dashboardIdentifier,
   revision: z.number().int().positive(),
   digest: hex64,
   conversationId: z.uuid(),
-  // Already trimmed by the dashboard: the digest covers the exact text. Empty for a photo, a video, a sound or a PDF.
-  text: z.string().max(5_000).refine(value => value.trim() === value, 'must be trimmed'),
+  // Empty for a photo, a video, a sound or a PDF.
+  text: messageTextSchema,
   /** A photo or a video of the tenant's media in place of text: a platform takes one or the other in a message. */
   mediaId: z.uuid().optional(),
   /** The stored message of the conversation a text quotes. */
@@ -272,9 +282,7 @@ export async function submitMessage(context: EngineContext, organizationId: stri
       throw conflict('not_supported', 'Direct messages are not available on this channel')
     }
     const rules = adapterFor(context, channel.platform).messageRules!(channel.kind)!
-    if (!messageFits(rules, input.text)) {
-      throw new EngineError(400, 'text_too_long', `Messages on this channel are at most ${rules.maxLength} ${rules.unit}`, { maxLength: rules.maxLength, unit: rules.unit })
-    }
+    checkMessageLength(rules, input.text)
     if (input.mediaId) {
       // Locks the file, so retention cannot take it before the message is stored.
       const [file] = await loadMediaInfo(transaction, organizationId, [input.mediaId])

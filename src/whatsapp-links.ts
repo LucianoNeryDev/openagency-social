@@ -14,7 +14,7 @@ import {
 } from './platforms/whatsapp/linked.js'
 import { byteLimit, exactLength } from './platforms/meta/media.js'
 import { applyChanges, applyPersonReactions } from './message-changes.js'
-import type { DeleteMessageInput, DeleteMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
+import type { DeleteMessageInput, DeleteMessageOutcome, EditMessageInput, EditMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
 import { applyStatuses, findConversation, storeChange, storeOwnMessage } from './whatsapp.js'
 
@@ -275,6 +275,11 @@ export class WhatsAppLinks {
   /** Deletes for everyone a message the linked account sent. */
   async revoke(input: DeleteMessageInput): Promise<DeleteMessageOutcome> {
     return this.act(input, socket => socket.revoke(input.recipientExternalId, input.messageExternalId))
+  }
+
+  /** Changes what a text the linked account sent says. */
+  async edit(input: EditMessageInput): Promise<EditMessageOutcome> {
+    return this.act(input, socket => socket.edit(input.recipientExternalId, input.messageExternalId, input.text))
   }
 
   /** What changes nothing when done twice, so a lost answer can be tried again. */

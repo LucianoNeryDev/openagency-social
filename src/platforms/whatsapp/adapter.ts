@@ -8,7 +8,7 @@ import { reactionRefusal } from '../meta/messages.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from '../meta/token-expiry.js'
 import { h264 } from '../video.js'
 import type {
-  ChannelLimits, ChannelTarget, ConnectedAccount, FindReplyOutcome, DeleteMessageInput, DeleteMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, MessageRules, MessageVideoRules, PlatformAdapter,
+  ChannelLimits, ChannelTarget, ConnectedAccount, FindReplyOutcome, DeleteMessageInput, DeleteMessageOutcome, EditMessageInput, EditMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, MessageRules, MessageVideoRules, PlatformAdapter,
   PublishOutcome, ReconcileOutcome, ResolvedProviderApp, SendMessageInput, SendMessageOutcome,
 } from '../types.js'
 import { bsuidPattern, waIdPattern, whatsappErrorCode } from './webhook.js'
@@ -40,6 +40,9 @@ const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: whatsa
 
 /** A linked account holds no permissions: the linked device can message or it is gone. */
 const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device', photo: whatsappPhoto, video: whatsappVideo, audio: whatsappAudio, document: whatsappDocument, fileBytes: true, quotes: true }
+
+/** WhatsApp lets a message be edited for 15 minutes; later the other phone would keep the first text without a word. */
+const linkedEditMinutes = 15
 
 /** Business accounts and numbers read per connect. */
 const maxBusinessAccounts = 20
@@ -111,12 +114,13 @@ export class WhatsAppAdapter implements PlatformAdapter {
   private readonly graph: GraphClient
   private readonly fetcher: typeof fetch
 
-  /** `sendLinked`, `reactLinked`, `deleteLinked` and `downloadLinked` act from an account linked by QR code (src/whatsapp-links.ts), which has no provider app. */
+  /** `sendLinked`, `reactLinked`, `deleteLinked`, `editLinked` and `downloadLinked` act from an account linked by QR code (src/whatsapp-links.ts), which has no provider app. */
   constructor(private readonly options: GraphOptions & {
     redirectUri: string
     sendLinked?: (input: SendMessageInput) => Promise<SendMessageOutcome>
     reactLinked?: (input: MessageReactionInput) => Promise<MessageReactionOutcome>
     deleteLinked?: (input: DeleteMessageInput) => Promise<DeleteMessageOutcome>
+    editLinked?: (input: EditMessageInput) => Promise<EditMessageOutcome>
     downloadLinked?: (input: MediaDownloadInput) => Promise<MediaDownloadResult>
   }) {
     this.graph = new GraphClient(options)
@@ -245,7 +249,7 @@ export class WhatsAppAdapter implements PlatformAdapter {
 
   messageRules(kind: ChannelKind): MessageRules | null {
     if (kind === 'whatsapp_linked') {
-      return this.options.sendLinked ? { ...linkedMessageRules, ...(this.options.reactLinked ? { reactions: true } : {}), ...(this.options.deleteLinked ? { deletes: true } : {}) } : null
+      return this.options.sendLinked ? { ...linkedMessageRules, ...(this.options.reactLinked ? { reactions: true } : {}), ...(this.options.deleteLinked ? { deletes: true } : {}), ...(this.options.editLinked ? { editMinutes: linkedEditMinutes } : {}) } : null
     }
     return kind === 'whatsapp_number' ? whatsappMessageRules : null
   }
@@ -317,6 +321,12 @@ export class WhatsAppAdapter implements PlatformAdapter {
   /** Linked accounts only: the Cloud API cannot take a message back. */
   async deleteMessage(_app: ResolvedProviderApp | null, input: DeleteMessageInput): Promise<DeleteMessageOutcome> {
     if (input.channel.kind === 'whatsapp_linked' && this.options.deleteLinked) return this.options.deleteLinked(input)
+    return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+  }
+
+  /** Linked accounts only: the Cloud API cannot change a message. */
+  async editMessage(_app: ResolvedProviderApp | null, input: EditMessageInput): Promise<EditMessageOutcome> {
+    if (input.channel.kind === 'whatsapp_linked' && this.options.editLinked) return this.options.editLinked(input)
     return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
   }
 

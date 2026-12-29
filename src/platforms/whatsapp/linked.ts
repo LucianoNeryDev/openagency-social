@@ -90,6 +90,8 @@ export interface LinkedSocket {
   react(recipient: string, messageId: string, emoji: string | null): Promise<void>
   /** Deletes for everyone a message the account sent. */
   revoke(recipient: string, messageId: string): Promise<void>
+  /** Changes what a text the account sent says, on the person's phone too. */
+  edit(recipient: string, messageId: string, text: string): Promise<void>
   /**
    * The eight characters the account's owner types on the phone in place of
    * scanning a QR code; WhatsApp also notifies that phone. Only before the
