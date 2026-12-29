@@ -235,6 +235,8 @@ export interface MetricsResult {
   unavailable: MetricName[]
   /** How its poll goes; absent when it has none, and when this read could not tell. */
   poll?: PollResults
+  /** The platform refused the login itself after the numbers were read: they are kept, and the channel needs a new login. */
+  loginEnded?: true
   /**
    * The platform reports nothing more for this post (a story after 24 hours):
    * the numbers read so far stay, and the post is not read again.

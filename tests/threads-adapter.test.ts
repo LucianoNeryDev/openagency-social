@@ -352,6 +352,9 @@ describe('Threads numbers', () => {
     // Without results the numbers stay; a limit is still the reader's to wait for.
     for (const answer of [json({ id: '100' }), refused(10), new Error('socket hang up')]) expect(await threads([numbers, answer]).adapter.metrics(app, input)).toEqual(rest)
     await expect(threads([numbers, refused(4)]).adapter.metrics(app, input)).rejects.toBeInstanceOf(RateLimited)
+    // A login refused after the numbers does not throw them away, and is told.
+    for (const code of [190, 102]) expect(await threads([numbers, refused(code)]).adapter.metrics(app, input)).toEqual({ ...rest, loginEnded: true })
+    await expect(threads([refused(190)]).adapter.metrics(app, input)).rejects.toBeInstanceOf(ReauthRequired)
     const plain = threads([numbers])
     expect(await plain.adapter.metrics(app, { ...input, poll: false })).toEqual(rest)
     expect(plain.calls).toHaveLength(1)

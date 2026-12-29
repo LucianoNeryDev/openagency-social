@@ -122,6 +122,7 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
       })
       // The read worked, but the platform's usage says to slow down: the channel waits before Meta starts refusing.
       await slowDown.apply(context.db, channel, finished)
+      if (result.loginEnded) await markNeedsReauth(context, channel, 'read_refused')
       collected++
     } catch (error) {
       if (error instanceof RateLimited) {

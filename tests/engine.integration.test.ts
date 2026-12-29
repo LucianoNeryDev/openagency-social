@@ -1961,6 +1961,12 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       await collectDueMetrics(context)
       expect(await readMetrics(context, org, [job.id])).toMatchObject([{ values: { likes: 5 }, poll: { ...poll, readAt }, collectedAt: now.toISOString() }])
       expect(await readMetrics(context, 'other-org', [job.id])).toEqual([])
+      // The login ended after the numbers were read: they are saved, the last results stay, and the channel asks for a new login.
+      adapter.metricsWith = async () => ({ values: { likes: 6 }, unavailable: [], loginEnded: true })
+      advance(61 * 60_000)
+      expect(await collectDueMetrics(context)).toEqual({ collected: 1, failed: 0 })
+      expect(await readMetrics(context, org, [job.id])).toMatchObject([{ values: { likes: 6 }, poll: { ...poll, readAt }, collectedAt: now.toISOString() }])
+      expect((await listChannels(context, org))[0]).toMatchObject({ status: 'needs_reauth' })
     })
 
     it('keeps the last numbers and backs off when a read fails', async () => {

@@ -948,7 +948,8 @@ live data).
 `poll`, for a post with a [poll](#polls-on-threads-and-instagram) on a `threads_profile`,
 says how it goes: `{options: [{text, share}], votes, closesAt, readAt}`, with `share` from
 0 to 1, and `votes` and `closesAt` null when Threads does not say. It costs one more request
-for each read of such a post, and one that fails keeps the last results. Threads' page calls
+for each read of such a post, and one that fails keeps the last results (a login refused then
+also asks for a new one, with the numbers read before it saved). Threads' page calls
 a share a percentage and shows parts of 1; ones that add up to far more are read as parts
 of 100. An answer that leaves a share out while people may have voted gives no results.
 Whether an open poll tells its results is not documented, and none of this is tried

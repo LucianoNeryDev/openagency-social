@@ -353,18 +353,20 @@ export class ThreadsAdapter implements PlatformAdapter {
       const { views, likes, replies: comments, reposts, quotes } = read
       const shares = reposts === undefined && quotes === undefined ? undefined : (reposts ?? 0) + (quotes ?? 0)
       const values = Object.fromEntries(Object.entries({ views, likes, comments, shares }).filter(([, value]) => value !== undefined))
+      const numbers = { values, unavailable: (['views', 'likes', 'comments', 'shares'] satisfies MetricName[]).filter(name => !(name in values)) }
       const poll = input.poll ? await this.pollResults(call, input.externalId) : null
-      return { values, unavailable: (['views', 'likes', 'comments', 'shares'] satisfies MetricName[]).filter(name => !(name in values)), ...(poll ? { poll } : {}) }
+      if (poll === 'login_ended') return { ...numbers, loginEnded: true }
+      return { ...numbers, ...(poll ? { poll } : {}) }
     }))
   }
 
-  /** How the post's poll goes. A refusal only loses the results: the numbers are read already. */
+  /** How the post's poll goes. A refusal only loses the results, the login's own too: the numbers are read already. */
   private async pollResults(call: GraphCall, post: string) {
     try {
       return pollResults(await this.graph.request('GET', `/${post}`, { ...call, query: { fields: `id,${pollResultFields}` } }))
     } catch (error) {
-      if (tokenInvalid(error) || rateLimited(error)) throw error
-      return null
+      if (rateLimited(error)) throw error
+      return tokenInvalid(error) ? 'login_ended' : null
     }
   }
 
