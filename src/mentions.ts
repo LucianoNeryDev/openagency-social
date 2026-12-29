@@ -9,18 +9,20 @@ import { channelMetrics, channels, mentionChecks, mentions } from './db/schema.j
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
 import { mentionAnswers } from './mention-answers.js'
+import { mentionReposts } from './mention-reposts.js'
 import { metricsRetryDelayMs } from './metrics.js'
 import { notPaused, pauseForRateLimit, SlowDown } from './pause.js'
 import { EngineError } from './errors.js'
 import { GraphError } from './platforms/meta/graph.js'
 import { RateLimited, ReauthRequired, type MentionPlace, type PlatformMention } from './platforms/types.js'
-import { mentionAnswerAvailability } from './reply-availability.js'
+import { mentionAnswerAvailability, mentionRepostAvailability } from './reply-availability.js'
 import { decodeCursor, encodeCursor } from './responses.js'
 import { markNeedsReauth } from './token-check.js'
 
 // Posts of others that tag, mention or quote the account, and reviews of a
 // business (docs/api.md, "Mentions"). The content is untrusted and is stored as text, and nothing here
-// writes to a platform: answers are in mention-answers.ts.
+// writes to a platform: answers are in mention-answers.ts, reposts in
+// mention-reposts.ts.
 
 const dayMs = 86_400_000
 
@@ -189,14 +191,16 @@ export async function listMentions(context: EngineContext, organizationId: strin
   const checks = await context.db.select({ check: mentionChecks }).from(mentionChecks).innerJoin(channels, eq(channels.id, mentionChecks.channelId))
     .where(and(eq(mentionChecks.organizationId, organizationId), eq(channels.status, 'active'), options.channelId ? eq(mentionChecks.channelId, options.channelId) : undefined))
     .orderBy(mentionChecks.channelId)
-  const answers = await mentionAnswers(context.db, organizationId, rows.map(row => row.mention.id))
+  const ids = rows.map(row => row.mention.id)
+  const [answers, reposts] = [await mentionAnswers(context.db, organizationId, ids), await mentionReposts(context.db, organizationId, ids)]
   const end = rows.at(-1)?.mention
   return {
     mentions: rows.map(({ mention, channel }) => ({ id: mention.id, channelId: mention.channelId, platform: channel.platform, kind: mention.kind, externalId: mention.externalId,
       author: { name: mention.authorName, handle: mention.authorHandle }, text: mention.text, url: mention.url,
       rating: mention.rating, answeredAt: mention.answeredAt?.toISOString() ?? null,
       publishedAt: mention.publishedAt.toISOString(), firstSeenAt: mention.firstSeenAt.toISOString(),
-      answers: mentionAnswerAvailability(context, channel, mention.kind), answer: answers.get(mention.id) ?? null })),
+      answers: mentionAnswerAvailability(context, channel, mention.kind), answer: answers.get(mention.id) ?? null,
+      reposts: mentionRepostAvailability(context, channel, mention.kind), repost: reposts.get(mention.id) ?? null })),
     channels: checks.map(({ check }) => ({ channelId: check.channelId, state: check.state, reason: check.reason, checkedAt: check.checkedAt?.toISOString() ?? null })),
     next: end && rows.length === options.limit ? encodeCursor(end.publishedAt, end.id) : null,
     // Whether an answer can be drafted on request, as reviseDraft decides it (src/answering/revise.ts).

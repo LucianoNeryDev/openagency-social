@@ -68,6 +68,10 @@ export interface ChannelView {
   privateReplies: PrivateReplyRules | null
   /** Whether comments on its posts can be hidden (src/moderation.ts): where the platform has it, while replies are available. */
   hidesComments: boolean
+  /** Whether the account can like a comment on its posts (src/reactions.ts). */
+  likesComments: boolean
+  /** The permission a like alone still needs, on a channel that can reply (Instagram linked to a Page); absent when none is missing. */
+  likesPermission?: string
   /** Whether people's comments on a post published from here can be turned off and on (src/post-comments.ts), under the same conditions. */
   switchesComments: boolean
   /** Whether a reply sent from it can be deleted again (src/moderation.ts), under the same conditions. */
@@ -322,10 +326,11 @@ export async function listChannels(context: EngineContext, organizationId: strin
     const replying = replyAvailability(context, row)
     const { available: answersPrivately, ...privateRules } = privateReplyAvailability(context, row)
     const moderates = adapter.moderates?.(row.kind) ?? true
+    const liking = likeAvailability(context, row)
     return { id: row.id, platform: row.platform, kind: row.kind, name: row.name, externalId: row.externalId, status: row.status, ...limits,
       lengthUnit: limits.lengthUnit ?? 'characters', describesPhotos: limits.describesPhotos ?? false,
       replies: replying, privateReplies: answersPrivately ? privateRules as PrivateReplyRules : null, hidesComments: Boolean(adapter.hideComment && moderates) && replying.available,
-      likesComments: likeAvailability(context, row).available,
+      likesComments: liking.available, ...(replying.available && !liking.available && liking.permission ? { likesPermission: liking.permission } : {}),
       switchesComments: Boolean(adapter.setCommentsOpen && (adapter.switchesComments?.(row.kind) ?? true)) && replying.available,
       deletesReplies: Boolean(adapter.deleteReply && moderates) && replying.available, deletesPosts: [...changeablePosts(context, row, 'deletePost')?.formats ?? []],
       editsPosts: [...changeablePosts(context, row, 'editPost')?.formats ?? []], messages: messageAvailability(context, row), access: accessView(row, now) }

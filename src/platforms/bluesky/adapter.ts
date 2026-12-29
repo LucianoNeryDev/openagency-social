@@ -13,7 +13,7 @@ import {
   type ChannelCredential, type ChannelLimits, type ChannelTarget, type CommentsOpenOutcome, type ConnectedAccount, type ConversationMessagesInput, type ConversationsInput,
   type ConversationsResult, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindMessageInput,
   type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentInput, type HideCommentOutcome, type LikeCommentInput, type LikeCommentOutcome, type MediaFile,
-  type MediaInfo, type MentionAnswerInput, type MentionsResult, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformMessage, type PlatformPostType,
+  type MediaInfo, type MentionAnswerInput, type MentionRepostInput, type MentionsResult, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformMessage, type PlatformPostType,
   type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyAudience, type ReplyInput, type ReplyOutcome,
   type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome, type SetCommentsOpenInput,
 } from '../types.js'
@@ -40,6 +40,7 @@ const maxImageBytes = 2_000_000
 const videoRules: VideoRules = { platform: 'Bluesky', maxBytes: 300_000_000, maxMs: 10 * 60_000, videoCodecs: new Set([...h264, ...hevc]) }
 const postCollection = 'app.bsky.feed.post'
 const likeCollection = 'app.bsky.feed.like'
+const repostCollection = 'app.bsky.feed.repost'
 /** Who can reply to a post is a record of its own, under the post's own key. */
 const gateCollection = 'app.bsky.feed.threadgate'
 /** Its rules; an empty list lets nobody reply but the account itself. */
@@ -81,7 +82,7 @@ const postViewSchema = strongRef.extend({
   author: z.object({ did, handle: optionalText, displayName: optionalText }),
   record: recordSchema, indexedAt: optionalText, embed: z.object({ $type: z.string().optional() }).optional(),
   replyCount: count, repostCount: count, likeCount: count, quoteCount: count, bookmarkCount: count,
-  viewer: z.object({ like: z.string().max(8_192).optional(), replyDisabled: z.boolean().optional() }).optional(),
+  viewer: z.object({ like: z.string().max(8_192).optional(), repost: z.string().max(8_192).optional(), replyDisabled: z.boolean().optional() }).optional(),
 })
 type PostView = z.infer<typeof postViewSchema>
 const postsSchema = z.object({ posts: z.array(postViewSchema).max(25) })
@@ -495,6 +496,28 @@ export class BlueskyAdapter implements PlatformAdapter {
 
   async answerMention(_app: ResolvedProviderApp | null, input: MentionAnswerInput): Promise<ReplyOutcome> {
     return this.answer(input.token, input.channel, input.mentionExternalId, input.text)
+  }
+
+  mentionRepostPermission(kind: ChannelKind) {
+    return this.replyRules(kind)?.permission ?? null
+  }
+
+  /** Bluesky says whether the account reposted it already, from here or anywhere: that one stands. */
+  async repostMention(_app: ResolvedProviderApp | null, input: MentionRepostInput): Promise<ReplyOutcome> {
+    let post
+    try {
+      [post] = await this.posts(input.token, [input.mentionExternalId])
+    } catch (error) {
+      return refusedReply(classify(error, false))
+    }
+    if (!post) return { kind: 'failed', retryable: false, code: 'comment_gone', detail: 'Bluesky no longer has this post' }
+    if (post.viewer?.repost) return { kind: 'sent', externalId: post.viewer.repost }
+    try {
+      const { uri } = await this.create(input.token, input.channel, repostCollection, { $type: repostCollection, subject: { uri: post.uri, cid: post.cid }, createdAt: new Date().toISOString() })
+      return { kind: 'sent', externalId: uri }
+    } catch (error) {
+      return refusedReply(classify(error, true))
+    }
   }
 
   async responses(_app: ResolvedProviderApp | null, input: ResponsesInput): Promise<ResponsesResult> {

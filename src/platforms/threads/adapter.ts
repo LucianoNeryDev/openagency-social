@@ -21,7 +21,7 @@ import {
   ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelCredential,
   type ChannelLimits, type ChannelTarget, type ConnectedAccount, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome,
   type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo,
-  type MentionAnswerInput, type MentionsResult, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformPostType, type PlatformResponse, type PublishingQuota, type PublishInput,
+  type MentionAnswerInput, type MentionRepostInput, type MentionsResult, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformPostType, type PlatformResponse, type PublishingQuota, type PublishInput,
   type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyAudience, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput,
   type ResponsesResult, type ThreadPostInput,
 } from '../types.js'
@@ -29,6 +29,7 @@ import {
 /** Every feature's permission: Threads grants no more later without a new login (get-access-tokens-and-permissions). */
 export const defaultThreadsScopes = ['threads_basic', 'threads_content_publish', 'threads_read_replies', 'threads_manage_replies', 'threads_manage_insights',
   'threads_delete', 'threads_manage_mentions']
+const publishPermission = 'threads_content_publish'
 const replyPermission = 'threads_manage_replies'
 const deletePermission = 'threads_delete'
 const mentionsPermission = 'threads_manage_mentions'
@@ -447,6 +448,24 @@ export class ThreadsAdapter implements PlatformAdapter {
     return this.answer({ token: input.token }, input.channel.externalId, input.mentionExternalId, input.text)
   }
 
+  mentionRepostPermission(kind: ChannelKind) {
+    return kind === 'threads_profile' ? publishPermission : null
+  }
+
+  /**
+   * `POST /{threads-media-id}/repost` answers with the repost's own ID. The
+   * page (https://developers.facebook.com/docs/threads/posts/reposts, read
+   * 2026-12-29) names no way to take one back, nor what a second one does.
+   */
+  async repostMention(_app: ResolvedProviderApp | null, input: MentionRepostInput): Promise<ReplyOutcome> {
+    try {
+      const { id: externalId } = createdSchema.parse(await this.graph.request('POST', `/${input.mentionExternalId}/repost`, { token: input.token }))
+      return { kind: 'sent', externalId }
+    } catch (error) {
+      return classifyReply(error, publishPermission)
+    }
+  }
+
   private async conversation(call: GraphCall, post: string, after: string | undefined) {
     const page = repliesSchema.parse(await this.graph.request('GET', `/${post}/conversation`, { ...call, query: {
       fields: 'id,text,username,permalink,timestamp,is_reply_owned_by_me,replied_to', reverse: 'true', limit: '100', ...(after ? { after } : {}) } }))
@@ -602,6 +621,8 @@ export function withBrowser(api: ThreadsAdapter, browser: PlatformAdapter): Plat
     mentions: (app, input) => api.mentions(app, input),
     mentionAnswerRules: kind => api.mentionAnswerRules(kind),
     answerMention: (app, input) => api.answerMention(app, input),
+    mentionRepostPermission: kind => api.mentionRepostPermission(kind),
+    repostMention: (app, input) => api.repostMention(app, input),
     responses: (app, input) => of(input.channel.kind).responses!(app, input),
     replyRules: kind => of(kind).replyRules!(kind),
     reply: (app, input) => of(input.channel.kind).reply!(app, input),
