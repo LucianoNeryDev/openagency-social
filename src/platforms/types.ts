@@ -557,6 +557,9 @@ export interface MentionAnswerInput {
   text: string
 }
 
+/** Somebody else's post that names the account, to repost as it (src/mention-reposts.ts). */
+export type MentionRepostInput = Omit<MentionAnswerInput, 'text'>
+
 /**
  * An approved comment on a video the channel does not own (src/engagement.ts):
  * a new top-level comment, or a reply under the comment a link names.
@@ -957,6 +960,10 @@ export interface PlatformAdapter {
   mentionAnswerRules?(kind: ChannelKind, mention: MentionKind): ReplyRules | null
   /** Answers a mention under it, as the account: a single write. */
   answerMention?(app: ResolvedProviderApp | null, input: MentionAnswerInput): Promise<ReplyOutcome>
+  /** The permission reposting this kind of mention needs; null where it cannot be. Absent, with `repostMention`, where none can. */
+  mentionRepostPermission?(kind: ChannelKind, mention: MentionKind): string | null
+  /** Reposts a mention as the account: a single write. */
+  repostMention?(app: ResolvedProviderApp | null, input: MentionRepostInput): Promise<ReplyOutcome>
   /** Reads the newest comments and replies on a published post. Absent where they are not read. */
   responses?(app: ResolvedProviderApp | null, input: ResponsesInput): Promise<ResponsesResult>
   /** What replying needs on this channel kind; null when the kind cannot reply. Absent where nothing can. */

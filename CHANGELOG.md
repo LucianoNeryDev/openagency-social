@@ -6,6 +6,12 @@
   (`settings.notifySubscribers: false`, [docs](docs/api.md)): for a channel that uploads
   several at once. `choosesNotification` says which channels take it. No migration. Not yet
   tried on a live account.
+- **A post that names the account can be reposted** on Bluesky and Threads
+  (`POST /v1/tenants/:org/mentions/:mention/repost`, [docs](docs/api.md#reposting-a-mention)):
+  once, at once, and never tried again by itself. Each mention says `reposts` and `repost`.
+  No migration and no new permission. Not yet tried on a live account.
+- A channel says which permission liking comments still needs (`likesPermission`,
+  [docs](docs/api.md)), so a dashboard can tell it from a platform without likes. No migration.
 - `GET /v1/tenants/:org/media?ids=` says which files are still there, so a media
   library need not offer one that retention deleted ([docs](docs/api.md#media)). No
   migration.

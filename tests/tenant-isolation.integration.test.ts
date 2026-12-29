@@ -196,6 +196,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     const answerDigestB = mentionAnswerDigest(mentionA!.id, replyText)
     await notFound('POST /v1/tenants/:org/mentions/:mention/answer', tenantB(`/mentions/${mentionA!.id}/answer`), { body: {
       requestKey: mentionAnswerRequestKey(b, 'answer-b', answerDigestB), answerId: 'answer-b', digest: answerDigestB, text: replyText, approvedByUserId: 'user-b', approvedAt: now.toISOString() } })
+    await notFound('POST /v1/tenants/:org/mentions/:mention/repost', tenantB(`/mentions/${mentionA!.id}/repost`), { body: { byUserId: 'user-b' } })
     const commentDigestB = engagementCommentDigest({ videoId: 'videoTenantA', text: replyText })
     await notFound('POST /v1/tenants/:org/engagement-comments', tenantB('/engagement-comments'), { body: {
       requestKey: engagementCommentRequestKey(b, ids.channel, 1, commentDigestB), suggestionId: ids.channel, revision: 1, digest: commentDigestB,

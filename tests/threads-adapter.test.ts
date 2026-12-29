@@ -318,6 +318,16 @@ describe('Threads mentions', () => {
     const lost = threads([json({ id: '10' }), ready, new Error('socket hang up')])
     expect(await lost.adapter.answerMention(app, { channel: named, token, mentionExternalId: '900', text: 'Grazie!' })).toMatchObject({ kind: 'uncertain' })
   })
+
+  it('reposts a mention with one request', async () => {
+    const input = { channel, token, mentionExternalId: '900' }
+    const { adapter, calls } = threads([json({ id: '77' })])
+    expect(adapter.mentionRepostPermission('threads_profile')).toBe('threads_content_publish')
+    expect(await adapter.repostMention(app, input)).toEqual({ kind: 'sent', externalId: '77' })
+    expect(calls.map(call => call.request)).toEqual(['POST /v1.0/900/repost'])
+    expect(await threads([new Error('socket hang up')]).adapter.repostMention(app, input)).toMatchObject({ kind: 'uncertain' })
+    expect(await threads([refused(10, 'needs threads_content_publish')]).adapter.repostMention(app, input)).toMatchObject({ kind: 'failed', code: 'missing_permission', permission: 'threads_content_publish' })
+  })
 })
 
 describe('Threads numbers', () => {
