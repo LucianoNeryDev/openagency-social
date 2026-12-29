@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { safeErrorDetail } from '../src/messages.js'
+import { insideWindow, safeErrorDetail } from '../src/messages.js'
 import { GraphError } from '../src/platforms/meta/graph.js'
 import { classifyWhatsAppSend, numberName, recipientField, WhatsAppAdapter } from '../src/platforms/whatsapp/adapter.js'
 import { parseWhatsAppNotification, verifyWhatsAppSignature, whatsappErrorCode } from '../src/platforms/whatsapp/webhook.js'
@@ -259,6 +259,21 @@ describe('WhatsApp sends', () => {
     const linked = new WhatsAppAdapter({ version: 'v26.0', redirectUri: 'https://dash-api.example.com/cb', sendLinked: async () => ({ kind: 'sent', externalId: 'x' }) })
     expect(linked.messageRules('whatsapp_linked')).toMatchObject({ audio: { mimeTypes: ['audio/mp4'], maxBytes: 16 * 1024 * 1024 }, document: { mimeTypes: ['application/pdf'], maxBytes: 25 * 1024 * 1024 }, photo: { maxBytes: 5 * 1024 * 1024 }, fileBytes: true })
     expect(linked.messageRules('whatsapp_number')).not.toHaveProperty('fileBytes')
+  })
+
+  it('keeps a business number to 24 hours, and a linked account only for automatic answers', () => {
+    const adapter = new WhatsAppAdapter({ version: 'v26.0', redirectUri: 'https://dash-api.example.com/cb', sendLinked: async () => ({ kind: 'sent', externalId: 'x' }) })
+    const wrote = new Date('2030-01-01T10:00:00Z')
+    const inside = (kind: 'whatsapp_number' | 'whatsapp_linked', approvedVia: 'person' | 'automation', hours: number) =>
+      insideWindow(adapter.messageRules(kind), approvedVia, wrote, new Date(wrote.getTime() + hours * 3_600_000))
+    for (const via of ['person', 'automation'] as const) {
+      expect([24, 25].map(hours => inside('whatsapp_number', via, hours))).toEqual([true, false])
+    }
+    expect([24, 25].map(hours => inside('whatsapp_linked', 'automation', hours))).toEqual([true, false])
+    expect(inside('whatsapp_linked', 'person', 24 * 90)).toBe(true)
+    // Telegram and Bluesky: no window for either. A channel whose rules are not known keeps to it.
+    expect(insideWindow({ window: false }, 'automation', null, wrote)).toBe(true)
+    expect(insideWindow(null, 'person', null, wrote)).toBe(false)
   })
 
   it('keeps Meta\'s code, subcode and message in the detail of a refusal, and maps the account and payment errors', async () => {

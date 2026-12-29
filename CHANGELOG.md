@@ -5,7 +5,7 @@
 - **A linked WhatsApp account answers at any time**, as on the phone: the 24-hour window is a
   rule of Meta's API and now applies to business numbers only
   ([ADR 0007](docs/adr/0007-whatsapp-linked-devices.md)). Its conversations carry
-  `window: false`; automatic answers still go only to messages of the last 24 hours.
+  `window: false`. Automatic answers keep to the 24 hours.
 - **A person who writes on WhatsApp can be blocked**, and unblocked: `PUT
   …/conversations/:conversation/blocked` ([docs](docs/api.md#blocking-a-person)), on linked
   accounts and, for who wrote in the last 24 hours, on business numbers. `blockedAt` on a

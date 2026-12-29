@@ -93,6 +93,11 @@ export function messageFits(rules: Pick<MessageRules, 'maxLength' | 'unit'>, tex
   return length <= rules.maxLength
 }
 
+/** Whether a message may leave at `at`: inside the person's window, where the channel has one or the answer is automatic and the channel keeps those to it. */
+export function insideWindow(rules: Pick<MessageRules, 'window' | 'automaticWindow'> | null | undefined, approvedVia: ApprovedVia | null, lastInboundAt: Date | null, at: Date) {
+  return (rules?.window === false && !(rules.automaticWindow && approvedVia === 'automation')) || windowOpenAt(lastInboundAt, at)
+}
+
 export const personBlocked = () => conflict('person_blocked', 'This person is blocked; unblock them to write to them')
 
 /** Whether the person's window is still open at `at`: 24 hours from their newest stored message. */
@@ -309,10 +314,10 @@ export async function submitMessage(context: EngineContext, organizationId: stri
     if (channel.browserAccountId && await browserAccountBlocked(transaction, channel.browserAccountId, now)) {
       throw conflict('account_blocked', 'The site pushed back on this account; sign it in again or wait')
     }
-    if (rules.window !== false && !windowOpenAt(conversation.lastInboundAt, sendAt)) {
+    if (!insideWindow(rules, approvedVia, conversation.lastInboundAt, sendAt)) {
       // Outside the window WhatsApp takes only an approved template, which the engine does not send.
       throw conflict('outside_window', 'The person last wrote more than 24 hours before sendAt', { windowOpenUntil: windowOpenUntil(conversation.lastInboundAt)?.toISOString() ?? null,
-        ...(conversation.platform === 'whatsapp' ? { templateRequired: true } : {}) })
+        ...(channel.kind === 'whatsapp_number' ? { templateRequired: true } : {}) })
     }
 
     // Counted under a lock per channel, so concurrent submissions cannot both pass.
@@ -446,7 +451,7 @@ export async function claimNextMessage(context: EngineContext, scope?: SendScope
           : now.getTime() - message.sendAt.getTime() > maxMessageLatenessMs ? 'too_late'
             : conversation?.blockedAt ? 'person_blocked'
             : channel.browserAccountId && await browserAccountBlocked(transaction, channel.browserAccountId, now) ? 'account_blocked'
-              : context.adapters.get(channel.platform)?.messageRules?.(channel.kind)?.window !== false && !windowOpenAt(conversation?.lastInboundAt ?? null, now)
+              : !insideWindow(context.adapters.get(channel.platform)?.messageRules?.(channel.kind), message.approvedVia, conversation?.lastInboundAt ?? null, now)
                 ? 'outside_window' : null
       if (refusal) {
         // Somebody here decided it should not leave; nothing went wrong.

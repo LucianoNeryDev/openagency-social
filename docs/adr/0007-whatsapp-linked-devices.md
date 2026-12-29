@@ -38,10 +38,10 @@ offers to third parties.
 - **What its writer changes, changes here.** An edited message shows its new
   text, and the text of a deleted one is not kept.
 - The per-channel send limits apply as for the Cloud API. Its 24-hour
-  answering window does not (changed 2026-12-29; until then it did): the
-  account answers whoever wrote at any time, as on the phone. A chat exists here
-  only once the person wrote, and automatic answers still go only to
-  messages of the last 24 hours, so this adds no unasked-for message.
+  answering window holds only for automatic answers (changed 2026-12-29; until
+  then it held for all): a person answers whoever wrote at any time, as on the
+  phone. A chat exists here only once the person wrote, so this adds no
+  message to somebody who never did.
 
 ## Consequences
 

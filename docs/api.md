@@ -1910,8 +1910,9 @@ configuration (with `pages_read_engagement` and `pages_manage_metadata`, or
 "Allow access to messages" setting, and Advanced Access (Business
 Verification and App Review) before people without a role on the app can be
 read or answered. A person can be answered only within 24 hours of their last
-message; that is Meta's rule for its APIs, so a linked WhatsApp account, like
-Bluesky, Telegram and the browser accounts, answers at any time.
+message; that is Meta's rule for its APIs, so from a linked WhatsApp account, like
+Bluesky, Telegram and the browser accounts, a person answers at any time. Its
+automatic answers keep to the 24 hours.
 
 ### Reading
 

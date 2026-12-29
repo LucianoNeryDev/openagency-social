@@ -809,6 +809,8 @@ export interface MessageRules {
   inbound?: 'read' | 'webhook' | 'browser'
   /** `false`: the platform has no 24-hour answering window. */
   window?: false
+  /** The 24 hours hold for automatic answers all the same: the platform bans accounts that write unasked. */
+  automaticWindow?: true
   /** The photos a message may be, one each; none without it. */
   photo?: PhotoRules
   /** The videos a message may be, one each; none without it. */
