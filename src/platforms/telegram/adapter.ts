@@ -8,12 +8,12 @@ import { pickPost } from '../post-match.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import {
   ReauthRequired, type AccessExpiry, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelLimits, type ChannelTarget, type ConnectedAccount,
-  type DeleteMessageInput, type DeleteMessageOutcome, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type EditPostInput, type EditPostOutcome,
+  type DeleteMessageInput, type DeleteMessageOutcome, type EditMessageInput, type EditMessageOutcome, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type EditPostInput, type EditPostOutcome,
   type EditReplyInput, type EditReplyOutcome, type FindReplyOutcome, type FirstCommentInput, type MediaDownloadInput, type MediaDownloadResult, type MediaFile, type MediaInfo, type MessageRules,
   type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformPost, type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput,
   type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome,
 } from '../types.js'
-import { botIdOf, classify, guardRead, outOfChannel, refusedWith, TelegramClient, TelegramError, tokenEnded, type Refusal, type TelegramFile, type TelegramOptions } from './client.js'
+import { botIdOf, chatRefused, classify, guardRead, outOfChannel, refusedWith, TelegramClient, TelegramError, tokenEnded, type Refusal, type TelegramFile, type TelegramOptions } from './client.js'
 import { chatSchema, directChatSchema, fileIdPattern, maxDownloadBytes, messageKey, messagePlace, messageSchema, postOf, recipientOf, type TelegramPost } from './updates.js'
 
 // Telegram's Bot API is free and open to everyone: no app to register and no
@@ -116,15 +116,21 @@ export class TelegramAdapter implements PlatformAdapter {
     try {
       return memberSchema.parse(await this.client.call(token, 'getChatMember', { json: { chat_id: groupId, user_id: Number(botIdOf(token)) } })).status === 'administrator'
     } catch (error) {
-      if (error instanceof TelegramError && error.failure.kind === 'http' && [400, 403].includes(error.failure.status)) return false
+      if (chatRefused(error)) return false
       throw error
     }
   }
 
-  /** Whether a chat of direct messages is this channel's: the bot may be in others, each with its own. */
+  /** Whether a chat of direct messages is this channel's: the bot may be in others, each with its own. Null when Telegram refuses to say, as for a chat the bot was put out of. */
   async isDirectChatOf(token: string, chatId: number, channelId: string) {
-    const { parent_chat: parent } = directChatSchema.parse(await this.client.call(token, 'getChat', { json: { chat_id: chatId } }))
-    return String(parent?.id) === channelId
+    let told: unknown
+    try {
+      told = await this.client.call(token, 'getChat', { json: { chat_id: chatId } })
+    } catch (error) {
+      if (chatRefused(error)) return null
+      throw error
+    }
+    return String(directChatSchema.parse(told).parent_chat?.id) === channelId
   }
 
   /** The bot is asked who it is, that nobody else receives its messages, and what it may do in the channel. */
@@ -372,7 +378,7 @@ export class TelegramAdapter implements PlatformAdapter {
     return outcome
   }
 
-  private async edit(request: () => Promise<unknown>, gone: 'post_gone' | 'comment_gone'): Promise<EditPostOutcome> {
+  private async edit(request: () => Promise<unknown>, gone: 'post_gone' | 'comment_gone' | 'message_gone'): Promise<EditPostOutcome> {
     try {
       await request()
       return { kind: 'done' }
@@ -418,6 +424,13 @@ export class TelegramAdapter implements PlatformAdapter {
     return this.remove(input.token, input.messageExternalId)
   }
 
+  /** A message the bot sent; one another administrator wrote stays theirs, and Telegram refuses it. */
+  async editMessage(_app: ResolvedProviderApp | null, input: EditMessageInput): Promise<EditMessageOutcome> {
+    const place = messagePlace(input.messageExternalId)
+    if (!place) return { kind: 'failed', retryable: false, code: 'message_gone', detail: 'Not a Telegram message' }
+    return this.edit(() => this.client.call(input.token, 'editMessageText', { json: { chat_id: place.chatId, message_id: place.messageId, text: input.text } }), 'message_gone')
+  }
+
   async downloadMedia(_app: ResolvedProviderApp | null, input: MediaDownloadInput): Promise<MediaDownloadResult> {
     if (!fileIdPattern.test(input.mediaId)) return { kind: 'unavailable', reason: 'gone' }
     const maxBytes = Math.min(input.maxBytes, maxDownloadBytes)
@@ -442,8 +455,9 @@ const noEnd: AccessExpiry = { expiresAt: null, dataAccessExpiresAt: null }
 
 const repliedGone = /message to be replied not found|replied message not found/i
 
+/** Telegram names no end for correcting a bot's own message: as long as deleting one (48 hours), since later a new message says it better. */
 const telegramMessageRules: MessageRules = {
-  platform: 'telegram', permission: messagePermission, maxLength: telegramMaxLength, unit: 'characters', inbound: 'webhook', window: false, fileBytes: true, deletes: true, quotes: true,
+  platform: 'telegram', permission: messagePermission, maxLength: telegramMaxLength, unit: 'characters', inbound: 'webhook', window: false, fileBytes: true, deletes: true, editMinutes: 48 * 60, quotes: true,
   photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: maxPhotoBytes }, video: { mimeTypes: ['video/mp4'], maxBytes: maxUploadBytes },
   audio: { mimeTypes: ['audio/mp4'], maxBytes: 25 * 1024 * 1024 }, document: { mimeTypes: ['application/pdf'], maxBytes: 25 * 1024 * 1024 },
 }

@@ -12,6 +12,7 @@ import {
 } from './db/schema.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
+import { sitePageErrors } from './messages-failing.js'
 import { addressLookDue, unknownAddress } from './post-addresses.js'
 import { notPaused } from './pause.js'
 import { normalizeReplyText } from './platforms/reply-match.js'
@@ -190,7 +191,7 @@ async function syncConversations(context: EngineContext, channel: Channel, accou
     const input = { channel: channelTarget(channel), token, ...(browserAccount ? { browserAccount } : {}) }
     const listed = await adapter.conversations!(app, input)
     if (listed.kind === 'unavailable') {
-      await save({ failureCount: check.failureCount + 1, lastError: listed.reason.slice(0, 500), nextCheckAt: new Date(clock(context).getTime() + jittered(unreadableRetryMs)) })
+      await save({ failureCount: check.failureCount + 1, lastError: `unsupported: ${listed.reason}`.slice(0, 500), nextCheckAt: new Date(clock(context).getTime() + jittered(unreadableRetryMs)) })
       return
     }
     const stored = await storedNewest(context, channel.id, listed.conversations.map(conversation => conversation.externalId))
@@ -230,8 +231,10 @@ async function syncConversations(context: EngineContext, channel: Channel, accou
     await save({ checkedAt: now, failureCount: 0, rateLimitCount: 0, backoffUntil: null, lastError: unread ? unread.message.slice(0, 500) : null,
       nextCheckAt: new Date(now.getTime() + jittered(pending ? 30 * minuteMs : browserConversationsIntervalMs)) })
   } catch (error) {
-    const unreadable = error instanceof BrowserBlocked && ['layout_changed', 'unsupported'].includes(error.code)
-    await save({ failureCount: check.failureCount + 1, lastError: (error instanceof Error ? error.message : 'Reading failed').slice(0, 500),
+    const unreadable = error instanceof BrowserBlocked && sitePageErrors.some(code => code === error.code)
+    const said = error instanceof Error ? error.message : 'Reading failed'
+    // The code goes first: `messagesFailing` tells the site's page from a runner that was away.
+    await save({ failureCount: check.failureCount + 1, lastError: (error instanceof BrowserBlocked ? `${error.code}: ${said}` : said).slice(0, 500),
       nextCheckAt: new Date(clock(context).getTime() + jittered(unreadable ? unreadableRetryMs : failedRetryMs)) })
     throw error
   }

@@ -36,9 +36,10 @@ export const linkedMediaId = 'linked'
 
 /**
  * One message of a one-to-one chat. For `fromMe` (written on the phone or
- * another linked device) `customer` is the person it went to.
+ * another linked device) `customer` is the person it went to. `copyOf`: the
+ * message whose photo or video this is again, in high definition say.
  */
-export type LinkedMessage = WhatsAppInbound & { fromMe: boolean, media?: LinkedMedia }
+export type LinkedMessage = WhatsAppInbound & { fromMe: boolean, media?: LinkedMedia, copyOf?: string }
 
 /** An edit (`text`) or a deletion (`text` null) of an earlier message, by whoever wrote it. */
 export type LinkedChange = Pick<LinkedMessage, 'customer' | 'fromMe' | 'externalId'> & { text: string | null }
@@ -83,11 +84,14 @@ export interface LinkedSocket {
   upload(file: MessageFile): Promise<LinkedUpload>
   /** The file, decrypted as it is read; null when WhatsApp no longer has it. */
   download(media: LinkedMedia, signal: AbortSignal): Promise<ReadableStream<Uint8Array> | null>
-  markRead(recipient: string, messageId: string): Promise<void>
+  /** Each message is named: marking one leaves those before it unread. Whether the person is told is the account's own setting. */
+  markRead(recipient: string, messageIds: readonly string[]): Promise<void>
   /** Puts an emoji on a message the person sent, in place of an earlier one; null takes it away. */
   react(recipient: string, messageId: string, emoji: string | null): Promise<void>
   /** Deletes for everyone a message the account sent. */
   revoke(recipient: string, messageId: string): Promise<void>
+  /** Changes what a text the account sent says, on the person's phone too. */
+  edit(recipient: string, messageId: string, text: string): Promise<void>
   /**
    * The eight characters the account's owner types on the phone in place of
    * scanning a QR code; WhatsApp also notifies that phone. Only before the

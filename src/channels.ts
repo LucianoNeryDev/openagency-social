@@ -17,6 +17,7 @@ import { likeAvailability, messageAvailability, missingReads, privateReplyAvaila
 import { askedScopes } from './provider-scopes.js'
 import type { LengthUnit } from './text-length.js'
 import { forgetChannelMentions } from './mentions.js'
+import { messagesFailing } from './messages-failing.js'
 import { forgetChannelConversations, forgetChannelResponses, forgetTelegramChannel } from './retention.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
 
@@ -93,6 +94,8 @@ export interface ChannelView {
   editsPosts: string[]
   /** Whether direct messages can be sent on it, and why not. */
   messages: MessageAvailability
+  /** Its messages could not be read the last times, so new ones may be missing (src/messages-failing.ts); absent while they are. */
+  messagesFailing?: true
   /** When its access to the platform ends, and whether that is soon (src/access.ts). */
   access: AccessView
 }
@@ -333,6 +336,7 @@ export async function listChannels(context: EngineContext, organizationId: strin
     .where(and(eq(channels.organizationId, organizationId), ids ? inArray(channels.id, ids) : undefined))
     .orderBy(channels.name)
   const now = clock(context)
+  const failing = await messagesFailing(context, rows.map(row => row.id))
   const appIds = [...new Set(rows.flatMap(row => row.providerAppId ?? []))]
   const settings = new Map(appIds.length ? (await context.db.select({ id: providerApps.id, settings: providerApps.settings }).from(providerApps)
     .where(inArray(providerApps.id, appIds))).map(app => [app.id, app.settings]) : [])
@@ -343,6 +347,7 @@ export async function listChannels(context: EngineContext, organizationId: strin
     const { available: answersPrivately, ...privateRules } = privateReplyAvailability(context, row)
     const moderates = adapter.moderates?.(row.kind) ?? true
     const liking = likeAvailability(context, row)
+    const messages = messageAvailability(context, row)
     const unread = missingReads(context, row, askedScopes(row.platform, settings.get(row.providerAppId ?? '') ?? {}))
     return { id: row.id, platform: row.platform, kind: row.kind, name: row.name, externalId: row.externalId, status: row.status, ...limits,
       lengthUnit: limits.lengthUnit ?? 'characters', describesPhotos: limits.describesPhotos ?? false,
@@ -350,7 +355,7 @@ export async function listChannels(context: EngineContext, organizationId: strin
       likesComments: liking.available, ...(replying.available && !liking.available && liking.permission ? { likesPermission: liking.permission } : {}), ...(unread ? { missingReads: unread } : {}),
       switchesComments: Boolean(adapter.setCommentsOpen && (adapter.switchesComments?.(row.kind) ?? true)) && replying.available,
       deletesReplies: replyDeletion(context, row).available, ...(replyEditAvailability(context, row).available ? { editsReplies: true as const } : {}), deletesPosts: [...changeablePosts(context, row, 'deletePost')?.formats ?? []],
-      editsPosts: [...changeablePosts(context, row, 'editPost')?.formats ?? []], messages: messageAvailability(context, row), access: accessView(row, now) }
+      editsPosts: [...changeablePosts(context, row, 'editPost')?.formats ?? []], messages, ...(messages.available && failing.has(row.id) ? { messagesFailing: true as const } : {}), access: accessView(row, now) }
   })
 }
 

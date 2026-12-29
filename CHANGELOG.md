@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Telegram**: an album stays one post when its copy in the discussion group is told first;
+  comments come back at once, not up to a day later, after another program stopped taking the
+  bot's messages; a chat Telegram refuses to tell about no longer holds up the bot's other messages.
+- **A direct message already sent can be corrected** on a linked WhatsApp account, for 15
+  minutes, and on Telegram, for two days: `POST …/messages/:message/edit`. Channels say so as
+  `messages.editMinutes`.
+- **Several photos sent together to a linked WhatsApp account no longer begin with an unknown
+  message**, and a photo or video sent in high definition is stored once. A poll, an event and
+  an invitation to a group are named (`poll`, `event`, `group_invite`) instead of `unsupported`.
+- **A place or a contact somebody sends says where and who**: from a linked WhatsApp account
+  only its kind was kept; now the place's name, address and coordinates, and each contact's
+  name and phone numbers. WhatsApp's official API gains the coordinates of a named place and
+  the numbers, and so does Telegram. For messages received from now on.
+- **An answer from a linked WhatsApp account marks as read every message it answers**, not only
+  the newest: the earlier ones stayed unread on the owner's phone and on the person's.
+- **A channel whose direct messages are not being read says so** (`messagesFailing` in
+  `GET /v1/tenants/:org/channels`), so an empty inbox is not taken for a quiet one: the site's page changed, the platform or the
+  browser failed several times in a row, or another program takes a bot's messages. No migration.
 - **Telegram channels** (`telegram_channel`), free and without an app to register or a review:
   `POST /v1/tenants/:org/telegram/channels` with the token of a bot the owner makes and adds
   to the channel as an administrator ([docs](docs/api.md#telegram),

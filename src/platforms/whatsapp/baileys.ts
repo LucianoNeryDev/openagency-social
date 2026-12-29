@@ -6,6 +6,7 @@ import makeWASocket, {
 } from 'baileys'
 import type { DeliveryStatus, MessageAttachment } from '../../db/schema.js'
 import { errorFields, log } from '../../log.js'
+import { contactsAttachment, placeAttachment, vcardPhones } from '../message-labels.js'
 import { emojiOf, type MessageFile, type QuotedMessage } from '../types.js'
 import { linkedMediaId, NumberRefusedError, type LinkAuthStore, type LinkCloseReason, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedReaction, type LinkedStatus, type LinkedTransport } from './linked.js'
 
@@ -83,10 +84,38 @@ function viewOnce(message: WAMessage['message']) {
     || content?.imageMessage?.viewOnce || content?.videoMessage?.viewOnce || content?.audioMessage?.viewOnce)
 }
 
+const { AssociationType } = proto.MessageAssociation
+/** The same photo or video again, larger or in another format: WhatsApp's apps show one of the two. */
+const copies: ReadonlySet<number> = new Set([AssociationType.HD_IMAGE_DUAL_UPLOAD, AssociationType.HD_VIDEO_DUAL_UPLOAD, AssociationType.HEVC_VIDEO_DUAL_UPLOAD, AssociationType.AV1_VIDEO_DUAL_UPLOAD,
+  AssociationType.STREAMED_HD_VIDEO_DUAL_UPLOAD, AssociationType.STREAMED_HEVC_VIDEO_DUAL_UPLOAD, AssociationType.ORIGINAL_VIDEO_DUAL_UPLOAD, AssociationType.ORIGINAL_IMAGE_DUAL_UPLOAD])
+
+/** The ID of the photo or video this is a copy of; none for a message of its own. The mark is beside the photo, or on what wraps it. */
+function copiedId(message: WAMessage['message']) {
+  const association = normalizeMessageContent(message)?.messageContextInfo?.messageAssociation ?? message?.messageContextInfo?.messageAssociation
+  return association?.associationType && copies.has(association.associationType) ? association.parentMessageKey?.id || null : null
+}
+
+/** A message that says nothing by itself: a reaction, a vote, a key exchange, the heading of an album (its photos follow, each a message) or a pinned message. */
+const silent = (content: proto.IMessage) => Boolean(content.protocolMessage || content.reactionMessage || content.encReactionMessage || content.pollUpdateMessage
+  || content.albumMessage || content.pinInChatMessage || content.keepInChatMessage)
+
+/** A poll, an event or an invitation to a group: only its words are read, and it is answered on the phone. */
+function namedKind(content: proto.IMessage): MessageAttachment | null {
+  const poll = content.pollCreationMessage ?? content.pollCreationMessageV2 ?? content.pollCreationMessageV3
+  const named = (type: string, name: string | null | undefined) => ({ type, ...(name?.trim() ? { name: clip(name, maxNameLength) } : {}) })
+  if (poll) {
+    const options = (poll.options ?? []).map(option => option.optionName?.trim()).filter(Boolean).join(' / ')
+    return named('poll', [poll.name, options && `(${options})`].filter(Boolean).join(' '))
+  }
+  if (content.eventMessage) return named('event', content.eventMessage.name)
+  if (content.groupInviteMessage) return named('group_invite', content.groupInviteMessage.groupName)
+  return null
+}
+
 /** The text and the kinds of anything else in a message; null for what is not a message to the person (reactions, edits, key exchanges). */
 export function messageContent(message: WAMessage['message']): { text: string, attachments: MessageAttachment[], media?: LinkedMedia } | null {
   const content = normalizeMessageContent(message)
-  if (!content || content.protocolMessage || content.reactionMessage || content.pollUpdateMessage) return null
+  if (!content || silent(content)) return null
   const text = content.conversation ?? content.extendedTextMessage?.text ?? content.imageMessage?.caption ?? content.videoMessage?.caption
     ?? content.documentMessage?.caption ?? ''
   const attachments: MessageAttachment[] = []
@@ -104,8 +133,15 @@ export function messageContent(message: WAMessage['message']): { text: string, a
   if (content.audioMessage) attach('audio', 'audio', content.audioMessage)
   if (content.documentMessage) attach('file', 'document', content.documentMessage, content.documentMessage.fileName)
   if (content.stickerMessage) attach('sticker', 'sticker', content.stickerMessage)
-  if (content.locationMessage || content.liveLocationMessage) attachments.push({ type: 'location' })
-  if (content.contactMessage || content.contactsArrayMessage) attachments.push({ type: 'contacts' })
+  // A live location says where the person was when they began to share it.
+  const place = content.locationMessage ?? content.liveLocationMessage
+  if (place) attachments.push(placeAttachment({ ...'name' in place ? { name: place.name, address: place.address } : {}, latitude: place.degreesLatitude, longitude: place.degreesLongitude }))
+  const contacts = content.contactMessage ? [content.contactMessage] : content.contactsArrayMessage?.contacts
+  if (contacts) attachments.push(contactsAttachment(contacts.map(contact => ({ name: contact.displayName, phones: vcardPhones(contact.vcard) }))))
+  // An animated sticker is no picture a page can show: its kind only.
+  if (content.lottieStickerMessage) attachments.push({ type: 'sticker' })
+  const other = namedKind(content)
+  if (other) attachments.push(other)
   // Anything unrecognised is shown as such, and flags the message for a person.
   if (!text && !attachments.length) attachments.push({ type: 'unsupported' })
   return { text: clip(text, maxTextLength), attachments, ...(media ? { media } : {}) }
@@ -122,6 +158,8 @@ function chatWith({ remoteJid, remoteJidAlt }: WAMessage['key'], ownUsers: Reado
   return { userId: privateAddress ?? null, phone: phoneAddress ? jidDecode(phoneAddress)?.user ?? null : null }
 }
 
+const captioned = new Set(['image', 'video', 'file'])
+
 /** An edit or a deletion of an earlier message, which arrives as an update of it; null for any other update. */
 export function linkedChange({ key, update }: { key: WAMessage['key'], update: Partial<WAMessage> }, ownUsers: ReadonlySet<string>): LinkedChange | null {
   const customer = key.id ? chatWith(key, ownUsers) : null
@@ -130,7 +168,7 @@ export function linkedChange({ key, update }: { key: WAMessage['key'], update: P
   if (update.messageStubType === WAMessageStubType.REVOKE) return { ...change, text: null }
   // Only the words of a message can be edited: a photo's caption, never the photo.
   const content = update.message?.editedMessage ? messageContent(update.message) : null
-  return content && !content.attachments.some(item => item.type === 'unsupported') ? { ...change, text: content.text } : null
+  return content?.attachments.every(item => captioned.has(item.type)) ? { ...change, text: content.text } : null
 }
 
 /** A reaction of the person's to a message; null for one of the account's own. An empty text is how WhatsApp takes one away. */
@@ -173,8 +211,9 @@ export function linkedMessage(message: WAMessage, ownUsers: ReadonlySet<string>)
   if (!id || !chat || !content) return null
   const seconds = toNumber(message.messageTimestamp)
   const quoted = quotedId(message.message)
+  const copyOf = copiedId(message.message)
   return {
-    externalId: id, fromMe: Boolean(fromMe), sentAt: seconds ? new Date(seconds * 1_000) : new Date(), ...content, ...(quoted ? { replyToExternalId: quoted } : {}),
+    externalId: id, fromMe: Boolean(fromMe), sentAt: seconds ? new Date(seconds * 1_000) : new Date(), ...content, ...(quoted ? { replyToExternalId: quoted } : {}), ...(copyOf ? { copyOf } : {}),
     customer: { ...chat, name: !fromMe && message.pushName ? clip(message.pushName, maxNameLength) : null, username: null },
   }
 }
@@ -277,8 +316,8 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
         throw error
       }
     },
-    async markRead(recipient, messageId) {
-      await socket.readMessages([{ remoteJid: address(recipient), id: messageId, fromMe: false }])
+    async markRead(recipient, messageIds) {
+      await socket.readMessages(messageIds.map(id => ({ remoteJid: address(recipient), id, fromMe: false })))
     },
     async react(recipient, messageId, emoji) {
       const jid = address(recipient)
@@ -288,6 +327,12 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
     async revoke(recipient, messageId) {
       const jid = address(recipient)
       await socket.sendMessage(jid, { delete: { remoteJid: jid, id: messageId, fromMe: true } })
+    },
+    async edit(recipient, messageId, text) {
+      const jid = address(recipient)
+      const sent = await socket.sendMessage(jid, { text, edit: { remoteJid: jid, id: messageId, fromMe: true } })
+      // The correction is a message of its own to a device that missed it.
+      if (sent?.key.id && sent.message) remember(sent.key.id, sent.message)
     },
     async requestCode(phone) {
       try {

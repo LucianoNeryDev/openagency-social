@@ -129,7 +129,10 @@ export class TelegramUpdates {
         const wait = this.options.waitSeconds ?? waitSeconds
         const told = await this.adapter.client.call(token, 'getUpdates', { json: { offset: reader.offset, limit: 100, timeout: wait, allowed_updates: allowedUpdates }, timeoutMs: (wait + 15) * 1_000, signal: reader.stop.signal })
         if (!Array.isArray(told)) throw new Error('Telegram told of no list of updates')
-        reader.problem = null
+        if (reader.problem) {
+          await this.checkAgain(this.context.db, channel.id)
+          reader.problem = null
+        }
         for (const raw of told as unknown[]) {
           if (reader.stop.signal.aborted) return
           const updateId = (raw as { update_id?: unknown } | null)?.update_id
@@ -216,18 +219,24 @@ export class TelegramUpdates {
     const now = clock(this.context)
     await this.context.db.transaction(async transaction => {
       await transaction.update(channels).set({ grantedScopes: scopes, refusedScopes: [], updatedAt: now }).where(and(eq(channels.id, channel.id), eq(channels.status, 'active')))
-      // What was said to be missing may be there now.
-      await transaction.update(responseChecks).set({ nextCheckAt: now, updatedAt: now }).where(and(eq(responseChecks.channelId, channel.id), eq(responseChecks.state, 'unavailable')))
+      await this.checkAgain(transaction, channel.id)
       await recordEvent(transaction, { organizationId: channel.organizationId, kind: 'channel.access_changed', channelId: channel.id, detail: { scopes } })
       await queueControlEvent(transaction, 'channels.changed', channel.organizationId, now)
     })
   }
 
+  /** Comments said to be missing may be there now: they are looked at at once, not a day later. */
+  private async checkAgain(db: Pick<EngineContext['db'], 'update'>, channelId: string) {
+    const now = clock(this.context)
+    await db.update(responseChecks).set({ nextCheckAt: now, updatedAt: now }).where(and(eq(responseChecks.channelId, channelId), eq(responseChecks.state, 'unavailable')))
+  }
+
   private async isOwnDirectChat(channel: Channel, token: string, chatId: number) {
     const key = `${channel.id}:${chatId}`
     const own = this.directChats.get(key) ?? await this.adapter.isDirectChatOf(token, chatId, channel.externalId)
-    this.directChats.set(key, own)
-    return own
+    if (own !== null) this.directChats.set(key, own)
+    else log('warn', 'telegram message left out: its chat is refused', { channelId: channel.id })
+    return own === true
   }
 
   private async message(channel: Channel, token: string, message: TelegramMessage, edited: boolean) {
