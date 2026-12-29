@@ -9,6 +9,7 @@ import { runnerKeyPair, sealSecret } from '../src/crypto/sealed.js'
 import type { Database } from '../src/db/client.js'
 import { attempts, browserPacing, channelActivity, channels, conversations, directMessages, events, jobs, postResponses, replies } from '../src/db/schema.js'
 import { messageDigest, messageRequestKey, runMessages, submitMessage } from '../src/messages.js'
+import { messagesFailing } from '../src/messages-failing.js'
 import { BrowserAdapter } from '../src/platforms/browser/adapter.js'
 import type { RunnerResult } from '../src/platforms/browser/protocol.js'
 import { browserRules } from '../src/platforms/browser/rules.js'
@@ -307,6 +308,9 @@ describe.runIf(required)('browser accounts: reading and answering', () => {
     expect((await listBrowserAccounts(db, org))[0]).toMatchObject({ problem: null })
     expect(await reading()).toMatchObject({ comments: { posts: 1, failing: 1, checkedAt: null }, messages: { failing: true, checkedAt: read.messages!.checkedAt } })
     expect(await counts()).toEqual([0, 1, 1])
+    // The channel says it too, so that its inbox is not taken for a quiet one.
+    const told = async () => (await messagesFailing(context, (await db.select({ id: channels.id }).from(channels)).map(row => row.id))).size
+    expect(await told()).toBe(1)
 
     // Read again a day later, it is well again.
     runner.failing = {}
@@ -314,6 +318,15 @@ describe.runIf(required)('browser accounts: reading and answering', () => {
     await readAll()
     expect(await reading()).toMatchObject({ comments: { posts: 1, failing: 0, checkedAt: expect.any(Date) }, messages: { failing: false } })
     expect(await counts()).toEqual([0, 0, 0])
+    expect(await told()).toBe(0)
+
+    // A runner that was away once is not the site's page: it is told the second time in a row.
+    runner.failing = { read_conversations: { state: 'failed', code: 'browser_failed' } }
+    for (const expected of [0, 1]) {
+      advance(32 * hour)
+      await readAll()
+      expect(await told()).toBe(expected)
+    }
 
     // Another organization sees none of it.
     expect((await browserReading(context, 'another-org')).size).toBe(0)

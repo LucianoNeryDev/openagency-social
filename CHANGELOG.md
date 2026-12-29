@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A channel whose direct messages are not being read says so** (`messagesFailing` in
+  `GET /v1/tenants/:org/channels`), so an empty inbox is not taken for a quiet one: the site's page changed, the platform or the
+  browser failed several times in a row, or another program takes a bot's messages. No migration.
 - **Telegram channels** (`telegram_channel`), free and without an app to register or a review:
   `POST /v1/tenants/:org/telegram/channels` with the token of a bot the owner makes and adds
   to the channel as an administrator ([docs](docs/api.md#telegram),

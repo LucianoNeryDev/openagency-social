@@ -12,7 +12,7 @@ import {
 } from '../src/conversations.js'
 import type { Database } from '../src/db/client.js'
 import {
-  channels, controlEvents, conversationChecks, conversations, directMessages, events, media, outgoingMessageCancellations, outgoingMessages, providerApps, webhookDeliveries,
+  browserAccounts, channels, controlEvents, conversationChecks, conversations, directMessages, events, media, outgoingMessageCancellations, outgoingMessages, providerApps, webhookDeliveries,
 } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
 import {
@@ -20,6 +20,7 @@ import {
   resolveMessage, runMessages, submitMessage, sweepMessages, type MessageSubmission,
 } from '../src/messages.js'
 import { publicMediaKey, storeMedia } from '../src/media.js'
+import { messagesFailing } from '../src/messages-failing.js'
 import { pickOwnReply } from '../src/platforms/reply-match.js'
 import {
   RateLimited, type ConnectedAccount, type ConversationMessagesInput, type ConversationsResult, type FindMessageInput, type MediaDownloadInput, type MessageReactionInput, type MessageReactionOutcome, type PlatformAdapter,
@@ -326,6 +327,40 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
     ;[check] = await db.select().from(conversationChecks)
     expect(check).toMatchObject({ rateLimitCount: 0, backoffUntil: null, failureCount: 0 })
     await expect(requestConversationSync(context, 'other-org', channel.id)).rejects.toMatchObject({ status: 404 })
+  })
+
+  it('says of a channel whose messages are not being read that they fail, and no longer once they are', async () => {
+    const failing = async () => (await listChannels(context, org)).map(channel => channel.messagesFailing)
+    const { channel } = await conversationWithInbound()
+    expect(await failing()).toEqual([undefined])
+    // One or two failures are asked again within minutes.
+    meta.listWith = async () => { throw new Error('HTTP 500') }
+    for (const told of [undefined, undefined, true]) {
+      advance(6 * hour)
+      await collectDueConversations(context)
+      expect(await failing()).toEqual([told])
+    }
+    // A platform that says it lists none is told at once.
+    meta.listWith = async () => ({ kind: 'unavailable', reason: 'No access to messages' })
+    advance(24 * hour)
+    await collectDueConversations(context)
+    expect(await failing()).toEqual([true])
+    meta.listWith = undefined
+    advance(48 * hour)
+    await collectDueConversations(context)
+    expect(await failing()).toEqual([undefined])
+    // A site whose page changed is told at once, a runner that was away only the second time. The account is not read here: only the check's state counts.
+    const [account] = await db.insert(browserAccounts).values({ organizationId: org, platform: 'tiktok', handle: 'bottega', ephemeralPublicKey: Buffer.from('a'), nonce: Buffer.from('b'), ciphertext: Buffer.from('c') }).returning()
+    await db.update(conversationChecks).set({ failureCount: 1, lastError: 'layout_changed: The inbox did not open' })
+    expect([...await messagesFailing(context, [channel.id])]).toEqual([])
+    await db.update(channels).set({ providerAppId: null, browserAccountId: account!.id })
+    expect([...await messagesFailing(context, [channel.id])]).toEqual([channel.id])
+    for (const [failureCount, told] of [[1, []], [2, [channel.id]]] as const) {
+      await db.update(conversationChecks).set({ failureCount, lastError: 'runner_busy: Runner action still queued' })
+      expect([...await messagesFailing(context, [channel.id])]).toEqual(told)
+    }
+    await db.update(channels).set({ status: 'needs_reauth' })
+    expect([...await messagesFailing(context, [channel.id])]).toEqual([])
   })
 
   it('sends a photo once by a signed link, and stores no link', async () => {

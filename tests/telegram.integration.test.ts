@@ -352,6 +352,7 @@ describe.skipIf(!required)('Telegram channels', () => {
     telegram.otherReader = true
     telegram.tell({})
     await expect.poll(() => updates.problem(channel.id)).toContain('Another program')
+    expect(await listChannels(context, org)).toMatchObject([{ messagesFailing: true }])
     telegram.otherReader = false
     telegram.tell({})
     await expect.poll(() => updates.problem(channel.id)).toBeNull()
