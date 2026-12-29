@@ -359,7 +359,7 @@ export class WhatsAppAdapter implements PlatformAdapter {
       const { code = 0, message = '' } = failed.errors?.[0] ?? {}
       const detail = `Meta ${code}: ${message}`.slice(0, 500)
       if (code === 131047) return { kind: 'failed', retryable: false, code: 'outside_window', detail }
-      return { kind: 'failed', retryable: [130429, 131000, 139102, 139103].includes(code), code: 'rejected', detail }
+      return { kind: 'failed', retryable: [130429, 131000, 139103].includes(code), code: 'rejected', detail }
     }
     let errorBody: unknown
     try {
