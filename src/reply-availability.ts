@@ -50,6 +50,26 @@ export function likeAvailability(context: EngineContext, channel: AvailabilityCh
   return granted ? replying : { available: false, reason: 'missing_permission', permission: permissionName(permission) }
 }
 
+/** Permissions by what they are missing for. */
+export interface MissingReads { statistics?: string[], comments?: string[] }
+
+/**
+ * What a login is known to have left out of what reading takes; null when
+ * nothing is. Unknown scopes count as granted: a read that finds nothing then
+ * says why itself. `asked`: what the provider app asks for at a login
+ * (`askedScopes`). A permission it does not ask for is not named, since
+ * connecting again would not bring it.
+ */
+export function missingReads(context: EngineContext, channel: AvailabilityChannel, asked: readonly string[]): MissingReads | null {
+  const { grantedScopes } = channel
+  if (channel.status !== 'active' || !channel.providerAppId || !grantedScopes?.length) return null
+  const needed = context.adapters.get(channel.platform)?.readPermissions?.(channel.kind) ?? {}
+  const lacks = (scopes: readonly string[] = []) => scopes.filter(scope => asked.includes(scope) && !grantedScopes.includes(scope)).map(permissionName)
+  const statistics = lacks(needed.statistics)
+  const comments = lacks(needed.comments)
+  return statistics.length || comments.length ? { ...(statistics.length ? { statistics } : {}), ...(comments.length ? { comments } : {}) } : null
+}
+
 /** Whether people can answer a mention of this kind on a channel (src/mention-answers.ts). */
 export function mentionAnswerAvailability(context: EngineContext, channel: AvailabilityChannel, mention: MentionKind): ReplyAvailability {
   const adapter = context.adapters.get(channel.platform)

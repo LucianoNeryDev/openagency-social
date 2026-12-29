@@ -22,7 +22,7 @@ import {
   type ChannelLimits, type ChannelTarget, type ConnectedAccount, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome,
   type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo,
   type MentionAnswerInput, type MentionRepostInput, type MentionsResult, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformPostType, type PlatformResponse, type PublishingQuota, type PublishInput,
-  type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyAudience, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput,
+  type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyAudience, type ReplyInput, type ReplyOutcome, type ReadPermissions, type ResolvedProviderApp, type ResponsesInput,
   type ResponsesResult, type ThreadPostInput,
 } from '../types.js'
 
@@ -34,6 +34,7 @@ const replyPermission = 'threads_manage_replies'
 const deletePermission = 'threads_delete'
 const mentionsPermission = 'threads_manage_mentions'
 const insightsPermission = 'threads_manage_insights'
+const readRepliesPermission = 'threads_read_replies'
 /** Newest posts asked for per read; Threads gives at most 100. */
 const mentionsPerRead = '50'
 
@@ -346,6 +347,10 @@ export class ThreadsAdapter implements PlatformAdapter {
     return postsSchema.parse(await this.graph.request('GET', `/${user}/threads`, { ...call, query: { fields: 'id,text,timestamp,permalink,media_type', limit: String(limit) } }))
   }
 
+  readPermissions(): ReadPermissions {
+    return { statistics: [insightsPermission], comments: [readRepliesPermission] }
+  }
+
   /** Reposts and quotes are the shares; Threads' own `shares` is still in development. */
   async metrics(_app: ResolvedProviderApp | null, input: MetricsInput): Promise<MetricsResult> {
     const call = { token: input.token, ...spendAfterFirst(input.spendCall), ...watchUsage(input.slowDown) }
@@ -482,7 +487,7 @@ export class ThreadsAdapter implements PlatformAdapter {
         try {
           read = await this.conversation(call, input.externalId, after)
         } catch (error) {
-          const reason = refusal(error, 'threads_read_replies')
+          const reason = refusal(error, readRepliesPermission)
           if (reason && page === 0) return { kind: 'unavailable', reason }
           throw error
         }

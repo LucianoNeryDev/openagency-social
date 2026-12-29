@@ -1365,6 +1365,18 @@ describe.skipIf(!required)('comment replies on PostgreSQL 17', { timeout: 30_000
     meta.likeWith = async () => ({ kind: 'failed', retryable: false, code: 'missing_permission', detail: 'no', permission: 'like_permission' })
     await expect(like()).rejects.toMatchObject({ code: 'missing_permission' })
     expect(await view()).toMatchObject({ likesComments: false, likesPermission: 'like_permission', hidesComments: true, replies: { available: true } })
+    // What reading takes is told apart, and a like refused says nothing of it.
+    Object.assign(meta, { readPermissions: () => ({ statistics: ['read_numbers'], comments: [replying] }) })
+    expect(await view()).not.toHaveProperty('missingReads')
+    // Named only while the app asks for it: connecting again can then bring it.
+    await db.update(providerApps).set({ settings: { scopes: [replying, 'read_numbers'] } }).where(eq(providerApps.id, 'meta-agency'))
+    const missing = await view()
+    await grant([replying, 'like_permission', 'read_numbers'])
+    const given = await view()
+    // The apps outlive a test.
+    await db.update(providerApps).set({ settings: {} }).where(eq(providerApps.id, 'meta-agency'))
+    expect(missing).toMatchObject({ missingReads: { statistics: ['read_numbers'] } })
+    expect(given).not.toHaveProperty('missingReads')
     // It needs what replies need too.
     await grant(['like_permission'])
     expect(await view()).toMatchObject({ likesComments: false, replies: { reason: 'missing_permission' } })

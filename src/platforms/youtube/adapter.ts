@@ -7,7 +7,7 @@ import {
   AttemptClosedError, PostGone, postLabels, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
   type AudienceGroup, type AudiencePart, type PlatformAudience, type PlatformPost, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
   type CommentInput, type CommentOutcome, type DeletePostInput, type DeletePostOutcome, type PostChangeRules, type EditPostInput, type EditPostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type FindReplyInput, type FindReplyOutcome, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
-  type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ResolvedProviderApp,
+  type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ReadPermissions, type ResolvedProviderApp,
   type ResponsesInput, type ResponsesResult,
 } from '../types.js'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
@@ -387,6 +387,11 @@ export class YoutubeAdapter implements PlatformAdapter {
     if (matches.length === 1) return { kind: 'published', externalId: matches[0]!.resourceId.videoId, url: `https://youtu.be/${matches[0]!.resourceId.videoId}` }
     if (matches.length === 0) return { kind: 'not_found' }
     return { kind: 'ambiguous', detail: `${matches.length} videos match the title` }
+  }
+
+  /** Counts and comments come with `youtube.readonly`, which no channel is connected without; the days and the audience do not. */
+  readPermissions(): ReadPermissions {
+    return { statistics: [youtubeAnalyticsScope] }
   }
 
   /** View, like and comment counts from the Data API; `youtube.readonly` is enough. The Analytics day rows are read after, and never fail these. */

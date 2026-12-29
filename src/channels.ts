@@ -5,7 +5,7 @@ import { adapterFor, clock, recordEvent, resolveProviderApp, type EngineContext 
 import { storeCredential } from './credentials.js'
 import { bulkLimits, raiseLimits, type Executor } from './db/client.js'
 import {
-  channelCredentials, channels, conversationChecks, jobs, oauthStates, outgoingMessages, publishingControls, replies, whatsappLinkKeys, type ChannelKind,
+  channelCredentials, channels, conversationChecks, jobs, oauthStates, outgoingMessages, providerApps, publishingControls, replies, whatsappLinkKeys, type ChannelKind,
   type Platform,
 } from './db/schema.js'
 import { changeablePosts } from './changeable-posts.js'
@@ -13,7 +13,8 @@ import { conflict, EngineError, invalid, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import { retryAfterSeconds } from './pause.js'
 import { RateLimited, type ChannelTarget, type ConnectedAccount, type PollRules, type PostLabel, type ReplyAudience } from './platforms/types.js'
-import { likeAvailability, messageAvailability, privateReplyAvailability, replyAvailability, type MessageAvailability, type PrivateReplyRules, type ReplyAvailability } from './reply-availability.js'
+import { likeAvailability, messageAvailability, missingReads, privateReplyAvailability, replyAvailability, type MessageAvailability, type MissingReads, type PrivateReplyRules, type ReplyAvailability } from './reply-availability.js'
+import { askedScopes } from './provider-scopes.js'
 import type { LengthUnit } from './text-length.js'
 import { forgetChannelMentions } from './mentions.js'
 import { forgetChannelConversations, forgetChannelResponses } from './retention.js'
@@ -72,6 +73,8 @@ export interface ChannelView {
   likesComments: boolean
   /** The permission a like alone still needs, on a channel that can reply (Instagram linked to a Page); absent when none is missing. */
   likesPermission?: string
+  /** The permissions the app asked for and the login left out that reading all its statistics, or its comments, takes; absent when none is known to be missing. */
+  missingReads?: MissingReads
   /** Whether people's comments on a post published from here can be turned off and on (src/post-comments.ts), under the same conditions. */
   switchesComments: boolean
   /** Whether a reply sent from it can be deleted again (src/moderation.ts), under the same conditions. */
@@ -320,6 +323,9 @@ export async function listChannels(context: EngineContext, organizationId: strin
     .where(and(eq(channels.organizationId, organizationId), ids ? inArray(channels.id, ids) : undefined))
     .orderBy(channels.name)
   const now = clock(context)
+  const appIds = [...new Set(rows.flatMap(row => row.providerAppId ?? []))]
+  const settings = new Map(appIds.length ? (await context.db.select({ id: providerApps.id, settings: providerApps.settings }).from(providerApps)
+    .where(inArray(providerApps.id, appIds))).map(app => [app.id, app.settings]) : [])
   return rows.map(row => {
     const adapter = adapterFor(context, row.platform)
     const limits = adapter.limits(row.kind)
@@ -327,10 +333,11 @@ export async function listChannels(context: EngineContext, organizationId: strin
     const { available: answersPrivately, ...privateRules } = privateReplyAvailability(context, row)
     const moderates = adapter.moderates?.(row.kind) ?? true
     const liking = likeAvailability(context, row)
+    const unread = missingReads(context, row, askedScopes(row.platform, settings.get(row.providerAppId ?? '') ?? {}))
     return { id: row.id, platform: row.platform, kind: row.kind, name: row.name, externalId: row.externalId, status: row.status, ...limits,
       lengthUnit: limits.lengthUnit ?? 'characters', describesPhotos: limits.describesPhotos ?? false,
       replies: replying, privateReplies: answersPrivately ? privateRules as PrivateReplyRules : null, hidesComments: Boolean(adapter.hideComment && moderates) && replying.available,
-      likesComments: liking.available, ...(replying.available && !liking.available && liking.permission ? { likesPermission: liking.permission } : {}),
+      likesComments: liking.available, ...(replying.available && !liking.available && liking.permission ? { likesPermission: liking.permission } : {}), ...(unread ? { missingReads: unread } : {}),
       switchesComments: Boolean(adapter.setCommentsOpen && (adapter.switchesComments?.(row.kind) ?? true)) && replying.available,
       deletesReplies: Boolean(adapter.deleteReply && moderates) && replying.available, deletesPosts: [...changeablePosts(context, row, 'deletePost')?.formats ?? []],
       editsPosts: [...changeablePosts(context, row, 'editPost')?.formats ?? []], messages: messageAvailability(context, row), access: accessView(row, now) }
