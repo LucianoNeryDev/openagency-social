@@ -2192,7 +2192,11 @@ with `409 person_blocked`, and a message already waiting is `cancelled` with tha
 code as the block goes through: it does not leave even if they are unblocked a moment
 later, nor does one the worker had already claimed (`sending` until it is `cancelled`; one
 whose worker vanished stays `uncertain`, since it may have reached them). A block waits up to five seconds for what is already on its way to them, and
-answers `503` when that takes longer. A sent message can still be deleted for everyone, and a reaction taken
+answers `503` when that takes longer. What a linked account gave up on while WhatsApp's
+library was still preparing it (30 seconds for a message, 10 for a reaction or a correction)
+is never written afterwards: the last look, also at the 24 hours of an automatic answer, is
+in the same turn as the write. Such a message is tried again (`unreachable`); only one that
+was written and not answered is `uncertain`. A sent message can still be deleted for everyone, and a reaction taken
 back. The list is WhatsApp's: somebody blocked on the phone is not marked here,
 and a message written more than a minute after `blockedAt` clears it, since they
 must have been unblocked elsewhere (the minute is for clocks that disagree and
@@ -2204,7 +2208,8 @@ limit for it, but its own example refuses one with 131047, and says nothing of w
 do then. That is `409 unblock_refused`, with Meta's code and words in
 `detail.platformDetail`; the person stays blocked, and cannot write to open the 24 hours
 again. Meta's own trouble (139103, a rate limit) is a `503` instead. The reason is read from
-what Meta says of that person (`failed_users`), whatever the HTTP status. A linked account has neither limit. A block counts as done only when Meta's answer
+what Meta says of that person (`failed_users`), whatever the HTTP status. The log keeps the
+codes, not the words, which may name the person. A linked account has neither limit. A block counts as done only when Meta's answer
 names the person (else `503`). Asking twice changes
 nothing, so a `503` can be asked again; it is also the answer while the same
 person is being blocked or unblocked. Other refusals are `recipient_unknown`,

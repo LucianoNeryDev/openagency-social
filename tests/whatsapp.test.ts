@@ -228,10 +228,12 @@ describe('WhatsApp sends', () => {
     const why = (code: number, message: string) => ({ errors: [{ message, code, error_data: { details: 'Details' } }] })
     const other = { input: '+393409999999', wa_id: '393409999999', ...why(139101, 'Blocklist limit reached') }
     const { adapter } = whatsapp([envelope([other, { input: '+393401234567', wa_id: '393401234567', ...why(131047, 'Re-engagement required') }]),
-      envelope([{ input: '+393401234567', ...why(139103, 'Internal error') }]), envelope([other])])
+      envelope([{ input: '+393401234567', ...why(139103, 'Internal error') }]), envelope([why(139101, 'Blocklist limit reached'), { input: '+393401234567', ...why(131047, 'Refused for token-abc') }]), envelope([other])])
     const unblock = () => adapter.blockPerson(app, { channel: sendInput().channel, token: 'token-abc', recipientExternalId: '393401234567', blocked: false })
-    expect(await unblock()).toEqual({ kind: 'failed', retryable: false, code: 'outside_window', detail: 'Meta 131047: Re-engagement required' })
+    expect(await unblock()).toEqual({ kind: 'failed', retryable: false, code: 'outside_window', platformCode: 131047, detail: 'Meta 131047: Re-engagement required' })
     expect(await unblock()).toMatchObject({ kind: 'failed', retryable: true, detail: 'Meta 139103: Internal error' })
+    // What names nobody does not stand in for what names them, and what the request carried is not repeated.
+    expect(await unblock()).toMatchObject({ kind: 'failed', code: 'outside_window', platformCode: 131047, detail: 'Meta 131047: Refused for [redacted]' })
     // Somebody else's refusal says nothing of this person.
     expect(await unblock()).toMatchObject({ kind: 'failed', detail: status === 200 ? 'Meta did not say that it was done' : expect.stringContaining('Meta 139100') })
   })

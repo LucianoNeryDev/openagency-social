@@ -1,8 +1,9 @@
 import { z } from 'zod'
 import type { ChannelKind } from '../../db/schema.js'
+import { redactText } from '../../crypto/redact.js'
 import { EngineError, invalid } from '../../errors.js'
 import { guardRateLimit, rateLimited } from '../meta/classify.js'
-import { GraphClient, GraphError, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
+import { appSecretProof, GraphClient, GraphError, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
 import { byteLimit } from '../meta/media.js'
 import { reactionRefusal } from '../meta/messages.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from '../meta/token-expiry.js'
@@ -350,28 +351,31 @@ export class WhatsAppAdapter implements PlatformAdapter {
     if (input.channel.kind === 'whatsapp_linked' && this.options.blockLinked) return this.options.blockLinked(input)
     const recipient = recipientField(input.recipientExternalId)
     if (!app || input.channel.kind !== 'whatsapp_number' || !recipient) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    const secrets = [input.token, app.secret, appSecretProof(input.token, app.secret)]
     const asked = 'to' in recipient ? recipient.to : recipient.recipient
     const names = (person: z.infer<typeof blockedPersonSchema>) => [person.wa_id, person.user_id, person.input?.replace(/^\+/, '')].includes(asked)
-    // Only one person is asked about, so an entry that names nobody is about them.
-    const refused = (result: z.infer<typeof blockedSchema>['block_users']): BlockPersonOutcome | null => {
-      const failed = result?.failed_users?.find(person => names(person) || !(person.input ?? person.wa_id ?? person.user_id))
+    /** What the answer says of this person; null when it says nothing. */
+    const told = (result: z.infer<typeof blockedSchema>['block_users']): BlockPersonOutcome | null => {
+      const byName = result?.failed_users?.find(names)
+      if (!byName && (input.blocked ? result?.added_users : result?.removed_users)?.some(names)) return { kind: 'done' }
+      // Only one person is asked about: an entry that names nobody is about them, unless another names them.
+      const failed = byName ?? result?.failed_users?.find(person => !(person.input ?? person.wa_id ?? person.user_id))
       if (!failed) return null
       const { code = 0, message = '' } = failed.errors?.[0] ?? {}
-      const detail = `Meta ${code}: ${message}`.slice(0, 500)
-      if (code === 131047) return { kind: 'failed', retryable: false, code: 'outside_window', detail }
-      return { kind: 'failed', retryable: [130429, 131000, 139103].includes(code), code: 'rejected', detail }
+      // Meta's own words, without what the request carried.
+      const detail = redactText(`Meta ${code}: ${message}`, secrets).slice(0, 500)
+      if (code === 131047) return { kind: 'failed', retryable: false, code: 'outside_window', platformCode: code, detail }
+      return { kind: 'failed', retryable: [130429, 131000, 139103].includes(code), code: 'rejected', platformCode: code, detail }
     }
     let errorBody: unknown
     try {
       const { block_users: result } = blockedSchema.parse(await this.graph.request(input.blocked ? 'POST' : 'DELETE', `/${input.channel.externalId}/block_users`, { token: input.token, appSecret: app.secret,
         onErrorBody: (payload) => { errorBody = payload },
         json: { messaging_product: 'whatsapp', block_users: ['to' in recipient ? { user: recipient.to } : { user_id: recipient.recipient }] } }))
-      const named = (input.blocked ? result?.added_users : result?.removed_users)?.some(names)
-      return refused(result) ?? (named ? { kind: 'done' } : { kind: 'failed', retryable: true, code: 'unconfirmed', detail: 'Meta did not say that it was done' })
+      return told(result) ?? { kind: 'failed', retryable: true, code: 'unconfirmed', detail: 'Meta did not say that it was done' }
     } catch (error) {
-      const told = refused(blockedSchema.safeParse(errorBody).data?.block_users)
-      if (told) return told
-      return reactionRefusal(classifyWhatsAppSend(error))
+      const refused = told(blockedSchema.safeParse(errorBody).data?.block_users)
+      return refused?.kind === 'failed' ? refused : reactionRefusal(classifyWhatsAppSend(error))
     }
   }
 

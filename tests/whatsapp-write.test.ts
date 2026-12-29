@@ -1,0 +1,95 @@
+import { createHash } from 'node:crypto'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import type { Duplex } from 'node:stream'
+import makeWASocket, { initAuthCreds, type SignalKeyStore, type SignalRepositoryWithLIDStore, type WASocket } from 'baileys'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { relay } from '../src/platforms/whatsapp/baileys.js'
+
+// Baileys itself, connected to a server that only listens: `relay` counts on
+// when the library reads a message's extra parts, which an update could change.
+
+const recipient = '393401234567@s.whatsapp.net'
+let server: Server
+let wire: Duplex | undefined
+let socket: WASocket
+/** WebSocket frames the library wrote, and whether each left in the same turn as the last look. */
+let frames: Array<{ sameTurn: boolean }>
+let looking: boolean
+let encrypting: Promise<void>
+let encrypted: () => void
+let asked: number
+
+beforeEach(async () => {
+  frames = []
+  looking = false
+  asked = 0
+  encrypting = new Promise((resolve) => { encrypted = resolve })
+  server = createServer()
+  server.on('upgrade', (request, stream) => {
+    wire = stream
+    stream.on('error', () => {}).resume()
+    const accept = createHash('sha1').update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
+    stream.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const none = async () => null
+  const repository = {
+    lidMapping: { getLIDForPN: none, getPNForLID: none, getLIDsForPNs: none, storeLIDPNMappings: async () => {} },
+    validateSession: async () => ({ exists: true }),
+    async encryptMessage() {
+      asked++
+      await encrypting
+      return { type: 'msg', ciphertext: Buffer.from('sealed') }
+    },
+  } as unknown as SignalRepositoryWithLIDStore
+  const keys: SignalKeyStore = { get: async () => ({}), set: async () => {} }
+  const devices: Record<string, unknown> = Object.fromEntries(['393401234567', '393200000001'].map(user => [`${user}@s.whatsapp.net`, [{ user, server: 's.whatsapp.net', device: 0 }]]))
+  const quiet = { level: 'silent', child: () => quiet, trace() {}, debug() {}, info() {}, warn() {}, error() {} }
+  socket = makeWASocket({ waWebSocketUrl: `ws://127.0.0.1:${(server.address() as AddressInfo).port}`, logger: quiet, makeSignalRepository: () => repository,
+    auth: { creds: { ...initAuthCreds(), me: { id: '393200000001:7@s.whatsapp.net' } }, keys },
+    userDevicesCache: { get: async <T>(key: string) => devices[key] as T, set: async () => {}, del: async () => {}, flushAll: async () => {} } })
+  const client = socket.ws as unknown as { isOpen: boolean, socket: { send: (...args: unknown[]) => void } }
+  await vi.waitFor(() => expect(client.isOpen).toBe(true))
+  const send = client.socket.send.bind(client.socket)
+  client.socket.send = (...args) => {
+    frames.push({ sameTurn: looking })
+    send(...args)
+  }
+})
+afterEach(async () => {
+  // This server never says goodbye, which the library would wait for.
+  wire?.destroy()
+  await socket.end(undefined)
+  await new Promise(resolve => server.close(resolve))
+})
+
+/** Hands over a text whose encryption waits, and says how many frames had left by then. */
+async function sending(look: () => void) {
+  const work = relay(socket, recipient, { conversation: 'Ciao' }, '3EB0ABC', () => {
+    looking = true
+    queueMicrotask(() => { looking = false })
+    look()
+  })
+  work.catch(() => {})
+  await vi.waitFor(() => expect(asked).toBeGreaterThan(0))
+  return { work, before: frames.length }
+}
+
+it('looks for the last time once everything is prepared, in the same turn as the write', async () => {
+  const look = vi.fn()
+  const { work, before } = await sending(look)
+  expect(look).not.toHaveBeenCalled()
+  encrypted()
+  await work
+  expect(look).toHaveBeenCalledOnce()
+  expect(frames[before]).toEqual({ sameTurn: true })
+})
+
+it('writes nothing when that look says no', async () => {
+  const { work, before } = await sending(() => { throw new Error('Given up on') })
+  encrypted()
+  await expect(work).rejects.toThrow('Given up on')
+  await new Promise(resolve => setTimeout(resolve, 100))
+  expect(frames).toHaveLength(before)
+})

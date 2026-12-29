@@ -9,7 +9,7 @@ import { channels, directMessages, whatsappLinkKeys } from './db/schema.js'
 import { EngineError, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import {
-  linkedMessageId, linkedRecipientPattern, NumberRefusedError, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedReaction, type LinkedSocket,
+  linkedMessageId, linkedRecipientPattern, NumberRefusedError, type BeforeWrite, type LinkAuthStore, type LinkCloseReason, type LinkedAccount, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedReaction, type LinkedSocket,
   type LinkedStatus, type LinkedTransport, type LinkedUpload,
 } from './platforms/whatsapp/linked.js'
 import { byteLimit, exactLength } from './platforms/meta/media.js'
@@ -48,6 +48,32 @@ const maxBackoffMs = 5 * 60_000
 const replacedDelayMs = 5 * 60_000
 /** Messages written this long before the link are the person's history, which the engine leaves alone. */
 const historySlackMs = 60_000
+
+/**
+ * Has a transport write something to a person within `ms`. Once it is given up
+ * on, or `mayLeave` says no, it can no longer be written, however long its
+ * preparation still takes: who waits for it to be over (a block,
+ * src/conversation-gate.ts) can go on. `lost`: it was written, or may have been.
+ */
+async function written(ms: number, write: (beforeWrite: BeforeWrite) => Promise<void>, mayLeave: () => boolean = () => true): Promise<{ kind: 'done' } | { kind: 'refused' | 'not_written' | 'lost', detail: string }> {
+  let state: 'refused' | 'not_written' | 'lost' = 'not_written'
+  let over = false
+  const beforeWrite = () => {
+    if (over) throw new Error('Given up on before it was written')
+    if (!mayLeave()) {
+      state = 'refused'
+      throw new Error('It may no longer leave')
+    }
+    state = 'lost'
+  }
+  try {
+    await inTime(write(beforeWrite), ms)
+    return { kind: 'done' }
+  } catch (error) {
+    over = true
+    return { kind: state, detail: error instanceof Error ? error.message : 'WhatsApp did not answer' }
+  }
+}
 
 async function inTime<T>(work: Promise<T>, ms: number) {
   let timer: NodeJS.Timeout | undefined
@@ -181,7 +207,7 @@ export class WhatsAppLinks {
   private readonly codeRequests = new Map<string, number[]>()
   private stopped = false
 
-  constructor(private readonly context: EngineContext, private readonly transport: LinkedTransport, private readonly options: { pairingMs?: number } = {}) {}
+  constructor(private readonly context: EngineContext, private readonly transport: LinkedTransport, private readonly options: { pairingMs?: number, sendMs?: number } = {}) {}
 
   /** Connects every linked channel; called once, when the engine starts. */
   async start() {
@@ -258,21 +284,20 @@ export class WhatsAppLinks {
         return { kind: 'failed', retryable: true, code: 'photo_upload_failed', detail: error instanceof Error ? error.message : 'Upload failed' }
       }
     }
-    // Nothing is awaited between this look and the send: an upload may have taken minutes.
-    if (input.windowOpen?.() === false) return { kind: 'failed', retryable: false, code: 'outside_window', detail: windowEnded }
-    try {
-      await inTime(upload ? upload.deliver(input.recipientExternalId, messageId) : socket.send(input.recipientExternalId, input.text, messageId, input.quoted), sendTimeoutMs)
-    } catch (error) {
-      // It may have left: never sent again by itself.
-      return { kind: 'uncertain', code: 'response_lost', detail: error instanceof Error ? error.message : 'Send failed' }
-    }
+    // An upload, and WhatsApp's own lookups after it, may take minutes: the window is looked at as the message is written.
+    const outcome = await written(this.options.sendMs ?? sendTimeoutMs, beforeWrite => upload ? upload.deliver(input.recipientExternalId, messageId, beforeWrite)
+      : socket.send(input.recipientExternalId, input.text, messageId, beforeWrite, input.quoted), () => input.windowOpen?.() !== false)
+    if (outcome.kind === 'refused') return { kind: 'failed', retryable: false, code: 'outside_window', detail: windowEnded }
+    if (outcome.kind === 'not_written') return { kind: 'failed', retryable: true, code: 'unreachable', detail: outcome.detail }
+    // It may have left: never sent again by itself.
+    if (outcome.kind === 'lost') return { kind: 'uncertain', code: 'response_lost', detail: outcome.detail }
     if (input.readExternalIds?.length) await socket.markRead(input.recipientExternalId, input.readExternalIds).catch(() => undefined)
     return { kind: 'sent', externalId: messageId }
   }
 
   /** A linked account's reaction to a message. */
   async react(input: MessageReactionInput): Promise<MessageReactionOutcome> {
-    return this.act(input, socket => socket.react(input.recipientExternalId, input.messageExternalId, input.reaction))
+    return this.act(input, (socket, beforeWrite) => socket.react(input.recipientExternalId, input.messageExternalId, input.reaction, beforeWrite))
   }
 
   /** Deletes for everyone a message the linked account sent. */
@@ -282,28 +307,24 @@ export class WhatsAppLinks {
 
   /** Changes what a text the linked account sent says. */
   async edit(input: EditMessageInput): Promise<EditMessageOutcome> {
-    return this.act(input, socket => socket.edit(input.recipientExternalId, input.messageExternalId, input.text))
+    return this.act(input, (socket, beforeWrite) => socket.edit(input.recipientExternalId, input.messageExternalId, input.text, beforeWrite))
   }
 
   /** Blocks a person on the linked account, or takes it back. */
   async block(input: BlockPersonInput): Promise<BlockPersonOutcome> {
-    return this.act(input, socket => socket.block(input.recipientExternalId, input.blocked))
+    return this.act(input, (socket, beforeWrite) => socket.block(input.recipientExternalId, input.blocked, beforeWrite))
   }
 
   /** What changes nothing when done twice, so a lost answer can be tried again. */
-  private async act(input: Pick<MessageReactionInput, 'channel' | 'recipientExternalId'>, action: (socket: LinkedSocket) => Promise<void>): Promise<MessageReactionOutcome> {
+  private async act(input: Pick<MessageReactionInput, 'channel' | 'recipientExternalId'>, action: (socket: LinkedSocket, beforeWrite: BeforeWrite) => Promise<void>): Promise<MessageReactionOutcome> {
     if (!linkedRecipientPattern.test(input.recipientExternalId)) {
       return { kind: 'failed', retryable: false, code: 'recipient_unknown', detail: 'Not a WhatsApp address' }
     }
     const connection = this.connections.get(input.channel.id)
     const socket = connection?.open ? connection.socket : null
     if (!socket) return { kind: 'failed', retryable: true, code: 'unreachable', detail: 'WhatsApp is not connected' }
-    try {
-      await inTime(action(socket), reactTimeoutMs)
-    } catch (error) {
-      return { kind: 'failed', retryable: true, code: 'response_lost', detail: error instanceof Error ? error.message : 'WhatsApp did not answer' }
-    }
-    return { kind: 'done' }
+    const outcome = await written(reactTimeoutMs, beforeWrite => action(socket, beforeWrite))
+    return outcome.kind === 'done' ? outcome : { kind: 'failed', retryable: true, code: 'response_lost', detail: outcome.detail }
   }
 
   /** A message's file, read from WhatsApp on request: the engine keeps only where it is and its key, sealed. */

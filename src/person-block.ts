@@ -45,7 +45,8 @@ export async function setPersonBlocked(context: EngineContext, organizationId: s
     const outcome = await act(driver.app, { channel: channelTarget(channel), token: driver.token, recipientExternalId, blocked: input.blocked })
     if (outcome.kind === 'failed') {
       await recordRefusal(context, channel, outcome)
-      log('warn', 'person not blocked', { channelId: channel.id, blocked: input.blocked, code: outcome.code, detail: safeErrorDetail(outcome.detail) })
+      // The platform's words may say who the person is: they go to who asked, not here.
+      log('warn', 'person not blocked', { channelId: channel.id, blocked: input.blocked, code: outcome.code, platformCode: outcome.platformCode })
       if (!input.blocked && !outcome.retryable && (outcome.code === 'outside_window' || outcome.code === 'rejected')) {
         throw conflict('unblock_refused', 'WhatsApp did not let this person be unblocked; it may refuse once they wrote more than 24 hours ago', { platformDetail: safeErrorDetail(outcome.detail) })
       }

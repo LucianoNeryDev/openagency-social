@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { eq, sql } from 'drizzle-orm'
+import { desc, eq, sql } from 'drizzle-orm'
 import { toNodeListener } from 'h3'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DecisionModel } from '../src/answering/decision.js'
@@ -54,6 +54,8 @@ interface FakeSocket {
   edited: Array<{ recipient: string, id: string, text: string }>
   /** An edit WhatsApp has taken is answered once this settles. */
   answered: Promise<void> | null
+  /** What is written to a person is first prepared (their devices, their keys) until this settles. */
+  preparing: Promise<void> | null
   /** A message WhatsApp has taken is answered once this settles. */
   sending: Promise<void> | null
   loggedOut: boolean
@@ -67,10 +69,12 @@ interface FakeSocket {
 function fakeTransport() {
   const sockets: FakeSocket[] = []
   const transport: LinkedTransport = async (store, events) => {
-    const socket: FakeSocket = { store, events, sent: [], reads: [], photos: [], uploadFails: false, uploads: 0, uploading: null, file: null, downloads: [], reactions: [], revoked: [], blocked: [], edited: [], answered: null, sending: null, loggedOut: false, closed: false, sendFails: false, codesFor: [], code: 'ABCD2345' }
+    const socket: FakeSocket = { store, events, sent: [], reads: [], photos: [], uploadFails: false, uploads: 0, uploading: null, file: null, downloads: [], reactions: [], revoked: [], blocked: [], edited: [], answered: null, preparing: null, sending: null, loggedOut: false, closed: false, sendFails: false, codesFor: [], code: 'ABCD2345' }
     sockets.push(socket)
     return {
-      async send(recipient, text, id, quoted) {
+      async send(recipient, text, id, beforeWrite, quoted) {
+        await socket.preparing
+        beforeWrite()
         if (socket.sendFails) throw new Error('connection closed')
         socket.sent.push({ recipient, text, id, ...(quoted ? { quoted } : {}) })
         await socket.sending
@@ -79,7 +83,9 @@ function fakeTransport() {
         if (socket.uploadFails) throw new Error('media host unreachable')
         socket.uploads++
         await socket.uploading
-        return { async deliver(recipient, id) {
+        return { async deliver(recipient, id, beforeWrite) {
+          await socket.preparing
+          beforeWrite()
           if (socket.sendFails) throw new Error('connection closed')
           socket.photos.push({ recipient, id, ...photo })
         } }
@@ -90,7 +96,9 @@ function fakeTransport() {
         return socket.file && new Blob([new Uint8Array(socket.file)]).stream()
       },
       async markRead(_recipient, ids) { socket.reads.push(...ids) },
-      async react(recipient, id, emoji) {
+      async react(recipient, id, emoji, beforeWrite) {
+        await socket.preparing
+        beforeWrite()
         if (socket.sendFails) throw new Error('connection closed')
         socket.reactions.push({ recipient, id, emoji })
       },
@@ -98,12 +106,16 @@ function fakeTransport() {
         if (socket.sendFails) throw new Error('connection closed')
         socket.revoked.push({ recipient, id })
       },
-      async edit(recipient, id, text) {
+      async edit(recipient, id, text, beforeWrite) {
+        await socket.preparing
+        beforeWrite()
         if (socket.sendFails) throw new Error('connection closed')
         socket.edited.push({ recipient, id, text })
         await socket.answered
       },
-      async block(recipient, blocked) {
+      async block(recipient, blocked, beforeWrite) {
+        await socket.preparing
+        beforeWrite()
         if (socket.sendFails) throw new Error('connection closed')
         socket.blocked.push({ recipient, blocked })
         await socket.answered
@@ -788,6 +800,40 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect(socket.reactions).toEqual([])
   })
 
+  it('never writes later what it gave up on before it was written', async () => {
+    links = new WhatsAppLinks(context, fake.transport, { sendMs: 200 })
+    context.whatsappLinks = links
+    const { socket } = await link()
+    await deliver(socket, message('Compra follower!'))
+    const { id } = (await listConversations(context, org, { limit: 10 })).conversations[0]!
+    const block = (blocked: boolean) => setPersonBlocked(context, org, id, { blocked, byUserId: 'user-1' })
+    const outgoing = async () => (await db.select().from(outgoingMessages).orderBy(desc(outgoingMessages.createdAt)))[0]!
+
+    let prepared = () => {}
+    socket.preparing = new Promise<void>((resolve) => { prepared = resolve })
+    await submitMessage(context, org, submission(id, 'Lenta'))
+    await runMessages(context)
+    // Nobody has it: it is tried again, unless they are blocked first.
+    expect(await outgoing()).toMatchObject({ state: 'queued', errorCode: 'unreachable' })
+    const slow = socket.preparing
+    socket.preparing = null
+    await block(true)
+    await block(false)
+    expect(await outgoing()).toMatchObject({ state: 'cancelled', errorCode: 'person_blocked' })
+    prepared()
+    await slow
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(socket.sent).toEqual([])
+
+    // Written, and never answered: it may have reached them.
+    advance(1_000)
+    socket.sending = new Promise<void>(() => {})
+    await submitMessage(context, org, submission(id, 'Partita'))
+    await runMessages(context)
+    expect(await outgoing()).toMatchObject({ state: 'uncertain', errorCode: 'response_lost' })
+    expect(socket.sent).toHaveLength(1)
+  })
+
   it.each([
     ['edited', 'Siete aperti lunedì?'],
     ['deleted', null],
@@ -904,6 +950,27 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
       advance(2_000)
     })
     expect(await sending!).toMatchObject({ kind: 'failed', code: 'outside_window' })
+    expect((await db.select().from(outgoingMessages))[0]).toMatchObject({ state: 'failed', errorCode: 'outside_window' })
+    expect(socket.sent).toEqual([])
+  })
+
+  it('sends no automatic answer whose 24 hours end while WhatsApp prepares it', async () => {
+    const { socket } = await link()
+    const { draft, send } = await answered(socket)
+    advance(61_000)
+    const answer = { ...submission(send.conversationId, draft.draftText!), sendAt: send.sendAt.toISOString() }
+    await submitMessage(context, org, { ...answer, approvedVia: 'automation', draftId: draft.id })
+    advance(1_000)
+    await db.update(conversations).set({ lastInboundAt: new Date(now.getTime() - 24 * 60 * 60_000 + 1_000) }).where(eq(conversations.id, send.conversationId))
+    let prepared = () => {}
+    let asked = false
+    const preparing = new Promise<void>((resolve) => { prepared = resolve })
+    socket.preparing = { then: (...args: Parameters<Promise<void>['then']>) => { asked = true; return preparing.then(...args) } } as Promise<void>
+    const sending = runMessages(context)
+    await vi.waitFor(() => expect(asked).toBe(true))
+    advance(2_000)
+    prepared()
+    await sending
     expect((await db.select().from(outgoingMessages))[0]).toMatchObject({ state: 'failed', errorCode: 'outside_window' })
     expect(socket.sent).toEqual([])
   })

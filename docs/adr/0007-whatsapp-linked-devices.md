@@ -59,3 +59,6 @@ offers to third parties.
   long as the message; one WhatsApp no longer has is gone.
 - Sends are one text or one photo. An uncertain one is left to a person: there is no
   conversation to read back.
+- The last check before a send runs when Baileys reads the message's extra nodes, its
+  only hook after its own lookups. `tests/whatsapp-write.test.ts` runs the library itself
+  and fails if an update moves that.

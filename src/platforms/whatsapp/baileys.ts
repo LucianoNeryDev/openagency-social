@@ -1,14 +1,14 @@
 import { Readable } from 'node:stream'
 import makeWASocket, {
-  BufferJSON, DisconnectReason, downloadContentFromMessage, getContentType, initAuthCreds, isJidGroup, isJidNewsletter, isLidUser, isPnUser, jidDecode, jidNormalizedUser,
+  BufferJSON, DisconnectReason, downloadContentFromMessage, generateMessageIDV2, generateWAMessage, getContentType, initAuthCreds, isJidGroup, isJidNewsletter, isLidUser, isPnUser, jidDecode, jidNormalizedUser,
   makeCacheableSignalKeyStore, normalizeMessageContent, prepareWAMessageMedia, proto, toNumber, WAMessageStatus, WAMessageStubType, type AuthenticationCreds, type SignalDataSet,
-  type SignalDataTypeMap, type SignalKeyStore, type WAMessage,
+  type AnyMessageContent, type BinaryNode, type SignalDataTypeMap, type SignalKeyStore, type WAMessage, type WASocket,
 } from 'baileys'
 import type { DeliveryStatus, MessageAttachment } from '../../db/schema.js'
 import { errorFields, log } from '../../log.js'
 import { contactsAttachment, placeAttachment, vcardPhones } from '../message-labels.js'
 import { emojiOf, type MessageFile, type QuotedMessage } from '../types.js'
-import { linkedMediaId, NumberRefusedError, type LinkAuthStore, type LinkCloseReason, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedReaction, type LinkedStatus, type LinkedTransport } from './linked.js'
+import { linkedMediaId, NumberRefusedError, type BeforeWrite, type LinkAuthStore, type LinkCloseReason, type LinkedChange, type LinkedMedia, type LinkedMessage, type LinkedReaction, type LinkedStatus, type LinkedTransport } from './linked.js'
 
 // The linked-device protocol, through Baileys. It is not an official WhatsApp
 // API (ADR 0007). Everything received here is untrusted third-party content.
@@ -236,6 +236,20 @@ function closeReason(error: unknown): LinkCloseReason {
 
 const address = (recipient: string) => recipient.includes('@') ? recipient : `${recipient}@s.whatsapp.net`
 
+/**
+ * Sends to a person, with `beforeWrite` called as Baileys puts the finished
+ * message on the wire. Before that it looks up the person's devices and keys,
+ * which can take as long as WhatsApp does. The extra parts of a message are
+ * the only thing of ours it reads after its last wait: none is given, and
+ * their being read is the moment (tests/whatsapp-write.test.ts holds the
+ * library to it). `socket.sendMessage` does not take them, so the message is
+ * made here as it does.
+ */
+export async function relay(socket: Pick<WASocket, 'relayMessage'>, jid: string, message: proto.IMessage, messageId: string, beforeWrite: BeforeWrite, edit = false) {
+  const moment = { length: 1, * [Symbol.iterator]() { beforeWrite() } } as unknown as BinaryNode[]
+  await socket.relayMessage(jid, message, { messageId, additionalNodes: moment, ...(edit ? { additionalAttributes: { edit: '1' } } : {}) })
+}
+
 export const baileysTransport: LinkedTransport = async (store, events) => {
   const { creds, keys, saveCreds } = await authState(store)
   const sent = new Map<string, proto.IMessage>()
@@ -287,21 +301,26 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
     sent.set(messageId, message)
     if (sent.size > maxRemembered) sent.delete(sent.keys().next().value!)
   }
+  /** The message as `socket.sendMessage` makes it. */
+  const made = async (jid: string, content: AnyMessageContent, options: { messageId?: string, quoted?: WAMessage } = {}) => {
+    const { key, message } = await generateWAMessage(jid, content, { userJid: creds.me!.id, logger: quiet, upload: socket.waUploadToServer, messageId: generateMessageIDV2(socket.user?.id), ...options })
+    return { id: key.id!, message: message! }
+  }
   return {
-    async send(recipient, text, messageId, quoted) {
+    async send(recipient, text, messageId, beforeWrite, quoted) {
       const jid = address(recipient)
-      remember(messageId, { conversation: text })
-      const sent = await socket.sendMessage(jid, { text }, { messageId, ...(quoted ? { quoted: { key: { remoteJid: jid, id: quoted.externalId, fromMe: quoted.fromChannel }, message: quotedContent(quoted) } } : {}) })
+      const { message } = await made(jid, { text }, { messageId, ...(quoted ? { quoted: { key: { remoteJid: jid, id: quoted.externalId, fromMe: quoted.fromChannel }, message: quotedContent(quoted) } } : {}) })
       // What a device that missed it asks for again: the message with its quote.
-      if (sent?.message) remember(messageId, sent.message)
+      remember(messageId, message)
+      await relay(socket, jid, message, messageId, beforeWrite)
     },
     async upload(file) {
       const message = await prepareWAMessageMedia({ ...uploadContent(file), mimetype: file.mimeType,
         ...(file.width && file.height ? { width: file.width, height: file.height } : {}) }, { upload: socket.waUploadToServer, logger: quiet })
       return {
-        async deliver(recipient, messageId) {
+        async deliver(recipient, messageId, beforeWrite) {
           remember(messageId, message)
-          await socket.relayMessage(address(recipient), message, { messageId })
+          await relay(socket, address(recipient), message, messageId, beforeWrite)
         },
       }
     },
@@ -319,23 +338,30 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
     async markRead(recipient, messageIds) {
       await socket.readMessages(messageIds.map(id => ({ remoteJid: address(recipient), id, fromMe: false })))
     },
-    async react(recipient, messageId, emoji) {
+    async react(recipient, messageId, emoji, beforeWrite) {
       const jid = address(recipient)
       // An empty text is how WhatsApp takes a reaction away.
-      await socket.sendMessage(jid, { react: { text: emoji ?? '', key: { remoteJid: jid, id: messageId, fromMe: false } } })
+      const { id, message } = await made(jid, { react: { text: emoji ?? '', key: { remoteJid: jid, id: messageId, fromMe: false } } })
+      await relay(socket, jid, message, id, beforeWrite)
     },
     async revoke(recipient, messageId) {
       const jid = address(recipient)
       await socket.sendMessage(jid, { delete: { remoteJid: jid, id: messageId, fromMe: true } })
     },
-    async edit(recipient, messageId, text) {
+    async edit(recipient, messageId, text, beforeWrite) {
       const jid = address(recipient)
-      const sent = await socket.sendMessage(jid, { text, edit: { remoteJid: jid, id: messageId, fromMe: true } })
+      const { id, message } = await made(jid, { text, edit: { remoteJid: jid, id: messageId, fromMe: true } })
       // The correction is a message of its own to a device that missed it.
-      if (sent?.key.id && sent.message) remember(sent.key.id, sent.message)
+      remember(id, message)
+      await relay(socket, jid, message, id, beforeWrite, true)
     },
-    async block(recipient, blocked) {
-      await socket.updateBlockStatus(address(recipient), blocked ? 'block' : 'unblock')
+    async block(recipient, blocked, beforeWrite) {
+      const jid = address(recipient)
+      // The library asks for the person's other address first: asked for here, it is at hand when the request is made.
+      const { lidMapping } = socket.signalRepository
+      await (isLidUser(jid) ? lidMapping.getPNForLID(jid) : lidMapping.getLIDForPN(jid))
+      beforeWrite()
+      await socket.updateBlockStatus(jid, blocked ? 'block' : 'unblock')
     },
     async requestCode(phone) {
       try {

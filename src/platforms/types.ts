@@ -740,7 +740,10 @@ export interface BlockPersonInput {
   blocked: boolean
 }
 /** The same twice changes nothing: never `uncertain`. `outside_window`: they wrote too long ago for the platform to block them. */
-export type BlockPersonOutcome = HideCommentOutcome
+export type BlockPersonOutcome = Exclude<HideCommentOutcome, { kind: 'failed' }> | Extract<HideCommentOutcome, { kind: 'failed' }> & {
+  /** The platform's own number for the refusal, for the log: its words may name the person. */
+  platformCode?: number
+}
 
 export interface DeleteReplyInput {
   channel: ChannelTarget
