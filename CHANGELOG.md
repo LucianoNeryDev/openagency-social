@@ -12,6 +12,10 @@
   No migration and no new permission. Not yet tried on a live account.
 - A channel says which permission liking comments still needs (`likesPermission`,
   [docs](docs/api.md)), so a dashboard can tell it from a platform without likes. No migration.
+- **The text of a sent reply can be changed** on Facebook Pages and YouTube
+  (`POST /v1/tenants/:org/replies/:requestKey/edit`, [docs](docs/api.md#editing-a-reply)),
+  as with a comment of one's own; `editsReplies` says which channels take it. No migration
+  and no new permission. Not yet tried on a live account.
 - **A channel says which permissions its login left out** of those reading its statistics
   and comments takes (`missingReads`, [docs](docs/api.md)), so a dashboard can say why
   numbers or comments are missing. No migration and no new permission.

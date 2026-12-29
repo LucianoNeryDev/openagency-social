@@ -39,6 +39,13 @@ export function replyAvailability(context: EngineContext, channel: AvailabilityC
   return availability(channel, rules, [adapter?.messageRules?.(channel.kind)?.permission, adapter?.likePermission?.(channel.kind)])
 }
 
+/** Whether the text of a reply sent on a channel can be changed: where the platform has it, while replies are available. */
+export function replyEditAvailability(context: EngineContext, channel: AvailabilityChannel): ReplyAvailability {
+  const adapter = context.adapters.get(channel.platform)
+  if (!channel.providerAppId || !adapter?.editReply || adapter.editsReplies?.(channel.kind) === false) return { available: false, reason: 'not_supported' }
+  return replyAvailability(context, channel)
+}
+
 /** Whether the account can like comments on a channel: where the platform has it, while it can reply, and with the like's own permission where there is one. */
 export function likeAvailability(context: EngineContext, channel: AvailabilityChannel): ReplyAvailability {
   const adapter = context.adapters.get(channel.platform)

@@ -14,9 +14,10 @@ import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
 import { messageFits } from './messages.js'
 import { normalizeReplyText, pickOwnReply } from './platforms/reply-match.js'
-import { BrowserBlocked, RateLimited, type FindReplyOutcome, type ReplyOutcome } from './platforms/types.js'
+import { BrowserBlocked, RateLimited, type FindReplyOutcome, type ReplyOutcome, type ReplyRules } from './platforms/types.js'
 import { textLength } from './text-length.js'
 import { permissionName, privateReplyAvailability, replyAvailability } from './reply-availability.js'
+import { storedText } from './responses.js'
 import { changeChannelStatus, emitReplyOutcome } from './webhooks.js'
 import { replyDigest } from './digests.js'
 import { approvalFields, approvalRefinement, approvalRefinementMessage, checkAutomation, recheckAutomation } from './answering/drafts.js'
@@ -104,6 +105,7 @@ export function replyRequestKey(organizationId: string, replyId: string, revisio
 
 const identifier = dashboardIdentifier
 export const externalId = z.string().min(1).max(200).regex(/^[A-Za-z0-9._:-]+$/)
+export const replyTextSchema = z.string().min(1).max(20_000).refine(value => value.trim() === value, 'must be trimmed')
 export const replySubmissionSchema = z.strictObject({
   requestKey: hex64,
   replyId: identifier,
@@ -112,7 +114,7 @@ export const replySubmissionSchema = z.strictObject({
   jobId: z.uuid(),
   parentExternalId: externalId,
   // Already trimmed by the dashboard: the digest covers the exact text.
-  text: z.string().min(1).max(20_000).refine(value => value.trim() === value, 'must be trimmed'),
+  text: replyTextSchema,
   /** A direct message to whoever wrote the comment, in place of a reply under it. */
   private: z.literal(true).optional(),
   approvedByUserId: identifier,
@@ -265,6 +267,27 @@ async function settleSent(executor: Executor, id: string, values: Partial<typeof
   }
 }
 
+/** A public reply longer than the platform takes is refused before anything is sent. */
+export function checkReplyLength(rules: ReplyRules, text: string) {
+  if (textLength(text, rules.lengthUnit ?? 'characters') > rules.maxLength) {
+    throw new EngineError(400, 'text_too_long', `Replies on this channel are at most ${rules.maxLength} characters`, { maxLength: rules.maxLength })
+  }
+}
+
+/**
+ * R051/R125: no two public replies with the same exact text in one
+ * organization on the same platform (spam policy): neither the text another
+ * was approved with, nor the one it was given since. `except`: the reply being edited.
+ */
+export async function refuseRepeated(executor: Executor, organizationId: string, platform: Platform, text: string, except?: string) {
+  if (!isCappedReplyPlatform(platform)) return
+  const [repeat] = await executor.select({ id: replies.id }).from(replies).innerJoin(channels, eq(channels.id, replies.channelId))
+    .leftJoin(postResponses, and(eq(postResponses.channelId, replies.channelId), eq(postResponses.externalId, replies.platformReplyId)))
+    .where(and(eq(replies.organizationId, organizationId), eq(channels.platform, platform), eq(replies.private, false),
+      or(eq(replies.text, text), eq(postResponses.text, storedText(text))), inArray(replies.state, ['queued', 'sending', 'uncertain', 'sent']), except ? ne(replies.id, except) : undefined)).limit(1)
+  if (repeat) throw conflict('duplicate_text', 'This exact reply text was already sent or queued for this organization')
+}
+
 /**
  * Accepts an approved reply revision, once. Recomputes the digest and the
  * request key, then checks under the tenant's controls lock what the engine
@@ -326,9 +349,7 @@ export async function submitReply(context: EngineContext, organizationId: string
       if (!messageFits(inPrivate, input.text)) {
         throw new EngineError(400, 'text_too_long', `Private replies on this channel are at most ${inPrivate.maxLength} ${inPrivate.unit}`, { maxLength: inPrivate.maxLength, unit: inPrivate.unit })
       }
-    } else if (textLength(input.text, rules.lengthUnit ?? 'characters') > rules.maxLength) {
-      throw new EngineError(400, 'text_too_long', `Replies on this channel are at most ${rules.maxLength} characters`, { maxLength: rules.maxLength })
-    }
+    } else checkReplyLength(rules, input.text)
     await lockControls(transaction, organizationId)
     const controls = await readPublishing(transaction, organizationId)
     if (controls.paused || controls.pausedChannelIds.includes(channel.id)) throw conflict('paused', 'Publishing is paused')
@@ -345,13 +366,7 @@ export async function submitReply(context: EngineContext, organizationId: string
     // Counted under a lock per channel, and per provider app on YouTube, so concurrent submissions cannot both pass.
     await advisoryLock(transaction, `reply-channel:${channel.id}`)
     if (inPrivate?.available) await checkPrivateReply(transaction, channel.id, input.parentExternalId, sendAt, inPrivate.withinDays)
-    // R051/R125: no two public replies with the same exact text in one organization on the same platform (spam policy).
-    if (!input.private && isCappedReplyPlatform(channel.platform)) {
-      const [repeat] = await transaction.select({ id: replies.id }).from(replies).innerJoin(channels, eq(channels.id, replies.channelId))
-        .where(and(eq(replies.organizationId, organizationId), eq(channels.platform, channel.platform), eq(replies.private, false),
-          eq(replies.text, input.text), inArray(replies.state, ['queued', 'sending', 'uncertain', 'sent']))).limit(1)
-      if (repeat) throw conflict('duplicate_text', 'This exact reply text was already sent or queued for this organization')
-    }
+    if (!input.private) await refuseRepeated(transaction, organizationId, channel.platform, input.text)
     const capped = !inPrivate?.available && !channel.browserAccountId && isCappedReplyPlatform(channel.platform)
     const [recent] = await transaction.select({
       hour: sql<number>`count(*) filter (where ${replies.sendAt} > ${new Date(sendAt.getTime() - hourMs)})::int`, day: sql<number>`count(*)::int`,
