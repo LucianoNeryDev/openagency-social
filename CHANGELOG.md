@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Telegram channels** (`telegram_channel`), free and without an app to register or a review:
+  `POST /v1/tenants/:org/telegram/channels` with the token of a bot the owner makes and adds
+  to the channel as an administrator ([docs](docs/api.md#telegram),
+  [platform access](docs/platform-access.md#telegram)). Posts with text, photos, videos, albums
+  and polls; comments, read and answered in the channel's discussion group; messages people
+  write to the bot, or to the channel; subscribers, reactions and votes (Telegram tells a bot no
+  views); posts and answers can be corrected and deleted. Telegram tells a bot each thing once,
+  so the engine waits for the news itself, with no public address, and keeps posts and comments
+  for 90 days (`telegram_posts`, `telegram_comments`). `captionMaxLength` on a channel is the
+  longest text beside photos or videos, `poll.questionMaxLength` the longest question. Migration
+  `0068_telegram`. Not yet tried on a live channel.
+- **The log no longer repeats the values of a failed database query**, which could be a
+  person's message.
 - **Which of the co-authors an Instagram post invited accepted** can be read
   (`GET /v1/jobs/:id/collaborators`, `tellsCollaborators`,
   [docs](docs/api.md#collaborators-on-instagram)), for accounts connected through a Facebook

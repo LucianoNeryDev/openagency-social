@@ -23,6 +23,9 @@ import { MetaAdapter } from './platforms/meta/adapter.js'
 import { WhatsAppAdapter } from './platforms/whatsapp/adapter.js'
 import { baileysTransport } from './platforms/whatsapp/baileys.js'
 import { WhatsAppLinks } from './whatsapp-links.js'
+import { TelegramAdapter } from './platforms/telegram/adapter.js'
+import { DatabaseTelegramStore } from './telegram-store.js'
+import { TelegramUpdates } from './telegram-updates.js'
 import { TikTokAdapter, withBrowser as tiktokWithBrowser } from './platforms/tiktok/adapter.js'
 import { YoutubeAdapter } from './platforms/youtube/adapter.js'
 import { YoutubeReadShare } from './budget.js'
@@ -51,6 +54,8 @@ const runner = config.runner ? new RunnerClient(config.runner) : undefined
 const threads = new ThreadsAdapter(config.threads.redirectUri ? { redirectUri: config.threads.redirectUri } : {})
 const linkedin = new LinkedInAdapter({ version: config.linkedin.version, linkPreview: createLinkPreviewReader(), ...(config.linkedin.redirectUri ? { redirectUri: config.linkedin.redirectUri } : {}) })
 const tiktok = new TikTokAdapter(config.tiktok.redirectUri ? { redirectUri: config.tiktok.redirectUri } : {})
+const telegram = new TelegramAdapter({ store: new DatabaseTelegramStore(db), readerProblem: (channelId): string | null => context.telegramUpdates?.problem(channelId) ?? null,
+  onRecordFailed: (channelId, error) => log('error', 'telegram message sent but not kept', { channelId, ...errorFields(error) }) })
 const context: EngineContext = {
   db,
   ...(runner ? { runner } : {}),
@@ -70,6 +75,7 @@ const context: EngineContext = {
     ['youtube', new YoutubeAdapter({ ...(config.google.redirectUri ? { redirectUri: config.google.redirectUri } : {}), reserve: youtubeShare.reserver() })],
     ['google_business', new GoogleBusinessAdapter(config.googleBusiness.redirectUri ? { redirectUri: config.googleBusiness.redirectUri } : {})],
     ['bluesky', new BlueskyAdapter()],
+    ['telegram', telegram],
     ['threads', threads],
     ['linkedin', linkedin],
     ['tiktok', tiktok],
@@ -89,6 +95,9 @@ const context: EngineContext = {
 // Accounts linked by QR code connect from the engine itself (ADR 0007).
 const whatsappLinks = new WhatsAppLinks(context, baileysTransport)
 context.whatsappLinks = whatsappLinks
+// Telegram tells a channel's bot its news once: the engine waits for it.
+const telegramUpdates = new TelegramUpdates(context, telegram)
+context.telegramUpdates = telegramUpdates
 
 void checkPublicMediaUrl(config.publicMediaUrl)
 const worker = new Worker(context, config.worker)
@@ -100,6 +109,7 @@ server.listen(config.port, config.host, () => log('info', 'engine listening', { 
 
 if (config.worker.enabled) worker.start()
 void whatsappLinks.start().catch((error: unknown) => log('error', 'whatsapp links did not start', errorFields(error)))
+void telegramUpdates.start()
 // Events to the control plane, after the commits that queued them (ADR 0005).
 const controlEvents = config.controlPlaneEventsUrl
   ? new ControlEventSender(context, { url: config.controlPlaneEventsUrl, key: controlEventKey(config.serviceToken) }) : undefined
@@ -117,6 +127,7 @@ async function shutdown(reason: string, exitCode = 0) {
     server.close()
     await worker.stop(config.worker.shutdownGraceMs)
     await whatsappLinks.stop()
+    await telegramUpdates.stop()
     await controlEvents?.stop()
     await pool.end()
     await engineLock?.release()

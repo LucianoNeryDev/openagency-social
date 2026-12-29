@@ -17,7 +17,7 @@ import { likeAvailability, messageAvailability, missingReads, privateReplyAvaila
 import { askedScopes } from './provider-scopes.js'
 import type { LengthUnit } from './text-length.js'
 import { forgetChannelMentions } from './mentions.js'
-import { forgetChannelConversations, forgetChannelResponses } from './retention.js'
+import { forgetChannelConversations, forgetChannelResponses, forgetTelegramChannel } from './retention.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
 
 const stateLifetimeMs = 10 * 60_000
@@ -33,6 +33,8 @@ export interface ChannelView {
   status: string
   /** The longest post text, counted in `lengthUnit`. */
   maxLength: number
+  /** The longest text beside photos or videos, where that is shorter. */
+  captionMaxLength?: number
   maxMedia: number
   lengthUnit: LengthUnit
   /** The longest `title` setting, where the kind takes one. */
@@ -283,6 +285,8 @@ const platformKinds: Record<Platform, readonly ChannelKind[]> = {
   whatsapp: ['whatsapp_number'],
   // Connected with an app password (src/bluesky.ts), never imported.
   bluesky: [],
+  // Connected with a bot's token (src/telegram.ts), never imported.
+  telegram: [],
   google_business: ['google_location'],
 }
 
@@ -375,12 +379,15 @@ export async function disableChannel(context: EngineContext, organizationId: str
     await forgetChannelResponses(transaction, channelId)
     await forgetChannelConversations(transaction, channelId)
     await forgetChannelMentions(transaction, channelId)
+    await forgetTelegramChannel(transaction, channelId)
     await changeChannelStatus(transaction, channelId, 'disabled', 'disabled', clock(context))
     await recordEvent(transaction, { organizationId, kind: 'channel.disabled', channelId })
-    return { disabled: true, linked: channel.kind === 'whatsapp_linked' }
+    return { disabled: true, linked: channel.kind === 'whatsapp_linked', bot: channel.kind === 'telegram_channel' }
   })
   // A linked WhatsApp is also removed from the account, and its session deleted.
   if (result.linked) await context.whatsappLinks?.unlink(channelId)
+  // Nothing more is asked with the bot's token.
+  if (result.bot) await context.telegramUpdates?.refresh()
   return { disabled: result.disabled }
 }
 

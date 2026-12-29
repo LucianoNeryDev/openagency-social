@@ -66,6 +66,7 @@ export const platformDomains: Record<Platform, readonly string[]> = {
   pinterest: ['pinterest.com'],
   reddit: ['reddit.com'],
   bluesky: ['bsky.app'],
+  telegram: ['t.me', 'telegram.me'],
   google_business: ['google.com', 'g.page', 'maps.app.goo.gl'],
 }
 

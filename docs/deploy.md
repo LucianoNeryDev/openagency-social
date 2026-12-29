@@ -174,6 +174,7 @@ small batches, the rest in one transaction allowed 5 minutes a statement
 | Post metric days (YouTube Analytics) | 400 days | — |
 | Channel metric samples | 400 days | — |
 | Comments and the brand's replies | 180 days after the post's `publishAt` | — |
+| What Telegram told of a channel's posts and their comments (`telegram_posts`, `telegram_comments`) | 90 days after it came out, and until the channel is disconnected | — |
 | Direct messages and conversations | 180 days after the message (the conversation's last one) | — |
 | Posts of others that mention an account | 180 days after they came out | — |
 | Reviews on Google | 180 days after they came out, and 29 days after they were last read | — |

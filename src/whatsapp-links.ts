@@ -3,10 +3,9 @@ import { and, eq, ne, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { recordAccess } from './access.js'
 import { clock, recordEvent, type EngineContext } from './context.js'
-import { queueControlEvent } from './control-events.js'
 import { openToken, sealToken } from './crypto/envelope.js'
 import type { Executor } from './db/client.js'
-import { channels, conversations, directMessages, whatsappLinkKeys } from './db/schema.js'
+import { channels, whatsappLinkKeys } from './db/schema.js'
 import { EngineError, notFound } from './errors.js'
 import { errorFields, log } from './log.js'
 import {
@@ -17,7 +16,7 @@ import { byteLimit, exactLength } from './platforms/meta/media.js'
 import { applyChanges, applyPersonReactions } from './message-changes.js'
 import type { DeleteMessageInput, DeleteMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
-import { applyStatuses, findConversation, storeChange } from './whatsapp.js'
+import { applyStatuses, storeChange, storeOwnMessage } from './whatsapp.js'
 
 // WhatsApp accounts linked by QR code or phone number (ADR 0007): the pairing a person
 // watches, one live connection per linked channel, and what arrives on it.
@@ -543,27 +542,7 @@ export class WhatsAppLinks {
     if (inbound.length) {
       await storeChange(this.context, channel, { businessAccountId: '', phoneNumberId: channel.externalId, messages: inbound, statuses: [] })
     }
-    for (const message of recent.filter(message => message.fromMe)) await this.storeOwn(channel, message)
-  }
-
-  /**
-   * A message written on the phone, in a conversation the engine holds: the
-   * thread shows it, and the answering step sees that a person answered.
-   */
-  private async storeOwn(channel: Channel, message: LinkedMessage) {
-    await this.context.db.transaction(async transaction => {
-      const now = clock(this.context)
-      const conversation = await findConversation(transaction, channel.id, message.customer)
-      if (!conversation) return
-      const inserted = await transaction.insert(directMessages).values({ organizationId: channel.organizationId, channelId: channel.id,
-        conversationId: conversation.id, externalId: message.externalId, direction: 'out', text: message.text, attachments: message.attachments,
-        linkedMedia: message.linkedMedia ?? null, replyToExternalId: message.replyToExternalId ?? null, sentAt: message.sentAt, firstSeenAt: now })
-        .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning({ id: directMessages.id })
-      if (!inserted.length) return
-      await transaction.update(conversations).set({ lastMessageAt: sql`greatest(${conversations.lastMessageAt}, ${message.sentAt}::timestamptz)`, updatedAt: now })
-        .where(eq(conversations.id, conversation.id))
-      await queueControlEvent(transaction, 'messages.changed', channel.organizationId, now)
-    })
+    for (const message of recent.filter(message => message.fromMe)) await storeOwnMessage(this.context, channel, message)
   }
 
   private async reported(connection: Connection, found: LinkedStatus[]) {

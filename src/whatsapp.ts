@@ -89,6 +89,8 @@ export async function findConversation(executor: Executor, channelId: string, cu
  */
 export async function storeChange(context: EngineContext, channel: Channel, change: WhatsAppChange) {
   const now = clock(context)
+  // Telegram's bots are told of messages in the same way (src/telegram-updates.ts).
+  const platform = channel.platform === 'telegram' ? 'telegram' as const : 'whatsapp' as const
   const horizon = now.getTime() - messagesRetentionMs
   const byPerson = new Map<string, WhatsAppInbound[]>()
   for (const message of change.messages) {
@@ -112,7 +114,7 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
       const [conversation] = existing
         ? await transaction.update(conversations).set({ ...participant, updatedTime: sql`greatest(${conversations.updatedTime}, ${newest}::timestamptz)`, updatedAt: now })
           .where(eq(conversations.id, existing.id)).returning()
-        : await transaction.insert(conversations).values({ organizationId: channel.organizationId, channelId: channel.id, platform: 'whatsapp',
+        : await transaction.insert(conversations).values({ organizationId: channel.organizationId, channelId: channel.id, platform,
           externalId: customer.userId ?? customer.phone!, participantExternalId: customer.phone ?? customer.userId, participantName: customer.name,
           participantUsername: customer.username, updatedTime: newest, lastInboundAt: null, lastMessageAt: newest, createdAt: now, updatedAt: now })
           .onConflictDoUpdate({ target: [conversations.channelId, conversations.externalId], set: { updatedAt: now } }).returning()
@@ -128,15 +130,36 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
       }).where(eq(conversations.id, conversation!.id)).returning()
       const received = [...inserted].sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime())
       await emitWebhookEvents(transaction, { organizationId: channel.organizationId, type: 'message.received', channelId: channel.id, occurredAt: now,
-        items: received.map(message => ({ channelId: channel.id, conversationId: updated!.id, messageId: message.id, platform: 'whatsapp',
+        items: received.map(message => ({ channelId: channel.id, conversationId: updated!.id, messageId: message.id, platform,
           participant: { name: updated!.participantName, username: updated!.participantUsername }, text: message.text, attachments: message.attachments,
           sentAt: message.sentAt.toISOString() })) })
-      // A linked account's messages come to the engine alone: the dashboard is told to read them (Cloud API notifications pass through it).
-      if (channel.kind === 'whatsapp_linked') await queueControlEvent(transaction, 'messages.changed', channel.organizationId, now)
+      // A linked account's messages, and a bot's, come to the engine alone: the dashboard is told to read them (Cloud API notifications pass through it).
+      if (channel.kind !== 'whatsapp_number') await queueControlEvent(transaction, 'messages.changed', channel.organizationId, now)
       return inserted.length
     })
   }
   return stored
+}
+
+/**
+ * A message written outside the engine, on the phone of a linked account or by
+ * another administrator of a Telegram channel, in a conversation the engine
+ * holds: the thread shows it, and the answering step sees that a person answered.
+ */
+export async function storeOwnMessage(context: EngineContext, channel: Channel, message: WhatsAppInbound) {
+  await context.db.transaction(async transaction => {
+    const now = clock(context)
+    const conversation = await findConversation(transaction, channel.id, message.customer)
+    if (!conversation) return
+    const inserted = await transaction.insert(directMessages).values({ organizationId: channel.organizationId, channelId: channel.id,
+      conversationId: conversation.id, externalId: message.externalId, direction: 'out', text: message.text, attachments: message.attachments,
+      linkedMedia: message.linkedMedia ?? null, replyToExternalId: message.replyToExternalId ?? null, sentAt: message.sentAt, firstSeenAt: now })
+      .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning({ id: directMessages.id })
+    if (!inserted.length) return
+    await transaction.update(conversations).set({ lastMessageAt: sql`greatest(${conversations.lastMessageAt}, ${message.sentAt}::timestamptz)`, updatedAt: now })
+      .where(eq(conversations.id, conversation.id))
+    await queueControlEvent(transaction, 'messages.changed', channel.organizationId, now)
+  })
 }
 
 /** The person as the newest of their messages names them; an older message fills what it leaves out. */

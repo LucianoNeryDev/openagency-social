@@ -47,6 +47,7 @@ import { mentionRepostSchema, repostMention } from '../mention-reposts.js'
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
 import { cancelMessage, listOutgoingMessages, messageSubmissionSchema, resolveMessage, submitMessage } from '../messages.js'
 import { blueskyConnectSchema, connectBlueskyAccount } from '../bluesky.js'
+import { connectTelegramChannel, telegramConnectSchema } from '../telegram.js'
 import { pairingStartSchema } from '../whatsapp-links.js'
 import { connectWhatsAppNumber, readAttachment, receiveWhatsAppNotification, whatsappConnectSchema } from '../whatsapp.js'
 import { answeringPutSchema, getAnswering, putAnswering } from '../answering/settings.js'
@@ -357,6 +358,12 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
   // A Bluesky account, with an app password its owner made: used once, never stored.
   router.post('/v1/tenants/:org/bluesky/accounts', authed(async event => {
     const result = await connectBlueskyAccount(context, organizationId.parse(getRouterParam(event, 'org')), blueskyConnectSchema.parse(await readJson(event)))
+    setResponseStatus(event, 201)
+    return result
+  }))
+  // A Telegram channel, through a bot its owner made and added there: its token is kept sealed.
+  router.post('/v1/tenants/:org/telegram/channels', authed(async event => {
+    const result = await connectTelegramChannel(context, organizationId.parse(getRouterParam(event, 'org')), telegramConnectSchema.parse(await readJson(event)))
     setResponseStatus(event, 201)
     return result
   }))

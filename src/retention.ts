@@ -8,7 +8,7 @@ import { removeRunnerProfiles } from './erasure.js'
 import { expireMentions } from './mentions.js'
 import {
   attempts, brandDayRollups, channelMetricSamples, channels, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, outgoingMessageCancellations, outgoingMessages, postMetricDays, postMetricSamples, postResponses, replies,
-  replyCancellations, responseChecks, whatsappLinkKeys,
+  replyCancellations, responseChecks, telegramComments, telegramPosts, whatsappLinkKeys,
 } from './db/schema.js'
 
 const dayMs = 86_400_000
@@ -138,7 +138,7 @@ export async function applyRetention(context: EngineContext) {
   // The unbatched deletes, in one transaction allowed bulk deletes' 5 minutes a statement (a backlog, a shortened
   // period). Its lock waits keep the default 5 s: expired rows are not contended, and the next pass runs within the hour.
   const { postSamples, metricDays, rollups, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, mentionsExpired, webhookDeliveries, drafts, learned,
-    learnedDisabled, sessionKeys } = await context.db.transaction(async transaction => {
+    learnedDisabled, sessionKeys, telegram } = await context.db.transaction(async transaction => {
     await raiseLimits(transaction, { statementMs: bulkLimits.statementMs })
     const postSamples = await transaction.delete(postMetricSamples)
       .where(lt(postMetricSamples.collectedAt, new Date(now - postMetricSamplesRetentionMs))).returning({ id: postMetricSamples.id })
@@ -174,6 +174,7 @@ export async function applyRetention(context: EngineContext) {
     await transaction.delete(replyCancellations).where(lt(replyCancellations.createdAt, new Date(now - replyCancellationsRetentionMs)))
     const conversationsExpired = await expireConversations(transaction, now)
     const mentionsExpired = await expireMentions(transaction, now)
+    const telegram = await expireTelegram(transaction, now)
     const webhookDeliveries = await deleteExpiredDeliveries(transaction, at)
     // Decisions and drafts answer inbound rows: they go after as long, and with a disabled channel (the cascades cover the rest).
     const drafts = await transaction.delete(inboundDrafts).where(or(lt(inboundDrafts.createdAt, new Date(now - draftsRetentionMs)),
@@ -185,7 +186,7 @@ export async function applyRetention(context: EngineContext) {
     const sessionKeys = await transaction.delete(whatsappLinkKeys).where(inArray(whatsappLinkKeys.channelId, disabledChannels))
       .returning({ channelId: whatsappLinkKeys.channelId })
     return { postSamples, metricDays, rollups, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, mentionsExpired, webhookDeliveries, drafts, learned, learnedDisabled,
-      sessionKeys }
+      sessionKeys, telegram }
   })
   const settings = { ...defaultRetention, ...context.retention }
   const mediaExpired = await expireMedia(context, now, settings)
@@ -195,8 +196,27 @@ export async function applyRetention(context: EngineContext) {
   const profiles = await removeRunnerProfiles(context)
   return { postMetricSamples: postSamples.length, postMetricDays: metricDays.length, brandDayRollups: rollups.length, channelMetricSamples: channelSamples.length, responses: expired.length + disabled.length,
     replies: expiredReplies.length + disabledReplies.length, ...conversationsExpired, mentions: mentionsExpired, webhookDeliveries, drafts: drafts.length,
-    learnedAnswers: learned.length + learnedDisabled.length, whatsappLinkKeys: sessionKeys.length, ...mediaExpired, jobs: jobsExpired, events: eventsExpired,
+    learnedAnswers: learned.length + learnedDisabled.length, whatsappLinkKeys: sessionKeys.length, telegram, ...mediaExpired, jobs: jobsExpired, events: eventsExpired,
     runnerProfiles: profiles.removed }
+}
+
+/** What is kept of Telegram channels (src/telegram-store.ts) goes once no comment is looked for under a post of that age. */
+export const telegramRetentionMs = 90 * dayMs
+
+async function expireTelegram(executor: Executor, now: number) {
+  const before = new Date(now - telegramRetentionMs)
+  const disabled = executor.select({ id: channels.id }).from(channels).where(eq(channels.status, 'disabled'))
+  let deleted = 0
+  for (const table of [telegramComments, telegramPosts]) {
+    for (const expired of [lt(table.publishedAt, before), inArray(table.channelId, disabled)]) deleted += (await executor.delete(table).where(expired)).rowCount ?? 0
+  }
+  return deleted
+}
+
+/** What is kept of a Telegram channel goes when it is disconnected. */
+export async function forgetTelegramChannel(executor: Executor, channelId: string) {
+  await executor.delete(telegramComments).where(eq(telegramComments.channelId, channelId))
+  await executor.delete(telegramPosts).where(eq(telegramPosts.channelId, channelId))
 }
 
 /** Outgoing messages that are settled and no longer looked for. Queued, sending and uncertain ones settle within a day of their send time. */
