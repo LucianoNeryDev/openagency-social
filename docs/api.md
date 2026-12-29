@@ -2074,7 +2074,7 @@ Refusals of a submission: `400 text_too_long` (`detail.maxLength`,
 `request_key_mismatch`, `invalid_send_at`; `404 not_found` (the
 conversation); `409 missing_permission` (`detail.permission`), `paused`,
 `channel_inactive`, `not_supported`, `recipient_unknown` (the platform named
-nobody to answer), `outside_window` (the person's last message is more than
+nobody to answer), `person_blocked` ([blocked](#blocking-a-person) from here), `outside_window` (the person's last message is more than
 24 hours before `sendAt`; `detail.windowOpenUntil`), `rate_limited` (60 an
 hour per channel), `daily_limit` (500 a day per channel), `revision_conflict`,
 `too_late`, and the `guard_*` codes of an automatic send. On WhatsApp,
@@ -2093,7 +2093,7 @@ conversation's newest 20 messages 1, 5 and 15 minutes and 1, 3, 6 and 24
 hours after the attempt, for one by the channel's own account with the same
 text. Failure codes include `outside_window`, `missing_permission`,
 `channel_inactive`, `channel_access_expired`, `recipient_unavailable` (the person cannot be reached),
-`recipient_unknown`, `message_not_allowed`, `rate_limited`, `too_late`,
+`recipient_unknown`, `person_blocked`, `message_not_allowed`, `rate_limited`, `too_late`,
 `rejected` and `resolved_not_sent`; on WhatsApp also `account_not_registered`,
 `account_locked` and `payment_required`. `errorDetail` keeps the platform's
 own code and a short message (`Meta 131047/2494010 (HTTP 400): …`), with
@@ -2173,6 +2173,31 @@ automatic answer to a message changed since its draft is refused
 (`guard_superseded`), and a deleted message gets none. The event log records
 `message.deleted`, `message.edited`, `message.edited_on_platform` and
 `message.deleted_on_platform` with IDs only.
+
+### Blocking a person
+
+`PUT /v1/tenants/:org/conversations/:conversation/blocked` (`{blocked,
+byUserId}`) blocks the person of a conversation, as on the phone, or lets them
+write again: `{conversation: {id, blockedAt}}`. WhatsApp only, business numbers
+and linked accounts (channels say `messages.blocks`). They can no longer write
+to the account nor see it online.
+
+A conversation has `blockedAt` while its person is blocked from here. Nothing is
+sent to them meanwhile: a new message is refused with `409 person_blocked`, and
+one already waiting fails with that code. The list is WhatsApp's: somebody
+blocked on the phone is not marked here, and a message written after `blockedAt`
+clears it, since they must have been unblocked elsewhere.
+
+A business number can block only a person who wrote in the last 24 hours
+(`409 outside_window`); unblocking has no such limit. Asking twice changes
+nothing, so a `503` can be asked again; it is also the answer while the same
+person is being blocked or unblocked. Other refusals are `recipient_unknown`,
+`missing_permission`, `channel_inactive`, `platform_refused` and `not_supported`.
+The event log records `person.blocked` and `person.unblocked` with IDs only.
+Not yet tried on a live account.
+
+Telegram has nothing with which a bot blocks a person who writes to it. Messenger
+and Instagram are left out: Meta's page on it could not be read.
 
 ### WhatsApp
 

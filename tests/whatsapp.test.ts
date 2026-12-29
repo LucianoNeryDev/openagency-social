@@ -199,6 +199,22 @@ describe('WhatsApp sends', () => {
     expect(await react('👍')).toMatchObject({ kind: 'failed', code: 'outside_window' })
   })
 
+  it('blocks a person by number or by business-scoped user ID, and says who cannot be blocked any more', async () => {
+    const refused = (code: number) => json({ messaging_product: 'whatsapp', block_users: { failed_users: [{ input: '393401234567', errors: [{ code, message: 'Refused' }] }] } })
+    const { calls, adapter } = whatsapp([json({ messaging_product: 'whatsapp', block_users: { added_users: [{ input: '393401234567', wa_id: '393401234567' }] } }),
+      json({ messaging_product: 'whatsapp', block_users: { removed_users: [{ input: 'US.13491208655302741918' }] } }), refused(131047), refused(139101), graphError(403, 131005, 'Access denied')])
+    const block = (recipientExternalId: string, blocked: boolean) => adapter.blockPerson(app, { channel: sendInput().channel, token: 'token-abc', recipientExternalId, blocked })
+    expect(await block('393401234567', true)).toEqual({ kind: 'done' })
+    expect(await block('US.13491208655302741918', false)).toEqual({ kind: 'done' })
+    expect(calls.map(call => `${call.method} ${call.url.pathname}`)).toEqual(['POST', 'DELETE'].map(method => `${method} /v26.0/106540352242922/block_users`))
+    expect(calls.map(bodyOf)).toEqual([{ user: '393401234567' }, { user_id: 'US.13491208655302741918' }].map(person => ({ messaging_product: 'whatsapp', block_users: [person] })))
+    expect(await block('393401234567', true)).toMatchObject({ kind: 'failed', retryable: false, code: 'outside_window' })
+    expect(await block('393401234567', true)).toMatchObject({ kind: 'failed', retryable: false, code: 'rejected' })
+    expect(await block('393401234567', true)).toMatchObject({ kind: 'failed', code: 'missing_permission' })
+    expect(await block('nobody', true)).toMatchObject({ kind: 'failed', code: 'not_supported' })
+    expect(calls).toHaveLength(5)
+  })
+
   it('never lets a failed read receipt change a sent message', async () => {
     const { adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT3' }] }), graphError(500, 131000)])
     expect(await adapter.sendMessage(app, sendInput({ readExternalIds: ['wamid.IN1', 'wamid.IN0'] }))).toEqual({ kind: 'sent', externalId: 'wamid.OUT3' })
@@ -277,7 +293,7 @@ describe('WhatsApp sends', () => {
       unit: 'characters', inbound: 'webhook', photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 },
       video: { mimeTypes: ['video/mp4'], maxBytes: 16 * 1024 * 1024, videoCodecs: ['avc1', 'avc3'], audioCodecs: ['mp4a'] },
       audio: { mimeTypes: ['audio/mp4'], maxBytes: 16 * 1024 * 1024 },
-      document: { mimeTypes: ['application/pdf'], maxBytes: 25 * 1024 * 1024 }, reactions: true, quotes: true })
+      document: { mimeTypes: ['application/pdf'], maxBytes: 25 * 1024 * 1024 }, reactions: true, blocks: true, quotes: true })
     expect(adapter.messageRules('facebook_page')).toBeNull()
     expect(calls).toHaveLength(0)
   })

@@ -92,6 +92,8 @@ export interface LinkedSocket {
   revoke(recipient: string, messageId: string): Promise<void>
   /** Changes what a text the account sent says, on the person's phone too. */
   edit(recipient: string, messageId: string, text: string): Promise<void>
+  /** Blocks the person, or lets them write to the account again: the account's own list, as on the phone. */
+  block(recipient: string, blocked: boolean): Promise<void>
   /**
    * The eight characters the account's owner types on the phone in place of
    * scanning a QR code; WhatsApp also notifies that phone. Only before the

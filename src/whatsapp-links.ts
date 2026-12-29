@@ -14,7 +14,7 @@ import {
 } from './platforms/whatsapp/linked.js'
 import { byteLimit, exactLength } from './platforms/meta/media.js'
 import { applyChanges, applyPersonReactions } from './message-changes.js'
-import type { DeleteMessageInput, DeleteMessageOutcome, EditMessageInput, EditMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
+import type { BlockPersonInput, BlockPersonOutcome, DeleteMessageInput, DeleteMessageOutcome, EditMessageInput, EditMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
 import { applyStatuses, findConversation, storeChange, storeOwnMessage } from './whatsapp.js'
 
@@ -280,6 +280,11 @@ export class WhatsAppLinks {
   /** Changes what a text the linked account sent says. */
   async edit(input: EditMessageInput): Promise<EditMessageOutcome> {
     return this.act(input, socket => socket.edit(input.recipientExternalId, input.messageExternalId, input.text))
+  }
+
+  /** Blocks a person on the linked account, or takes it back. */
+  async block(input: BlockPersonInput): Promise<BlockPersonOutcome> {
+    return this.act(input, socket => socket.block(input.recipientExternalId, input.blocked))
   }
 
   /** What changes nothing when done twice, so a lost answer can be tried again. */

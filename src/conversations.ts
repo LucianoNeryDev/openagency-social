@@ -389,6 +389,7 @@ function conversationView(row: typeof conversations.$inferSelect, message: Pick<
     participant: { name: row.participantName, username: row.participantUsername, ...(phone ? { phone } : {}) },
     lastMessageAt: row.lastMessageAt.toISOString(), lastInboundAt: row.lastInboundAt?.toISOString() ?? null,
     windowOpenUntil: window ? windowOpenUntil(row.lastInboundAt)?.toISOString() ?? null : null, ...(window ? {} : { window: false as const }),
+    ...(row.blockedAt ? { blockedAt: row.blockedAt.toISOString() } : {}),
     // Known only by a display name (the site gives nothing that identifies the person): read, never answered.
     ...(isSyntheticId(row.externalId) ? { sendable: false as const } : {}),
     lastMessage: message ? { direction: message.direction, text: message.text, sentAt: message.sentAt.toISOString(),

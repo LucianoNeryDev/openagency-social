@@ -868,6 +868,8 @@ export const conversations = pgTable('conversations', {
   lastInboundAt: timestamp('last_inbound_at', { withTimezone: true }),
   // The newest stored message either way, or `updated_time` before any is stored.
   lastMessageAt: timestamp('last_message_at', { withTimezone: true }).notNull(),
+  // When the person was blocked from here (src/person-block.ts); nothing is sent to them meanwhile.
+  blockedAt: timestamp('blocked_at', { withTimezone: true }),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, table => [

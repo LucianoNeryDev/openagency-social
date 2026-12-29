@@ -334,6 +334,9 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
       // The correction is a message of its own to a device that missed it.
       if (sent?.key.id && sent.message) remember(sent.key.id, sent.message)
     },
+    async block(recipient, blocked) {
+      await socket.updateBlockStatus(address(recipient), blocked ? 'block' : 'unblock')
+    },
     async requestCode(phone) {
       try {
         return await socket.requestPairingCode(phone)

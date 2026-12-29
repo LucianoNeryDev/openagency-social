@@ -70,7 +70,7 @@ const context: EngineContext = {
     ['instagram', new InstagramLoginAdapter({ version: config.meta.graphVersion, ...(config.instagram.redirectUri ? { redirectUri: config.instagram.redirectUri } : {}) })],
     // WhatsApp numbers connect through the same Login for Business callback as Pages.
     ['whatsapp', new WhatsAppAdapter({ version: config.meta.graphVersion, redirectUri: config.meta.redirectUri,
-      sendLinked: input => whatsappLinks.send(input), reactLinked: input => whatsappLinks.react(input), deleteLinked: input => whatsappLinks.revoke(input), editLinked: input => whatsappLinks.edit(input),
+      sendLinked: input => whatsappLinks.send(input), reactLinked: input => whatsappLinks.react(input), deleteLinked: input => whatsappLinks.revoke(input), editLinked: input => whatsappLinks.edit(input), blockLinked: input => whatsappLinks.block(input),
       downloadLinked: input => whatsappLinks.download(input) })],
     ['youtube', new YoutubeAdapter({ ...(config.google.redirectUri ? { redirectUri: config.google.redirectUri } : {}), reserve: youtubeShare.reserver() })],
     ['google_business', new GoogleBusinessAdapter(config.googleBusiness.redirectUri ? { redirectUri: config.googleBusiness.redirectUri } : {})],

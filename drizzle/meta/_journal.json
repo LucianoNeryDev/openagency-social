@@ -484,6 +484,13 @@
       "when": 1798552292976,
       "tag": "0068_telegram",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1798568427526,
+      "tag": "0069_blocked_people",
+      "breakpoints": true
     }
   ]
 }

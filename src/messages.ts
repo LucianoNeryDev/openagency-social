@@ -297,6 +297,7 @@ export async function submitMessage(context: EngineContext, organizationId: stri
       quoted = found
     }
     if (!conversation.participantExternalId) throw conflict('recipient_unknown', 'The platform did not say who is in this conversation')
+    if (conversation.blockedAt) throw conflict('person_blocked', 'This person is blocked; unblock them to write to them')
     if (isSyntheticId(conversation.externalId)) {
       throw conflict('recipient_unconfirmed', 'The site gives nothing that identifies this person, so nothing is sent to them; answer on the site')
     }
@@ -434,13 +435,14 @@ export async function claimNextMessage(context: EngineContext, scope?: SendScope
       await lockControls(transaction, message.organizationId)
       const controls = await readPublishing(transaction, message.organizationId)
       const [channel] = await transaction.select().from(channels).where(eq(channels.id, message.channelId)).limit(1)
-      const [conversation] = await transaction.select({ lastInboundAt: conversations.lastInboundAt }).from(conversations)
+      const [conversation] = await transaction.select({ lastInboundAt: conversations.lastInboundAt, blockedAt: conversations.blockedAt }).from(conversations)
         .where(eq(conversations.id, message.conversationId)).limit(1)
       const refusal = controls.paused || controls.pausedChannelIds.includes(message.channelId) ? 'paused'
         : guard ? guard
         : channel?.status !== 'active' ? 'channel_inactive'
           : accessState(channel, now) === 'expired' ? 'channel_access_expired'
           : now.getTime() - message.sendAt.getTime() > maxMessageLatenessMs ? 'too_late'
+            : conversation?.blockedAt ? 'person_blocked'
             : channel.browserAccountId && await browserAccountBlocked(transaction, channel.browserAccountId, now) ? 'account_blocked'
               : context.adapters.get(channel.platform)?.messageRules?.(channel.kind)?.window !== false && !windowOpenAt(conversation?.lastInboundAt ?? null, now)
                 ? 'outside_window' : null
