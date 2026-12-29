@@ -151,7 +151,7 @@ export async function setInstagramCommentsOpen(graph: GraphClient, call: GraphCa
 }
 
 /** What was not found is the post, not a comment. */
-const ofPost = (outcome: Extract<HideCommentOutcome, { kind: 'failed' }>) => outcome.code === 'comment_gone' ? { ...outcome, code: 'post_gone' } : outcome
+export const ofPost = (outcome: Extract<HideCommentOutcome, { kind: 'failed' }>) => outcome.code === 'comment_gone' ? { ...outcome, code: 'post_gone' } : outcome
 
 /**
  * Likes a comment on a Page's post as the Page, or takes the like back:

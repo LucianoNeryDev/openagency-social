@@ -470,7 +470,11 @@ export class ThreadsAdapter implements PlatformAdapter {
   async deleteMentionAnswer(app: ResolvedProviderApp | null, input: DeleteMentionAnswerInput): Promise<DeleteReplyOutcome> {
     const outcome = await this.deleteReply(app, { channel: input.channel, token: input.token, replyExternalId: input.answerExternalId })
     if (outcome.kind !== 'failed' || outcome.code !== 'comment_gone') return outcome
-    return await postMissing(this.graph, { token: input.token }, `/${input.channel.externalId}/threads`, input.answerExternalId, defaultThreadsScopes[0]!) ? { kind: 'done' } : outcome
+    return await this.missing(input, input.answerExternalId) ? { kind: 'done' } : outcome
+  }
+
+  private missing(input: { channel: ChannelTarget, token: string }, postExternalId: string) {
+    return postMissing(this.graph, { token: input.token }, `/${input.channel.externalId}/threads`, postExternalId, defaultThreadsScopes[0]!)
   }
 
   mentionRepostPermission(kind: ChannelKind) {
@@ -609,7 +613,8 @@ export class ThreadsAdapter implements PlatformAdapter {
       if (outcome.kind === 'failed' && outcome.code !== 'comment_gone') return outcome
     }
     const outcome = await switched(deletePermission, () => this.graph.request('DELETE', `/${input.postExternalId}`, { token: input.token }))
-    return outcome.kind === 'failed' && outcome.code === 'comment_gone' ? { ...outcome, code: 'post_gone' } : outcome
+    if (outcome.kind !== 'failed' || outcome.code !== 'comment_gone') return outcome
+    return await this.missing(input, input.postExternalId) ? { kind: 'done' } : { ...outcome, code: 'post_gone' }
   }
 
   private redirectUri() {

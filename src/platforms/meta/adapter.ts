@@ -8,9 +8,9 @@ import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import type {
   AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, AudioInput, AudioTrack, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome,
   MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome,
-  ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, EditReplyInput, EditReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MentionAnswerInput, MentionPlace, MentionsResult, PlatformMention, MessageRules, Place, PlaceInput, PrivateReplyInput, MetricsInput, MetricsResult, PlatformAdapter, PlatformAudience, PlatformMessage,
+  ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, EditReplyInput, EditReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MentionAnswerInput, MentionPlace, MentionsResult, PlatformMention, MessageRules, Place, PlaceInput, PrivateReplyInput, MetricsInput, MetricsResult, PlatformAdapter, PlatformAudience, AnswerInviteInput, CollaborationInvites, PlatformMessage,
   PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyInput, ReplyOutcome, ReplyRules, ReplyTargetInput, ReplyTargetOutcome, ReadPermissions, ResolvedProviderApp,
-  ResponsesInput, ResponsesResult, SendMessageInput, SendMessageOutcome, CommentsOpenOutcome, SetCommentsOpenInput,
+  ResponsesInput, ResponsesResult, SendMessageInput, SendMessageOutcome, CollaboratorsOutcome, CommentsOpenOutcome, SetCommentsOpenInput,
 } from '../types.js'
 import { postLabels } from '../types.js'
 import { classify, guardRateLimit, watchUsage } from './classify.js'
@@ -19,6 +19,7 @@ import { GraphClient, graphTime, spendAfterFirst, type GraphCall, type GraphOpti
 import { facebookActivity, instagramActivity } from './activity.js'
 import { pollRules } from '../poll.js'
 import { InstagramPublisher, maxCarouselItems, maxCollaborators, maxUserTags, validateInstagram, type ContainerPoll } from './instagram.js'
+import { answerInstagramInvite, instagramCollaborators, instagramInvites } from './invites.js'
 import { answerInstagramMention, facebookTags, instagramMention, instagramTags } from './mentions.js'
 import { downloadAttachment, findDirectMessage, metaMessageAudio, metaMessageDocument, metaMessagePhoto, metaMessageVideo, privateReplyDays, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage, sendPrivateReply } from './messages.js'
 import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramAudience, instagramMediaMetrics, instagramStoryMetrics, orGone } from './metrics.js'
@@ -243,7 +244,7 @@ export class MetaAdapter implements PlatformAdapter {
 
   limits(kind: ChannelKind): ChannelLimits {
     if (kind === 'facebook_page') return { maxLength: 63_206, maxMedia: 10, titleMaxLength: 255, describesPhotos: true, labels: ['aiGenerated'], ...formatsOf(kind) }
-    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, maxUserTags, takesLocation: true, takesMusic: true, showsAudience: true, takesTrial: true, labels: postLabels, poll: pollRules, describesPhotos: true, ...formatsOf('instagram_account') }
+    return { maxLength: 2_200, maxMedia: maxCarouselItems, maxCollaborators, tellsCollaborators: true, maxUserTags, takesLocation: true, takesMusic: true, showsAudience: true, takesInvites: true, takesTrial: true, labels: postLabels, poll: pollRules, describesPhotos: true, ...formatsOf('instagram_account') }
   }
 
   /** The Page an Instagram account is linked to, when it has an address on the map: `me` with its Page token (`messagingNode`). */
@@ -517,6 +518,21 @@ export class MetaAdapter implements PlatformAdapter {
   async audience(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token'>): Promise<PlatformAudience | { refused: string | null }> {
     if (!app || input.channel.kind !== 'instagram_account') return { refused: null }
     return guardRateLimit(() => instagramAudience(this.graph, { token: input.token, appSecret: app.secret }, input.channel.externalId, 'instagram_manage_insights'))
+  }
+
+  async collaborationInvites(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token'>): Promise<CollaborationInvites | { refused: string | null }> {
+    if (!app || input.channel.kind !== 'instagram_account') return { refused: null }
+    return guardRateLimit(() => instagramInvites(this.graph, { token: input.token, appSecret: app.secret }, input.channel.externalId, 'instagram_basic'))
+  }
+
+  async collaborators(app: ResolvedProviderApp | null, input: DeletePostInput): Promise<CollaboratorsOutcome> {
+    if (!app || input.channel.kind !== 'instagram_account') return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    return instagramCollaborators(this.graph, { token: input.token, appSecret: app.secret }, input, 'pages_read_engagement')
+  }
+
+  async answerCollaborationInvite(app: ResolvedProviderApp | null, input: AnswerInviteInput): Promise<HideCommentOutcome> {
+    if (!app || input.channel.kind !== 'instagram_account') return { kind: 'failed', retryable: false, code: 'not_supported', detail: 'Only Instagram accounts are invited' }
+    return answerInstagramInvite(this.graph, { token: input.token, appSecret: app.secret }, input, 'instagram_basic')
   }
 
   async accountActivity(app: ResolvedProviderApp | null, input: AccountActivityInput): Promise<AccountActivityResult> {

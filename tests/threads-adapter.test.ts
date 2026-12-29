@@ -211,7 +211,13 @@ describe('Threads posts', () => {
     const { adapter, calls } = threads([json({ success: true, deleted_id: '100' })])
     expect(await adapter.deletePost(app, input)).toEqual({ kind: 'done' })
     expect(calls[0]!.request).toBe('DELETE /v1.0/100')
-    expect(await threads([refused(100, 'gone', 400, { error_subcode: 33 })]).adapter.deletePost(app, input)).toMatchObject({ kind: 'failed', code: 'post_gone' })
+    // Deleted on Threads before: gone only when the profile's posts can be read and this one cannot.
+    const missing = refused(100, 'gone', 400, { error_subcode: 33 })
+    const looked = threads([missing, json({ data: [] }), missing])
+    expect(await looked.adapter.deletePost(app, input)).toEqual({ kind: 'done' })
+    expect(looked.calls.map(call => call.request)).toEqual(['DELETE /v1.0/100', `GET /v1.0/${user}/threads`, 'GET /v1.0/100'])
+    expect(await threads([missing, json({ data: [] }), json({ id: '100' })]).adapter.deletePost(app, input)).toMatchObject({ kind: 'failed', code: 'post_gone' })
+    expect(await threads([missing, refused(190)]).adapter.deletePost(app, input)).toMatchObject({ kind: 'failed', code: 'post_gone' })
     expect(await threads([refused(10, 'needs threads_delete')]).adapter.deletePost(app, input)).toMatchObject({ code: 'missing_permission', permission: 'threads_delete' })
   })
 

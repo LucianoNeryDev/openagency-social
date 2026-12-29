@@ -8,6 +8,8 @@ import {
   setResponseHeader, setResponseHeaders, setResponseStatus, type EventHandlerRequest, type H3Event,
 } from 'h3'
 import { channelAudience } from '../audience.js'
+import { readCollaborators, readCollaboratorsSchema } from '../collaborators.js'
+import { answerInvite, answerInviteSchema, inviteMediaId, listInvites } from '../collaboration-invites.js'
 import { channelAudio } from '../audio.js'
 import { z, ZodError } from 'zod'
 import { bodies, checkPostSchema, organizationId, queries, requestKey, submitSchema } from './schemas.js'
@@ -106,6 +108,11 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
   router.get('/v1/tenants/:org/channels/:channel/audience', authed(async event => channelAudience(context,
     organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
+  // Invitations to be co-author of somebody else's post, asked of the platform now.
+  router.get('/v1/tenants/:org/channels/:channel/invites', authed(async event => listInvites(context,
+    organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
+  router.put('/v1/tenants/:org/channels/:channel/invites/:media', authed(async event => answerInvite(context, organizationId.parse(getRouterParam(event, 'org')),
+    z.uuid().parse(getRouterParam(event, 'channel')), inviteMediaId.parse(getRouterParam(event, 'media')), answerInviteSchema.parse(await readJson(event)))))
   router.get('/v1/tenants/:org/channels/:channel/audio', authed(async (event) => {
     const organization = organizationId.parse(getRouterParam(event, 'org'))
     return channelAudio(context, organization, z.uuid().parse(getRouterParam(event, 'channel')), queries.audio.parse(getQuery(event)))
@@ -471,6 +478,9 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     readPostCommentsSchema.parse(getQuery(event)))))
   router.put('/v1/jobs/:id/comments', authed(async event => setPostComments(context, z.uuid().parse(getRouterParam(event, 'id')),
     setPostCommentsSchema.parse(await readJson(event)))))
+  // Which of the accounts invited as co-authors accepted: read from the platform.
+  router.get('/v1/jobs/:id/collaborators', authed(async event => readCollaborators(context, z.uuid().parse(getRouterParam(event, 'id')),
+    readCollaboratorsSchema.parse(getQuery(event)))))
   router.post('/v1/jobs/:id/follow-up/retry', authed(async event => retryFollowUp(context, z.uuid().parse(getRouterParam(event, 'id')),
     retryFollowUpSchema.parse(await readJson(event)))))
   router.post('/v1/jobs/:id/retry', authed(async event => retryJob(context, z.uuid().parse(getRouterParam(event, 'id')),
