@@ -62,10 +62,11 @@ const numberSchema = z.object({
 })
 const numbersSchema = z.object({ data: z.array(numberSchema).max(maxNumbersPerAccount) })
 const sentSchema = z.object({ messages: z.array(z.object({ id: z.string().min(1).max(400) })).min(1) })
-/** `failed_users`: Meta takes many people at once and says of each how it went. */
-const blockedSchema = z.object({ block_users: z.object({ failed_users: z.array(z.object({
+/** Meta takes many people at once and says of each how it went. */
+const blockedPersonSchema = z.object({ input: z.string().max(200).optional(), wa_id: z.string().max(200).optional(), user_id: z.string().max(200).optional() })
+const blockedSchema = z.object({ block_users: z.object({ added_users: z.array(blockedPersonSchema).max(10).optional(), removed_users: z.array(blockedPersonSchema).max(10).optional(), failed_users: z.array(z.object({
   errors: z.array(z.object({ code: z.number().optional(), message: z.string().max(1_000).optional() })).max(20).optional(),
-})).max(1).optional() }).optional() })
+})).max(10).optional() }).optional() })
 const mediaInfoSchema = z.object({ url: z.url(), mime_type: z.string().max(200).optional(), file_size: z.union([z.number(), z.string()]).optional() })
 
 /** Meta serves media from its CDN; the token goes to nothing else. */
@@ -339,7 +340,9 @@ export class WhatsAppAdapter implements PlatformAdapter {
   /**
    * `POST` and `DELETE /{phone-number-id}/block_users`
    * (https://developers.facebook.com/documentation/business-messaging/whatsapp/block-users,
-   * read 2026-12-29): only a person who wrote in the last 24 hours can be blocked.
+   * read 2026-12-29): only a person who wrote in the last 24 hours can be blocked,
+   * and Meta's own example refuses an unblock for the same reason (131047).
+   * Done only when the answer names the person asked about.
    */
   async blockPerson(app: ResolvedProviderApp | null, input: BlockPersonInput): Promise<BlockPersonOutcome> {
     if (input.channel.kind === 'whatsapp_linked' && this.options.blockLinked) return this.options.blockLinked(input)
@@ -350,7 +353,11 @@ export class WhatsAppAdapter implements PlatformAdapter {
         messaging_product: 'whatsapp', block_users: ['to' in recipient ? { user: recipient.to } : { user_id: recipient.recipient }],
       } }))
       const [failed] = result?.failed_users ?? []
-      if (!failed) return { kind: 'done' }
+      if (!failed) {
+        const asked = 'to' in recipient ? recipient.to : recipient.recipient
+        const named = (input.blocked ? result?.added_users : result?.removed_users)?.some(person => person.wa_id === asked || person.user_id === asked || person.input?.replace(/^\+/, '') === asked)
+        return named ? { kind: 'done' } : { kind: 'failed', retryable: true, code: 'unconfirmed', detail: 'Meta did not say that it was done' }
+      }
       const { code = 0, message = '' } = failed.errors?.[0] ?? {}
       const detail = `Meta ${code}: ${message}`.slice(0, 500)
       if (code === 131047) return { kind: 'failed', retryable: false, code: 'outside_window', detail }

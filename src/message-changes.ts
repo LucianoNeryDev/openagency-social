@@ -5,6 +5,7 @@ import { channelTarget } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
 import type { Transaction } from './db/client.js'
 import { queueControlEvent } from './control-events.js'
+import { whileReachable } from './conversation-gate.js'
 import { channels, conversations, directMessages, outgoingMessages } from './db/schema.js'
 import { conflict, notFound } from './errors.js'
 import { dashboardIdentifier } from './exactly-once.js'
@@ -141,6 +142,11 @@ const correcting = new Set<string>()
  * right. The same text twice is the same as once, so a lost answer is tried again.
  */
 export async function editSentMessage(context: EngineContext, organizationId: string, conversationId: string, messageId: string, input: z.infer<typeof editMessageSchema>) {
+  // Not while the person is being blocked: a correction reaches them too.
+  return whileReachable(conversationId, () => edit(context, organizationId, conversationId, messageId, input))
+}
+
+async function edit(context: EngineContext, organizationId: string, conversationId: string, messageId: string, input: z.infer<typeof editMessageSchema>) {
   const row = await sentMessage(context, organizationId, conversationId, messageId)
   const { message, channel } = row
   if (message.deletedAt) throw conflict('message_gone', 'The message was deleted')

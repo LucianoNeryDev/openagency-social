@@ -6,9 +6,10 @@ import { browserAccountBlocked, browserSendsPerDay, browserSendsPerHour, recordB
 import { withinBudget, type CallBudget } from './budget.js'
 import { channelTarget, lockControls, readPublishing } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
+import { whileReachable } from './conversation-gate.js'
 import { windowOpenUntil } from './conversations.js'
 import { TransientCredentialError } from './credentials.js'
-import type { Executor } from './db/client.js'
+import type { Executor, Transaction } from './db/client.js'
 import {
   channels, conversationChecks, conversations, directMessages, media, outgoingMessageCancellations, outgoingMessages, replies, type OutgoingMessageState,
 } from './db/schema.js'
@@ -248,7 +249,8 @@ export async function submitMessage(context: EngineContext, organizationId: stri
   const sendAt = new Date(input.sendAt)
   if (sendAt.getTime() < Date.parse(input.approvedAt)) throw invalid('invalid_send_at', 'sendAt must not be before approvedAt')
   const approvedVia: ApprovedVia = input.approvedVia ?? 'person'
-  return context.db.transaction(async transaction => {
+  // Not while the person is being blocked: it would be queued after the block cancelled what waited.
+  return whileReachable(input.conversationId, () => context.db.transaction(async transaction => {
     const now = clock(context)
     await lockRequestKey(transaction, organizationId, input.requestKey)
     const [existing] = await transaction.select().from(outgoingMessages).where(eq(outgoingMessages.requestKey, input.requestKey)).limit(1)
@@ -339,7 +341,7 @@ export async function submitMessage(context: EngineContext, organizationId: stri
       detail: { messageId: input.messageId, revision: input.revision, conversationId: conversation.id, approvedByUserId: input.approvedByUserId, approvedVia,
         ...(input.draftId ? { draftId: input.draftId } : {}) } })
     return { message: outgoingView(created!), created: true }
-  })
+  }))
 }
 
 /** Withdraws a message the worker has not claimed; the claim and the cancel lock the same row. An unknown key leaves a tombstone. */
@@ -417,6 +419,7 @@ export async function listOutgoingMessages(context: EngineContext, organizationI
 
 export interface ClaimedMessage {
   id: string
+  conversationId: string
   organizationId: string
   attemptedAt: Date
 }
@@ -465,15 +468,34 @@ export async function claimNextMessage(context: EngineContext, scope?: SendScope
         leaseUntil: new Date(now.getTime() + messageLeaseMs), updatedAt: now }).where(eq(outgoingMessages.id, message.id))
       await recordEvent(transaction, { organizationId: message.organizationId, kind: 'message.sending', channelId: message.channelId,
         detail: { attempt: message.attemptCount + 1 } })
-      return { id: message.id, organizationId: message.organizationId, attemptedAt: now }
+      return { id: message.id, conversationId: message.conversationId, organizationId: message.organizationId, attemptedAt: now }
     })
     if (result !== 'skipped') return result
   }
   return null
 }
 
-/** Makes the one platform request of a claimed message and records its outcome. A lost claim sends and records nothing. */
+/** Cancels for good what waits for a person who is now blocked. What was claimed already finds the block before it leaves (`sendClaimed`). */
+export async function cancelForBlocked(transaction: Transaction, conversationId: string, now: Date) {
+  const waiting = await transaction.select().from(outgoingMessages)
+    .where(and(eq(outgoingMessages.conversationId, conversationId), eq(outgoingMessages.state, 'queued'))).for('update')
+  for (const message of waiting) {
+    await transaction.update(outgoingMessages).set({ state: 'cancelled', errorCode: 'person_blocked', settledAt: now, updatedAt: now }).where(eq(outgoingMessages.id, message.id))
+    await recordEvent(transaction, { organizationId: message.organizationId, kind: 'message.cancelled', channelId: message.channelId, detail: { reason: 'person_blocked' } })
+    await emitMessageOutcome(transaction, message.id, now)
+  }
+}
+
+/**
+ * Makes the one platform request of a claimed message and records its outcome.
+ * A lost claim sends and records nothing. Until the outcome is recorded the
+ * person cannot be blocked: a try that goes back to the queue is then cancelled.
+ */
 export async function executeMessage(context: EngineContext, claimed: ClaimedMessage): Promise<SendMessageOutcome> {
+  return whileReachable(claimed.conversationId, () => sendAndSettle(context, claimed))
+}
+
+async function sendAndSettle(context: EngineContext, claimed: ClaimedMessage): Promise<SendMessageOutcome> {
   let outcome: SendMessageOutcome | null
   try {
     outcome = await sendClaimed(context, claimed)
@@ -577,15 +599,21 @@ async function sendClaimed(context: EngineContext, claimed: ClaimedMessage): Pro
     if (!found) return { kind: 'failed', retryable: false, code: 'quote_gone', detail: 'The quoted message was deleted' }
     quoted = { externalId: found.externalId, fromChannel: found.direction === 'out', text: found.text, attachmentType: found.attachments[0]?.type ?? null }
   }
-  // The claim must still hold just before the request; a fresh lease covers the request itself.
+  // Where only notifications bring messages (WhatsApp), what the person wrote is marked as read once the answer is accepted.
+  // Not knowing which costs the mark alone, never the answer.
+  const answered = webhookOnly(context, channel) ? await answeredMessages(context, conversation.id).catch(() => []) : []
+  // The person may have been blocked, or their window may have closed, since the claim.
   const now = clock(context)
+  const [person] = await context.db.select({ lastInboundAt: conversations.lastInboundAt, blockedAt: conversations.blockedAt }).from(conversations).where(eq(conversations.id, conversation.id)).limit(1)
+  if (person?.blockedAt) return { kind: 'failed', retryable: false, code: 'person_blocked', detail: 'The person was blocked before the request' }
+  if (!insideWindow(adapter.messageRules?.(channel.kind), message.approvedVia, person?.lastInboundAt ?? null, now)) {
+    return { kind: 'failed', retryable: false, code: 'outside_window', detail: 'The 24 hours ended before the request' }
+  }
+  // The claim must still hold just before the request; a fresh lease covers the request itself.
   const [held] = await context.db.update(outgoingMessages).set({ leaseUntil: new Date(now.getTime() + messageLeaseMs), updatedAt: now })
     .where(and(eq(outgoingMessages.id, claimed.id), eq(outgoingMessages.state, 'sending'), eq(outgoingMessages.attemptedAt, claimed.attemptedAt),
       gt(outgoingMessages.leaseUntil, now))).returning({ id: outgoingMessages.id })
   if (!held) return null
-  // Where only notifications bring messages (WhatsApp), what the person wrote is marked as read once the answer is accepted.
-  // Not knowing which costs the mark alone, never the answer.
-  const answered = webhookOnly(context, channel) ? await answeredMessages(context, conversation.id).catch(() => []) : []
   // A browser send can outlast the lease while the runner is busy: the wait keeps the claim.
   const heartbeat = async () => {
     await context.db.update(outgoingMessages).set({ leaseUntil: new Date(clock(context).getTime() + messageLeaseMs), updatedAt: clock(context) })
@@ -674,7 +702,8 @@ export async function settleMessage(context: EngineContext, claimed: ClaimedMess
       values = { state: 'queued', errorCode: outcome.code, errorDetail: safeErrorDetail(outcome.detail),
         notBefore: new Date(now.getTime() + sendRetryDelayMs(message.attemptCount)) }
     } else {
-      values = { state: 'failed', errorCode: outcome.code, errorDetail: safeErrorDetail(outcome.detail), permission: outcome.permission ?? null, settledAt: now }
+      // Somebody here decided a blocked person gets nothing; nothing went wrong.
+      values = { state: outcome.code === 'person_blocked' ? 'cancelled' : 'failed', errorCode: outcome.code, errorDetail: safeErrorDetail(outcome.detail), permission: outcome.permission ?? null, settledAt: now }
     }
     if (outcome.kind !== 'sent') await transaction.update(outgoingMessages).set({ ...values, leaseUntil: null, updatedAt: now }).where(eq(outgoingMessages.id, message.id))
     if (outcome.kind === 'failed' && outcome.permission) {
@@ -695,7 +724,7 @@ export async function settleMessage(context: EngineContext, claimed: ClaimedMess
     await recordEvent(transaction, { ...base, kind: `message.${values.state}`,
       detail: outcome.kind === 'sent' ? { platformMessageId: outcome.externalId } : { code: outcome.code, detail: safeErrorDetail(outcome.detail) } })
     // A message a person already said was sent is not announced twice.
-    if ((values.state === 'sent' || values.state === 'failed') && message.state !== values.state) await emitMessageOutcome(transaction, message.id, now)
+    if ((values.state === 'sent' || values.state === 'failed' || values.state === 'cancelled') && message.state !== values.state) await emitMessageOutcome(transaction, message.id, now)
     else if (values.state === 'uncertain') await queueControlEvent(transaction, 'messages.changed', message.organizationId, now)
   })
 }

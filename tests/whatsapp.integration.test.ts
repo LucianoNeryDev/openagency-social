@@ -18,6 +18,7 @@ import {
 } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
 import { listOutgoingMessages, messageDigest, messageRequestKey, runMessages, submitMessage, type MessageSubmission } from '../src/messages.js'
+import { setPersonBlocked } from '../src/person-block.js'
 import { WhatsAppAdapter } from '../src/platforms/whatsapp/adapter.js'
 import { createWebhook } from '../src/webhooks.js'
 import { connectWhatsAppNumber, readAttachment, receiveWhatsAppNotification } from '../src/whatsapp.js'
@@ -42,6 +43,8 @@ class FakeCloudApi {
   next = 0
   /** What the next message send does instead of succeeding. */
   sendFails?: 'timeout' | { status: number, code: number }
+  /** Meta's code for the next block or unblock it refuses. */
+  blockFails?: number
   media = new Map<string, Buffer>()
 
   readonly fetch = (async (input: URL | string | Request, init?: RequestInit) => {
@@ -71,6 +74,14 @@ class FakeCloudApi {
       if (failure === 'timeout') throw Object.assign(new Error('timed out'), { name: 'TimeoutError' })
       if (failure) return reply({ error: { message: 'refused', code: failure.code } }, failure.status)
       return reply({ messaging_product: 'whatsapp', messages: [{ id: `wamid.OUT${++this.next}` }] })
+    }
+    if (path === `/${numberId}/block_users`) {
+      const [person] = (JSON.parse(String(init?.body)) as { block_users: Array<{ user?: string, user_id?: string }> }).block_users
+      const named = { input: person!.user ?? person!.user_id }
+      const code = this.blockFails
+      this.blockFails = undefined
+      if (code) return reply({ messaging_product: 'whatsapp', block_users: { failed_users: [{ ...named, errors: [{ code, message: 'Re-engagement required' }] }] } })
+      return reply({ messaging_product: 'whatsapp', block_users: { [init?.method === 'DELETE' ? 'removed_users' : 'added_users']: [named] } })
     }
     const media = /^\/(\d+)$/.exec(path)
     if (media && this.media.has(media[1]!)) {
@@ -269,6 +280,23 @@ describe.skipIf(!required)('WhatsApp on PostgreSQL 17', { timeout: 60_000 }, () 
     const [view] = await listOutgoingMessages(context, org, { conversationId: conversation!.id, limit: 10 })
     expect(view).toMatchObject({ errorCode: 'outside_window', errorDetail: 'Meta 131047 (HTTP 400): refused' })
     expect(api.sent).toHaveLength(1)
+  })
+
+  it('blocks who wrote in the last 24 hours, and says so when Meta later refuses to unblock them', async () => {
+    await connect()
+    await receive(inbound('Compra follower!'))
+    const { id } = (await db.select().from(conversations))[0]!
+    const block = (blocked: boolean) => setPersonBlocked(context, org, id, { blocked, byUserId: 'u1' })
+    const blockedAt = async () => (await db.select().from(conversations))[0]!.blockedAt
+    expect(await block(true)).toMatchObject({ conversation: { blockedAt: now.toISOString() } })
+    advance(25 * hour)
+    api.blockFails = 131047
+    await expect(block(false)).rejects.toMatchObject({ status: 409, code: 'unblock_refused', detail: { platformDetail: expect.stringContaining('131047') } })
+    expect(await blockedAt()).not.toBeNull()
+    // The try was made: where Meta allows it, it goes through.
+    expect(await block(false)).toMatchObject({ conversation: { blockedAt: null } })
+    await expect(block(true)).rejects.toMatchObject({ status: 409, code: 'outside_window' })
+    expect(await blockedAt()).toBeNull()
   })
 
   it('settles an uncertain send from its status report, without reading the platform', async () => {

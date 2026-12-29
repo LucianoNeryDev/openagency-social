@@ -202,7 +202,10 @@ describe('WhatsApp sends', () => {
   it('blocks a person by number or by business-scoped user ID, and says who cannot be blocked any more', async () => {
     const refused = (code: number) => json({ messaging_product: 'whatsapp', block_users: { failed_users: [{ input: '393401234567', errors: [{ code, message: 'Refused' }] }] } })
     const { calls, adapter } = whatsapp([json({ messaging_product: 'whatsapp', block_users: { added_users: [{ input: '393401234567', wa_id: '393401234567' }] } }),
-      json({ messaging_product: 'whatsapp', block_users: { removed_users: [{ input: 'US.13491208655302741918' }] } }), refused(131047), refused(139101), graphError(403, 131005, 'Access denied')])
+      json({ messaging_product: 'whatsapp', block_users: { removed_users: [{ input: 'US.13491208655302741918' }] } }), refused(131047), refused(139101), graphError(403, 131005, 'Access denied'),
+      // Nothing, somebody else, and the other list: not a yes.
+      json({}), json({ messaging_product: 'whatsapp', block_users: { added_users: [{ input: '+393409999999', wa_id: '393409999999' }] } }), json({ messaging_product: 'whatsapp', block_users: { removed_users: [{ input: '393401234567' }] } }),
+      json({ messaging_product: 'whatsapp', block_users: { added_users: [{ input: '+393401234567' }] } }), graphError(400, 139100, 'Failed to block/unblock users')])
     const block = (recipientExternalId: string, blocked: boolean) => adapter.blockPerson(app, { channel: sendInput().channel, token: 'token-abc', recipientExternalId, blocked })
     expect(await block('393401234567', true)).toEqual({ kind: 'done' })
     expect(await block('US.13491208655302741918', false)).toEqual({ kind: 'done' })
@@ -211,8 +214,11 @@ describe('WhatsApp sends', () => {
     expect(await block('393401234567', true)).toMatchObject({ kind: 'failed', retryable: false, code: 'outside_window' })
     expect(await block('393401234567', true)).toMatchObject({ kind: 'failed', retryable: false, code: 'rejected' })
     expect(await block('393401234567', true)).toMatchObject({ kind: 'failed', code: 'missing_permission' })
+    for (let answer = 0; answer < 3; answer++) expect(await block('393401234567', true)).toMatchObject({ kind: 'failed', retryable: true, code: 'unconfirmed' })
+    expect(await block('393401234567', true)).toEqual({ kind: 'done' })
+    expect(await block('393401234567', false)).toMatchObject({ kind: 'failed', retryable: false, code: 'rejected' })
     expect(await block('nobody', true)).toMatchObject({ kind: 'failed', code: 'not_supported' })
-    expect(calls).toHaveLength(5)
+    expect(calls).toHaveLength(10)
   })
 
   it('never lets a failed read receipt change a sent message', async () => {

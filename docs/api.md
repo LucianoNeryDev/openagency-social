@@ -2189,14 +2189,21 @@ to the account.
 A conversation has `blockedAt` while its person is blocked from here. Nothing new
 is sent to them meanwhile: a message, a reaction and a correction are refused
 with `409 person_blocked`, and a message already waiting is `cancelled` with that
-code. A sent message can still be deleted for everyone, and a reaction taken
+code as the block goes through: it does not leave even if they are unblocked a moment
+later. A block waits up to five seconds for what is already on its way to them, and
+answers `503` when that takes longer. A sent message can still be deleted for everyone, and a reaction taken
 back. The list is WhatsApp's: somebody blocked on the phone is not marked here,
 and a message written more than a minute after `blockedAt` clears it, since they
 must have been unblocked elsewhere (the minute is for clocks that disagree and
 messages under way).
 
 A business number can block only a person who wrote in the last 24 hours
-(`409 outside_window`); unblocking has no such limit. Asking twice changes
+(`409 outside_window`). Unblocking may be refused for the same reason: Meta states no
+limit for it, but its own example refuses one with 131047, and says nothing of what to
+do then. That is `409 unblock_refused`, with Meta's code and words in
+`detail.platformDetail`; the person stays blocked, and cannot write to open the 24 hours
+again. A linked account has neither limit. A block counts as done only when Meta's answer
+names the person (else `503`). Asking twice changes
 nothing, so a `503` can be asked again; it is also the answer while the same
 person is being blocked or unblocked. Other refusals are `recipient_unknown`,
 `missing_permission`, `channel_inactive`, `platform_refused` and `not_supported`.

@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { channelTarget, readPublishing } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
+import { whileReachable } from './conversation-gate.js'
 import { windowOpenUntil } from './conversations.js'
 import { channels, conversations, directMessages, postResponses } from './db/schema.js'
 import { conflict, notFound } from './errors.js'
@@ -56,8 +57,13 @@ export async function setCommentLiked(context: EngineContext, organizationId: st
   return { response: { id: response.id, liked: input.liked } }
 }
 
+/** Not while the person is being blocked: a reaction reaches them too. */
 export async function setMessageReaction(context: EngineContext, organizationId: string, conversationId: string, messageId: string,
   input: z.infer<typeof messageReactionSchema>) {
+  return whileReachable(conversationId, () => react(context, organizationId, conversationId, messageId, input))
+}
+
+async function react(context: EngineContext, organizationId: string, conversationId: string, messageId: string, input: z.infer<typeof messageReactionSchema>) {
   const [row] = await context.db.select({ message: directMessages, conversation: conversations, channel: channels }).from(directMessages)
     .innerJoin(conversations, eq(conversations.id, directMessages.conversationId))
     .innerJoin(channels, eq(channels.id, directMessages.channelId))
