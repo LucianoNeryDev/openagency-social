@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Deleting a Threads post that was already deleted on Threads works**: it stayed
+  published here, refused with `post_gone`, until its numbers had failed to be read four
+  times. As on a Facebook Page, it counts as deleted when the profile's posts can be read
+  and this one cannot.
 - **The answer sent to a mention or a review can be deleted** on Bluesky, Threads and Google
   (`POST /v1/tenants/:org/mentions/:mention/answer/delete`,
   [docs](docs/api.md#answering-a-mention)), and the mention answered again; `deletesAnswer`

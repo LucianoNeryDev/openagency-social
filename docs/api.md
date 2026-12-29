@@ -861,8 +861,8 @@ answers its comments again, and a first comment or a thread still waiting fails 
 
 Asking twice deletes once, so `503 platform_unavailable` can be asked again. A
 post YouTube no longer has counts as deleted. Meta says the same of a post
-that is gone and of one the token may not touch, so there it counts only when
-the Page's posts can be read and this one cannot, else it is
+that is gone and of one the token may not touch, so there, on Facebook and on
+Threads, it counts only when the account's posts can be read and this one cannot, else it is
 `409 post_gone`. The other refusals are `409`: `not_published`
 (`detail.state`; also a post made elsewhere), `missing_permission`,
 `channel_inactive`, `platform_refused`, and `daily_limit` on YouTube, where it
