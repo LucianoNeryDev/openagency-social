@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Telegram**: an album stays one post when its copy in the discussion group is told first;
+  comments come back at once, not up to a day later, after another program stopped taking the
+  bot's messages; a chat Telegram refuses to tell about no longer holds up the bot's other messages.
 - **A direct message already sent can be corrected** on a linked WhatsApp account, for 15
   minutes, and on Telegram, for two days: `POST …/messages/:message/edit`. Channels say so as
   `messages.editMinutes`.

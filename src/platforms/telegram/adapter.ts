@@ -13,7 +13,7 @@ import {
   type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformPost, type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput,
   type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome,
 } from '../types.js'
-import { botIdOf, classify, guardRead, outOfChannel, refusedWith, TelegramClient, TelegramError, tokenEnded, type Refusal, type TelegramFile, type TelegramOptions } from './client.js'
+import { botIdOf, chatRefused, classify, guardRead, outOfChannel, refusedWith, TelegramClient, TelegramError, tokenEnded, type Refusal, type TelegramFile, type TelegramOptions } from './client.js'
 import { chatSchema, directChatSchema, fileIdPattern, maxDownloadBytes, messageKey, messagePlace, messageSchema, postOf, recipientOf, type TelegramPost } from './updates.js'
 
 // Telegram's Bot API is free and open to everyone: no app to register and no
@@ -116,15 +116,21 @@ export class TelegramAdapter implements PlatformAdapter {
     try {
       return memberSchema.parse(await this.client.call(token, 'getChatMember', { json: { chat_id: groupId, user_id: Number(botIdOf(token)) } })).status === 'administrator'
     } catch (error) {
-      if (error instanceof TelegramError && error.failure.kind === 'http' && [400, 403].includes(error.failure.status)) return false
+      if (chatRefused(error)) return false
       throw error
     }
   }
 
-  /** Whether a chat of direct messages is this channel's: the bot may be in others, each with its own. */
+  /** Whether a chat of direct messages is this channel's: the bot may be in others, each with its own. Null when Telegram refuses to say, as for a chat the bot was put out of. */
   async isDirectChatOf(token: string, chatId: number, channelId: string) {
-    const { parent_chat: parent } = directChatSchema.parse(await this.client.call(token, 'getChat', { json: { chat_id: chatId } }))
-    return String(parent?.id) === channelId
+    let told: unknown
+    try {
+      told = await this.client.call(token, 'getChat', { json: { chat_id: chatId } })
+    } catch (error) {
+      if (chatRefused(error)) return null
+      throw error
+    }
+    return String(directChatSchema.parse(told).parent_chat?.id) === channelId
   }
 
   /** The bot is asked who it is, that nobody else receives its messages, and what it may do in the channel. */

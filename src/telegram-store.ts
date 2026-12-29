@@ -87,14 +87,14 @@ export class DatabaseTelegramStore implements TelegramStore {
     return { reactions: rows.reduce((sum, row) => sum + row.reactions, 0), comments, poll: rows.find(row => row.poll)?.poll ?? null }
   }
 
-  /** `group`: where its copy in the discussion group is. What is known already stays, but for its words. */
+  /** `group`: where its copy in the discussion group is. What is known already stays, but for its words. A copied album has an ID of its own, which the channel's own replaces and never the other way round, or its parts would no longer be one post. */
   async recordPost(channel: Pick<ChannelTarget, 'id'>, post: TelegramPost, group?: { chatId: number, messageId: number }) {
     const organizationId = await this.organizationOf(channel.id)
     if (!organizationId) return
     const place = group ? { groupChatId: String(group.chatId), groupMessageId: group.messageId } : {}
     await this.db.insert(telegramPosts).values({ channelId: channel.id, organizationId, ...post, ...place })
       .onConflictDoUpdate({ target: [telegramPosts.channelId, telegramPosts.messageId],
-        set: { text: sql`excluded.text`, ...place, pollId: sql`coalesce(${telegramPosts.pollId}, excluded.poll_id)` } })
+        set: { text: sql`excluded.text`, ...place, ...(group ? {} : { mediaGroupId: sql`coalesce(excluded.media_group_id, ${telegramPosts.mediaGroupId})` }), pollId: sql`coalesce(${telegramPosts.pollId}, excluded.poll_id)` } })
   }
 
   private async organizationOf(channelId: string) {
