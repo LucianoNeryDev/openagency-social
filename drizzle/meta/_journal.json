@@ -470,6 +470,13 @@
       "when": 1798483529688,
       "tag": "0066_media_kept",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1798499874180,
+      "tag": "0067_poll_results",
+      "breakpoints": true
     }
   ]
 }

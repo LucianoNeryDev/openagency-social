@@ -330,6 +330,15 @@ export const metricNames = ['views', 'reach', 'likes', 'comments', 'shares', 'sa
 export type MetricName = typeof metricNames[number]
 export type MetricValues = Partial<Record<MetricName, number>>
 
+/** How a post's poll went when it was last read: each answer with its share of the votes, 0 to 1. */
+export interface PollResults {
+  options: Array<{ text: string, share: number }>
+  /** All votes, or null when the platform does not say. */
+  votes: number | null
+  /** When it closes, or closed (ISO instant); null when the platform does not say. */
+  closesAt: string | null
+}
+
 /**
  * Latest public numbers of a published job's post, collected on a schedule.
  * `unavailable` lists the metrics the channel's grant may not read.
@@ -340,6 +349,8 @@ export const postMetrics = pgTable('post_metrics', {
   channelId: uuid('channel_id').notNull().references(() => channels.id),
   values: jsonb('values').$type<MetricValues>().notNull().default({}),
   unavailable: text('unavailable').array().$type<MetricName[]>().notNull().default(sql`'{}'::text[]`),
+  /** Of a post with a poll, where the platform tells its results; a read that brings none leaves the last. */
+  poll: jsonb('poll').$type<PollResults & { readAt: string }>(),
   collectedAt: timestamp('collected_at', { withTimezone: true }),
   nextCollectAt: timestamp('next_collect_at', { withTimezone: true }).notNull(),
   failureCount: integer('failure_count').notNull().default(0),
