@@ -8,7 +8,7 @@ import { advisoryLock } from './exactly-once.js'
 // message named both. What reaches one reaches the other, so a block is about
 // both (src/person-block.ts, `storeChange` in src/whatsapp.ts). That two
 // addresses are one person's a message says by naming both, or WhatsApp's own
-// list when they are blocked: what it said then is kept with the conversations.
+// list when they are blocked: what either said is kept with the conversations.
 
 /** Every address a conversation says its person has. */
 export const addressesOf = (row: Pick<typeof conversations.$inferSelect, 'externalId' | 'participantExternalId' | 'personAddresses'>) =>
@@ -45,4 +45,15 @@ export async function holdAddresses(transaction: Executor, channelId: string, ad
   for (const address of [...known].sort()) {
     await advisoryLock(transaction, `conversation-person:${channelId}:${address}`)
   }
+}
+
+/**
+ * Holds one conversation before what is written in it, and before the locks on
+ * a tenant's settings: a block holds it first and then waits for what is on
+ * its way there, so whoever has that, or a lock its sender waits for, must not
+ * come back for the conversation. `key share` is what adding a row to it takes
+ * anyway; `no key update` what changing it does.
+ */
+export async function holdConversation(transaction: Executor, conversationId: string, strength: 'key share' | 'no key update') {
+  await transaction.select({ id: conversations.id }).from(conversations).where(eq(conversations.id, conversationId)).for(strength)
 }

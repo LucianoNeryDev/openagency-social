@@ -22,6 +22,7 @@ import { isSyntheticId } from './platforms/browser/protocol.js'
 import { normalizeReplyText } from './platforms/reply-match.js'
 import { BrowserBlocked, RateLimited, type FindReplyOutcome, type MediaInfo, type MessageFile, type MessageRules, type QuotedMessage, type SendMessageOutcome } from './platforms/types.js'
 import { messageAvailability, permissionName, type MessageAvailability } from './reply-availability.js'
+import { holdConversation } from './same-person.js'
 import { changeChannelStatus, emitMessageOutcome } from './webhooks.js'
 import { messageDigest } from './digests.js'
 import { approvalFields, approvalRefinement, approvalRefinementMessage, checkAutomation, recheckAutomation } from './answering/drafts.js'
@@ -256,6 +257,7 @@ export async function submitMessage(context: EngineContext, organizationId: stri
   return whileReachable(input.conversationId, () => context.db.transaction(async transaction => {
     const now = clock(context)
     await lockRequestKey(transaction, organizationId, input.requestKey)
+    await holdConversation(transaction, input.conversationId, 'key share')
     const [existing] = await transaction.select().from(outgoingMessages).where(eq(outgoingMessages.requestKey, input.requestKey)).limit(1)
     if (existing) {
       const same = existing.organizationId === organizationId && existing.messageId === input.messageId && existing.revision === input.revision
@@ -484,6 +486,7 @@ export async function claimNextMessage(context: EngineContext, scope?: SendScope
  * leaves (`sendClaimed`), even once the person is unblocked. It is not
  * cancelled here: a claim left by a crash may have reached the person, and
  * becomes uncertain like any other (`sweepMessages`).
+ * The caller holds the conversations first (`holdConversation`).
  */
 export async function cancelForBlocked(transaction: Transaction, conversationIds: readonly string[], now: Date) {
   const waiting = await transaction.select().from(outgoingMessages)
@@ -685,6 +688,7 @@ function settlesLate(message: Outgoing, outcome: SendMessageOutcome) {
 export async function settleMessage(context: EngineContext, claimed: ClaimedMessage, outcome: SendMessageOutcome) {
   await context.db.transaction(async transaction => {
     const now = clock(context)
+    await holdConversation(transaction, claimed.conversationId, 'no key update')
     const [message] = await transaction.select().from(outgoingMessages).where(eq(outgoingMessages.id, claimed.id)).for('update').limit(1)
     if (!message || message.attemptedAt?.getTime() !== claimed.attemptedAt.getTime()) return
     const base = { organizationId: message.organizationId, channelId: message.channelId }
@@ -847,6 +851,7 @@ export async function reconcileDueMessages(context: EngineContext, budget?: Call
 async function recordLook(context: EngineContext, looked: Outgoing, result: FindReplyOutcome, last: boolean, reported = false) {
   return context.db.transaction(async transaction => {
     const at = clock(context)
+    await holdConversation(transaction, looked.conversationId, 'no key update')
     const [message] = await transaction.select().from(outgoingMessages).where(and(eq(outgoingMessages.id, looked.id), lookingFor)).for('update').limit(1)
     if (!message) return false
     const base = { organizationId: message.organizationId, channelId: message.channelId }

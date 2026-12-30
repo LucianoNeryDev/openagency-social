@@ -985,6 +985,123 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
       expect(states).toEqual({ [leaving.id!]: 'sent', [later.id!]: 'cancelled' })
     })
 
+    it('is blocked everywhere while an answer that just left from another conversation is being recorded', async () => {
+      const { socket } = await link()
+      socket.addresses = [phone, lid]
+      await deliver(socket, message('Dal numero', named({ phone })))
+      const id = (await db.select().from(conversations))[0]!.id
+      let done = () => {}
+      socket.answered = new Promise<void>((resolve) => { done = resolve })
+      const blocking = setPersonBlocked(context, org, id, { blocked: true, byUserId: 'user-1' })
+      await vi.waitFor(() => expect(socket.blocked).toHaveLength(1))
+      await deliver(socket, message('Dal profilo', named({ userId: lid })))
+      const added = (await db.select().from(conversations).where(eq(conversations.externalId, lid)))[0]!
+      const { message: leaving } = await submitMessage(context, org, submission(added.id, 'Eccomi'))
+      const said = vi.spyOn(process.stdout, 'write')
+      try {
+        const running: Promise<unknown>[] = [blocking]
+        await holding('direct_messages', async waiting => {
+          // It left, and its record waits half-way: the message is settled, its copy in the conversation is not there yet.
+          running.push(runMessages(context))
+          await waiting(1)
+          done()
+          await waiting(2)
+        })
+        await Promise.all(running)
+        // Neither was in the other's way: nothing had to be written twice.
+        expect(said.mock.calls.map(([line]) => String(line)).filter(line => line.includes('not recorded') || line.includes('40P01'))).toEqual([])
+      } finally {
+        said.mockRestore()
+      }
+      expect(await marks()).toEqual({ [phone]: true, [lid]: true })
+      expect((await db.select().from(outgoingMessages).where(eq(outgoingMessages.id, leaving.id!)))[0]).toMatchObject({ state: 'sent' })
+    })
+
+    it('stays blocked as WhatsApp did it, whatever keeps the database from writing it down at first', async () => {
+      const { socket } = await link()
+      await deliver(socket, message('Dal numero', named({ phone })))
+      const { id } = (await db.select().from(conversations))[0]!
+      const { message: later } = await submitMessage(context, org, { ...submission(id, 'E poi'), sendAt: new Date(now.getTime() + 60_000).toISOString() })
+      const other = await fixture.migrator.connect()
+      let blocking: Promise<unknown>
+      try {
+        // Somebody holds the message and then wants the conversation: PostgreSQL ends whoever began to wait first, the block.
+        await other.query('begin')
+        await other.query('select 1 from outgoing_messages where id = $1 for update', [later.id])
+        blocking = block(phone)
+        await vi.waitFor(async () => expect((await fixture.migrator.query('select 1 from pg_locks where not granted')).rowCount).toBe(1), { timeout: 5_000 })
+        await other.query('update conversations set updated_at = updated_at where id = $1', [id])
+        await other.query('commit')
+      } finally {
+        await other.query('rollback')
+        other.release()
+      }
+      expect(await blocking).toMatchObject({ conversation: { blockedAt: now.toISOString() } })
+      expect(socket.blocked).toHaveLength(1)
+      expect((await db.select().from(outgoingMessages))[0]).toMatchObject({ state: 'cancelled', errorCode: 'person_blocked' })
+      expect((await db.select().from(events)).filter(event => event.kind === 'person.blocked')).toHaveLength(1)
+      expect(await doubts()).toEqual([])
+      // It never can: what stands on WhatsApp is not told as something that did not happen.
+      const broken = vi.spyOn(db, 'transaction').mockRejectedValue(new Error('Connection terminated'))
+      try {
+        await expect(block(phone, false)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable', detail: { unconfirmed: true } })
+      } finally {
+        broken.mockRestore()
+      }
+      expect(await doubts()).toEqual(['person.unblock_unconfirmed'])
+      expect(await marks()).toEqual({ [phone]: true })
+    })
+
+    it('is waited for by an answer before that one holds up anybody else', async () => {
+      const { socket } = await link()
+      await deliver(socket, message('Dal numero', named({ phone })))
+      const { id } = (await db.select().from(conversations))[0]!
+      const blocker = await fixture.migrator.connect()
+      let answering: Promise<unknown>
+      try {
+        await blocker.query('begin')
+        await blocker.query('select 1 from conversations where id = $1 for update', [id])
+        answering = submitMessage(context, org, submission(id, 'Eccomi'))
+        await vi.waitFor(async () => expect((await fixture.migrator.query('select 1 from pg_locks where not granted')).rowCount).toBe(1), { timeout: 5_000 })
+        // What waits to leave is claimed under the tenant's controls, and a block waits for that claim: whoever holds the controls must not wait for the block.
+        for (const lock of [`controls:${org}`, `answering:${org}`]) {
+          expect((await blocker.query('select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as free', [lock])).rows).toEqual([{ free: true }])
+        }
+      } finally {
+        await blocker.query('rollback')
+        blocker.release()
+      }
+      expect(await answering).toMatchObject({ created: true })
+    })
+
+    it.each([['one it does not have', false], ['one it has', true]])('gets nothing that waited where only a late message, %s, shows it is them', async (_name, again) => {
+      const { socket } = await link()
+      const first = message('Dal profilo', named({ userId: lid }))
+      await deliver(socket, message('Dal numero', named({ phone })), first)
+      const other = (await db.select().from(conversations).where(eq(conversations.externalId, lid)))[0]!
+      const { message: waiting } = await submitMessage(context, org, { ...submission(other.id, 'Eccomi'), sendAt: new Date(now.getTime() + 60_000).toISOString() })
+      // WhatsApp's list does not say it either.
+      await block(phone)
+      expect(await marks()).toEqual({ [phone]: true, [lid]: false })
+      const both = named({ userId: lid, phone })
+      await deliver(socket, again ? { ...first, ...both } : message('Prima', { ...both, sentAt: new Date(now.getTime() - 1_000) }))
+      expect(await marks()).toEqual({ [phone]: true, [lid]: true })
+      await block(phone, false)
+      expect(await marks()).toEqual({ [phone]: false, [lid]: false })
+      advance(60_000)
+      await runMessages(context)
+      expect(socket.sent).toEqual([])
+      expect((await db.select().from(outgoingMessages).where(eq(outgoingMessages.id, waiting.id!)))[0]).toMatchObject({ state: 'cancelled', errorCode: 'person_blocked' })
+    })
+
+    it('is found under each address once one message named both', async () => {
+      const { socket } = await link()
+      for (const [text, customer] of [['Dal numero', { phone }], ['Con tutti e due', { userId: lid, phone }], ['Dal profilo', { userId: lid }]] as const) await deliver(socket, message(text, named(customer)))
+      expect(await marks()).toEqual({ [phone]: false, [lid]: false })
+      await block(phone)
+      expect(await marks()).toEqual({ [phone]: true, [lid]: true })
+    })
+
     it('stays blocked, without a second conversation, when a message it has is told again under the other address', async () => {
       const { socket } = await link()
       socket.addresses = [phone, lid]

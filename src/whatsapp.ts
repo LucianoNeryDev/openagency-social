@@ -3,17 +3,18 @@ import { z } from 'zod'
 import { channelTarget, listChannels, storeConnectedAccount } from './channels.js'
 import { adapterFor, clock, recordEvent, resolveProviderApp, type EngineContext } from './context.js'
 import { queueControlEvent } from './control-events.js'
-import type { Executor } from './db/client.js'
+import type { Executor, Transaction } from './db/client.js'
 import { channels, conversations, directMessages, outgoingMessages, providerApps, type DeliveryStatus } from './db/schema.js'
 import { EngineError, notFound } from './errors.js'
 import { channelDriver } from './jobs/driver.js'
 import { log } from './log.js'
+import { cancelForBlocked } from './messages.js'
 import type { WhatsAppAdapter } from './platforms/whatsapp/adapter.js'
 import {
   parseWhatsAppNotification, verifyWhatsAppSignature, type WhatsAppChange, type WhatsAppCustomer, type WhatsAppInbound, type WhatsAppStatus,
 } from './platforms/whatsapp/webhook.js'
 import { messagesRetentionMs } from './retention.js'
-import { holdAddresses, holdPerson } from './same-person.js'
+import { addressesOf, holdAddresses, holdPerson } from './same-person.js'
 import { emitWebhookEvents } from './webhooks.js'
 
 // WhatsApp, inbound side (ADR 0006). The control plane's public Meta webhook
@@ -107,12 +108,17 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
     stored += await context.db.transaction(async transaction => {
       const customer = mergedCustomer(messages)
       const newest = new Date(Math.max(...messages.map(message => message.sentAt.getTime())))
-      await holdAddresses(transaction, channel.id, [customer.userId, customer.phone])
-      const theirs = await holdPerson(transaction, channel.id, [customer.userId, customer.phone])
+      const named = [customer.userId, customer.phone].filter((address): address is string => Boolean(address))
+      await holdAddresses(transaction, channel.id, named)
+      const theirs = await holdPerson(transaction, channel.id, named)
       const existing = await findConversation(transaction, channel.id, customer)
+      // Blocked in one of them is blocked in all, also in one that only this message shows to be theirs.
+      const blockedSince = theirs.reduce<Date | null>((latest, { blockedAt }) => blockedAt && (!latest || blockedAt > latest) ? blockedAt : latest, null)
       // Told again, under another of their addresses, of messages it has: no conversation is made for nothing.
-      if (!existing && await allStored(transaction, channel.id, messages)) return 0
-      const blockedSince = Math.max(0, ...theirs.map(row => row.blockedAt?.getTime() ?? 0))
+      if (!existing && await allStored(transaction, channel.id, messages)) {
+        if (await bringTogether(transaction, theirs, { named, blockedAt: blockedSince }, now)) await queueControlEvent(transaction, 'messages.changed', channel.organizationId, now)
+        return 0
+      }
       const participant = {
         // The phone number is what a send addresses first; the user ID when Meta gives no number.
         ...(customer.phone || customer.userId ? { participantExternalId: customer.phone ?? customer.userId } : {}),
@@ -126,23 +132,24 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
           externalId: customer.userId ?? customer.phone!, participantExternalId: customer.phone ?? customer.userId, participantName: customer.name,
           participantUsername: customer.username, updatedTime: newest, lastInboundAt: null, lastMessageAt: newest, createdAt: now, updatedAt: now,
           // Theirs from the start, whatever becomes of the messages below.
-          blockedAt: blockedSince ? new Date(blockedSince) : null })
+          blockedAt: blockedSince })
           .onConflictDoUpdate({ target: [conversations.channelId, conversations.externalId], set: { updatedAt: now } }).returning()
       const inserted = await transaction.insert(directMessages).values(messages.map(message => ({ organizationId: channel.organizationId, channelId: channel.id,
         conversationId: conversation!.id, externalId: message.externalId, direction: 'in' as const, text: message.text, attachments: message.attachments, linkedMedia: message.linkedMedia ?? null,
         replyToExternalId: message.replyToExternalId ?? null, sentAt: message.sentAt, firstSeenAt: now })))
         .onConflictDoNothing({ target: [directMessages.channelId, directMessages.externalId] }).returning()
-      if (!inserted.length) return 0
-      const latest = new Date(Math.max(...inserted.map(message => message.sentAt.getTime())))
+      const latest = inserted.length ? new Date(Math.max(...inserted.map(message => message.sentAt.getTime()))) : null
       // Whoever is blocked cannot write: they were unblocked on the phone, or in WhatsApp's own tools.
       // A minute's margin: WhatsApp's clock is not ours, and one written just before the block can come just after it.
-      // It goes for each of the person's conversations, also one that only this message shows to be theirs.
-      const blockedAt = blockedSince && blockedSince + blockMarginMs >= latest.getTime() ? new Date(blockedSince) : null
-      const others = theirs.filter(row => row.id !== conversation!.id && row.blockedAt?.getTime() !== blockedAt?.getTime()).map(row => row.id)
-      if (others.length) await transaction.update(conversations).set({ blockedAt, updatedAt: now }).where(inArray(conversations.id, others))
+      const blockedAt = blockedSince && (!latest || blockedSince.getTime() + blockMarginMs >= latest.getTime()) ? blockedSince : null
+      const moved = await bringTogether(transaction, [conversation!, ...theirs.filter(row => row.id !== conversation!.id)], { named, blockedAt }, now)
+      if (!latest) {
+        if (moved) await queueControlEvent(transaction, 'messages.changed', channel.organizationId, now)
+        return 0
+      }
       const [updated] = await transaction.update(conversations).set({
         lastInboundAt: sql`greatest(${conversations.lastInboundAt}, ${latest}::timestamptz)`,
-        lastMessageAt: sql`greatest(${conversations.lastMessageAt}, ${latest}::timestamptz)`, updatedAt: now, blockedAt,
+        lastMessageAt: sql`greatest(${conversations.lastMessageAt}, ${latest}::timestamptz)`, updatedAt: now,
       }).where(eq(conversations.id, conversation!.id)).returning()
       const received = [...inserted].sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime())
       await emitWebhookEvents(transaction, { organizationId: channel.organizationId, type: 'message.received', channelId: channel.id, occurredAt: now,
@@ -155,6 +162,26 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
     })
   }
   return stored
+}
+
+/**
+ * Makes the person's conversations agree: each keeps the addresses the message
+ * named together, unless it says them already, so that a later message under
+ * any one of them, or a block, finds them all; and each is blocked or not as
+ * the others. What waited in one that is blocked only now is cancelled for good
+ * with it, as when the block itself reaches it. True when a block came or went.
+ */
+async function bringTogether(transaction: Transaction, theirs: (typeof conversations.$inferSelect)[], says: { named: string[], blockedAt: Date | null }, now: Date) {
+  for (const row of theirs) {
+    const known = addressesOf(row)
+    if (says.named.every(address => known.includes(address))) continue
+    await transaction.update(conversations).set({ personAddresses: [...new Set([...row.personAddresses ?? [], ...says.named])].sort() }).where(eq(conversations.id, row.id))
+  }
+  const moved = theirs.filter(row => row.blockedAt?.getTime() !== says.blockedAt?.getTime())
+  if (!moved.length) return false
+  await transaction.update(conversations).set({ blockedAt: says.blockedAt, updatedAt: now }).where(inArray(conversations.id, moved.map(row => row.id)))
+  if (says.blockedAt) await cancelForBlocked(transaction, moved.map(row => row.id), now)
+  return true
 }
 
 async function allStored(executor: Executor, channelId: string, messages: WhatsAppInbound[]) {

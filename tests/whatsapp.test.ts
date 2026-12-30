@@ -214,7 +214,7 @@ describe('WhatsApp sends', () => {
     expect(await block('393401234567', true)).toMatchObject({ kind: 'failed', retryable: false, code: 'outside_window' })
     expect(await block('393401234567', true)).toMatchObject({ kind: 'failed', retryable: false, code: 'rejected' })
     expect(await block('393401234567', true)).toMatchObject({ kind: 'failed', code: 'missing_permission' })
-    for (let answer = 0; answer < 3; answer++) expect(await block('393401234567', true)).toMatchObject({ kind: 'failed', retryable: true, code: 'unconfirmed' })
+    for (let answer = 0; answer < 3; answer++) expect(await block('393401234567', true)).toMatchObject({ kind: 'uncertain', code: 'unconfirmed' })
     expect(await block('393401234567', true)).toEqual({ kind: 'done' })
     expect(await block('393401234567', false)).toMatchObject({ kind: 'failed', retryable: false, code: 'rejected' })
     expect(await block('nobody', true)).toMatchObject({ kind: 'failed', code: 'not_supported' })
@@ -235,7 +235,20 @@ describe('WhatsApp sends', () => {
     // What names nobody does not stand in for what names them, and what the request carried is not repeated.
     expect(await unblock()).toMatchObject({ kind: 'failed', code: 'outside_window', platformCode: 131047, detail: 'Meta 131047: Refused for [redacted]' })
     // Somebody else's refusal says nothing of this person.
-    expect(await unblock()).toMatchObject({ kind: 'failed', detail: status === 200 ? 'Meta did not say that it was done' : expect.stringContaining('Meta 139100') })
+    expect(await unblock()).toMatchObject(status === 200 ? { kind: 'uncertain', detail: 'Meta did not say that it was done' }
+      : { kind: status === 500 ? 'uncertain' : 'failed', detail: expect.stringContaining('Meta 139100') })
+  })
+
+  it('does not know whether a person was blocked when no answer says so', async () => {
+    const done = { messaging_product: 'whatsapp', block_users: { added_users: [{ input: '393401234567' }] } }
+    for (const [reply, expected] of [
+      [timeout, { kind: 'uncertain', code: 'response_lost' }], [() => new Response('<html>'), { kind: 'uncertain', code: 'response_lost' }], [json([]), { kind: 'uncertain', code: 'unexpected_response' }],
+      [graphError(500, 131000), { kind: 'uncertain', code: 'platform_error' }], [json({ ...done, error: { message: 'Partly', code: 139100 } }, 400), { kind: 'uncertain', code: 'unconfirmed' }],
+      // These say that it was not done.
+      [graphError(400, 130429), { kind: 'failed', retryable: true, code: 'rate_limited' }], [graphError(400, 100), { kind: 'failed', retryable: false, code: 'rejected' }],
+    ] as Array<[Reply, Record<string, unknown>]>) {
+      expect(await whatsapp([reply]).adapter.blockPerson(app, { channel: sendInput().channel, token: 'token-abc', recipientExternalId: '393401234567', blocked: true })).toMatchObject(expected)
+    }
   })
 
   it('never lets a failed read receipt change a sent message', async () => {

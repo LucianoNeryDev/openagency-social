@@ -2192,14 +2192,18 @@ automatic answer to a message changed since its draft is refused
 
 #### A change nobody confirmed
 
-A reaction, a deletion, a correction or a block on a linked WhatsApp account may be
-written to WhatsApp and never answered: the connection ended, or ten seconds passed. It
-may stand on the other phone, so it is not told as something that did not happen: the
+A reaction, a deletion or a correction of a direct message, or a block, may reach the
+platform and get no answer that says what came of it: a linked WhatsApp account's
+connection ended or ten seconds passed, an answer was lost or could not be read, Meta failed
+in the middle (a 5xx), or its answer did not name the person. It may stand
+there, so it is not told as something that did not happen: the
 answer is `503 platform_unavailable` with `detail: {unconfirmed: true}`, nothing changes
 here, and the event log records it with IDs only (`message.reaction_unconfirmed`,
 `message.unreaction_unconfirmed`, `message.deletion_unconfirmed`,
 `message.edit_unconfirmed`, `person.block_unconfirmed`, `person.unblock_unconfirmed`).
-Asking again is safe, and settles it. Without `unconfirmed` nothing was written.
+Asking again is safe, and settles it. Without `unconfirmed` nothing changed there. What the
+platform did confirm is recorded here even when the database gives up at first: it is tried
+again for some seconds, and only then told in the same way.
 
 ### Blocking a person
 
@@ -2230,11 +2234,13 @@ One person can have two conversations on a channel, under their phone number and
 WhatsApp's private ID, from before a message named both. A block or an unblock is about
 every conversation that reaches the same person: those that name the same address, and for
 a linked account those that WhatsApp's own list of who is who puts together, asked for each
-time and kept with the conversations. All of them get the `blockedAt`, what waits in any of
+time. Two addresses that a message, or that list, once named together are kept with the
+conversations. All of them get the `blockedAt`, what waits in any of
 them is cancelled, and what is leaving from any of them is waited for. A message that adds
 another conversation of theirs, even as the block goes through, finds it blocked too: WhatsApp
 is asked once, and what it did stands for all of them. A message told again under another
-address adds no conversation. A message that clears the block clears it in all, whichever
+address adds no conversation. When only a late message shows that another conversation is
+theirs, that one is blocked too, and what waited in it is cancelled just the same. A message that clears the block clears it in all, whichever
 address it names. A phone number that WhatsApp gives to somebody else stays tied to the
 earlier conversations while they are kept.
 
@@ -2248,7 +2254,7 @@ what Meta says of that person (`failed_users`), whatever the HTTP status. The lo
 codes, not the words, which may name the person. A linked account has neither limit; when
 WhatsApp's server refuses there, it is `409 platform_refused`, or a `503` without
 `unconfirmed` when it has trouble of its own. A block counts as done only when Meta's answer
-names the person (else `503`). Asking twice changes
+names the person; one that names nobody leaves it unconfirmed. Asking twice changes
 nothing, so a `503` can be asked again ([`detail.unconfirmed`](#a-change-nobody-confirmed): it
 may stand on WhatsApp already); it is also the answer while the same
 person is being blocked or unblocked. Other refusals are `recipient_unknown`,

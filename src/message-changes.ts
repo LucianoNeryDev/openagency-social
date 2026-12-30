@@ -11,7 +11,7 @@ import { conflict, notFound } from './errors.js'
 import { dashboardIdentifier } from './exactly-once.js'
 import { log } from './log.js'
 import { checkMessageLength, messageTextSchema, personBlocked } from './messages.js'
-import { driverFor, failure, recordRefusal, refusal, tryAgain, unconfirmed } from './moderation.js'
+import { driverFor, failure, recordDone, recordRefusal, refusal, tryAgain, unconfirmed } from './moderation.js'
 import type { PlatformAdapter } from './platforms/types.js'
 import type { LinkedChange, LinkedReaction } from './platforms/whatsapp/linked.js'
 import { messageAvailability } from './reply-availability.js'
@@ -118,9 +118,10 @@ export async function deleteSentMessage(context: EngineContext, organizationId: 
     log('warn', 'message not deleted', { channelId: channel.id, code: outcome.code })
     throw failure(outcome)
   }
-  if (outcome.kind === 'uncertain') throw await unconfirmed(context, channel, outcome, 'message.deletion_unconfirmed', { directMessageId: message.id, conversationId, byUserId: input.byUserId })
+  const unsure = ['message.deletion_unconfirmed', { directMessageId: message.id, conversationId, byUserId: input.byUserId }] as const
+  if (outcome.kind === 'uncertain') throw await unconfirmed(context, channel, outcome, ...unsure)
   const now = clock(context)
-  return context.db.transaction(async transaction => {
+  return recordDone(context, channel, ...unsure, async transaction => {
     const [deleted] = await transaction.update(directMessages).set({ ...gone, deletedAt: now })
       .where(and(eq(directMessages.id, message.id), isNull(directMessages.deletedAt))).returning({ id: directMessages.id })
     // Another request for the same message was first.
@@ -180,9 +181,10 @@ async function correct(context: EngineContext, { message, channel }: Awaited<Ret
     if (outcome.code === 'message_gone') throw conflict('message_gone', 'The platform does not find the message; it may have been deleted')
     throw failure(outcome)
   }
-  if (outcome.kind === 'uncertain') throw await unconfirmed(context, channel, outcome, 'message.edit_unconfirmed', { directMessageId: message.id, conversationId: message.conversationId, byUserId: input.byUserId })
+  const unsure = ['message.edit_unconfirmed', { directMessageId: message.id, conversationId: message.conversationId, byUserId: input.byUserId }] as const
+  if (outcome.kind === 'uncertain') throw await unconfirmed(context, channel, outcome, ...unsure)
   const now = clock(context)
-  return context.db.transaction(async transaction => {
+  return recordDone(context, channel, ...unsure, async transaction => {
     const [edited] = await transaction.update(directMessages).set({ text: input.text, editedAt: now })
       .where(and(eq(directMessages.id, message.id), isNull(directMessages.deletedAt))).returning({ id: directMessages.id })
     // Deleted by another request meanwhile.

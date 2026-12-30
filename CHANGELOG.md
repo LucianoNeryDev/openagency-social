@@ -11,14 +11,16 @@
   accounts and, for who wrote in the last 24 hours, on business numbers. `blockedAt` on a
   conversation, `messages.blocks` on a channel; nothing new is sent to a blocked person
   (`409 person_blocked`), and what waited for them is cancelled, even if they are unblocked a
-  moment later, in every conversation that reaches them. Meta may refuse to unblock on a
+  moment later, in every conversation that reaches them, also one that only a late message
+  shows to be theirs. Meta may refuse to unblock on a
   business number (`409 unblock_refused`).
   Migration `0069_blocked_people` (two columns). Not yet tried on a live account.
 - **What a linked WhatsApp account sends counts as sent once WhatsApp's server took it**, not
   once it was written to the connection: refused by the server it fails (`rejected`), and
   without an answer it is uncertain until the other phone says that it came. A reaction, a
   correction, a deletion or a block that got no answer says so (`503` with
-  `detail.unconfirmed`), instead of passing for one that did not happen.
+  `detail.unconfirmed`), instead of passing for one that did not happen; so do those of the
+  other platforms' direct messages.
 - **A repost of a mention can be taken back** on Bluesky: `POST …/mentions/:mention/repost/undo`,
   where the repost says `undoable` ([docs](docs/api.md#reposting-a-mention)). It can then be
   reposted again. Threads documents no way. Not yet tried on a live account.
