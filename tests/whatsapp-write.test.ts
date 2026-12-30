@@ -120,18 +120,20 @@ it.each(kinds)('is done with %s once the server took it, not once it was written
   expect(socket.ws.listenerCount(answered)).toBe(listening)
 })
 
-it('tells a refusal of the server from an answer that never came', async () => {
-  const { work } = await sending(() => {})
+it.each([['463', 'WhatsApp refused it (463)'], ['Mario Rossi', 'WhatsApp refused it'], ['463 Mario', 'WhatsApp refused it']])('repeats of a refusal only WhatsApp\'s own number: %s', async (error, said) => {
+  const { work, before } = await sending(() => {})
   encrypted()
-  await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0))
-  answer({ id: '3EB0ABC', error: '463' })
-  await expect(work).rejects.toThrow(WriteRefusedError)
+  await vi.waitFor(() => expect(frames.length).toBeGreaterThan(before))
+  answer({ id: '3EB0ABC', error })
+  await expect(work).rejects.toThrow(new WriteRefusedError(said))
+  await expect(work).rejects.toBeInstanceOf(WriteRefusedError)
+})
 
-  const lost = relay(socket, recipient, { conversation: 'Ciao' }, '3EB0ABD', () => {})
-  lost.catch(() => {})
-  const written = frames.length
-  await vi.waitFor(() => expect(frames.length).toBeGreaterThan(written))
+it('does not take an answer that never came for a refusal', async () => {
+  const { work, before } = await sending(() => {})
+  encrypted()
+  await vi.waitFor(() => expect(frames.length).toBeGreaterThan(before))
   wire?.destroy()
-  await expect(lost).rejects.toThrow('The connection ended')
-  await expect(lost).rejects.not.toBeInstanceOf(WriteRefusedError)
+  await expect(work).rejects.toThrow('The connection ended')
+  await expect(work).rejects.not.toBeInstanceOf(WriteRefusedError)
 })

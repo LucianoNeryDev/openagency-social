@@ -265,6 +265,9 @@ export async function relay(socket: Pick<WASocket, 'relayMessage' | 'ws'>, jid: 
   }
 }
 
+/** Only WhatsApp's own number for a refusal is repeated: whatever else it wrote there may name somebody, and this is logged. */
+const refusedBy = (code: string) => /^\d{1,5}$/.test(code) ? `WhatsApp refused it (${code})` : 'WhatsApp refused it'
+
 /** What WhatsApp's server says of a message, listened for from before it is written. */
 function serverAnswer({ ws }: Pick<WASocket, 'ws'>, messageId: string) {
   const event = 'CB:ack,class:message'
@@ -272,7 +275,7 @@ function serverAnswer({ ws }: Pick<WASocket, 'ws'>, messageId: string) {
   const taken = new Promise<void>((resolve, reject) => {
     const answered = ({ attrs }: BinaryNode) => {
       if (attrs.id !== messageId) return
-      if (attrs.error) reject(new WriteRefusedError(`WhatsApp answered ${attrs.error}`))
+      if (attrs.error) reject(new WriteRefusedError(refusedBy(attrs.error)))
       else resolve()
     }
     const closed = () => reject(new Error('The connection ended before WhatsApp answered'))

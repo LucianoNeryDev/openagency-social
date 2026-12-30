@@ -324,7 +324,7 @@ export class WhatsAppLinks {
     return inTime(connection.socket.addresses(input.recipientExternalId), reactTimeoutMs)
   }
 
-  /** What changes nothing when done twice, so a lost answer can be tried again. */
+  /** What changes nothing when done twice, so it can be asked again also when nobody knows whether it was done. */
   private async act(input: Pick<MessageReactionInput, 'channel' | 'recipientExternalId'>, action: (socket: LinkedSocket, beforeWrite: BeforeWrite) => Promise<void>): Promise<MessageReactionOutcome> {
     if (!linkedRecipientPattern.test(input.recipientExternalId)) {
       return { kind: 'failed', retryable: false, code: 'recipient_unknown', detail: 'Not a WhatsApp address' }
@@ -334,8 +334,10 @@ export class WhatsAppLinks {
     if (!socket) return { kind: 'failed', retryable: true, code: 'unreachable', detail: 'WhatsApp is not connected' }
     const outcome = await written(reactTimeoutMs, beforeWrite => action(socket, beforeWrite))
     if (outcome.kind === 'done') return outcome
+    // Written, and nobody said more: it may stand.
+    if (outcome.kind === 'lost') return { kind: 'uncertain', code: 'response_lost', detail: outcome.detail }
     const rejected = outcome.kind === 'rejected'
-    return { kind: 'failed', retryable: !rejected, code: rejected ? 'rejected' : 'response_lost', detail: outcome.detail }
+    return { kind: 'failed', retryable: !rejected, code: rejected ? 'rejected' : 'unreachable', detail: outcome.detail }
   }
 
   /** A message's file, read from WhatsApp on request: the engine keeps only where it is and its key, sealed. */

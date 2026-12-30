@@ -203,6 +203,9 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
       approvedByUserId: 'user-1', approvedAt: now.toISOString(), sendAt: now.toISOString() }
   }
 
+  /** What was written and never answered, as the record keeps it. */
+  const doubts = async () => (await db.select({ kind: events.kind }).from(events)).map(event => event.kind).filter(kind => kind.endsWith('_unconfirmed')).sort()
+
   it('shows a QR code, and on scan makes a channel with its session sealed', async () => {
     const started = await links.startPairing(org)
     expect(started).toMatchObject({ state: 'starting', qr: null, channelId: null })
@@ -518,11 +521,15 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect(await react(null)).toEqual({ message: { id: stored!.id, reaction: null } })
     expect(socket.reactions).toEqual([{ recipient: phone, id: received.externalId, emoji: '👍' }, { recipient: phone, id: received.externalId, emoji: null }])
 
+    // Written, and nobody answered: it may be there, which is not the same as not connected.
     socket.sendFails = true
-    await expect(react('👍')).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    await expect(react('👍')).rejects.toMatchObject({ status: 503, code: 'platform_unavailable', detail: { unconfirmed: true } })
+    await expect(react(null)).rejects.toMatchObject({ status: 503, detail: { unconfirmed: true } })
+    expect(await doubts()).toEqual(['message.reaction_unconfirmed', 'message.unreaction_unconfirmed'])
     socket.events.closed('lost')
     await links.idle()
-    await expect(react('👍')).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    await expect(react('👍')).rejects.toMatchObject({ status: 503, code: 'platform_unavailable', detail: undefined })
+    expect(await doubts()).toHaveLength(2)
     expect((await db.select().from(directMessages))[0]!.reaction).toBeNull()
   })
 
@@ -602,7 +609,8 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     await expect(remove((await byExternal(received.externalId)).id)).rejects.toMatchObject({ status: 409, code: 'not_own_message' })
     await expect(deleteSentMessage(context, 'someone-else', conversation!.id, sent.id, { byUserId: 'user-1' })).rejects.toMatchObject({ status: 404 })
     socket.sendFails = true
-    await expect(remove(sent.id)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    await expect(remove(sent.id)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable', detail: { unconfirmed: true } })
+    expect(await doubts()).toEqual(['message.deletion_unconfirmed'])
     expect((await byExternal(id)).deletedAt).toBeNull()
     socket.sendFails = false
 
@@ -640,7 +648,8 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     await expect(editSentMessage(context, 'someone-else', conversation!.id, sent.id, { text: 'x', byUserId: 'user-1' })).rejects.toMatchObject({ status: 404 })
     await expect(correct(sent.id, 'x'.repeat(4_097))).rejects.toMatchObject({ status: 400, code: 'text_too_long' })
     socket.sendFails = true
-    await expect(correct(sent.id)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    await expect(correct(sent.id)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable', detail: { unconfirmed: true } })
+    expect(await doubts()).toEqual(['message.edit_unconfirmed'])
     expect(await byExternal(id)).toMatchObject({ text: '10 euro', editedAt: null })
     expect(await db.select().from(learnedAnswers)).toHaveLength(1)
     socket.sendFails = false
@@ -692,7 +701,8 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     const block = (blocked = true, organizationId = org) => setPersonBlocked(context, organizationId, id, { blocked, byUserId: 'user-1' })
     await expect(block(true, 'someone-else')).rejects.toMatchObject({ status: 404 })
     socket.sendFails = true
-    await expect(block()).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    await expect(block()).rejects.toMatchObject({ status: 503, code: 'platform_unavailable', detail: { unconfirmed: true } })
+    expect(await doubts()).toEqual(['person.block_unconfirmed'])
     expect(await conversation()).not.toHaveProperty('blockedAt')
     socket.sendFails = false
 
@@ -740,7 +750,7 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     await block()
     expect(await block(false)).toEqual({ conversation: { id, blockedAt: null } })
     expect(await conversation()).not.toHaveProperty('blockedAt')
-    const kinds = (await db.select({ kind: events.kind }).from(events)).map(event => event.kind).filter(kind => kind.startsWith('person.'))
+    const kinds = (await db.select({ kind: events.kind }).from(events)).map(event => event.kind).filter(kind => /^person\.(un)?blocked$/.test(kind))
     expect(kinds.sort()).toEqual(['person.blocked', 'person.blocked', 'person.unblocked'])
   })
 
@@ -888,6 +898,75 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect(socket.blocked).toHaveLength(2)
     expect((await db.select().from(conversations)).map(row => Boolean(row.blockedAt))).toEqual([true, true])
     expect((await db.select().from(outgoingMessages).where(eq(outgoingMessages.id, waiting.id!)))[0]).toMatchObject({ state: 'cancelled', errorCode: 'person_blocked' })
+  })
+
+  describe('somebody only WhatsApp knows by both addresses', () => {
+    const lid = '99887766554433@lid'
+    const named = (customer: Partial<LinkedMessage['customer']>) => ({ customer: { userId: null, phone: null, name: 'Mario Rossi', username: null, ...customer } })
+    const marks = async () => Object.fromEntries((await db.select().from(conversations)).map(row => [row.externalId, Boolean(row.blockedAt)]))
+    const block = async (externalId: string, blocked = true) => setPersonBlocked(context, org,
+      (await db.select().from(conversations).where(eq(conversations.externalId, externalId)))[0]!.id, { blocked, byUserId: 'user-1' })
+    /** Another transaction holds a table, so whatever writes to it next waits there with all it did before. */
+    async function holding(table: string, run: (waiting: (count: number) => Promise<unknown>) => Promise<void>) {
+      const client = await fixture.migrator.connect()
+      try {
+        await client.query('begin')
+        await client.query(`lock table ${table} in share mode`)
+        await run(count => vi.waitFor(async () => {
+          expect((await fixture.migrator.query('select 1 from pg_locks where not granted')).rowCount).toBe(count)
+        }, { timeout: 5_000 }))
+      } finally {
+        await client.query('rollback')
+        client.release()
+      }
+    }
+
+    it('is blocked also in a conversation that a message adds after the block\'s last look', async () => {
+      const { socket } = await link()
+      socket.addresses = [phone, lid]
+      await deliver(socket, message('Dal numero', named({ phone })))
+      const running: Promise<unknown>[] = []
+      await holding('events', async waiting => {
+        running.push(block(phone))
+        // It looked, marked what there was, and now waits to write the record.
+        await waiting(1)
+        running.push(deliver(socket, message('Dal profilo', named({ userId: lid }))))
+        await waiting(2)
+      })
+      await Promise.all(running)
+      expect(await marks()).toEqual({ [phone]: true, [lid]: true })
+    })
+
+    it('is blocked also in a conversation that a message is just adding', async () => {
+      const { socket } = await link()
+      socket.addresses = [phone, lid]
+      await deliver(socket, message('Dal numero', named({ phone })))
+      const running: Promise<unknown>[] = []
+      await holding('direct_messages', async waiting => {
+        running.push(deliver(socket, message('Dal profilo', named({ userId: lid }))))
+        await waiting(1)
+        running.push(block(phone))
+        await waiting(2)
+      })
+      await Promise.all(running)
+      expect(await marks()).toEqual({ [phone]: true, [lid]: true })
+      expect(socket.blocked).toHaveLength(2)
+    })
+
+    it.each([['their number', { phone }], ['the private ID', { userId: lid }]])('is unblocked in both when they write again under %s alone', async (_name, customer) => {
+      const { socket } = await link()
+      await deliver(socket, message('Dal numero', named({ phone })), message('Dal profilo', named({ userId: lid })))
+      socket.addresses = [phone, lid]
+      await block(phone)
+      expect(await marks()).toEqual({ [phone]: true, [lid]: true })
+      // Told late of something older, under one address: both stay.
+      socket.addresses = []
+      await deliver(socket, message('Prima', { ...named(customer), sentAt: new Date(now.getTime() - 60_000) }))
+      expect(await marks()).toEqual({ [phone]: true, [lid]: true })
+      advance(120_000)
+      await deliver(socket, message('Rieccomi', named(customer)))
+      expect(await marks()).toEqual({ [phone]: false, [lid]: false })
+    })
   })
 
   it('counts a message as sent once WhatsApp took it, and as refused when it says so', async () => {
