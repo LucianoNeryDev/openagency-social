@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { toNodeListener } from 'h3'
+import { toNodeHandler } from 'h3/node'
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { EngineContext } from '../src/context.js'
@@ -28,7 +28,7 @@ describe.skipIf(!required)('searching conversations and comments', () => {
     db = fixture.db
     await db.insert(providerApps).values({ id: 'meta-agency', platform: 'meta', externalAppId: '111', ownerKind: 'agency', secretRef: 'meta-agency' })
     const context = { db, adapters: new Map(), keyring: { activeKeyId: 'k1', keys: new Map() }, providerSecrets: new Map(), now: () => at(60) } as unknown as EngineContext
-    const server = createServer(toNodeListener(createEngineApp(context, token)))
+    const server = createServer(toNodeHandler(createEngineApp(context, token)))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     close = () => server.close()

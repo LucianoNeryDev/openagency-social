@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { eq } from 'drizzle-orm'
-import { toNodeListener } from 'h3'
+import { toNodeHandler } from 'h3/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { DecisionModel } from '../src/answering/decision.js'
 import { DraftError, type DraftInput, type DraftModel, type DraftOutput, type TokenUsage } from '../src/answering/drafting.js'
@@ -246,7 +246,7 @@ describe.skipIf(!required)('AI answers on PostgreSQL 17', { timeout: 60_000 }, (
     expect(await db.select().from(controlEvents)).toMatchObject([{ type: 'drafts.available', organizationId: org }])
 
     // The outbox over HTTP, then acknowledged.
-    const server: Server = createServer(toNodeListener(createEngineApp(context, serviceToken)))
+    const server: Server = createServer(toNodeHandler(createEngineApp(context, serviceToken)))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     const headers = { authorization: `Bearer ${serviceToken}`, 'content-type': 'application/json' }

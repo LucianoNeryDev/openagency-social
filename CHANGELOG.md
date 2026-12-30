@@ -24,6 +24,13 @@
   correction, a deletion or a block that got no answer says so (`503` with
   `detail.unconfirmed`), instead of passing for one that did not happen; so do those of the
   other platforms' direct messages.
+
+- HTTP layer on h3 2. Routes, statuses and bodies are unchanged. On the wire,
+  JSON answers are now `application/json;charset=UTF-8` and the status line
+  carries no reason phrase. A path is now read as a URL: `.` and `..` segments
+  are resolved or refused with an empty 400, a broken percent escape answers
+  400 instead of 404, and a repeated `Authorization` header answers 401.
+
 - **A repost of a mention can be taken back** on Bluesky: `POST …/mentions/:mention/repost/undo`,
   where the repost says `undoable` ([docs](docs/api.md#reposting-a-mention)). It can then be
   reposted again. Threads documents no way. Not yet tried on a live account.

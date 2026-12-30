@@ -352,12 +352,12 @@ describe('runner API', () => {
   const token = 'r'.repeat(40)
   async function serve() {
     const { createServer } = await import('node:http')
-    const { toNodeListener } = await import('h3')
+    const { toNodeHandler } = await import('h3/node')
     const { createRunnerApp } = await import('../src/runner/http.js')
     const store = new ActionStore(file())
     const wake = vi.fn()
     const profiles = { remove: vi.fn().mockResolvedValue(undefined) }
-    const server = createServer(toNodeListener(createRunnerApp(store, token, wake, profiles, { publicKey: 'test' })))
+    const server = createServer(toNodeHandler(createRunnerApp(store, token, wake, profiles, { publicKey: 'test' })))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
     return { base, wake, store, profiles, close: () => new Promise<void>(resolve => server.close(() => resolve())) }

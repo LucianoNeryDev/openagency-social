@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http'
 import type { RunnerClient } from '../src/platforms/browser/runner-client.js'
 import type { AddressInfo } from 'node:net'
 import { eq } from 'drizzle-orm'
-import { toNodeListener } from 'h3'
+import { toNodeHandler } from 'h3/node'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { EngineContext } from '../src/context.js'
 import { storeCredential } from '../src/credentials.js'
@@ -97,7 +97,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     ids.webhook = (await createWebhook(context, a, { url: 'https://hooks.example.com/a', eventTypes: ['post.published'], channelIds: null, description: null })).webhook.id
     await db.insert(brandDayRollups).values({ organizationId: a, channelId: channel!.id, day: '2029-12-31', views: 42, engagements: 3, followers: 10, collectedAt: now })
 
-    server = createServer(toNodeListener(createEngineApp(context, token)))
+    server = createServer(toNodeHandler(createEngineApp(context, token)))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   }, 120_000)
@@ -308,7 +308,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
       'POST /v1/tenants/:org/webhooks': 'creates a webhook for the calling tenant; foreign channelIds are refused: tests/engine.integration.test.ts',
     }
     const source = readFileSync(new URL('../src/http/app.ts', import.meta.url), 'utf8')
-    const routes = [...source.matchAll(/router\.(get|post|put|patch|delete)\('([^']+)'/g)].map(match => `${match[1]!.toUpperCase()} ${match[2]}`)
+    const routes = [...source.matchAll(/app\.(get|post|put|patch|delete)\('([^']+)'/g)].map(match => `${match[1]!.toUpperCase()} ${match[2]}`)
     expect(routes.length).toBeGreaterThan(50)
     const missing = routes.filter(route => !probed.has(route) && !(route in exempt))
     expect(missing).toEqual([])

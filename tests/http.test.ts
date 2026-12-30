@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { toNodeListener } from 'h3'
+import { toNodeHandler } from 'h3/node'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { EngineContext } from '../src/context.js'
 import { createEngineApp } from '../src/http/app.js'
@@ -14,7 +14,7 @@ let base: string
 const context = { db: new Proxy({}, { get() { throw new Error('database touched') } }) } as unknown as EngineContext
 
 beforeAll(async () => {
-  server = createServer(toNodeListener(createEngineApp(context, token)))
+  server = createServer(toNodeHandler(createEngineApp(context, token)))
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 })
@@ -148,7 +148,7 @@ describe('engine API on a database limit', () => {
   const timeout = () => new Error('Failed query', { cause: Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }) })
   beforeAll(async () => {
     const throwing = { db: new Proxy({}, { get() { throw timeout() } }) } as unknown as EngineContext
-    limited = createServer(toNodeListener(createEngineApp(throwing, token)))
+    limited = createServer(toNodeHandler(createEngineApp(throwing, token)))
     await new Promise<void>(resolve => limited.listen(0, '127.0.0.1', resolve))
     limitedBase = `http://127.0.0.1:${(limited.address() as AddressInfo).port}`
   })
@@ -166,7 +166,7 @@ describe('engine API on a platform limit', () => {
   /** A route whose read the platform's limit refuses, with the given end, through a database stand-in that throws it. */
   async function limitedBy(until: Date | undefined) {
     const refusing = { db: new Proxy({}, { get() { throw new RateLimited('share used up', 'app', until) } }) } as unknown as EngineContext
-    const server = createServer(toNodeListener(createEngineApp(refusing, token)))
+    const server = createServer(toNodeHandler(createEngineApp(refusing, token)))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     try {
       const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/tenants/org/channels`, { headers: { authorization: `Bearer ${token}` } })

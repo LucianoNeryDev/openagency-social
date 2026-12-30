@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { eq, sql } from 'drizzle-orm'
-import { toNodeListener } from 'h3'
+import { toNodeHandler } from 'h3/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { AiCallOutcome } from '../src/answering/ai-calls.js'
 import type { EngineContext } from '../src/context.js'
@@ -52,7 +52,7 @@ describe.skipIf(!required)('engine metrics on PostgreSQL 17', () => {
     now = new Date('2030-01-01T10:00:00Z')
     context = { db, adapters: new Map(), keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) }, providerSecrets: new Map(),
       now: () => now }
-    server = createServer(toNodeListener(createEngineApp(context, token)))
+    server = createServer(toNodeHandler(createEngineApp(context, token)))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   }, 180_000)

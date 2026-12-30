@@ -2,7 +2,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { toNodeListener } from 'h3'
+import { toNodeHandler } from 'h3/node'
 import { and, eq } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { disableChannel, listChannels } from '../src/channels.js'
@@ -145,7 +145,7 @@ describe.skipIf(!required)('Telegram channels', () => {
       now: () => new Date(Date.now() + ahead) }
     updates = new TelegramUpdates(context, adapter, { waitSeconds: 1, retryMs: 5 })
     context.telegramUpdates = updates
-    server = createServer(toNodeListener(createEngineApp(context, serviceToken)))
+    server = createServer(toNodeHandler(createEngineApp(context, serviceToken)))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     return async () => {
