@@ -878,31 +878,31 @@ export class BlueskyAdapter implements PlatformAdapter {
    */
   async reactToMessage(_app: ResolvedProviderApp | null, input: MessageReactionInput): Promise<MessageReactionOutcome> {
     const call = { token: input.token, service: 'chat' as const }
-    // Whether a real change was asked for, and whether one is known to have happened.
+    // Whether a change was asked for, and whether one was answered: also the first request can take a reaction away.
     let asked = false
-    let changed = false
+    let answered = false
     try {
       const { convo } = z.object({ convo: z.object({ id: z.string().min(1) }) }).parse(await this.client.query('chat.bsky.convo.getConvoForMembers', { ...call, query: { members: [input.recipientExternalId] } }))
-      const ask = async (action: 'addReaction' | 'removeReaction', value: string) => reactedSchema.parse(await this.client.procedure(`chat.bsky.convo.${action}`, { ...call,
-        json: { convoId: convo.id, messageId: input.messageExternalId, value } })).message.reactions
+      const ask = async (action: 'addReaction' | 'removeReaction', value: string) => {
+        asked = true
+        const { message } = reactedSchema.parse(await this.client.procedure(`chat.bsky.convo.${action}`, { ...call,
+          json: { convoId: convo.id, messageId: input.messageExternalId, value } }))
+        answered = true
+        return message.reactions
+      }
       const wanted = input.reaction && plainEmoji(input.reaction)
       const offered = messageReactions.map(plainEmoji)
       // Any other one: when it was not there nothing changes, and the answer says which are.
       const there = await ask('removeReaction', messageReactions.find(value => value !== input.reaction)!)
       // Taken away as it is written there: a heart has two spellings. One put in Bluesky's app that is not offered here stays.
       const mine = there.filter(reaction => reaction.sender.did === input.channel.externalId && offered.includes(plainEmoji(reaction.value))).map(reaction => reaction.value)
-      const change = async (...what: Parameters<typeof ask>) => {
-        asked = true
-        await ask(...what)
-        changed = true
-      }
-      for (const value of mine) if (plainEmoji(value) !== wanted) await change('removeReaction', value)
-      if (input.reaction && !mine.some(value => plainEmoji(value) === wanted)) await change('addReaction', input.reaction)
+      for (const value of mine) if (plainEmoji(value) !== wanted) await ask('removeReaction', value)
+      if (input.reaction && !mine.some(value => plainEmoji(value) === wanted)) await ask('addReaction', input.reaction)
       return { kind: 'done' }
     } catch (error) {
       const outcome = reactionRefusal(refusedMessage(error, asked))
-      // The one before is gone and the new one is not there yet: not a reaction that merely failed.
-      return changed && outcome.kind === 'failed' && outcome.retryable ? { kind: 'uncertain', code: outcome.code, detail: outcome.detail } : outcome
+      // The one before may be gone and the new one is not there yet: not a reaction that merely failed.
+      return answered && outcome.kind === 'failed' && outcome.retryable ? { kind: 'uncertain', code: outcome.code, detail: outcome.detail } : outcome
     }
   }
 

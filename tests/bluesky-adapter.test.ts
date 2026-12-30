@@ -645,14 +645,14 @@ describe('Bluesky messages', () => {
     expect(await react(there, refused('BlockedActor'))).toMatchObject({ kind: 'failed', code: 'recipient_unavailable' })
     expect(await react(there, refused('InvalidToken', 401, 'Bad token scope'))).toMatchObject({ code: 'missing_permission', permission: 'com.atproto.appPassPrivileged' })
     const without = json({ message: { id: 'm1' } })
-    const withHeart = json({ message: { id: 'm1', reactions: [{ value: '❤️', sender: { did: channel.externalId } }] } })
-    // Nothing was asked of the reaction itself yet.
-    expect(await react(there, new Error('reset'))).toMatchObject({ kind: 'failed', retryable: true })
+    // Nothing was asked of the reactions yet.
+    expect(await react(new Error('reset'))).toMatchObject({ kind: 'failed', retryable: true })
+    // The first request takes a heart away, should there be one.
+    expect(await react(there, refused('RateLimitExceeded', 429))).toMatchObject({ kind: 'failed', retryable: true })
+    expect(await react(there, new Error('reset'))).toMatchObject({ kind: 'uncertain' })
     expect(await react(there, without, new Error('reset'))).toMatchObject({ kind: 'uncertain' })
     expect(await react(there, without, refused('InternalServerError', 502))).toMatchObject({ kind: 'uncertain' })
-    expect(await react(there, without, refused('RateLimitExceeded', 429))).toMatchObject({ kind: 'failed', retryable: true })
-    // The heart is gone, the thumb is not there.
-    expect(await react(there, withHeart, without, refused('RateLimitExceeded', 429))).toMatchObject({ kind: 'uncertain', code: 'rate_limited' })
+    expect(await react(there, without, refused('RateLimitExceeded', 429))).toMatchObject({ kind: 'uncertain', code: 'rate_limited' })
   })
 })
 
