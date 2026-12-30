@@ -1563,17 +1563,26 @@ with `threads_content_publish`). Instagram and Google document no way to do it.
 
 `POST /v1/tenants/:org/mentions/:mention/repost` with `{byUserId}` reposts it at once
 and answers `{repost}` with `201`: `state`, `errorCode`, `externalId`, `byUserId`,
-`acceptedAt` and `settledAt`, the states being those of an answer.
+`acceptedAt`, `settledAt` and `undoneAt`, the states being those of an answer.
 
 - A mention is reposted once. While a repost is `sending`, `sent` or `uncertain`,
   asking again sends nothing and returns it with `200`; after `failed` it is tried anew.
 - One made on Bluesky itself counts: the engine looks before it writes. Threads does not
   say whether a post was reposted already, nor what a second one does.
-- Taking one back is left to the platform's own app: Threads documents no way.
+- `POST /v1/tenants/:org/mentions/:mention/repost/undo` with `{byUserId}` takes back the
+  repost made from here, where the repost says `undoable: true`. Today that is Bluesky,
+  where the repost is a record of the account's own; the post it repeated stays as it is.
+  Threads' pages name no way to undo a repost (its deletion page speaks of posts the user
+  created and does not mention reposts, read 30 December 2026), so there it is left to the
+  app. The answer is `{repost}`: it stays `sent`, with `undoneAt`, and the mention can be
+  reposted again. One already gone counts as taken back, and repeating it changes nothing.
+  Refused: `409 not_sent`, `409 reply_unknown`, `409 not_supported`, `409
+  missing_permission`, `409 channel_inactive`, `409 platform_refused`, `503
+  platform_unavailable`, `404`.
 - Refused: `409 not_supported`, `409 missing_permission`, `409 channel_inactive`, `409
   paused` while publishing is paused, `404`.
 - The event log keeps who reposted which mention and what became of it
-  (`mention_repost.accepted`, `.sent`, `.failed`, `.uncertain`).
+  (`mention_repost.accepted`, `.sent`, `.failed`, `.uncertain`, `.undone`).
 
 Not yet tried on a live account. Threads' page does not say whether every post that names
 the account can be reposted, nor whether reposts count among the 250 posts a day.

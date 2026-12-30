@@ -12,7 +12,7 @@ import type { DraftInput } from '../src/answering/drafting.js'
 import { reviseDraft, reviseSchema } from '../src/answering/revise.js'
 import { answeringSettingsSchema, putAnswering } from '../src/answering/settings.js'
 import { answerMention, deleteMentionAnswer, mentionAnswerDigest, mentionAnswerRequestKey } from '../src/mention-answers.js'
-import { repostMention } from '../src/mention-reposts.js'
+import { repostMention, undoMentionRepost } from '../src/mention-reposts.js'
 import { collectDueMentions, listMentions, mentionReadIntervalMs, mentionsRetentionMs, reviewsUnreadMs, unavailableMentionRetryMs } from '../src/mentions.js'
 import { RateLimited, type ConnectedAccount, type DeleteMentionAnswerInput, type DeleteReplyOutcome, type MentionAnswerInput, type MentionPlace, type MentionsResult, type PlatformAdapter, type PlatformMention, type ReplyOutcome } from '../src/platforms/types.js'
 import { applyRetention } from '../src/retention.js'
@@ -61,6 +61,11 @@ class FakeAdapter implements PlatformAdapter {
   async repostMention(_app: unknown, input: { mentionExternalId: string }) {
     this.reposted.push(input.mentionExternalId)
     return this.outcome()
+  }
+  undone: string[] = []
+  undoMentionRepost?: (app: unknown, input: { repostExternalId: string }) => Promise<DeleteReplyOutcome> = async (_app, input) => {
+    this.undone.push(input.repostExternalId)
+    return this.removal()
   }
 }
 
@@ -167,6 +172,51 @@ describe.skipIf(!required)('mentions by others', () => {
       expect((await db.select().from(events).where(eq(events.channelId, channel.id))).map(event => event.kind)).toEqual(expect.arrayContaining(['mention_repost.accepted', 'mention_repost.sent']))
       // An answer is its own thing.
       expect(adapter.written).toEqual([])
+    })
+
+    it('is taken back once, by its own ID, and can then go out again', async () => {
+      const { channel, id } = await named()
+      await expect(undoMentionRepost(context, org, id, by)).rejects.toMatchObject({ code: 'not_sent' })
+      adapter.outcome = async () => ({ kind: 'sent', externalId: 'first' })
+      expect(await repostMention(context, org, id, by)).toMatchObject({ created: true, repost: { undoable: true } })
+      expect(await repostMention(context, org, id, by)).toMatchObject({ created: false, repost: { undoable: true } })
+      expect(await listed()).toMatchObject({ repost: { undoable: true, undoneAt: null } })
+      // The platform did not take it back: it stays, and can be tried again.
+      adapter.removal = async () => ({ kind: 'failed', retryable: true, code: 'response_lost', detail: 'reset' })
+      await expect(undoMentionRepost(context, org, id, by)).rejects.toMatchObject({ status: 503 })
+      expect(await listed()).toMatchObject({ repost: { undoable: true, undoneAt: null } })
+      adapter.removal = async () => ({ kind: 'done' })
+      const both = await Promise.all([undoMentionRepost(context, org, id, by), undoMentionRepost(context, org, id, { byUserId: 'user-2' })])
+      for (const { repost } of both) expect(repost).toMatchObject({ state: 'sent', externalId: 'first', undoneAt: expect.any(String) })
+      const marked = async () => (await db.select().from(events).where(eq(events.channelId, channel.id))).filter(event => event.kind === 'mention_repost.undone')
+      expect(await marked()).toHaveLength(1)
+      const asked = adapter.undone.length
+      await undoMentionRepost(context, org, id, by)
+      expect(adapter.undone).toHaveLength(asked)
+      expect(new Set(adapter.undone)).toEqual(new Set(['first']))
+      expect((await listed()).repost).not.toHaveProperty('undoable')
+
+      adapter.outcome = async () => ({ kind: 'sent', externalId: 'second' })
+      expect(await repostMention(context, org, id, by)).toMatchObject({ created: true, repost: { externalId: 'second', undoneAt: null } })
+      await undoMentionRepost(context, org, id, by)
+      expect(adapter.undone.at(-1)).toBe('second')
+      expect(await marked()).toHaveLength(2)
+    })
+
+    it('is taken back only where the platform has it, by the tenant, on a live channel', async () => {
+      const { channel, id } = await named()
+      await repostMention(context, org, id, by)
+      await expect(undoMentionRepost(context, 'other-org', id, by)).rejects.toMatchObject({ status: 404 })
+      await db.update(channels).set({ status: 'needs_reauth' }).where(eq(channels.id, channel.id))
+      await expect(undoMentionRepost(context, org, id, by)).rejects.toMatchObject({ code: 'channel_inactive' })
+      await db.update(channels).set({ status: 'active' }).where(eq(channels.id, channel.id))
+      const asked = adapter.undone.length
+      const undo = adapter.undoMentionRepost
+      delete adapter.undoMentionRepost
+      expect((await listed()).repost).not.toHaveProperty('undoable')
+      await expect(undoMentionRepost(context, org, id, by)).rejects.toMatchObject({ code: 'not_supported' })
+      adapter.undoMentionRepost = undo!
+      expect(adapter.undone).toHaveLength(asked)
     })
 
     it('can be asked for again after a refusal, not after a doubt', async () => {

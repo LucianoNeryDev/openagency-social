@@ -755,6 +755,13 @@ export interface DeleteReplyInput {
 /** `comment_gone`: the platform no longer knows the reply, or does not say so apart from another refusal; the caller looks. */
 export type DeleteReplyOutcome = HideCommentOutcome
 
+export interface UndoMentionRepostInput {
+  channel: ChannelTarget
+  token: string
+  /** The repost itself, never the post it repeats. */
+  repostExternalId: string
+}
+
 export interface DeleteMentionAnswerInput {
   channel: ChannelTarget
   token: string
@@ -1045,6 +1052,8 @@ export interface PlatformAdapter {
   mentionRepostPermission?(kind: ChannelKind, mention: MentionKind): string | null
   /** Reposts a mention as the account: a single write. */
   repostMention?(app: ResolvedProviderApp | null, input: MentionRepostInput): Promise<ReplyOutcome>
+  /** Takes back a repost `repostMention` made, by its ID; one already gone counts as done. Same permission. Absent where the platform documents no way: Threads. */
+  undoMentionRepost?(app: ResolvedProviderApp | null, input: UndoMentionRepostInput): Promise<DeleteReplyOutcome>
   /** Reads the newest comments and replies on a published post. Absent where they are not read. */
   responses?(app: ResolvedProviderApp | null, input: ResponsesInput): Promise<ResponsesResult>
   /** What replying needs on this channel kind; null when the kind cannot reply. Absent where nothing can. */

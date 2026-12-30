@@ -16,6 +16,7 @@ import {
   type MediaInfo, type DeleteMentionAnswerInput, type MentionAnswerInput, type MentionRepostInput, type MentionsResult, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformMessage, type PlatformPostType,
   type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyAudience, type ReplyInput, type ReplyOutcome,
   type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome, type SetCommentsOpenInput,
+  type UndoMentionRepostInput,
 } from '../types.js'
 import { linkCard } from './card.js'
 import { BlueskyClient, BlueskyError, classify, guardRead, scopeRefused, sessionEnded, type BlueskyOptions, type Refusal } from './client.js'
@@ -121,6 +122,12 @@ const date = (value: string | null | undefined) => {
 /** A post's address split: whose it is and its key. Null for anything but a post. */
 function postAddress(uri: string) {
   const match = /^at:\/\/(did:[a-z]+:[\w.:%-]+)\/app\.bsky\.feed\.post\/([\w.~:-]{1,512})$/.exec(uri)
+  return match ? { repo: match[1]!, rkey: match[2]! } : null
+}
+
+/** A repost's address split, as `postAddress`. */
+function repostAddress(uri: string) {
+  const match = /^at:\/\/(did:[a-z]+:[\w.:%-]+)\/app\.bsky\.feed\.repost\/([\w.~:-]{1,512})$/.exec(uri)
   return match ? { repo: match[1]!, rkey: match[2]! } : null
 }
 
@@ -521,6 +528,18 @@ export class BlueskyAdapter implements PlatformAdapter {
       return { kind: 'sent', externalId: uri }
     } catch (error) {
       return refusedReply(classify(error, true))
+    }
+  }
+
+  /** The repost is the account's own record: deleting it leaves the post alone, and one already gone succeeds too. */
+  async undoMentionRepost(_app: ResolvedProviderApp | null, input: UndoMentionRepostInput): Promise<DeleteReplyOutcome> {
+    const address = repostAddress(input.repostExternalId)
+    if (!address || address.repo !== input.channel.externalId) return { kind: 'failed', retryable: false, code: 'rejected', detail: 'Not a repost of this account' }
+    try {
+      await this.remove(input.token, input.channel, repostCollection, address.rkey)
+      return { kind: 'done' }
+    } catch (error) {
+      return refusedReply(classify(error, false)) as DeleteReplyOutcome
     }
   }
 

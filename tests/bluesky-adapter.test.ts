@@ -377,6 +377,23 @@ describe('Bluesky comments', () => {
     expect(await bluesky([new Error('socket hang up')]).adapter.repostMention(app, input)).toMatchObject({ kind: 'failed' })
   })
 
+  it('takes back a repost of its own, and nothing else', async () => {
+    const undo = (repostExternalId: string, answers: Answer[] = []) => {
+      const made = bluesky(answers)
+      return { ...made, outcome: made.adapter.undoMentionRepost(app, { channel, token, repostExternalId }) }
+    }
+    const done = undo(`at://${me}/app.bsky.feed.repost/r1`, [json({})])
+    expect(await done.outcome).toEqual({ kind: 'done' })
+    expect(done.calls.map(call => [call.name, call.body])).toEqual([['deleteRecord', { repo: me, collection: 'app.bsky.feed.repost', rkey: 'r1' }]])
+    // Never the post itself, not even one of the account's, nor somebody else's repost.
+    for (const other of [uri('post9', anna), uri('post9'), `at://${anna}/app.bsky.feed.repost/r1`]) {
+      const refusal = undo(other)
+      expect(await refusal.outcome).toMatchObject({ kind: 'failed', retryable: false })
+      expect(refusal.calls).toEqual([])
+    }
+    expect(await undo(`at://${me}/app.bsky.feed.repost/r1`, [new Error('socket hang up')]).outcome).toMatchObject({ kind: 'failed', retryable: true })
+  })
+
   it('likes a comment once, and takes the like back', async () => {
     const like = (viewer: object, answers: Answer[] = []) => bluesky([json({ posts: [view('comment', anna, { viewer })] }), ...answers])
     const input = { channel, token, commentExternalId: uri('comment', anna) }

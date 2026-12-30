@@ -17,6 +17,9 @@
 - **What a linked WhatsApp account sends counts as sent once WhatsApp's server took it**, not
   once it was written to the connection: refused by the server it fails (`rejected`), and
   without an answer it is uncertain until the other phone says that it came.
+- **A repost of a mention can be taken back** on Bluesky: `POST …/mentions/:mention/repost/undo`,
+  where the repost says `undoable` ([docs](docs/api.md#reposting-a-mention)). It can then be
+  reposted again. Threads documents no way. Not yet tried on a live account.
 - **Telegram**: an album stays one post when its copy in the discussion group is told first;
   comments come back at once, not up to a day later, after another program stopped taking the
   bot's messages; a chat Telegram refuses to tell about no longer holds up the bot's other messages.
