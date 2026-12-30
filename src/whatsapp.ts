@@ -13,7 +13,7 @@ import {
   parseWhatsAppNotification, verifyWhatsAppSignature, type WhatsAppChange, type WhatsAppCustomer, type WhatsAppInbound, type WhatsAppStatus,
 } from './platforms/whatsapp/webhook.js'
 import { messagesRetentionMs } from './retention.js'
-import { holdPerson } from './same-person.js'
+import { holdAddresses, holdPerson } from './same-person.js'
 import { emitWebhookEvents } from './webhooks.js'
 
 // WhatsApp, inbound side (ADR 0006). The control plane's public Meta webhook
@@ -107,6 +107,7 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
     stored += await context.db.transaction(async transaction => {
       const customer = mergedCustomer(messages)
       const newest = new Date(Math.max(...messages.map(message => message.sentAt.getTime())))
+      await holdAddresses(transaction, channel.id, [customer.userId, customer.phone])
       const theirs = await holdPerson(transaction, channel.id, [customer.userId, customer.phone])
       const existing = await findConversation(transaction, channel.id, customer)
       const participant = {

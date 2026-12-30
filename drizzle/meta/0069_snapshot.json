@@ -1,5 +1,5 @@
 {
-  "id": "85d8f9a4-9ba6-4e56-a78c-1de38f5aaff7",
+  "id": "9ff51ea4-d4f6-4155-ad99-5c68333d6dc4",
   "prevId": "608e728a-f740-402f-a10c-e384fc74cd34",
   "version": "7",
   "dialect": "postgresql",
@@ -1456,6 +1456,12 @@
         "blocked_at": {
           "name": "blocked_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "person_addresses": {
+          "name": "person_addresses",
+          "type": "text[]",
           "primaryKey": false,
           "notNull": false
         },

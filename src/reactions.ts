@@ -9,7 +9,7 @@ import { conflict, notFound } from './errors.js'
 import { dashboardIdentifier } from './exactly-once.js'
 import { log } from './log.js'
 import { personBlocked, windowOpenAt } from './messages.js'
-import { driverFor, failure, recordRefusal, refusal } from './moderation.js'
+import { driverFor, failure, recordRefusal, refusal, unconfirmed } from './moderation.js'
 import { messageReactions } from './platforms/types.js'
 import { likeAvailability, messageAvailability } from './reply-availability.js'
 
@@ -94,6 +94,9 @@ async function react(context: EngineContext, organizationId: string, conversatio
     if (outcome.code === 'outside_window') throw conflict('outside_window', 'The person last wrote more than 24 hours ago')
     if (outcome.code === 'recipient_unavailable') throw conflict('recipient_unavailable', 'The person cannot be reached')
     throw failure(outcome)
+  }
+  if (outcome.kind === 'uncertain') {
+    throw await unconfirmed(context, channel, outcome, input.reaction ? 'message.reaction_unconfirmed' : 'message.unreaction_unconfirmed', { directMessageId: message.id, conversationId, byUserId: input.byUserId })
   }
   await context.db.transaction(async transaction => {
     await transaction.update(directMessages).set({ reaction: input.reaction }).where(eq(directMessages.id, message.id))

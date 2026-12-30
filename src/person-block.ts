@@ -9,10 +9,10 @@ import { conflict, notFound } from './errors.js'
 import { dashboardIdentifier } from './exactly-once.js'
 import { log } from './log.js'
 import { cancelForBlocked, safeErrorDetail, windowOpenAt } from './messages.js'
-import { driverFor, failure, recordRefusal, refusal } from './moderation.js'
+import { driverFor, failure, recordRefusal, refusal, unconfirmed } from './moderation.js'
 import { isSyntheticId } from './platforms/browser/protocol.js'
 import { messageAvailability } from './reply-availability.js'
-import { holdPerson, samePerson } from './same-person.js'
+import { addressesOf, holdAddresses, holdPerson, samePerson } from './same-person.js'
 
 // Blocking the person of a conversation, as on the phone (docs/api.md#blocking-a-person):
 // they can no longer write to the account, and nothing new leaves for them:
@@ -65,14 +65,21 @@ export async function setPersonBlocked(context: EngineContext, organizationId: s
       if (outcome.code === 'outside_window') throw tooLate()
       throw failure(outcome)
     }
+    if (outcome.kind === 'uncertain') {
+      throw await unconfirmed(context, channel, outcome, input.blocked ? 'person.block_unconfirmed' : 'person.unblock_unconfirmed', { conversationId: conversation.id, byUserId: input.byUserId })
+    }
     const now = clock(context)
     const blockedAt = input.blocked ? now : null
     return context.db.transaction(async transaction => {
-      // Read again once held: what was adding one has finished by then.
+      // Read again once held: what was adding one has finished by then, and what comes after sees the block.
+      await holdAddresses(transaction, channel.id, addresses)
       await holdPerson(transaction, channel.id, addresses)
-      const theirs = (await samePerson(transaction, channel.id, addresses)).map(row => row.id)
+      const rows = await samePerson(transaction, channel.id, addresses)
+      const theirs = rows.map(row => row.id)
       if (theirs.some(id => !held.includes(id))) return false
-      await transaction.update(conversations).set({ blockedAt, updatedAt: now }).where(inArray(conversations.id, theirs))
+      // With the addresses, a later message under any of them still finds them all.
+      const personAddresses = [...new Set([...addresses, ...rows.flatMap(addressesOf)])].sort()
+      await transaction.update(conversations).set({ blockedAt, personAddresses, updatedAt: now }).where(inArray(conversations.id, theirs))
       // IDs only: never who it is.
       await recordEvent(transaction, { organizationId, kind: input.blocked ? 'person.blocked' : 'person.unblocked', channelId: channel.id,
         detail: { conversationId: conversation.id, byUserId: input.byUserId } })

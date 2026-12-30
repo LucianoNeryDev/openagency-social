@@ -713,7 +713,14 @@ export interface MessageReactionInput {
   reaction: MessageReaction | null
 }
 /** A message holds one reaction of the account's, so setting it twice changes nothing: never `uncertain`. */
-export type MessageReactionOutcome = HideCommentOutcome
+/**
+ * What became of a change to a direct message or to who may write. Asking
+ * twice is the same as once, so most platforms' lost answers are failures worth
+ * trying again; `uncertain` where it was written to the platform and nothing
+ * more is known: it may stand.
+ */
+export type MessageChangeOutcome = HideCommentOutcome | Extract<ReplyOutcome, { kind: 'uncertain' }>
+export type MessageReactionOutcome = MessageChangeOutcome
 
 export interface DeleteMessageInput {
   channel: ChannelTarget
@@ -723,14 +730,14 @@ export interface DeleteMessageInput {
   messageExternalId: string
 }
 /** Deleting it twice changes nothing: never `uncertain`. */
-export type DeleteMessageOutcome = HideCommentOutcome
+export type DeleteMessageOutcome = MessageChangeOutcome
 
 export interface EditMessageInput extends DeleteMessageInput {
   /** What it says from now on. */
   text: string
 }
-/** The same text twice changes nothing: never `uncertain`. `message_gone`: the platform does not find the message. */
-export type EditMessageOutcome = HideCommentOutcome
+/** `message_gone`: the platform does not find the message. */
+export type EditMessageOutcome = MessageChangeOutcome
 
 export interface BlockPersonInput {
   channel: ChannelTarget
@@ -741,7 +748,7 @@ export interface BlockPersonInput {
 }
 export type PersonAddressesInput = Pick<BlockPersonInput, 'channel' | 'recipientExternalId'>
 /** The same twice changes nothing: never `uncertain`. `outside_window`: they wrote too long ago for the platform to block them. */
-export type BlockPersonOutcome = Exclude<HideCommentOutcome, { kind: 'failed' }> | Extract<HideCommentOutcome, { kind: 'failed' }> & {
+export type BlockPersonOutcome = Exclude<MessageChangeOutcome, { kind: 'failed' }> | Extract<MessageChangeOutcome, { kind: 'failed' }> & {
   /** The platform's own number for the refusal, for the log: its words may name the person. */
   platformCode?: number
 }

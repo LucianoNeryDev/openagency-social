@@ -230,6 +230,17 @@ export function refusal(reason: string, permission?: string) {
 
 export const tryAgain = (message: string) => new EngineError(503, 'platform_unavailable', message, undefined, 60)
 
+/**
+ * A change to a direct message, or to who may write, that the platform got and never answered: it may stand there, so
+ * the record says so and the caller is told apart from what did not happen (`detail.unconfirmed`). Asking again is safe.
+ */
+export async function unconfirmed(context: EngineContext, channel: typeof channels.$inferSelect, outcome: { code: string }, kind: string, detail: Record<string, string>) {
+  log('warn', 'change not confirmed', { channelId: channel.id, kind, code: outcome.code })
+  // IDs only: never the message's text or the person.
+  await recordEvent(context.db, { organizationId: channel.organizationId, kind, channelId: channel.id, detail })
+  return new EngineError(503, 'platform_unavailable', 'The platform did not confirm it: it may have been done; asking again changes nothing twice', { unconfirmed: true }, 60)
+}
+
 export function failure(outcome: Extract<HideCommentOutcome, { kind: 'failed' }>) {
   if (outcome.permission || outcome.code === 'channel_inactive') return refusal(outcome.permission ? 'missing_permission' : 'channel_inactive', outcome.permission)
   if (outcome.code === 'comment_gone') return conflict('comment_gone', 'The comment is no longer on the platform')

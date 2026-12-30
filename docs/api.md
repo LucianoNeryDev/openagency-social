@@ -2115,7 +2115,8 @@ one the account put in the app stays when it is not among these six. A channel
 that can lists them in `messages.reactions`. Browser accounts cannot yet.
 
 A message holds one reaction of the account's, so asking twice changes
-nothing: no request key, and `503 platform_unavailable` can be asked again.
+nothing: no request key, and `503 platform_unavailable` can be asked again
+([`detail.unconfirmed`](#a-change-nobody-confirmed): it may be there already).
 Refusals are `409`: `own_message`, `person_blocked`, `outside_window` (24 hours from the
 person's last message, as for a message), `paused`, `recipient_unknown`,
 `recipient_unavailable`, `missing_permission`, `channel_inactive`,
@@ -2152,7 +2153,8 @@ from the phone: `{message: {id, deletedAt}}`. Linked WhatsApp accounts and
 Telegram channels only (channels say `messages.deletes`); no official API of Meta's takes a direct
 message back. The stored text goes, and with it what the answer taught;
 the outgoing message stays `sent`. Asking twice changes nothing, and `503
-platform_unavailable` can be asked again. Refusals are `409`:
+platform_unavailable` can be asked again ([`detail.unconfirmed`](#a-change-nobody-confirmed)).
+Refusals are `409`:
 `not_own_message`, `too_late` (two days after it was sent: WhatsApp would
 leave it on the other phone), `recipient_unknown`, `channel_inactive`,
 `not_supported`.
@@ -2177,6 +2179,17 @@ automatic answer to a message changed since its draft is refused
 (`guard_superseded`), and a deleted message gets none. The event log records
 `message.deleted`, `message.edited`, `message.edited_on_platform` and
 `message.deleted_on_platform` with IDs only.
+
+#### A change nobody confirmed
+
+A reaction, a deletion, a correction or a block on a linked WhatsApp account may be
+written to WhatsApp and never answered: the connection ended, or ten seconds passed. It
+may stand on the other phone, so it is not told as something that did not happen: the
+answer is `503 platform_unavailable` with `detail: {unconfirmed: true}`, nothing changes
+here, and the event log records it with IDs only (`message.reaction_unconfirmed`,
+`message.unreaction_unconfirmed`, `message.deletion_unconfirmed`,
+`message.edit_unconfirmed`, `person.block_unconfirmed`, `person.unblock_unconfirmed`).
+Asking again is safe, and settles it. Without `unconfirmed` nothing was written.
 
 ### Blocking a person
 
@@ -2207,8 +2220,10 @@ One person can have two conversations on a channel, under their phone number and
 WhatsApp's private ID, from before a message named both. A block or an unblock is about
 every conversation that reaches the same person: those that name the same address, and for
 a linked account those that WhatsApp's own list of who is who puts together, asked for each
-time. All of them get the `blockedAt`, what waits in any of them is cancelled, and what is
-leaving from any of them is waited for.
+time and kept with the conversations. All of them get the `blockedAt`, what waits in any of
+them is cancelled, and what is leaving from any of them is waited for. A message that adds
+another conversation of theirs, even as the block goes through, finds it blocked too; and one
+that clears the block clears it in all, whichever address it names.
 
 A business number can block only a person who wrote in the last 24 hours
 (`409 outside_window`). Unblocking may be refused for the same reason: Meta states no
@@ -2219,7 +2234,8 @@ again. Meta's own trouble (139103, or a rate limit, 130429) is a `503` instead. 
 what Meta says of that person (`failed_users`), whatever the HTTP status. The log keeps the
 codes, not the words, which may name the person. A linked account has neither limit. A block counts as done only when Meta's answer
 names the person (else `503`). Asking twice changes
-nothing, so a `503` can be asked again; it is also the answer while the same
+nothing, so a `503` can be asked again ([`detail.unconfirmed`](#a-change-nobody-confirmed): it
+may stand on WhatsApp already); it is also the answer while the same
 person is being blocked or unblocked. Other refusals are `recipient_unknown`,
 `missing_permission`, `channel_inactive`, `platform_refused` and `not_supported`.
 The event log records `person.blocked` and `person.unblocked` with IDs only.
