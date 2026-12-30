@@ -238,11 +238,16 @@ export const tryAgain = (message: string) => new EngineError(503, 'platform_unav
 /**
  * A change to a direct message, or to who may write, that the platform got and never answered: it may stand there, so
  * the record says so and the caller is told apart from what did not happen (`detail.unconfirmed`). Asking again is safe.
+ * The caller is told also when the record cannot be written.
  */
 export async function unconfirmed(context: EngineContext, channel: typeof channels.$inferSelect, outcome: { code: string }, kind: string, detail: Record<string, string>) {
   log('warn', 'change not confirmed', { channelId: channel.id, kind, code: outcome.code })
   // IDs only: never the message's text or the person.
-  await recordEvent(context.db, { organizationId: channel.organizationId, kind, channelId: channel.id, detail })
+  try {
+    await recordEvent(context.db, { organizationId: channel.organizationId, kind, channelId: channel.id, detail })
+  } catch (error) {
+    log('error', 'unconfirmed change not recorded', { channelId: channel.id, kind, ...errorFields(error) })
+  }
   return new EngineError(503, 'platform_unavailable', 'The platform did not confirm it: it may have been done; asking again changes nothing twice', { unconfirmed: true }, 60)
 }
 
