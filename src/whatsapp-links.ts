@@ -14,10 +14,10 @@ import {
 } from './platforms/whatsapp/linked.js'
 import { byteLimit, exactLength } from './platforms/meta/media.js'
 import { applyChanges, applyPersonReactions } from './message-changes.js'
-import { windowEnded } from './messages.js'
+import { settleRefused, windowEnded } from './messages.js'
 import type { BlockPersonInput, BlockPersonOutcome, DeleteMessageInput, DeleteMessageOutcome, EditMessageInput, EditMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, PersonAddressesInput, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
-import { samePerson } from './same-person.js'
+import { conversationsWith } from './same-person.js'
 import { applyStatuses, storeChange, storeOwnMessage } from './whatsapp.js'
 
 // WhatsApp accounts linked by QR code or phone number (ADR 0007): the pairing a person
@@ -609,10 +609,10 @@ export class WhatsAppLinks {
     const arrived = recent.find(({ externalId, fromMe, customer }) => externalId === original && fromMe === message.fromMe
       && ((userId !== null && customer.userId === userId) || (phone !== null && customer.phone === phone)))
     if (arrived) return same(arrived)
-    const theirs = await samePerson(this.context.db, channelId, [userId, phone])
+    const theirs = await conversationsWith(this.context.db, channelId, message.customer)
     if (!theirs.length) return false
     const [stored] = await this.context.db.select({ text: directMessages.text, attachments: directMessages.attachments }).from(directMessages)
-      .where(and(eq(directMessages.channelId, channelId), eq(directMessages.externalId, original), inArray(directMessages.conversationId, theirs.map(row => row.id)),
+      .where(and(eq(directMessages.channelId, channelId), eq(directMessages.externalId, original), inArray(directMessages.conversationId, theirs),
         eq(directMessages.direction, message.fromMe ? 'out' : 'in'))).limit(1)
     return stored ? same(stored) : false
   }
@@ -624,10 +624,13 @@ export class WhatsAppLinks {
     const open = await this.context.db.select({ id: outgoingMessages.id, state: outgoingMessages.state }).from(outgoingMessages)
       .where(and(eq(outgoingMessages.channelId, channel.id), inArray(outgoingMessages.state, ['sending', 'uncertain']), isNull(outgoingMessages.platformMessageId)))
     const byMessage = new Map(open.map(message => [linkedMessageId(message.id), message]))
-    // A refusal of one being sent is the answer that send waits for.
-    const told = found.filter(status => status.status !== 'failed' || byMessage.get(status.externalId)?.state !== 'sending')
+    // A linked account hears `failed` only from WhatsApp's server, which did not take the message: never that it went out.
+    // Of one being sent it is the answer that send waits for; of one given up on it settles what became of it.
+    const refused = found.flatMap(status => status.status === 'failed' ? byMessage.get(status.externalId) ?? [] : [])
+    const told = found.filter(status => status.status !== 'failed' || !byMessage.has(status.externalId))
     await applyStatuses(this.context, channel, told.map(status => ({ ...status, outgoingId: byMessage.get(status.externalId)?.id ?? null,
       errorCode: status.status === 'failed' ? 'delivery_failed' : null })))
+    for (const message of refused) if (message.state === 'uncertain') await settleRefused(this.context, message.id)
   }
 
   private async changed(connection: Connection, found: LinkedChange[]) {

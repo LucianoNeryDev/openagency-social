@@ -14,7 +14,7 @@ import {
   parseWhatsAppNotification, verifyWhatsAppSignature, type WhatsAppChange, type WhatsAppCustomer, type WhatsAppInbound, type WhatsAppStatus,
 } from './platforms/whatsapp/webhook.js'
 import { messagesRetentionMs } from './retention.js'
-import { addressesOf, holdAddresses, holdPerson, samePerson } from './same-person.js'
+import { addressesOf, holdAddresses, holdPerson, keepAddresses, privateIdsOf, samePerson } from './same-person.js'
 import { emitWebhookEvents } from './webhooks.js'
 
 // WhatsApp, inbound side (ADR 0006). The control plane's public Meta webhook
@@ -79,27 +79,28 @@ export async function receiveWhatsAppNotification(context: EngineContext, body: 
 
 /** The stored conversation with this person, also under an address only an earlier message named with the one it has. */
 export async function findConversation(executor: Executor, channelId: string, customer: WhatsAppCustomer) {
-  // The one kept under the address that decides is the answer whatever else is known: the usual case, by the index.
+  // The one kept under the private ID, or under a number nobody is known by, is the answer whatever else is known: the usual case, by the index.
   const [own] = await executor.select().from(conversations).where(and(eq(conversations.channelId, channelId), eq(conversations.externalId, (customer.userId ?? customer.phone)!))).limit(1)
-  return own ?? conversationOf(await samePerson(executor, channelId, [customer.userId, customer.phone]), customer)
+  if (own && (customer.userId || !privateIdsOf(own).length)) return own
+  return conversationOf(await samePerson(executor, channelId, [customer.userId, customer.phone]), customer)
 }
 
 /**
- * Which of a person's conversations is meant: the one kept under their
- * business-scoped user ID, else one that knows that ID, else the one kept
- * under their phone number (the key before Meta gave an ID). One that only
- * knows the phone number counts when the message names no ID: numbers change
- * hands, and with an ID of its own it may be somebody else. For a block the
- * two still count as one person (`bringTogether`): it is asked for by number.
+ * Which of the conversations that share an address is meant. A private ID
+ * says whose it is: the one kept under it, or one whose person was named with
+ * it, else the one kept under the phone number as long as that knows no
+ * private ID (the key before WhatsApp gave one). With another ID it is
+ * somebody else's, who had the number before, and never gets the message. A
+ * number alone means whoever wrote from it last.
  */
 function conversationOf<Row extends typeof conversations.$inferSelect>(rows: Row[], { userId, phone }: WhatsAppCustomer): Row | null {
-  const newestFirst = [...rows].sort((a, b) => (b.lastMessageAt?.getTime() ?? 0) - (a.lastMessageAt?.getTime() ?? 0) || a.id.localeCompare(b.id))
-  const under = (address: string | null) => address ? newestFirst.find(row => row.externalId === address) : undefined
-  const knowing = (address: string | null) => {
-    const those = address ? newestFirst.filter(row => addressesOf(row).includes(address)) : []
-    return those.find(row => row.externalId === phone) ?? those[0]
-  }
-  return under(userId) ?? knowing(userId) ?? under(phone) ?? (userId ? undefined : knowing(phone)) ?? null
+  const time = (at: Date | null) => at?.getTime() ?? 0
+  const newestFirst = [...rows].sort((a, b) => time(b.lastInboundAt) - time(a.lastInboundAt) || time(b.lastMessageAt) - time(a.lastMessageAt) || a.id.localeCompare(b.id))
+  const under = (address: string | null) => newestFirst.find(row => row.externalId === address)
+  const knowing = (address: string) => newestFirst.find(row => addressesOf(row).includes(address))
+  const numbered = newestFirst.find(row => row.externalId === phone && !privateIdsOf(row).length)
+  if (userId) return under(userId) ?? knowing(userId) ?? numbered ?? null
+  return numbered ?? (phone ? knowing(phone) : undefined) ?? null
 }
 
 /**
@@ -183,20 +184,15 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
 }
 
 /**
- * Makes the person's conversations agree: each keeps for good the addresses it
- * had and those the message named together, so that a later message under any
- * one of them, or a block, finds them all, whatever became of the address it
- * is answered at (`participantExternalId`, always the newest message's); and
- * each is blocked or not as the others. What waited in one that is blocked only now is cancelled for good
- * with it, as when the block itself reaches it. True when a block came or went.
+ * Makes the conversations that share an address agree: each keeps the
+ * addresses it had, and those the message named together when it is that
+ * person's (`keepAddresses`), so that a later block finds them all; and each
+ * is blocked or not as the others. What waited in one that is blocked only now
+ * is cancelled for good with it, as when the block itself reaches it. True
+ * when a block came or went.
  */
 async function bringTogether(transaction: Transaction, theirs: (typeof conversations.$inferSelect)[], says: { named: string[], blockedAt: Date | null }, now: Date) {
-  for (const row of theirs) {
-    const kept = [row.externalId, ...row.personAddresses ?? []]
-    const all = [...new Set([...addressesOf(row), ...says.named])].sort()
-    if (all.every(address => kept.includes(address))) continue
-    await transaction.update(conversations).set({ personAddresses: all }).where(eq(conversations.id, row.id))
-  }
+  for (const row of theirs) await keepAddresses(transaction, row, says.named)
   const moved = theirs.filter(row => row.blockedAt?.getTime() !== says.blockedAt?.getTime())
   if (!moved.length) return false
   await transaction.update(conversations).set({ blockedAt: says.blockedAt, updatedAt: now }).where(inArray(conversations.id, moved.map(row => row.id)))

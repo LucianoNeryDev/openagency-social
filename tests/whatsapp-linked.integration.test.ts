@@ -1121,6 +1121,15 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
       expect(await stored(gone)).toMatchObject({ deletedAt: null })
       advance(1_000)
       await deliver(socket, message('Con tutti e due', named({ userId: lid, phone })))
+      // Somebody else with the number now: not theirs to change, whatever ID they name.
+      const anna = named({ userId: '11223344556677@lid', phone })
+      await deliver(socket, message('Sono Anna', anna))
+      await alter(socket, change(theirs, 'Falso', anna), change(gone, null, anna))
+      socket.events.reactions([{ externalId: mine.externalId, emoji: '😂', ...anna }])
+      await links.idle()
+      expect(await stored(theirs)).toMatchObject({ text: 'Vengo alle 5' })
+      expect(await stored(gone)).toMatchObject({ deletedAt: null })
+      expect(await stored(mine)).toMatchObject({ personReaction: null })
       await alter(socket, change(theirs, 'Vengo alle 6', under), change(gone, null, under))
       expect(await stored(theirs)).toMatchObject({ text: 'Vengo alle 6', editedAt: now })
       expect(await stored(gone)).toMatchObject({ text: '', deletedAt: now })
@@ -1129,6 +1138,20 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
       expect(await stored(mine)).toMatchObject({ personReaction: '❤️' })
       const conversationIds = (await db.select().from(events)).filter(event => event.kind.endsWith('_on_platform')).map(event => (event.detail as { conversationId: string }).conversationId)
       expect(conversationIds).toEqual(Array(2).fill((await stored(theirs)).conversationId))
+    })
+
+    it('gets the answer written on the phone, not who had the number before', async () => {
+      const { socket } = await link()
+      const other = '11223344556677@lid'
+      for (const [text, customer] of [['Mario', { phone }], ['Mario', { userId: lid, phone }], ['Anna', { userId: other, phone }]] as const) {
+        advance(1_000)
+        await deliver(socket, message(text, named(customer)))
+      }
+      advance(1_000)
+      await deliver(socket, message('Rispondo io', { ...named({ phone }), fromMe: true }))
+      const anna = (await db.select().from(conversations).where(eq(conversations.externalId, other)))[0]!
+      const [answer] = await db.select().from(directMessages).where(eq(directMessages.direction, 'out'))
+      expect(answer).toMatchObject({ text: 'Rispondo io', conversationId: anna.id })
     })
 
     it('is found under each address once one message named both', async () => {
@@ -1221,6 +1244,33 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     await reconcileDueMessages(context)
     expect(await stateOf(lost.id)).toMatchObject({ state: 'sent', platformMessageId: linkedMessageId(lost.id), deliveryStatus: 'read' })
     expect(socket.sent).toHaveLength(2)
+
+    // No answer, and then WhatsApp's server says that it never took it: that is no proof that it went out.
+    const late = await send('Forse')
+    await late.run
+    expect(await stateOf(late.id)).toMatchObject({ state: 'uncertain', errorCode: 'response_lost' })
+    const refusal = { externalId: linkedMessageId(late.id), status: 'failed' as const, at: now }
+    socket.events.statuses([refusal])
+    await links.idle()
+    const settled = { state: 'failed', errorCode: 'rejected', deliveryStatus: null, reportedMessageId: null, reconciling: false, settledAt: now }
+    expect(await stateOf(late.id)).toMatchObject(settled)
+    // Told twice, looked for, and run again: nothing more happens.
+    socket.events.statuses([refusal])
+    await links.idle()
+    await reconcileDueMessages(context)
+    advance(60 * 60_000)
+    await runMessages(context)
+    expect(await stateOf(late.id)).toMatchObject({ ...settled, settledAt: expect.any(Date) })
+    expect((await db.select().from(events)).filter(event => event.kind === 'message.failed' && (event.detail as { late?: boolean }).late)).toHaveLength(1)
+    expect(socket.sent).toHaveLength(3)
+
+    // The person's phone has it already: a refusal told beside it changes nothing.
+    const arrived = await send('Eccoci')
+    await arrived.run
+    socket.events.statuses([{ externalId: linkedMessageId(arrived.id), status: 'failed', at: now }, { externalId: linkedMessageId(arrived.id), status: 'delivered', at: now }])
+    await links.idle()
+    await reconcileDueMessages(context)
+    expect(await stateOf(arrived.id)).toMatchObject({ state: 'sent', deliveryStatus: 'delivered' })
   })
 
   it('never writes later what it gave up on before it was written', async () => {

@@ -12,7 +12,7 @@ import { cancelForBlocked, safeErrorDetail, windowOpenAt } from './messages.js'
 import { driverFor, failure, recordDone, recordRefusal, refusal, unconfirmed } from './moderation.js'
 import { isSyntheticId } from './platforms/browser/protocol.js'
 import { messageAvailability } from './reply-availability.js'
-import { addressesOf, holdAddresses, holdPerson, samePerson } from './same-person.js'
+import { holdAddresses, holdPerson, keepAddresses, samePerson } from './same-person.js'
 
 // Blocking the person of a conversation, as on the phone (docs/api.md#blocking-a-person):
 // they can no longer write to the account, and nothing new leaves for them:
@@ -76,10 +76,10 @@ export async function setPersonBlocked(context: EngineContext, organizationId: s
       await holdPerson(transaction, channel.id, addresses)
       const rows = await samePerson(transaction, channel.id, addresses)
       const theirs = rows.map(row => row.id)
-      // With the addresses, a later message under any of them still finds them all.
-      const personAddresses = [...new Set([...addresses, ...rows.flatMap(addressesOf)])].sort()
+      // What WhatsApp's list said stays known: a later message under any of them still finds them all.
+      for (const row of rows) await keepAddresses(transaction, row, [recipientExternalId, ...others])
       // The platform has done it: every one of theirs says so now, also one a message added meanwhile.
-      await transaction.update(conversations).set({ blockedAt, personAddresses, updatedAt: now }).where(inArray(conversations.id, theirs))
+      await transaction.update(conversations).set({ blockedAt, updatedAt: now }).where(inArray(conversations.id, theirs))
       // IDs only: never who it is.
       await recordEvent(transaction, { organizationId, kind: input.blocked ? 'person.blocked' : 'person.unblocked', channelId: channel.id,
         detail: { conversationId: conversation.id, byUserId: input.byUserId } })
