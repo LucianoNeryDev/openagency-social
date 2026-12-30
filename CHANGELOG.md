@@ -13,12 +13,14 @@
   (`409 person_blocked`), and what waited for them is cancelled, even if they are unblocked a
   moment later, in every conversation that reaches them, also one that only a late message
   shows to be theirs. Two addresses one message named together stay known: a person who then
-  writes under either comes to the conversation they have. Meta may refuse to unblock on a
+  writes under either comes to the conversation they have. Somebody else who gets their number
+  has a conversation of their own, unless the earlier one never saw a private ID. Meta may refuse to unblock on a
   business number (`409 unblock_refused`).
   Migration `0069_blocked_people` (two columns). Not yet tried on a live account.
 - **What a linked WhatsApp account sends counts as sent once WhatsApp's server took it**, not
   once it was written to the connection: refused by the server it fails (`rejected`), and
-  without an answer it is uncertain until the other phone says that it came. A reaction, a
+  without an answer it is uncertain until the other phone says that it came, or the server
+  that it refused it. A reaction, a
   correction, a deletion or a block that got no answer says so (`503` with
   `detail.unconfirmed`), instead of passing for one that did not happen; so do those of the
   other platforms' direct messages.

@@ -14,7 +14,7 @@ import {
 } from './platforms/whatsapp/linked.js'
 import { byteLimit, exactLength } from './platforms/meta/media.js'
 import { applyChanges, applyPersonReactions } from './message-changes.js'
-import { windowEnded } from './messages.js'
+import { settleRefused, windowEnded } from './messages.js'
 import type { BlockPersonInput, BlockPersonOutcome, DeleteMessageInput, DeleteMessageOutcome, EditMessageInput, EditMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, PersonAddressesInput, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
 import { applyStatuses, findConversation, storeChange, storeOwnMessage } from './whatsapp.js'
@@ -623,10 +623,13 @@ export class WhatsAppLinks {
     const open = await this.context.db.select({ id: outgoingMessages.id, state: outgoingMessages.state }).from(outgoingMessages)
       .where(and(eq(outgoingMessages.channelId, channel.id), inArray(outgoingMessages.state, ['sending', 'uncertain']), isNull(outgoingMessages.platformMessageId)))
     const byMessage = new Map(open.map(message => [linkedMessageId(message.id), message]))
-    // A refusal of one being sent is the answer that send waits for.
-    const told = found.filter(status => status.status !== 'failed' || byMessage.get(status.externalId)?.state !== 'sending')
+    // A linked account hears `failed` only from WhatsApp's server, which did not take the message: never that it went out.
+    // Of one being sent it is the answer that send waits for; of one given up on it settles what became of it.
+    const refused = found.flatMap(status => status.status === 'failed' ? byMessage.get(status.externalId) ?? [] : [])
+    const told = found.filter(status => status.status !== 'failed' || !byMessage.has(status.externalId))
     await applyStatuses(this.context, channel, told.map(status => ({ ...status, outgoingId: byMessage.get(status.externalId)?.id ?? null,
       errorCode: status.status === 'failed' ? 'delivery_failed' : null })))
+    for (const message of refused) if (message.state === 'uncertain') await settleRefused(this.context, message.id)
   }
 
   private async changed(connection: Connection, found: LinkedChange[]) {

@@ -353,12 +353,47 @@ describe.skipIf(!required)('WhatsApp on PostgreSQL 17', { timeout: 60_000 }, () 
     expect(await db.select().from(conversations)).toMatchObject([{ blockedAt: now }])
   })
 
-  it('does not put somebody else\'s messages in the conversation of who had the number before', async () => {
+  it.each([['their ID', [{}]], ['the number, known by their ID since', [{ user: null }, {}]], ['the number, when they wrote under the ID alone last', [{ user: null }, {}, { from: null }]]])(
+    'keeps somebody who gets a number apart from who had it, kept under %s', async (_name, before) => {
+      await connect()
+      for (const options of before) {
+        await receive(inbound('Mario', options))
+        advance(minute)
+      }
+      const [mario] = await db.select().from(conversations)
+      const said = async (id: string) => (await db.select().from(directMessages).where(eq(directMessages.conversationId, id))).map(row => row.text)
+      await receive(inbound('Anna', { user: 'IT.77', name: 'Anna' }))
+      const rows = await db.select().from(conversations)
+      const anna = rows.find(row => row.externalId === 'IT.77')!
+      expect(rows).toHaveLength(2)
+      // Each knows its own person's addresses, also after a block of the number, which is about both.
+      const known = async () => Object.fromEntries((await db.select().from(conversations)).map(row => [row.id, [row.participantName, row.personAddresses, Boolean(row.blockedAt)]]))
+      const both = (blocked: boolean) => ({ [mario!.id]: ['Mario Rossi', [phone, userId].sort(), blocked], [anna.id]: ['Anna', [phone, 'IT.77'].sort(), blocked] })
+      expect(await known()).toEqual(both(false))
+      await setPersonBlocked(context, org, anna.id, { blocked: true, byUserId: 'u1' })
+      expect(await known()).toEqual(both(true))
+      await setPersonBlocked(context, org, anna.id, { blocked: false, byUserId: 'u1' })
+      advance(minute)
+      await receive(inbound('Anna dal profilo', { from: null, user: 'IT.77', name: 'Anna' }))
+      advance(minute)
+      await receive(inbound('Mario dal profilo', { from: null }))
+      expect(await said(mario!.id)).toEqual([...before.map(() => 'Mario'), 'Mario dal profilo'])
+      advance(minute)
+      await receive(inbound('Anna di nuovo', { user: 'IT.77', name: 'Anna' }))
+      advance(minute)
+      // The number alone: who wrote from it last.
+      await receive(inbound('Dal numero', { user: null, name: 'Anna' }))
+      expect(await said(anna.id)).toEqual(['Anna', 'Anna dal profilo', 'Anna di nuovo', 'Dal numero'])
+      expect(await db.select().from(conversations)).toHaveLength(2)
+    })
+
+  it('takes the first ID that writes from a number for the person a conversation knows by the number alone', async () => {
     await connect()
-    await receive(inbound('Con tutti e due'))
+    await receive(inbound('Dal numero', { user: null }))
     advance(minute)
-    await receive(inbound('Numero nuovo', { user: 'IT.77', name: 'Anna' }))
-    expect((await db.select().from(conversations)).map(row => [row.externalId, row.participantName]).sort()).toEqual([[userId, 'Mario Rossi'], ['IT.77', 'Anna']].sort())
+    // The same person with the ID Meta now gives, or somebody else with their number: nothing tells the two apart.
+    await receive(inbound('Con l\'ID'))
+    expect(await db.select().from(conversations)).toMatchObject([{ externalId: phone, personAddresses: [phone, userId].sort() }])
   })
 
   it('never sends again what a block found leaving, when that try fails and the person is unblocked', async () => {
