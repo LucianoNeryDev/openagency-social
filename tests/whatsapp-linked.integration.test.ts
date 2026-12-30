@@ -1062,16 +1062,18 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
       expect(await marks()).toEqual({ [phone]: true })
     })
 
-    it('is waited for by an answer before that one holds up anybody else', async () => {
+    it.each([['an answer', false], ['an automatic draft', true]])('is waited for by %s before that one holds up anybody else', async (_name, automatic) => {
       const { socket } = await link()
+      if (automatic) await answering()
+      advance(1_000)
       await deliver(socket, message('Dal numero', named({ phone })))
       const { id } = (await db.select().from(conversations))[0]!
       const blocker = await fixture.migrator.connect()
-      let answering: Promise<unknown>
+      let writing: Promise<unknown>
       try {
         await blocker.query('begin')
         await blocker.query('select 1 from conversations where id = $1 for update', [id])
-        answering = submitMessage(context, org, submission(id, 'Eccomi'))
+        writing = automatic ? runAnswering(context) : submitMessage(context, org, submission(id, 'Eccomi'))
         await vi.waitFor(async () => expect((await fixture.migrator.query('select 1 from pg_locks where not granted')).rowCount).toBe(1), { timeout: 5_000 })
         // What waits to leave is claimed under the tenant's controls, and a block waits for that claim: whoever holds the controls must not wait for the block.
         for (const lock of [`controls:${org}`, `answering:${org}`]) {
@@ -1081,7 +1083,7 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
         await blocker.query('rollback')
         blocker.release()
       }
-      expect(await answering).toMatchObject({ created: true })
+      expect(await writing).toMatchObject(automatic ? { drafted: 1, failed: 0 } : { created: true })
     })
 
     it.each([['one it does not have', false], ['one it has', true]])('gets nothing that waited where only a late message, %s, shows it is them', async (_name, again) => {
