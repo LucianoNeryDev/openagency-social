@@ -9,7 +9,7 @@ import { channelMetrics, channels, mentionChecks, mentions } from './db/schema.j
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
 import { deletable, mentionAnswers } from './mention-answers.js'
-import { mentionReposts } from './mention-reposts.js'
+import { mentionReposts, offered } from './mention-reposts.js'
 import { metricsRetryDelayMs } from './metrics.js'
 import { notPaused, pauseForRateLimit, SlowDown } from './pause.js'
 import { EngineError } from './errors.js'
@@ -201,7 +201,7 @@ export async function listMentions(context: EngineContext, organizationId: strin
       publishedAt: mention.publishedAt.toISOString(), firstSeenAt: mention.firstSeenAt.toISOString(),
       answers: mentionAnswerAvailability(context, channel, mention.kind), answer: answers.get(mention.id) ?? null,
       ...(deletable(answers.get(mention.id)) && mentionAnswerDeletion(context, channel, mention.kind).available ? { deletesAnswer: true as const } : {}),
-      reposts: mentionRepostAvailability(context, channel, mention.kind), repost: reposts.get(mention.id) ?? null })),
+      reposts: mentionRepostAvailability(context, channel, mention.kind), repost: (repost => repost ? offered(context, channel, mention.kind, repost) : null)(reposts.get(mention.id)) })),
     channels: checks.map(({ check }) => ({ channelId: check.channelId, state: check.state, reason: check.reason, checkedAt: check.checkedAt?.toISOString() ?? null })),
     next: end && rows.length === options.limit ? encodeCursor(end.publishedAt, end.id) : null,
     // Whether an answer can be drafted on request, as reviseDraft decides it (src/answering/revise.ts).

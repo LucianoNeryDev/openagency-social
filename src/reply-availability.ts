@@ -114,6 +114,12 @@ export function mentionRepostAvailability(context: EngineContext, channel: Avail
   return result.available ? { available: true } : result
 }
 
+/** Whether a repost of a mention of this kind can be taken back from here: where the platform has it, while mentions can be reposted. */
+export function mentionRepostUndo(context: EngineContext, channel: AvailabilityChannel, mention: MentionKind) {
+  if (!context.adapters.get(channel.platform)?.undoMentionRepost) return { available: false as const, reason: 'not_supported' as const }
+  return mentionRepostAvailability(context, channel, mention)
+}
+
 /** The one direct message that can answer a comment: its longest text, how that counts, and for how many days after the comment it can be sent. */
 export interface PrivateReplyRules { maxLength: number, unit: MessageRules['unit'], withinDays: number }
 

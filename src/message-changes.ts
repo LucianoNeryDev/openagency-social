@@ -1,4 +1,4 @@
-import { and, eq, isNull, ne, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { unlearnMessage } from './answering/learning.js'
 import { channelTarget } from './channels.js'
@@ -15,7 +15,7 @@ import { driverFor, failure, recordDone, recordRefusal, refusal, tryAgain, uncon
 import type { PlatformAdapter } from './platforms/types.js'
 import type { LinkedChange, LinkedReaction } from './platforms/whatsapp/linked.js'
 import { messageAvailability } from './reply-availability.js'
-import { findConversation } from './whatsapp.js'
+import { conversationsWith } from './same-person.js'
 
 // A message that changed after it was stored: its writer edited or deleted it
 // on a linked WhatsApp account, or a person here deletes or corrects one the account
@@ -31,27 +31,27 @@ const gone = { text: '', attachments: [], linkedMedia: null, personReaction: nul
 
 /**
  * Edits and deletions WhatsApp reports. Each names a message by ID, which its
- * sender chose: it counts only for a message of the same person's
- * conversation, written by the same side. An automatic answer to what it said
+ * sender chose: it counts only for a message in a conversation of the same
+ * person (they can have two, `conversationsWith`), written by the same side. An automatic answer to what it said
  * before is then refused (src/answering/drafts.ts).
  */
 export async function applyChanges(context: EngineContext, channel: typeof channels.$inferSelect, changes: LinkedChange[]) {
   let changed = 0
   for (const change of changes) {
     changed += await context.db.transaction(async transaction => {
-      const conversation = await findConversation(transaction, channel.id, change.customer)
-      if (!conversation) return 0
+      const theirs = await conversationsWith(transaction, channel.id, change.customer)
+      if (!theirs.length) return 0
       const now = clock(context)
       const [message] = await transaction.update(directMessages)
         .set(change.text === null ? { ...gone, reaction: null, deletedAt: now } : { text: change.text, editedAt: now })
-        .where(and(eq(directMessages.channelId, channel.id), eq(directMessages.externalId, change.externalId), eq(directMessages.conversationId, conversation.id),
+        .where(and(eq(directMessages.channelId, channel.id), eq(directMessages.externalId, change.externalId), inArray(directMessages.conversationId, theirs),
           eq(directMessages.direction, change.fromMe ? 'out' : 'in'), isNull(directMessages.deletedAt),
           // Told twice of one edit: nothing changed the second time.
-          change.text === null ? undefined : ne(directMessages.text, change.text))).returning({ id: directMessages.id })
+          change.text === null ? undefined : ne(directMessages.text, change.text))).returning({ id: directMessages.id, conversationId: directMessages.conversationId })
       if (!message) return 0
       // IDs only: never what it said.
       await recordEvent(transaction, { organizationId: channel.organizationId, kind: change.text === null ? 'message.deleted_on_platform' : 'message.edited_on_platform',
-        channelId: channel.id, detail: { directMessageId: message.id, conversationId: conversation.id, direction: change.fromMe ? 'out' : 'in' } })
+        channelId: channel.id, detail: { directMessageId: message.id, conversationId: message.conversationId, direction: change.fromMe ? 'out' : 'in' } })
       await queueControlEvent(transaction, 'messages.changed', channel.organizationId, now)
       return 1
     })
@@ -59,14 +59,14 @@ export async function applyChanges(context: EngineContext, channel: typeof chann
   return changed
 }
 
-/** The emoji people put on messages of a linked account, or took away: only on a message of the same person's conversation. */
+/** The emoji people put on messages of a linked account, or took away: only on a message in a conversation of the same person. */
 export async function applyPersonReactions(context: EngineContext, channel: typeof channels.$inferSelect, reactions: LinkedReaction[]) {
   for (const reaction of reactions) {
     await context.db.transaction(async transaction => {
-      const conversation = await findConversation(transaction, channel.id, reaction.customer)
-      if (!conversation) return
+      const theirs = await conversationsWith(transaction, channel.id, reaction.customer)
+      if (!theirs.length) return
       const [message] = await transaction.update(directMessages).set({ personReaction: reaction.emoji })
-        .where(and(eq(directMessages.channelId, channel.id), eq(directMessages.externalId, reaction.externalId), eq(directMessages.conversationId, conversation.id),
+        .where(and(eq(directMessages.channelId, channel.id), eq(directMessages.externalId, reaction.externalId), inArray(directMessages.conversationId, theirs),
           isNull(directMessages.deletedAt), sql`${directMessages.personReaction} is distinct from ${reaction.emoji}`)).returning({ id: directMessages.id })
       if (message) await queueControlEvent(transaction, 'messages.changed', channel.organizationId, clock(context))
     })
