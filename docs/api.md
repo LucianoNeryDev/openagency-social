@@ -2223,7 +2223,8 @@ a linked account those that WhatsApp's own list of who is who puts together, ask
 time and kept with the conversations. All of them get the `blockedAt`, what waits in any of
 them is cancelled, and what is leaving from any of them is waited for. A message that adds
 another conversation of theirs, even as the block goes through, finds it blocked too; and one
-that clears the block clears it in all, whichever address it names.
+that clears the block clears it in all, whichever address it names. A phone number that
+WhatsApp gives to somebody else stays tied to the earlier conversations while they are kept.
 
 A business number can block only a person who wrote in the last 24 hours
 (`409 outside_window`). Unblocking may be refused for the same reason: Meta states no

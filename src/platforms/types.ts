@@ -712,7 +712,6 @@ export interface MessageReactionInput {
   /** Null takes the reaction away. */
   reaction: MessageReaction | null
 }
-/** A message holds one reaction of the account's, so setting it twice changes nothing: never `uncertain`. */
 /**
  * What became of a change to a direct message or to who may write. Asking
  * twice is the same as once, so most platforms' lost answers are failures worth
@@ -729,7 +728,6 @@ export interface DeleteMessageInput {
   /** The message, which the channel sent. */
   messageExternalId: string
 }
-/** Deleting it twice changes nothing: never `uncertain`. */
 export type DeleteMessageOutcome = MessageChangeOutcome
 
 export interface EditMessageInput extends DeleteMessageInput {
@@ -747,7 +745,7 @@ export interface BlockPersonInput {
   blocked: boolean
 }
 export type PersonAddressesInput = Pick<BlockPersonInput, 'channel' | 'recipientExternalId'>
-/** The same twice changes nothing: never `uncertain`. `outside_window`: they wrote too long ago for the platform to block them. */
+/** `outside_window`: they wrote too long ago for the platform to block them. */
 export type BlockPersonOutcome = Exclude<MessageChangeOutcome, { kind: 'failed' }> | Extract<MessageChangeOutcome, { kind: 'failed' }> & {
   /** The platform's own number for the refusal, for the log: its words may name the person. */
   platformCode?: number
