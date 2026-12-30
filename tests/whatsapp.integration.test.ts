@@ -14,7 +14,7 @@ import { enableControlEvents } from '../src/control-events.js'
 import { collectDueConversations, getConversation, listConversationMessages, listConversations } from '../src/conversations.js'
 import type { Database } from '../src/db/client.js'
 import {
-  channels, controlEvents, conversationChecks, conversations, directMessages, inboundDrafts, outgoingMessages, providerApps, webhookDeliveries,
+  channels, controlEvents, conversationChecks, conversations, directMessages, events, inboundDrafts, outgoingMessages, providerApps, webhookDeliveries,
 } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
 import { listOutgoingMessages, messageDigest, messageRequestKey, runMessages, submitMessage, type MessageSubmission } from '../src/messages.js'
@@ -45,6 +45,8 @@ class FakeCloudApi {
   sendFails?: 'timeout' | { status: number, code: number }
   /** Meta's code for the next block or unblock it refuses. */
   blockFails?: number
+  /** The next block or unblock is done, and its answer is lost. */
+  blockLost = false
   media = new Map<string, Buffer>()
 
   readonly fetch = (async (input: URL | string | Request, init?: RequestInit) => {
@@ -78,6 +80,10 @@ class FakeCloudApi {
     if (path === `/${numberId}/block_users`) {
       const [person] = (JSON.parse(String(init?.body)) as { block_users: Array<{ user?: string, user_id?: string }> }).block_users
       const named = { input: `+${person!.user ?? person!.user_id}` }
+      if (this.blockLost) {
+        this.blockLost = false
+        throw Object.assign(new Error('timed out'), { name: 'TimeoutError' })
+      }
       const code = this.blockFails
       this.blockFails = undefined
       if (code) return reply({ messaging_product: 'whatsapp', block_users: { failed_users: [{ ...named, errors: [{ code, message: 'Re-engagement required' }] }] },
@@ -301,6 +307,33 @@ describe.skipIf(!required)('WhatsApp on PostgreSQL 17', { timeout: 60_000 }, () 
     expect(await block(false)).toMatchObject({ conversation: { blockedAt: null } })
     await expect(block(true)).rejects.toMatchObject({ status: 409, code: 'outside_window' })
     expect(await blockedAt()).toBeNull()
+  })
+
+  it('does not know whether somebody is blocked when Meta\'s answer is lost, and says so', async () => {
+    await connect()
+    await receive(inbound('Compra follower!'))
+    const { id } = (await db.select().from(conversations))[0]!
+    const block = (blocked: boolean) => setPersonBlocked(context, org, id, { blocked, byUserId: 'u1' })
+    for (const blocked of [true, false]) {
+      api.blockLost = true
+      await expect(block(blocked)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable', detail: { unconfirmed: true } })
+    }
+    expect((await db.select().from(events)).map(event => event.kind).filter(kind => kind.startsWith('person.')).sort()).toEqual(['person.block_unconfirmed', 'person.unblock_unconfirmed'])
+    // A refusal is known: nothing to record.
+    api.blockFails = 139103
+    await expect(block(true)).rejects.toMatchObject({ status: 503, detail: undefined })
+    expect(await block(true)).toMatchObject({ conversation: { blockedAt: now.toISOString() } })
+  })
+
+  it('blocks a person under their number and the ID that one message named beside it', async () => {
+    await connect()
+    await receive(inbound('Dal numero', { user: null }))
+    await receive(inbound('Con tutti e due'))
+    await receive(inbound('Dal profilo', { from: null }))
+    const rows = await db.select().from(conversations)
+    expect(rows.map(row => row.externalId).sort()).toEqual([phone, userId].sort())
+    await setPersonBlocked(context, org, rows.find(row => row.externalId === phone)!.id, { blocked: true, byUserId: 'u1' })
+    expect((await db.select().from(conversations)).map(row => row.blockedAt)).toEqual([now, now])
   })
 
   it('settles an uncertain send from its status report, without reading the platform', async () => {

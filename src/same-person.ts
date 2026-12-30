@@ -8,7 +8,7 @@ import { advisoryLock } from './exactly-once.js'
 // message named both. What reaches one reaches the other, so a block is about
 // both (src/person-block.ts, `storeChange` in src/whatsapp.ts). That two
 // addresses are one person's a message says by naming both, or WhatsApp's own
-// list when they are blocked: what it said then is kept with the conversations.
+// list when they are blocked: what either said is kept with the conversations.
 
 /** Every address a conversation says its person has. */
 export const addressesOf = (row: Pick<typeof conversations.$inferSelect, 'externalId' | 'participantExternalId' | 'personAddresses'>) =>

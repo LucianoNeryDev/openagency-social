@@ -344,7 +344,7 @@ const reactedSchema = z.object({ recipient_id: z.string().max(200) })
  * Reacts to a message, or takes the reaction away: `sender_action` `react`
  * or `unreact` on the same path as a message
  * (https://developers.facebook.com/docs/messenger-platform/send-messages/sender-actions).
- * It can be asked twice with the same end, so a lost answer is a failure to try again.
+ * It can be asked twice with the same end, so a lost answer is settled by asking again.
  */
 export async function reactToDirectMessage(graph: GraphClient, call: GraphCall, input: MessageReactionInput & { path: string, permission: string }):
 Promise<MessageReactionOutcome> {
@@ -359,10 +359,9 @@ Promise<MessageReactionOutcome> {
   return { kind: 'done' }
 }
 
-/** A refused reaction, from the outcome a refused message has. */
+/** A reaction that was not confirmed, from the outcome such a message has: refused, or uncertain when it may stand there. */
 export function reactionRefusal(outcome: SendMessageOutcome): MessageReactionOutcome {
-  if (outcome.kind === 'failed') return outcome
-  return { kind: 'failed', retryable: true, code: 'platform_error', detail: outcome.kind === 'uncertain' ? outcome.detail : 'Unexpected answer' }
+  return outcome.kind === 'sent' ? { kind: 'uncertain', code: 'unexpected_response', detail: 'Unexpected answer' } : outcome
 }
 
 /** The channel's own message with this text (or a photo, video, sound or document of its own) in the conversation's newest 20, for an uncertain send. */

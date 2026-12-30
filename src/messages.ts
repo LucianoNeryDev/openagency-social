@@ -484,6 +484,7 @@ export async function claimNextMessage(context: EngineContext, scope?: SendScope
  * leaves (`sendClaimed`), even once the person is unblocked. It is not
  * cancelled here: a claim left by a crash may have reached the person, and
  * becomes uncertain like any other (`sweepMessages`).
+ * The caller holds the conversations first (`holdConversation`).
  */
 export async function cancelForBlocked(transaction: Transaction, conversationIds: readonly string[], now: Date) {
   const waiting = await transaction.select().from(outgoingMessages)
@@ -681,10 +682,19 @@ function settlesLate(message: Outgoing, outcome: SendMessageOutcome) {
     || (message.state === 'sent' && !message.platformMessageId))
 }
 
+/**
+ * Holds the conversation before what is on its way in it, as a block does (src/person-block.ts): who settles a message
+ * writes in both, and in the other order each could wait for the other.
+ */
+async function holdConversation(transaction: Transaction, conversationId: string) {
+  await transaction.select({ id: conversations.id }).from(conversations).where(eq(conversations.id, conversationId)).for('no key update')
+}
+
 /** Records a send's outcome; anything but a confirmation that arrives late is left to reconciliation. */
 export async function settleMessage(context: EngineContext, claimed: ClaimedMessage, outcome: SendMessageOutcome) {
   await context.db.transaction(async transaction => {
     const now = clock(context)
+    await holdConversation(transaction, claimed.conversationId)
     const [message] = await transaction.select().from(outgoingMessages).where(eq(outgoingMessages.id, claimed.id)).for('update').limit(1)
     if (!message || message.attemptedAt?.getTime() !== claimed.attemptedAt.getTime()) return
     const base = { organizationId: message.organizationId, channelId: message.channelId }
@@ -847,6 +857,7 @@ export async function reconcileDueMessages(context: EngineContext, budget?: Call
 async function recordLook(context: EngineContext, looked: Outgoing, result: FindReplyOutcome, last: boolean, reported = false) {
   return context.db.transaction(async transaction => {
     const at = clock(context)
+    await holdConversation(transaction, looked.conversationId)
     const [message] = await transaction.select().from(outgoingMessages).where(and(eq(outgoingMessages.id, looked.id), lookingFor)).for('update').limit(1)
     if (!message) return false
     const base = { organizationId: message.organizationId, channelId: message.channelId }

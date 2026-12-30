@@ -9,7 +9,7 @@ import { conflict, notFound } from './errors.js'
 import { dashboardIdentifier } from './exactly-once.js'
 import { log } from './log.js'
 import { cancelForBlocked, safeErrorDetail, windowOpenAt } from './messages.js'
-import { driverFor, failure, recordRefusal, refusal, unconfirmed } from './moderation.js'
+import { driverFor, failure, recordDone, recordRefusal, refusal, unconfirmed } from './moderation.js'
 import { isSyntheticId } from './platforms/browser/protocol.js'
 import { messageAvailability } from './reply-availability.js'
 import { addressesOf, holdAddresses, holdPerson, samePerson } from './same-person.js'
@@ -66,12 +66,11 @@ export async function setPersonBlocked(context: EngineContext, organizationId: s
       if (outcome.code === 'outside_window') throw tooLate()
       throw failure(outcome)
     }
-    if (outcome.kind === 'uncertain') {
-      throw await unconfirmed(context, channel, outcome, input.blocked ? 'person.block_unconfirmed' : 'person.unblock_unconfirmed', { conversationId: conversation.id, byUserId: input.byUserId })
-    }
+    const unsure = [input.blocked ? 'person.block_unconfirmed' : 'person.unblock_unconfirmed', { conversationId: conversation.id, byUserId: input.byUserId }] as const
+    if (outcome.kind === 'uncertain') throw await unconfirmed(context, channel, outcome, ...unsure)
     const now = clock(context)
     const blockedAt = input.blocked ? now : null
-    return context.db.transaction(async transaction => {
+    return recordDone(context, channel, ...unsure, async transaction => {
       // Read again once held: what was adding one has finished by then, and what comes after sees the block.
       await holdAddresses(transaction, channel.id, addresses)
       await holdPerson(transaction, channel.id, addresses)

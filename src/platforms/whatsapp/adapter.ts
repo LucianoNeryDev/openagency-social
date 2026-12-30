@@ -346,7 +346,9 @@ export class WhatsAppAdapter implements PlatformAdapter {
    * and Meta's own example refuses an unblock for the same reason (131047).
    * Done only when the answer names the person asked about. A refusal says why
    * for each person in `block_users.failed_users`, beside a general `error`
-   * (139100); the page gives no HTTP status, so both are read with any.
+   * (139100); the page gives no HTTP status, so both are read with any. An
+   * answer that says neither, a lost one and one that cannot be read leave it
+   * uncertain: the person may be blocked.
    */
   async blockPerson(app: ResolvedProviderApp | null, input: BlockPersonInput): Promise<BlockPersonOutcome> {
     if (input.channel.kind === 'whatsapp_linked' && this.options.blockLinked) return this.options.blockLinked(input)
@@ -373,10 +375,11 @@ export class WhatsAppAdapter implements PlatformAdapter {
       const { block_users: result } = blockedSchema.parse(await this.graph.request(input.blocked ? 'POST' : 'DELETE', `/${input.channel.externalId}/block_users`, { token: input.token, appSecret: app.secret,
         onErrorBody: (payload) => { errorBody = payload },
         json: { messaging_product: 'whatsapp', block_users: ['to' in recipient ? { user: recipient.to } : { user_id: recipient.recipient }] } }))
-      return told(result) ?? { kind: 'failed', retryable: true, code: 'unconfirmed', detail: 'Meta did not say that it was done' }
+      return told(result) ?? { kind: 'uncertain', code: 'unconfirmed', detail: 'Meta did not say that it was done' }
     } catch (error) {
-      const refused = told(blockedSchema.safeParse(errorBody).data?.block_users)
-      return refused?.kind === 'failed' ? refused : reactionRefusal(classifyWhatsAppSend(error))
+      const said = told(blockedSchema.safeParse(errorBody).data?.block_users)
+      if (said?.kind === 'done') return { kind: 'uncertain', code: 'unconfirmed', detail: 'Meta answered with an error, and that it was done' }
+      return said ?? reactionRefusal(classifyWhatsAppSend(error))
     }
   }
 

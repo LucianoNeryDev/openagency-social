@@ -5,11 +5,12 @@ import { channelTarget } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
 import { queueControlEvent } from './control-events.js'
 import { TransientCredentialError } from './credentials.js'
+import type { Transaction } from './db/client.js'
 import { channels, events, jobs, postResponses, replies } from './db/schema.js'
 import { conflict, EngineError, notFound } from './errors.js'
 import { advisoryLock, dashboardIdentifier } from './exactly-once.js'
 import { channelDriver } from './jobs/driver.js'
-import { log } from './log.js'
+import { errorFields, log } from './log.js'
 import type { DeleteReplyOutcome, HideCommentOutcome } from './platforms/types.js'
 import { checkReplyLength, refuseRepeated, replyReconcileSkewMs, replyTextSchema, replyView } from './replies.js'
 import { replyAvailability, replyDeletion, replyEditAvailability } from './reply-availability.js'
@@ -228,6 +229,9 @@ export function refusal(reason: string, permission?: string) {
   return conflict('not_supported', 'This cannot be done on this channel')
 }
 
+/** How often what the platform did is written down before giving up; about three seconds in all. */
+const recordAttempts = 6
+
 export const tryAgain = (message: string) => new EngineError(503, 'platform_unavailable', message, undefined, 60)
 
 /**
@@ -239,6 +243,25 @@ export async function unconfirmed(context: EngineContext, channel: typeof channe
   // IDs only: never the message's text or the person.
   await recordEvent(context.db, { organizationId: channel.organizationId, kind, channelId: channel.id, detail })
   return new EngineError(503, 'platform_unavailable', 'The platform did not confirm it: it may have been done; asking again changes nothing twice', { unconfirmed: true }, 60)
+}
+
+/**
+ * Records a change the platform confirmed, in one transaction. What was done stands whatever happens here: a record the
+ * database gave up on (another transaction in the way, a lost connection) is written again, from the start. When none
+ * goes through, the caller is told as for a change nobody confirmed: asking again settles it.
+ */
+export async function recordDone<T>(context: EngineContext, channel: typeof channels.$inferSelect, kind: string, detail: Record<string, string>, write: (transaction: Transaction) => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await context.db.transaction(write)
+    } catch (error) {
+      // Decided here, not refused by the database.
+      if (error instanceof EngineError) throw error
+      log('warn', 'confirmed change not recorded', { channelId: channel.id, kind, attempt, ...errorFields(error) })
+      if (attempt === recordAttempts) throw await unconfirmed(context, channel, { code: 'not_recorded' }, kind, detail)
+      await new Promise(resolve => setTimeout(resolve, 50 * 2 ** attempt))
+    }
+  }
 }
 
 export function failure(outcome: Extract<HideCommentOutcome, { kind: 'failed' }>) {

@@ -266,8 +266,11 @@ describe('messages on Telegram', () => {
     for (const [answer, outcome] of [
       [refused('Bad Request: message is not modified'), { kind: 'done' }], [refused('Bad Request: message to edit not found'), { retryable: false, code: 'message_gone' }],
       // Another administrator's.
-      [refused('Bad Request: message can\'t be edited'), { retryable: false, code: 'rejected' }], [new Error('x'), { retryable: true }],
+      [refused('Bad Request: message can\'t be edited'), { retryable: false, code: 'rejected' }],
+      // It may read so there now.
+      [new Error('x'), { kind: 'uncertain', code: 'response_lost' }],
     ] as const) expect(await telegram([answer]).adapter.editMessage(null, edit)).toMatchObject(outcome)
+    expect(await telegram([new Error('x')]).adapter.deleteMessage(null, edit)).toMatchObject({ kind: 'uncertain', code: 'response_lost' })
   })
 
   it('hands over a file, and says when there is none', async () => {
