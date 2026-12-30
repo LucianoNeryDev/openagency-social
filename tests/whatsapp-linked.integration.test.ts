@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { eq } from 'drizzle-orm'
-import { toNodeListener } from 'h3'
+import { toNodeHandler } from 'h3/node'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DecisionModel } from '../src/answering/decision.js'
 import type { DraftModel } from '../src/answering/drafting.js'
@@ -773,7 +773,7 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
 
   it('serves the pairing over HTTP', async () => {
     const token = 's'.repeat(48)
-    const server = createServer(toNodeListener(createEngineApp(context, token)))
+    const server = createServer(toNodeHandler(createEngineApp(context, token)))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/tenants/${org}/whatsapp/links`
     const headers = { authorization: `Bearer ${token}` }

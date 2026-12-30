@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- HTTP layer on h3 2. Routes, statuses and bodies are unchanged. On the wire,
+  JSON answers are now `application/json;charset=UTF-8` and the status line
+  carries no reason phrase. A path is now read as a URL: `.` and `..` segments
+  are resolved or refused with an empty 400, a broken percent escape answers
+  400 instead of 404, and a repeated `Authorization` header answers 401.
+
 - **Telegram**: an album stays one post when its copy in the discussion group is told first;
   comments come back at once, not up to a day later, after another program stopped taking the
   bot's messages; a chat Telegram refuses to tell about no longer holds up the bot's other messages.

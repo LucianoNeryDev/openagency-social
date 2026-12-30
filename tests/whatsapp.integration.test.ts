@@ -2,7 +2,7 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { eq } from 'drizzle-orm'
-import { toNodeListener } from 'h3'
+import { toNodeHandler } from 'h3/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { DecisionModel } from '../src/answering/decision.js'
 import type { DraftInput, DraftModel } from '../src/answering/drafting.js'
@@ -341,7 +341,7 @@ describe.skipIf(!required)('WhatsApp on PostgreSQL 17', { timeout: 60_000 }, () 
   it('takes notifications over HTTP with Meta\'s signature header', async () => {
     await connect()
     const token = 's'.repeat(48)
-    const server = createServer(toNodeListener(createEngineApp(context, token)))
+    const server = createServer(toNodeHandler(createEngineApp(context, token)))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     try {

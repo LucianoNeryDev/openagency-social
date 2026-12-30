@@ -34,7 +34,7 @@ import { checkDueTokens } from '../src/token-check.js'
 import { applyRetention } from '../src/retention.js'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { toNodeListener } from 'h3'
+import { toNodeHandler } from 'h3/node'
 import { openSecret, runnerKeyPair } from '../src/crypto/sealed.js'
 import { checkBrowserLogin, linkBrowserChannel, listBrowserAccounts, putBrowserAccount } from '../src/vault.js'
 import { BrowserAdapter } from '../src/platforms/browser/adapter.js'
@@ -202,7 +202,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
     it('asks for a new authorization, saying nothing was saved, when the connect fails after the state and code were spent', async () => {
       // YouTube's daily share refusing the lookup goes through the real share in tests/youtube-budget.integration.test.ts; here, any platform's limit and any other failure.
       const token = 'engine-token'
-      const server = createServer(toNodeListener(createEngineApp(context, token)))
+      const server = createServer(toNodeHandler(createEngineApp(context, token)))
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
       const finish = async (state: string) => {
         const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/connect/finish`, { method: 'POST',
@@ -274,7 +274,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
         return typeof value === 'function' ? value.bind(target) : value
       } })
       const token = 'engine-token'
-      const server = createServer(toNodeListener(createEngineApp({ ...context, db: dropping }, token)))
+      const server = createServer(toNodeHandler(createEngineApp({ ...context, db: dropping }, token)))
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
       try {
         adapter.accounts = [{ kind: 'facebook_page', externalId: `Bottega-${randomUUID()}`, name: 'Bottega', token: 'token-Bottega-secret', tokenExpiresAt: null }]
@@ -311,7 +311,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
         return typeof value === 'function' ? value.bind(target) : value
       } })
       const token = 'engine-token'
-      const server = createServer(toNodeListener(createEngineApp({ ...context, db: lost }, token)))
+      const server = createServer(toNodeHandler(createEngineApp({ ...context, db: lost }, token)))
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
       try {
         adapter.accounts = [{ kind: 'facebook_page', externalId: `Bottega-${randomUUID()}`, name: 'Bottega', token: 'token-Bottega-secret', tokenExpiresAt: null }]
@@ -502,7 +502,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect(await setPublishing(context, org, false, [])).toMatchObject({ timeZone: 'America/New_York' })
 
       const token = 'engine-token'
-      const server = createServer(toNodeListener(createEngineApp(context, token)))
+      const server = createServer(toNodeHandler(createEngineApp(context, token)))
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
       const put = async (body: Record<string, unknown>) => {
         const result = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/tenants/${org}/publishing`,
@@ -645,7 +645,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       // Rows of before chunks hold the bytes themselves.
       const [old] = await db.insert(media).values({ organizationId: org, name: 'old.png', mimeType: 'image/png', sizeBytes: 10, sha256: 'x', data: Buffer.from('0123456789') }).returning({ id: media.id })
       const token = 'engine-token'
-      const server = createServer(toNodeListener(createEngineApp(context, token)))
+      const server = createServer(toNodeHandler(createEngineApp(context, token)))
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
       try {
         const read = async (id: string, range?: string) => {
@@ -1260,7 +1260,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       expect(await autoReconcileJobs(context)).toMatchObject({ checked: 0 })
 
       const token = 'engine-token'
-      const server = createServer(toNodeListener(createEngineApp(context, token)))
+      const server = createServer(toNodeHandler(createEngineApp(context, token)))
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
       try {
         const result = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/jobs/${job!.id}/reconcile`,
@@ -2561,7 +2561,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
       await collectDueMetrics(context)
       await collectDueChannelMetrics(context)
       const token = 's'.repeat(48)
-      const server = createServer(toNodeListener(createEngineApp(context, token)))
+      const server = createServer(toNodeHandler(createEngineApp(context, token)))
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
       const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
       const call = async (path: string, init: RequestInit = {}) => {
@@ -2917,7 +2917,7 @@ describe.skipIf(!required)('engine on PostgreSQL 17', () => {
 
     it('serves the routes with the service token, per tenant, and deletes deliveries after 30 days', async () => {
       const token = 's'.repeat(48)
-      const server = createServer(toNodeListener(createEngineApp(context, token)))
+      const server = createServer(toNodeHandler(createEngineApp(context, token)))
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
       const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
       const call = async (path: string, init: RequestInit = {}) => {

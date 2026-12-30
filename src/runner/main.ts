@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
-import { toNodeListener } from 'h3'
+import { toNodeHandler } from 'h3/node'
 import { z } from 'zod'
 import { runnerPublicKeyFor } from '../crypto/sealed.js'
 import { errorFields, log, registerLogSecrets } from '../log.js'
@@ -61,7 +61,7 @@ let ready = false
 const wake = () => void (ready && executor.tick().catch(error => log('error', 'runner tick failed', errorFields(error))))
 const timer = setInterval(wake, 2_000)
 
-const server = createServer(toNodeListener(createRunnerApp(store, config.RUNNER_TOKEN, wake, profiles,
+const server = createServer(toNodeHandler(createRunnerApp(store, config.RUNNER_TOKEN, wake, profiles,
   { publicKey: runnerPublicKeyFor(config.RUNNER_PRIVATE_KEY), ...(config.RUNNER_TAKEOVER_URL ? { takeoverUrl: config.RUNNER_TAKEOVER_URL } : {}) })))
 server.requestTimeout = 30_000
 server.listen(config.RUNNER_PORT, config.RUNNER_HOST, () => {

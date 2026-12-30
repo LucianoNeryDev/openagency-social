@@ -2,7 +2,7 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { eq } from 'drizzle-orm'
-import { toNodeListener } from 'h3'
+import { toNodeHandler } from 'h3/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest'
 import { disableChannel, finishConnect, listChannels, setPublishing, startConnect } from '../src/channels.js'
 import type { EngineContext } from '../src/context.js'
@@ -834,7 +834,7 @@ describe.skipIf(!required)('direct messages on PostgreSQL 17', { timeout: 60_000
   it('serves the contract over HTTP and keeps tenants apart', async () => {
     const { channel, conversation } = await conversationWithInbound()
     const token = 's'.repeat(48)
-    const server = createServer(toNodeListener(createEngineApp(context, token)))
+    const server = createServer(toNodeHandler(createEngineApp(context, token)))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     const call = async (path: string, init: RequestInit = {}) => {

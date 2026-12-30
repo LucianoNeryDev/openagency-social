@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { toNodeListener } from 'h3'
+import { toNodeHandler } from 'h3/node'
 import { loadConfig } from './config.js'
 import type { EngineContext } from './context.js'
 import type { Platform } from './db/schema.js'
@@ -101,7 +101,7 @@ context.telegramUpdates = telegramUpdates
 
 void checkPublicMediaUrl(config.publicMediaUrl)
 const worker = new Worker(context, config.worker)
-const server = createServer(toNodeListener(createEngineApp(context, config.serviceToken, { worker: () => worker.health() })))
+const server = createServer(toNodeHandler(createEngineApp(context, config.serviceToken, { worker: () => worker.health() })))
 // Long enough for the largest video; only the dashboard API reaches this port.
 server.requestTimeout = mediaUploadTimeoutMs
 server.headersTimeout = 10_000

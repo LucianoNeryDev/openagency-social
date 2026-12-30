@@ -2,7 +2,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { toNodeListener } from 'h3'
+import { toNodeHandler } from 'h3/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { listChannels } from '../src/channels.js'
 import type { EngineContext } from '../src/context.js'
@@ -110,7 +110,7 @@ describe.skipIf(!required)('Bluesky accounts', () => {
     org = `org-${randomUUID()}`
     context = { db, adapters: new Map([['bluesky', new BlueskyAdapter({ fetch: bluesky.fetch })]]), keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) },
       providerSecrets: new Map(), now: () => new Date(Date.now() + ahead) }
-    server = createServer(toNodeListener(createEngineApp(context, serviceToken)))
+    server = createServer(toNodeHandler(createEngineApp(context, serviceToken)))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     return () => new Promise<void>(resolve => { server.close(() => resolve()) })
