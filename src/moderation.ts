@@ -229,8 +229,9 @@ export function refusal(reason: string, permission?: string) {
   return conflict('not_supported', 'This cannot be done on this channel')
 }
 
-/** How often what the platform did is written down before giving up; about three seconds in all. */
+/** How often what the platform did is written down before giving up: about three seconds, less often when the database takes long to refuse. */
 const recordAttempts = 6
+const recordForMs = 8_000
 
 export const tryAgain = (message: string) => new EngineError(503, 'platform_unavailable', message, undefined, 60)
 
@@ -252,13 +253,14 @@ export async function unconfirmed(context: EngineContext, channel: typeof channe
  * kind would only come again, and is not hidden.
  */
 export async function recordDone<T>(context: EngineContext, channel: typeof channels.$inferSelect, kind: string, detail: Record<string, string>, write: (transaction: Transaction) => Promise<T>): Promise<T> {
+  const since = performance.now()
   for (let attempt = 1; ; attempt++) {
     try {
       return await context.db.transaction(write)
     } catch (error) {
       if (!databaseTroubleOf(error)) throw error
       log('warn', 'confirmed change not recorded', { channelId: channel.id, kind, attempt, ...errorFields(error) })
-      if (attempt === recordAttempts) throw await unconfirmed(context, channel, { code: 'not_recorded' }, kind, detail)
+      if (attempt === recordAttempts || performance.now() - since > recordForMs) throw await unconfirmed(context, channel, { code: 'not_recorded' }, kind, detail)
       await new Promise(resolve => setTimeout(resolve, 50 * 2 ** attempt))
     }
   }

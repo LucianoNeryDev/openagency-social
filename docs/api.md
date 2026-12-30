@@ -2193,7 +2193,7 @@ here, and the event log records it with IDs only (`message.reaction_unconfirmed`
 `message.edit_unconfirmed`, `person.block_unconfirmed`, `person.unblock_unconfirmed`).
 Asking again is safe, and settles it. Without `unconfirmed` nothing changed there. What the
 platform did confirm is recorded here even when the database gives up at first: it is tried
-again for about three seconds, and only then told in the same way.
+again for some seconds, and only then told in the same way.
 
 ### Blocking a person
 

@@ -8,7 +8,7 @@ import { pickPost } from '../post-match.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import {
   ReauthRequired, type AccessExpiry, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelLimits, type ChannelTarget, type ConnectedAccount,
-  type DeleteMessageInput, type DeleteMessageOutcome, type EditMessageInput, type EditMessageOutcome, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type EditPostInput, type EditPostOutcome,
+  type DeleteMessageInput, type DeleteMessageOutcome, type EditMessageInput, type EditMessageOutcome, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type EditPostInput, type EditPostOutcome, type MessageChangeOutcome,
   type EditReplyInput, type EditReplyOutcome, type FindReplyOutcome, type FirstCommentInput, type MediaDownloadInput, type MediaDownloadResult, type MediaFile, type MediaInfo, type MessageRules,
   type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformPost, type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput,
   type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome,
