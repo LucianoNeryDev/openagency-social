@@ -51,7 +51,8 @@ export async function setPersonBlocked(context: EngineContext, organizationId: s
 
   // Two opposite requests at once could leave the conversation saying what the platform does not.
   const act = adapter.blockPerson.bind(adapter)
-  return whileNothingLeaves(known.map(row => row.id), async () => {
+  /** Asks the platform and marks every conversation of theirs, with nothing leaving for `held`; false once there is one more than those. */
+  const block = (held: string[]) => whileNothingLeaves(held, async () => {
     const driver = await driverFor(context, channel)
     const outcome = await act(driver.app, { channel: channelTarget(channel), token: driver.token, recipientExternalId, blocked: input.blocked })
     if (outcome.kind === 'failed') {
@@ -66,18 +67,26 @@ export async function setPersonBlocked(context: EngineContext, organizationId: s
     }
     const now = clock(context)
     const blockedAt = input.blocked ? now : null
-    await context.db.transaction(async transaction => {
-      // Looked up again: a message that came meanwhile may have added one.
-      const theirs = (await holdPerson(transaction, channel.id, addresses)).map(row => row.id)
+    return context.db.transaction(async transaction => {
+      // Read again once held: what was adding one has finished by then.
+      await holdPerson(transaction, channel.id, addresses)
+      const theirs = (await samePerson(transaction, channel.id, addresses)).map(row => row.id)
+      if (theirs.some(id => !held.includes(id))) return false
       await transaction.update(conversations).set({ blockedAt, updatedAt: now }).where(inArray(conversations.id, theirs))
       // IDs only: never who it is.
       await recordEvent(transaction, { organizationId, kind: input.blocked ? 'person.blocked' : 'person.unblocked', channelId: channel.id,
         detail: { conversationId: conversation.id, byUserId: input.byUserId } })
       if (input.blocked) await cancelForBlocked(transaction, theirs, now)
       await queueControlEvent(transaction, 'messages.changed', organizationId, now)
+      return { conversation: { id: conversation.id, blockedAt: blockedAt?.toISOString() ?? null } }
     })
-    return { conversation: { id: conversation.id, blockedAt: blockedAt?.toISOString() ?? null } }
   })
+  // A message that came meanwhile may have added a conversation, with something leaving for it: once more with that one too.
+  for (let pass = 0; pass < 3; pass++) {
+    const done = await block((await samePerson(context.db, channel.id, addresses)).map(row => row.id))
+    if (done) return done
+  }
+  throw failure({ kind: 'failed', retryable: true, code: 'response_lost', detail: 'New conversations of this person kept arriving' })
 }
 
 const tooLate = () => conflict('outside_window', 'WhatsApp lets a business number block only a person who wrote in the last 24 hours')

@@ -868,6 +868,28 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     expect(await marks()).toEqual({ [older]: false, [newer]: false, [stranger]: false })
   })
 
+  it('blocks the conversation a message adds while the person is being blocked', async () => {
+    const { socket } = await link()
+    const lid = '99887766554433@lid'
+    socket.addresses = [phone, lid]
+    const named = (customer: Partial<LinkedMessage['customer']>) => ({ customer: { userId: null, phone: null, name: 'Mario Rossi', username: null, ...customer } })
+    await deliver(socket, message('Dal numero', named({ phone })))
+    const [first] = await db.select().from(conversations)
+    let go = () => {}
+    socket.preparing = new Promise<void>((resolve) => { go = resolve })
+    const blocking = setPersonBlocked(context, org, first!.id, { blocked: true, byUserId: 'user-1' })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    await deliver(socket, message('Dal profilo', named({ userId: lid })))
+    const second = (await db.select().from(conversations)).find(row => row.externalId === lid)!
+    const { message: waiting } = await submitMessage(context, org, submission(second.id, 'Più tardi'))
+    go()
+    await blocking
+    // Once for the conversation it knew, once more holding both.
+    expect(socket.blocked).toHaveLength(2)
+    expect((await db.select().from(conversations)).map(row => Boolean(row.blockedAt))).toEqual([true, true])
+    expect((await db.select().from(outgoingMessages).where(eq(outgoingMessages.id, waiting.id!)))[0]).toMatchObject({ state: 'cancelled', errorCode: 'person_blocked' })
+  })
+
   it('counts a message as sent once WhatsApp took it, and as refused when it says so', async () => {
     links = new WhatsAppLinks(context, fake.transport, { sendMs: 200 })
     context.whatsappLinks = links
