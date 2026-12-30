@@ -1062,16 +1062,18 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
       expect(await marks()).toEqual({ [phone]: true })
     })
 
-    it('is waited for by an answer before that one holds up anybody else', async () => {
+    it.each([['an answer', false], ['an automatic draft', true]])('is waited for by %s before that one holds up anybody else', async (_name, automatic) => {
       const { socket } = await link()
+      if (automatic) await answering()
+      advance(1_000)
       await deliver(socket, message('Dal numero', named({ phone })))
       const { id } = (await db.select().from(conversations))[0]!
       const blocker = await fixture.migrator.connect()
-      let answering: Promise<unknown>
+      let writing: Promise<unknown>
       try {
         await blocker.query('begin')
         await blocker.query('select 1 from conversations where id = $1 for update', [id])
-        answering = submitMessage(context, org, submission(id, 'Eccomi'))
+        writing = automatic ? runAnswering(context) : submitMessage(context, org, submission(id, 'Eccomi'))
         await vi.waitFor(async () => expect((await fixture.migrator.query('select 1 from pg_locks where not granted')).rowCount).toBe(1), { timeout: 5_000 })
         // What waits to leave is claimed under the tenant's controls, and a block waits for that claim: whoever holds the controls must not wait for the block.
         for (const lock of [`controls:${org}`, `answering:${org}`]) {
@@ -1081,7 +1083,7 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
         await blocker.query('rollback')
         blocker.release()
       }
-      expect(await answering).toMatchObject({ created: true })
+      expect(await writing).toMatchObject(automatic ? { drafted: 1, failed: 0 } : { created: true })
     })
 
     it.each([['one it does not have', false], ['one it has', true]])('gets nothing that waited where only a late message, %s, shows it is them', async (_name, again) => {
@@ -1102,6 +1104,40 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
       await runMessages(context)
       expect(socket.sent).toEqual([])
       expect((await db.select().from(outgoingMessages).where(eq(outgoingMessages.id, waiting.id!)))[0]).toMatchObject({ state: 'cancelled', errorCode: 'person_blocked' })
+    })
+
+    it('edits, deletes and reacts under either address, whichever conversation holds the message', async () => {
+      const { socket } = await link()
+      const theirs = message('Vengo alle 5', named({ phone }))
+      const gone = message('Anzi no', named({ phone }))
+      const stored = async (of: LinkedMessage) => (await db.select().from(directMessages).where(eq(directMessages.externalId, of.externalId)))[0]!
+      await deliver(socket, theirs, gone, message('Dal profilo', named({ userId: lid })))
+      const mine = message('Ti aspettiamo', { ...named({ phone }), fromMe: true })
+      await deliver(socket, mine)
+      const under = named({ userId: lid })
+      // Nothing has said yet that the two are one person.
+      await alter(socket, change(theirs, 'Falso', under), change(gone, null, under))
+      expect(await stored(theirs)).toMatchObject({ text: 'Vengo alle 5' })
+      expect(await stored(gone)).toMatchObject({ deletedAt: null })
+      advance(1_000)
+      await deliver(socket, message('Con tutti e due', named({ userId: lid, phone })))
+      // Somebody else with the number now: not theirs to change, whatever ID they name.
+      const anna = named({ userId: '11223344556677@lid', phone })
+      await deliver(socket, message('Sono Anna', anna))
+      await alter(socket, change(theirs, 'Falso', anna), change(gone, null, anna))
+      socket.events.reactions([{ externalId: mine.externalId, emoji: '😂', ...anna }])
+      await links.idle()
+      expect(await stored(theirs)).toMatchObject({ text: 'Vengo alle 5' })
+      expect(await stored(gone)).toMatchObject({ deletedAt: null })
+      expect(await stored(mine)).toMatchObject({ personReaction: null })
+      await alter(socket, change(theirs, 'Vengo alle 6', under), change(gone, null, under))
+      expect(await stored(theirs)).toMatchObject({ text: 'Vengo alle 6', editedAt: now })
+      expect(await stored(gone)).toMatchObject({ text: '', deletedAt: now })
+      socket.events.reactions([{ externalId: mine.externalId, emoji: '❤️', ...under }])
+      await links.idle()
+      expect(await stored(mine)).toMatchObject({ personReaction: '❤️' })
+      const conversationIds = (await db.select().from(events)).filter(event => event.kind.endsWith('_on_platform')).map(event => (event.detail as { conversationId: string }).conversationId)
+      expect(conversationIds).toEqual(Array(2).fill((await stored(theirs)).conversationId))
     })
 
     it('gets the answer written on the phone, not who had the number before', async () => {

@@ -55,7 +55,17 @@ export async function samePerson(executor: Executor, channelId: string, addresse
   }
 }
 
-/** The same, held until the transaction ends; always in the same order, so two of these never wait for each other. */
+/**
+ * The conversations in which something may be about whoever is named: of the
+ * ones that share an address, not those known by another private ID than the
+ * one named here.
+ */
+export async function conversationsWith(executor: Executor, channelId: string, { userId, phone }: { userId: string | null, phone: string | null }) {
+  const rows = await samePerson(executor, channelId, [userId, phone])
+  return rows.filter(row => !userId || !privateIdsOf(row).length || addressesOf(row).includes(userId)).map(row => row.id)
+}
+
+/** The same as `samePerson`, held until the transaction ends; always in the same order, so two of these never wait for each other. */
 export async function holdPerson(transaction: Executor, channelId: string, addresses: ReadonlyArray<string | null>) {
   const ids = (await samePerson(transaction, channelId, addresses)).map(row => row.id)
   if (!ids.length) return []

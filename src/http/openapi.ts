@@ -100,6 +100,7 @@ export const operations: Operation[] = [
   { method: 'post', path: '/v1/tenants/:org/mentions/:mention/answer', tag: 'Comments', summary: 'Answer a mention as the account', body: mentionAnswerSchema, status: 201, repeat: 200 },
   { method: 'post', path: '/v1/tenants/:org/mentions/:mention/answer/delete', tag: 'Comments', summary: 'Delete the answer sent to a mention', body: deleteMentionAnswerSchema },
   { method: 'post', path: '/v1/tenants/:org/mentions/:mention/repost', tag: 'Comments', summary: 'Repost a mention as the account, once', body: mentionRepostSchema, status: 201, repeat: 200 },
+  { method: 'post', path: '/v1/tenants/:org/mentions/:mention/repost/undo', tag: 'Comments', summary: 'Take back the repost of a mention', body: mentionRepostSchema },
   { method: 'get', path: '/v1/tenants/:org/responses', tag: 'Comments', summary: 'Comments on published posts, and how reading them goes', query: queries.responses },
   { method: 'post', path: '/v1/tenants/:org/responses/watch', tag: 'Comments', summary: 'Read these posts\' comments every 30 seconds for five minutes', body: bodies.watchResponses },
   { method: 'put', path: '/v1/tenants/:org/responses/:response/hidden', tag: 'Comments', summary: 'Hide a comment on the platform, or show it again', body: hideCommentSchema },
