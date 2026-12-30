@@ -78,6 +78,7 @@ const sessionSchema = z.object({ accessJwt: z.string().min(1).max(10_000), refre
 const claimsSchema = z.object({ scope: z.string().max(200).optional(), exp: z.number().positive().optional() })
 const strongRef = z.object({ uri: z.string().max(8_192), cid: z.string().min(1).max(200) })
 const recordSchema = z.object({ text: optionalText, createdAt: optionalText, reply: z.object({ root: strongRef, parent: strongRef }).optional(), embed: z.object({ $type: z.string().optional() }).optional() })
+const likesSchema = z.object({ records: z.array(z.object({ uri: z.string().max(8_192), value: z.object({ subject: z.object({ uri: z.string() }).optional().catch(undefined) }) })) })
 const recordsSchema = z.object({ cursor: z.string().max(1_000).optional(), records: z.array(strongRef.extend({ value: recordSchema })).max(100) })
 const postViewSchema = strongRef.extend({
   author: z.object({ did, handle: optionalText, displayName: optionalText }),
@@ -519,7 +520,7 @@ export class BlueskyAdapter implements PlatformAdapter {
     try {
       [post] = await this.posts(input.token, [input.mentionExternalId])
       const already = post?.viewer?.repost
-      if (already && await this.repostStands(input.token, input.channel, already)) return { kind: 'sent', externalId: already }
+      if (already && await this.stands(input.token, input.channel, repostCollection, already)) return { kind: 'sent', externalId: already }
     } catch (error) {
       return refusedReply(classify(error, false))
     }
@@ -532,12 +533,10 @@ export class BlueskyAdapter implements PlatformAdapter {
     }
   }
 
-  /** What Bluesky says of a post can still name a repost just taken back: the account's own records know. */
-  private async repostStands(token: string, channel: ChannelTarget, uri: string) {
-    const address = repostAddress(uri)
-    if (!address || address.repo !== channel.externalId) return true
+  /** What Bluesky says of a post can still name a repost or like just taken back: the account's own records know. */
+  private async stands(token: string, channel: ChannelTarget, collection: string, uri: string) {
     try {
-      await this.client.query('com.atproto.repo.getRecord', { token, query: { repo: address.repo, collection: repostCollection, rkey: address.rkey } })
+      await this.client.query('com.atproto.repo.getRecord', { token, query: { repo: channel.externalId, collection, rkey: uri.split('/').at(-1)! } })
       return true
     } catch (error) {
       if (error instanceof BlueskyError && error.failure.kind === 'http' && error.failure.error === 'RecordNotFound') return false
@@ -750,10 +749,17 @@ export class BlueskyAdapter implements PlatformAdapter {
     try {
       const [post] = await this.posts(input.token, [input.commentExternalId])
       if (!post) return { kind: 'failed', retryable: false, code: 'comment_gone', detail: 'Bluesky no longer has this comment' }
-      const liked = post.viewer?.like
-      if (input.liked === Boolean(liked)) return { kind: 'done' }
-      if (input.liked) await this.create(input.token, input.channel, likeCollection, { $type: likeCollection, subject: { uri: post.uri, cid: post.cid }, createdAt: new Date().toISOString() })
-      else await this.remove(input.token, input.channel, likeCollection, liked!.split('/').at(-1)!)
+      // What Bluesky says of the post is a moment behind a like just given or taken back; the account's own records are not.
+      const { records } = likesSchema.parse(await this.client.query('com.atproto.repo.listRecords', { token: input.token, query: { repo: input.channel.externalId, collection: likeCollection, limit: '100' } }))
+      const likes = new Set(records.filter(record => record.value.subject?.uri === post.uri).map(record => record.uri))
+      const named = post.viewer?.like
+      if (input.liked) {
+        if (likes.size || (named && await this.stands(input.token, input.channel, likeCollection, named))) return { kind: 'done' }
+        await this.create(input.token, input.channel, likeCollection, { $type: likeCollection, subject: { uri: post.uri, cid: post.cid }, createdAt: new Date().toISOString() })
+        return { kind: 'done' }
+      }
+      // An older one is not among the newest hundred; deleting one already gone succeeds.
+      for (const uri of named ? likes.add(named) : likes) await this.remove(input.token, input.channel, likeCollection, uri.split('/').at(-1)!)
       return { kind: 'done' }
     } catch (error) {
       return refusedReply(classify(error, false)) as HideCommentOutcome

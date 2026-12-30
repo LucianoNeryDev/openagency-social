@@ -404,17 +404,34 @@ describe('Bluesky comments', () => {
   })
 
   it('likes a comment once, and takes the like back', async () => {
-    const like = (viewer: object, answers: Answer[] = []) => bluesky([json({ posts: [view('comment', anna, { viewer })] }), ...answers])
-    const input = { channel, token, commentExternalId: uri('comment', anna) }
-    const on = like({}, [json({ uri: `at://${me}/app.bsky.feed.like/l1`, cid: 'l' })])
-    expect(await on.adapter.likeComment(app, { ...input, liked: true })).toEqual({ kind: 'done' })
-    expect(on.calls[1]!.body).toMatchObject({ collection: 'app.bsky.feed.like', record: { subject: { uri: uri('comment', anna), cid: 'cid-comment' } } })
-    const already = like({ like: `at://${me}/app.bsky.feed.like/l1` })
-    expect(await already.adapter.likeComment(app, { ...input, liked: true })).toEqual({ kind: 'done' })
-    expect(already.calls).toHaveLength(1)
-    const off = like({ like: `at://${me}/app.bsky.feed.like/l1` }, [json({})])
-    expect(await off.adapter.likeComment(app, { ...input, liked: false })).toEqual({ kind: 'done' })
-    expect(off.calls[1]).toMatchObject({ name: 'deleteRecord', body: { collection: 'app.bsky.feed.like', rkey: 'l1' } })
+    const mine = (key: string) => `at://${me}/app.bsky.feed.like/${key}`
+    const own = (...likes: [string, string][]) => json({ records: likes.map(([key, subject]) => ({ uri: mine(key), cid: 'l', value: { subject: { uri: subject, cid: 'c' } } })) })
+    const comment = uri('comment', anna)
+    const like = async (liked: boolean, viewer: object, ...answers: Answer[]) => {
+      const { adapter, calls } = bluesky([json({ posts: [view('comment', anna, { viewer })] }), ...answers])
+      const outcome = await adapter.likeComment(app, { channel, token, commentExternalId: comment, liked })
+      return { outcome, calls: calls.slice(1).map(call => call.name), last: calls.at(-1)!.body }
+    }
+    const done = { kind: 'done' }
+    expect(await like(true, {}, own(['l0', uri('other', anna)]), json({ uri: mine('l1'), cid: 'l' }))).toMatchObject({ outcome: done, calls: ['listRecords', 'createRecord'],
+      last: { collection: 'app.bsky.feed.like', record: { subject: { uri: comment, cid: 'cid-comment' } } } })
+    expect(await like(true, { like: mine('l1') }, own(['l1', comment]))).toMatchObject({ outcome: done, calls: ['listRecords'] })
+    expect(await like(false, { like: mine('l1') }, own(['l1', comment]), json({}))).toMatchObject({ outcome: done, calls: ['listRecords', 'deleteRecord'], last: { repo: me, collection: 'app.bsky.feed.like', rkey: 'l1' } })
+    expect(await like(false, {}, own())).toMatchObject({ outcome: done, calls: ['listRecords'] })
+    // One older than the newest hundred is still known from the comment itself.
+    expect(await like(true, { like: mine('old') }, own(), json({ uri: mine('old'), cid: 'l', value: {} }))).toMatchObject({ outcome: done, calls: ['listRecords', 'getRecord'] })
+    expect(await like(false, { like: mine('old') }, own(), json({}))).toMatchObject({ outcome: done, last: { rkey: 'old' } })
+  })
+
+  it('likes right after the like was taken back, and the other way round, whatever Bluesky still says of the comment', async () => {
+    const comment = uri('comment', anna)
+    const mine = `at://${me}/app.bsky.feed.like/l1`
+    const again = bluesky([json({ posts: [view('comment', anna, { viewer: { like: mine } })] }), json({ records: [] }), refused('RecordNotFound'), json({ uri: mine, cid: 'l' })])
+    expect(await again.adapter.likeComment(app, { channel, token, commentExternalId: comment, liked: true })).toEqual({ kind: 'done' })
+    expect(again.calls.at(-1)!.name).toBe('createRecord')
+    const back = bluesky([json({ posts: [view('comment', anna)] }), json({ records: [{ uri: mine, cid: 'l', value: { subject: { uri: comment, cid: 'c' } } }] }), json({})])
+    expect(await back.adapter.likeComment(app, { channel, token, commentExternalId: comment, liked: false })).toEqual({ kind: 'done' })
+    expect(back.calls.at(-1)).toMatchObject({ name: 'deleteRecord', body: { rkey: 'l1' } })
   })
 
   describe('hiding a reply', () => {

@@ -20,6 +20,8 @@
 - **A repost of a mention can be taken back** on Bluesky: `POST …/mentions/:mention/repost/undo`,
   where the repost says `undoable` ([docs](docs/api.md#reposting-a-mention)). It can then be
   reposted again. Threads documents no way. Not yet tried on a live account.
+- **A like on a Bluesky comment holds when it is given and taken back in quick succession**:
+  Bluesky's view of the comment is a moment behind, so the account's own records decide.
 - **Telegram**: an album stays one post when its copy in the discussion group is told first;
   comments come back at once, not up to a day later, after another program stopped taking the
   bot's messages; a chat Telegram refuses to tell about no longer holds up the bot's other messages.
