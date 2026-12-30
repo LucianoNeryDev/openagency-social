@@ -369,9 +369,18 @@ describe('Bluesky comments', () => {
     const made = named({}, [json({ uri: `at://${me}/app.bsky.feed.repost/r1`, cid: 'r' })])
     expect(await made.adapter.repostMention(app, input)).toEqual({ kind: 'sent', externalId: `at://${me}/app.bsky.feed.repost/r1` })
     expect(made.calls[1]!.body).toMatchObject({ collection: 'app.bsky.feed.repost', record: { $type: 'app.bsky.feed.repost', subject: { uri: uri('post9', anna), cid: 'cid-post9' } } })
-    const already = named({ repost: `at://${me}/app.bsky.feed.repost/r0` })
-    expect(await already.adapter.repostMention(app, input)).toEqual({ kind: 'sent', externalId: `at://${me}/app.bsky.feed.repost/r0` })
-    expect(already.calls).toHaveLength(1)
+    const before = { repost: `at://${me}/app.bsky.feed.repost/r0` }
+    const already = named(before, [json({ uri: before.repost, cid: 'r', value: {} })])
+    expect(await already.adapter.repostMention(app, input)).toEqual({ kind: 'sent', externalId: before.repost })
+    expect(already.calls.map(call => call.name)).toEqual(['getPosts', 'getRecord'])
+    // Bluesky can still name one just taken back, whose record is gone: it is reposted again.
+    const stale = named(before, [refused('RecordNotFound'), json({ uri: `at://${me}/app.bsky.feed.repost/r2`, cid: 'r' })])
+    expect(await stale.adapter.repostMention(app, input)).toEqual({ kind: 'sent', externalId: `at://${me}/app.bsky.feed.repost/r2` })
+    expect(stale.calls.map(call => call.name)).toEqual(['getPosts', 'getRecord', 'createRecord'])
+    // Without knowing, nothing is written.
+    const unknown = named(before, [new Error('socket hang up')])
+    expect(await unknown.adapter.repostMention(app, input)).toMatchObject({ kind: 'failed', retryable: true })
+    expect(unknown.calls.map(call => call.name)).toEqual(['getPosts', 'getRecord'])
     expect(await bluesky([json({ posts: [] })]).adapter.repostMention(app, input)).toMatchObject({ kind: 'failed', code: 'comment_gone' })
     expect(await named({}, [new Error('socket hang up')]).adapter.repostMention(app, input)).toMatchObject({ kind: 'uncertain' })
     expect(await bluesky([new Error('socket hang up')]).adapter.repostMention(app, input)).toMatchObject({ kind: 'failed' })

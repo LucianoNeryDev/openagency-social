@@ -513,21 +513,35 @@ export class BlueskyAdapter implements PlatformAdapter {
     return this.replyRules(kind)?.permission ?? null
   }
 
-  /** Bluesky says whether the account reposted it already, from here or anywhere: that one stands. */
+  /** Bluesky says whether the account reposted it already, from here or anywhere: that one stands, if it is still there. */
   async repostMention(_app: ResolvedProviderApp | null, input: MentionRepostInput): Promise<ReplyOutcome> {
     let post
     try {
       [post] = await this.posts(input.token, [input.mentionExternalId])
+      const already = post?.viewer?.repost
+      if (already && await this.repostStands(input.token, input.channel, already)) return { kind: 'sent', externalId: already }
     } catch (error) {
       return refusedReply(classify(error, false))
     }
     if (!post) return { kind: 'failed', retryable: false, code: 'comment_gone', detail: 'Bluesky no longer has this post' }
-    if (post.viewer?.repost) return { kind: 'sent', externalId: post.viewer.repost }
     try {
       const { uri } = await this.create(input.token, input.channel, repostCollection, { $type: repostCollection, subject: { uri: post.uri, cid: post.cid }, createdAt: new Date().toISOString() })
       return { kind: 'sent', externalId: uri }
     } catch (error) {
       return refusedReply(classify(error, true))
+    }
+  }
+
+  /** What Bluesky says of a post can still name a repost just taken back: the account's own records know. */
+  private async repostStands(token: string, channel: ChannelTarget, uri: string) {
+    const address = repostAddress(uri)
+    if (!address || address.repo !== channel.externalId) return true
+    try {
+      await this.client.query('com.atproto.repo.getRecord', { token, query: { repo: address.repo, collection: repostCollection, rkey: address.rkey } })
+      return true
+    } catch (error) {
+      if (error instanceof BlueskyError && error.failure.kind === 'http' && error.failure.error === 'RecordNotFound') return false
+      throw error
     }
   }
 

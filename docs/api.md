@@ -1567,10 +1567,11 @@ and answers `{repost}` with `201`: `state`, `errorCode`, `externalId`, `byUserId
 
 - A mention is reposted once. While a repost is `sending`, `sent` or `uncertain`,
   asking again sends nothing and returns it with `200`; after `failed` it is tried anew.
-- One made on Bluesky itself counts: the engine looks before it writes. Threads does not
-  say whether a post was reposted already, nor what a second one does.
+- One made on Bluesky itself counts, if it is still there: the engine looks before it
+  writes, and asks the account's own records, since Bluesky can name for a moment a repost
+  just taken back. Threads does not say whether a post was reposted already, nor what a second one does.
 - `POST /v1/tenants/:org/mentions/:mention/repost/undo` with `{byUserId}` takes back the
-  repost made from here, where the repost says `undoable: true`. Today that is Bluesky,
+  repost, also one that was made on Bluesky and counted, where the repost says `undoable: true`. Today that is Bluesky,
   where the repost is a record of the account's own; the post it repeated stays as it is.
   Threads' pages name no way to undo a repost (its deletion page speaks of posts the user
   created and does not mention reposts, read 30 December 2026), so there it is left to the
