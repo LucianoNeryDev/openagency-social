@@ -268,6 +268,20 @@ export async function relay(socket: Pick<WASocket, 'relayMessage' | 'ws'>, jid: 
 /** Only WhatsApp's own number for a refusal is repeated: whatever else it wrote there may name somebody, and this is logged. */
 const refusedBy = (code: string) => /^\d{1,5}$/.test(code) ? `WhatsApp refused it (${code})` : 'WhatsApp refused it'
 
+/**
+ * Blocks or unblocks. The library throws the same kind of error for a refusal of the server's as for a lost
+ * connection: only a refusal carries the server's number as its `data`. Its words may name somebody and are dropped.
+ */
+export async function changeBlock(socket: Pick<WASocket, 'updateBlockStatus'>, jid: string, action: 'block' | 'unblock') {
+  try {
+    await socket.updateBlockStatus(jid, action)
+  } catch (error) {
+    const code = (error as { data?: unknown } | undefined)?.data
+    if (typeof code === 'number') throw new WriteRefusedError(refusedBy(String(code)), code === 429 || code >= 500)
+    throw error
+  }
+}
+
 /** What WhatsApp's server says of a message, listened for from before it is written. */
 function serverAnswer({ ws }: Pick<WASocket, 'ws'>, messageId: string) {
   const event = 'CB:ack,class:message'
@@ -414,7 +428,7 @@ export const baileysTransport: LinkedTransport = async (store, events) => {
       const other = await otherAddress(jid)
       if (!other && (blocked || !isLidUser(jid))) throw new Error('WhatsApp gave no other address for this person')
       beforeWrite()
-      await socket.updateBlockStatus(jid, blocked ? 'block' : 'unblock')
+      await changeBlock(socket, jid, blocked ? 'block' : 'unblock')
     },
     async requestCode(phone) {
       try {

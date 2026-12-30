@@ -3,8 +3,8 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
 import makeWASocket, { initAuthCreds, type SignalKeyStore, type SignalRepositoryWithLIDStore, type WASocket } from 'baileys'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { relay } from '../src/platforms/whatsapp/baileys.js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { changeBlock, relay } from '../src/platforms/whatsapp/baileys.js'
 import { WriteRefusedError } from '../src/platforms/whatsapp/linked.js'
 
 // Baileys itself, connected to a server that only listens: `relay` counts on
@@ -136,4 +136,36 @@ it('does not take an answer that never came for a refusal', async () => {
   wire?.destroy()
   await expect(work).rejects.toThrow('The connection ended')
   await expect(work).rejects.not.toBeInstanceOf(WriteRefusedError)
+})
+
+describe('a block', () => {
+  /** Asks the library for one, and says how WhatsApp's server answers it. */
+  async function asking() {
+    // The next number the library gives a request of its own.
+    const tag = socket.generateMessageTag().replace(/\d+$/, last => String(Number(last) + 1))
+    const before = frames.length
+    const work = changeBlock(socket, '99887766554433@lid', 'unblock')
+    work.catch(() => {})
+    await vi.waitFor(() => expect(frames.length).toBeGreaterThan(before))
+    return { work, reply: (content: unknown[]) => socket.ws.emit(`TAG:${tag}`, { tag: 'iq', attrs: { id: tag, type: content.length ? 'error' : 'result' }, content }) }
+  }
+
+  it('is done once the server says so', async () => {
+    const { work, reply } = await asking()
+    reply([])
+    await work
+  })
+
+  it.each([['403', false], ['429', true], ['503', true]])('is refused when the server answers %s, in none of its words', async (code, passing) => {
+    const { work, reply } = await asking()
+    reply([{ tag: 'error', attrs: { code, text: 'Mario Rossi not allowed' } }])
+    await expect(work).rejects.toMatchObject({ message: `WhatsApp refused it (${code})`, passing })
+    await expect(work).rejects.toBeInstanceOf(WriteRefusedError)
+  })
+
+  it('stays open when the connection ends first', async () => {
+    const { work } = await asking()
+    wire?.destroy()
+    await expect(work).rejects.not.toBeInstanceOf(WriteRefusedError)
+  })
 })
