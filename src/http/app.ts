@@ -39,7 +39,7 @@ import { deleteReplySchema, deleteSentReply, editReplySchema, editSentReply, hid
 import { cancelReply, listReplies, replySubmissionSchema, resolveReply, submitReply } from '../replies.js'
 import { engagementCommentSchema, sendEngagementComment } from '../engagement.js'
 import { answerMention, deleteMentionAnswer, deleteMentionAnswerSchema, mentionAnswerSchema } from '../mention-answers.js'
-import { mentionRepostSchema, repostMention } from '../mention-reposts.js'
+import { mentionRepostSchema, repostMention, undoMentionRepost } from '../mention-reposts.js'
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
 import { cancelMessage, listOutgoingMessages, messageSubmissionSchema, resolveMessage, submitMessage } from '../messages.js'
 import { blockPersonSchema, setPersonBlocked } from '../person-block.js'
@@ -261,6 +261,9 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     event.res.status = result.created ? 201 : 200
     return { repost: result.repost }
   }))
+  // Takes that repost back on the platform; the mention can then be reposted again. Repeating it changes nothing.
+  app.post('/v1/tenants/:org/mentions/:mention/repost/undo', authed(async event => undoMentionRepost(context, organizationId.parse(getRouterParam(event, 'org')),
+    z.uuid().parse(getRouterParam(event, 'mention')), mentionRepostSchema.parse(await readJson(event)))))
   app.post('/v1/tenants/:org/responses/watch', authed(async event => {
     const org = organizationId.parse(getRouterParam(event, 'org'))
     const body = bodies.watchResponses.parse(await readJson(event))

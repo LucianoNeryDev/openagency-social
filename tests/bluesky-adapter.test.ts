@@ -369,26 +369,69 @@ describe('Bluesky comments', () => {
     const made = named({}, [json({ uri: `at://${me}/app.bsky.feed.repost/r1`, cid: 'r' })])
     expect(await made.adapter.repostMention(app, input)).toEqual({ kind: 'sent', externalId: `at://${me}/app.bsky.feed.repost/r1` })
     expect(made.calls[1]!.body).toMatchObject({ collection: 'app.bsky.feed.repost', record: { $type: 'app.bsky.feed.repost', subject: { uri: uri('post9', anna), cid: 'cid-post9' } } })
-    const already = named({ repost: `at://${me}/app.bsky.feed.repost/r0` })
-    expect(await already.adapter.repostMention(app, input)).toEqual({ kind: 'sent', externalId: `at://${me}/app.bsky.feed.repost/r0` })
-    expect(already.calls).toHaveLength(1)
+    const before = { repost: `at://${me}/app.bsky.feed.repost/r0` }
+    const already = named(before, [json({ uri: before.repost, cid: 'r', value: {} })])
+    expect(await already.adapter.repostMention(app, input)).toEqual({ kind: 'sent', externalId: before.repost })
+    expect(already.calls.map(call => call.name)).toEqual(['getPosts', 'getRecord'])
+    // Bluesky can still name one just taken back, whose record is gone: it is reposted again.
+    const stale = named(before, [refused('RecordNotFound'), json({ uri: `at://${me}/app.bsky.feed.repost/r2`, cid: 'r' })])
+    expect(await stale.adapter.repostMention(app, input)).toEqual({ kind: 'sent', externalId: `at://${me}/app.bsky.feed.repost/r2` })
+    expect(stale.calls.map(call => call.name)).toEqual(['getPosts', 'getRecord', 'createRecord'])
+    // Without knowing, nothing is written.
+    const unknown = named(before, [new Error('socket hang up')])
+    expect(await unknown.adapter.repostMention(app, input)).toMatchObject({ kind: 'failed', retryable: true })
+    expect(unknown.calls.map(call => call.name)).toEqual(['getPosts', 'getRecord'])
     expect(await bluesky([json({ posts: [] })]).adapter.repostMention(app, input)).toMatchObject({ kind: 'failed', code: 'comment_gone' })
     expect(await named({}, [new Error('socket hang up')]).adapter.repostMention(app, input)).toMatchObject({ kind: 'uncertain' })
     expect(await bluesky([new Error('socket hang up')]).adapter.repostMention(app, input)).toMatchObject({ kind: 'failed' })
   })
 
+  it('takes back a repost of its own, and nothing else', async () => {
+    const undo = (repostExternalId: string, answers: Answer[] = []) => {
+      const made = bluesky(answers)
+      return { ...made, outcome: made.adapter.undoMentionRepost(app, { channel, token, repostExternalId }) }
+    }
+    const done = undo(`at://${me}/app.bsky.feed.repost/r1`, [json({})])
+    expect(await done.outcome).toEqual({ kind: 'done' })
+    expect(done.calls.map(call => [call.name, call.body])).toEqual([['deleteRecord', { repo: me, collection: 'app.bsky.feed.repost', rkey: 'r1' }]])
+    // Never the post itself, not even one of the account's, nor somebody else's repost.
+    for (const other of [uri('post9', anna), uri('post9'), `at://${anna}/app.bsky.feed.repost/r1`]) {
+      const refusal = undo(other)
+      expect(await refusal.outcome).toMatchObject({ kind: 'failed', retryable: false })
+      expect(refusal.calls).toEqual([])
+    }
+    expect(await undo(`at://${me}/app.bsky.feed.repost/r1`, [new Error('socket hang up')]).outcome).toMatchObject({ kind: 'failed', retryable: true })
+  })
+
   it('likes a comment once, and takes the like back', async () => {
-    const like = (viewer: object, answers: Answer[] = []) => bluesky([json({ posts: [view('comment', anna, { viewer })] }), ...answers])
-    const input = { channel, token, commentExternalId: uri('comment', anna) }
-    const on = like({}, [json({ uri: `at://${me}/app.bsky.feed.like/l1`, cid: 'l' })])
-    expect(await on.adapter.likeComment(app, { ...input, liked: true })).toEqual({ kind: 'done' })
-    expect(on.calls[1]!.body).toMatchObject({ collection: 'app.bsky.feed.like', record: { subject: { uri: uri('comment', anna), cid: 'cid-comment' } } })
-    const already = like({ like: `at://${me}/app.bsky.feed.like/l1` })
-    expect(await already.adapter.likeComment(app, { ...input, liked: true })).toEqual({ kind: 'done' })
-    expect(already.calls).toHaveLength(1)
-    const off = like({ like: `at://${me}/app.bsky.feed.like/l1` }, [json({})])
-    expect(await off.adapter.likeComment(app, { ...input, liked: false })).toEqual({ kind: 'done' })
-    expect(off.calls[1]).toMatchObject({ name: 'deleteRecord', body: { collection: 'app.bsky.feed.like', rkey: 'l1' } })
+    const mine = (key: string) => `at://${me}/app.bsky.feed.like/${key}`
+    const own = (...likes: [string, string][]) => json({ records: likes.map(([key, subject]) => ({ uri: mine(key), cid: 'l', value: { subject: { uri: subject, cid: 'c' } } })) })
+    const comment = uri('comment', anna)
+    const like = async (liked: boolean, viewer: object, ...answers: Answer[]) => {
+      const { adapter, calls } = bluesky([json({ posts: [view('comment', anna, { viewer })] }), ...answers])
+      const outcome = await adapter.likeComment(app, { channel, token, commentExternalId: comment, liked })
+      return { outcome, calls: calls.slice(1).map(call => call.name), last: calls.at(-1)!.body }
+    }
+    const done = { kind: 'done' }
+    expect(await like(true, {}, own(['l0', uri('other', anna)]), json({ uri: mine('l1'), cid: 'l' }))).toMatchObject({ outcome: done, calls: ['listRecords', 'createRecord'],
+      last: { collection: 'app.bsky.feed.like', record: { subject: { uri: comment, cid: 'cid-comment' } } } })
+    expect(await like(true, { like: mine('l1') }, own(['l1', comment]))).toMatchObject({ outcome: done, calls: ['listRecords'] })
+    expect(await like(false, { like: mine('l1') }, own(['l1', comment]), json({}))).toMatchObject({ outcome: done, calls: ['listRecords', 'deleteRecord'], last: { repo: me, collection: 'app.bsky.feed.like', rkey: 'l1' } })
+    expect(await like(false, {}, own())).toMatchObject({ outcome: done, calls: ['listRecords'] })
+    // One older than the newest hundred is still known from the comment itself.
+    expect(await like(true, { like: mine('old') }, own(), json({ uri: mine('old'), cid: 'l', value: {} }))).toMatchObject({ outcome: done, calls: ['listRecords', 'getRecord'] })
+    expect(await like(false, { like: mine('old') }, own(), json({}))).toMatchObject({ outcome: done, last: { rkey: 'old' } })
+  })
+
+  it('likes right after the like was taken back, and the other way round, whatever Bluesky still says of the comment', async () => {
+    const comment = uri('comment', anna)
+    const mine = `at://${me}/app.bsky.feed.like/l1`
+    const again = bluesky([json({ posts: [view('comment', anna, { viewer: { like: mine } })] }), json({ records: [] }), refused('RecordNotFound'), json({ uri: mine, cid: 'l' })])
+    expect(await again.adapter.likeComment(app, { channel, token, commentExternalId: comment, liked: true })).toEqual({ kind: 'done' })
+    expect(again.calls.at(-1)!.name).toBe('createRecord')
+    const back = bluesky([json({ posts: [view('comment', anna)] }), json({ records: [{ uri: mine, cid: 'l', value: { subject: { uri: comment, cid: 'c' } } }] }), json({})])
+    expect(await back.adapter.likeComment(app, { channel, token, commentExternalId: comment, liked: false })).toEqual({ kind: 'done' })
+    expect(back.calls.at(-1)).toMatchObject({ name: 'deleteRecord', body: { rkey: 'l1' } })
   })
 
   describe('hiding a reply', () => {
@@ -595,13 +638,21 @@ describe('Bluesky messages', () => {
     expect((await react(null, left(['🙏', me], ['🔥', me]), left())).asked).toEqual([['removeReaction', '❤️'], ['removeReaction', '🙏']])
   })
 
-  it('says why a reaction was refused, and that a lost one can be asked again', async () => {
+  it('says why a reaction was refused, and when it may stand there without an answer', async () => {
     const react = (...answers: Parameters<typeof bluesky>[0]) => bluesky(answers).adapter.reactToMessage(app, { channel, token, recipientExternalId: anna, messageExternalId: 'm1', reaction: '👍' })
     const there = json({ convo: { id: 'c1' } })
     expect(await react(there, refused('ReactionMessageDeleted'))).toMatchObject({ kind: 'failed', retryable: false })
     expect(await react(there, refused('BlockedActor'))).toMatchObject({ kind: 'failed', code: 'recipient_unavailable' })
     expect(await react(there, refused('InvalidToken', 401, 'Bad token scope'))).toMatchObject({ code: 'missing_permission', permission: 'com.atproto.appPassPrivileged' })
-    expect(await react(there, json({ message: { id: 'm1' } }), new Error('reset'))).toMatchObject({ kind: 'failed', retryable: true })
+    const without = json({ message: { id: 'm1' } })
+    // Nothing was asked of the reactions yet.
+    expect(await react(new Error('reset'))).toMatchObject({ kind: 'failed', retryable: true })
+    // The first request takes a heart away, should there be one.
+    expect(await react(there, refused('RateLimitExceeded', 429))).toMatchObject({ kind: 'failed', retryable: true })
+    expect(await react(there, new Error('reset'))).toMatchObject({ kind: 'uncertain' })
+    expect(await react(there, without, new Error('reset'))).toMatchObject({ kind: 'uncertain' })
+    expect(await react(there, without, refused('InternalServerError', 502))).toMatchObject({ kind: 'uncertain' })
+    expect(await react(there, without, refused('RateLimitExceeded', 429))).toMatchObject({ kind: 'uncertain', code: 'rate_limited' })
   })
 })
 
