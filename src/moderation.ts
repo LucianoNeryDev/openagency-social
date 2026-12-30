@@ -7,7 +7,7 @@ import { queueControlEvent } from './control-events.js'
 import { TransientCredentialError } from './credentials.js'
 import type { Transaction } from './db/client.js'
 import { channels, events, jobs, postResponses, replies } from './db/schema.js'
-import { conflict, EngineError, notFound } from './errors.js'
+import { conflict, databaseTroubleOf, EngineError, notFound } from './errors.js'
 import { advisoryLock, dashboardIdentifier } from './exactly-once.js'
 import { channelDriver } from './jobs/driver.js'
 import { errorFields, log } from './log.js'
@@ -248,15 +248,15 @@ export async function unconfirmed(context: EngineContext, channel: typeof channe
 /**
  * Records a change the platform confirmed, in one transaction. What was done stands whatever happens here: a record the
  * database gave up on (another transaction in the way, a lost connection) is written again, from the start. When none
- * goes through, the caller is told as for a change nobody confirmed: asking again settles it.
+ * goes through, the caller is told as for a change nobody confirmed: asking again settles it. An error of any other
+ * kind would only come again, and is not hidden.
  */
 export async function recordDone<T>(context: EngineContext, channel: typeof channels.$inferSelect, kind: string, detail: Record<string, string>, write: (transaction: Transaction) => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await context.db.transaction(write)
     } catch (error) {
-      // Decided here, not refused by the database.
-      if (error instanceof EngineError) throw error
+      if (!databaseTroubleOf(error)) throw error
       log('warn', 'confirmed change not recorded', { channelId: channel.id, kind, attempt, ...errorFields(error) })
       if (attempt === recordAttempts) throw await unconfirmed(context, channel, { code: 'not_recorded' }, kind, detail)
       await new Promise(resolve => setTimeout(resolve, 50 * 2 ** attempt))

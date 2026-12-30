@@ -6,6 +6,7 @@ import {
   type AnsweringContextEntry, type AnsweringSettings, type DraftKind, type MentionKind, type Platform, type ReceivedAtSource,
 } from '../db/schema.js'
 import { queueControlEvent } from '../control-events.js'
+import { holdConversation } from '../same-person.js'
 import { errorFields, log } from '../log.js'
 import { messageDigest, replyDigest } from '../digests.js'
 import { answeredDraftCall, draftErrorCode, failedDraftCall, storedFigure, type AiCall } from './ai-calls.js'
@@ -332,6 +333,7 @@ export function receivedAtOf(platformAt: Date, firstSeenAt: Date): { receivedAt:
  */
 async function storeDraft(context: EngineContext, candidate: Candidate, drafted: Checked) {
   return context.db.transaction(async transaction => {
+    if (candidate.kind === 'message') await holdConversation(transaction, candidate.conversation.id, 'key share')
     // Under the settings lock the automatic-send guards take, so a supersede and an automatic submission of the older draft serialize.
     await lockAnswering(transaction, candidate.tenant.organizationId)
     if (candidate.kind === 'message') {

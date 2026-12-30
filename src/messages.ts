@@ -22,6 +22,7 @@ import { isSyntheticId } from './platforms/browser/protocol.js'
 import { normalizeReplyText } from './platforms/reply-match.js'
 import { BrowserBlocked, RateLimited, type FindReplyOutcome, type MediaInfo, type MessageFile, type MessageRules, type QuotedMessage, type SendMessageOutcome } from './platforms/types.js'
 import { messageAvailability, permissionName, type MessageAvailability } from './reply-availability.js'
+import { holdConversation } from './same-person.js'
 import { changeChannelStatus, emitMessageOutcome } from './webhooks.js'
 import { messageDigest } from './digests.js'
 import { approvalFields, approvalRefinement, approvalRefinementMessage, checkAutomation, recheckAutomation } from './answering/drafts.js'
@@ -256,6 +257,7 @@ export async function submitMessage(context: EngineContext, organizationId: stri
   return whileReachable(input.conversationId, () => context.db.transaction(async transaction => {
     const now = clock(context)
     await lockRequestKey(transaction, organizationId, input.requestKey)
+    await holdConversation(transaction, input.conversationId, 'key share')
     const [existing] = await transaction.select().from(outgoingMessages).where(eq(outgoingMessages.requestKey, input.requestKey)).limit(1)
     if (existing) {
       const same = existing.organizationId === organizationId && existing.messageId === input.messageId && existing.revision === input.revision
@@ -682,19 +684,11 @@ function settlesLate(message: Outgoing, outcome: SendMessageOutcome) {
     || (message.state === 'sent' && !message.platformMessageId))
 }
 
-/**
- * Holds the conversation before what is on its way in it, as a block does (src/person-block.ts): who settles a message
- * writes in both, and in the other order each could wait for the other.
- */
-async function holdConversation(transaction: Transaction, conversationId: string) {
-  await transaction.select({ id: conversations.id }).from(conversations).where(eq(conversations.id, conversationId)).for('no key update')
-}
-
 /** Records a send's outcome; anything but a confirmation that arrives late is left to reconciliation. */
 export async function settleMessage(context: EngineContext, claimed: ClaimedMessage, outcome: SendMessageOutcome) {
   await context.db.transaction(async transaction => {
     const now = clock(context)
-    await holdConversation(transaction, claimed.conversationId)
+    await holdConversation(transaction, claimed.conversationId, 'no key update')
     const [message] = await transaction.select().from(outgoingMessages).where(eq(outgoingMessages.id, claimed.id)).for('update').limit(1)
     if (!message || message.attemptedAt?.getTime() !== claimed.attemptedAt.getTime()) return
     const base = { organizationId: message.organizationId, channelId: message.channelId }
@@ -857,7 +851,7 @@ export async function reconcileDueMessages(context: EngineContext, budget?: Call
 async function recordLook(context: EngineContext, looked: Outgoing, result: FindReplyOutcome, last: boolean, reported = false) {
   return context.db.transaction(async transaction => {
     const at = clock(context)
-    await holdConversation(transaction, looked.conversationId)
+    await holdConversation(transaction, looked.conversationId, 'no key update')
     const [message] = await transaction.select().from(outgoingMessages).where(and(eq(outgoingMessages.id, looked.id), lookingFor)).for('update').limit(1)
     if (!message) return false
     const base = { organizationId: message.organizationId, channelId: message.channelId }

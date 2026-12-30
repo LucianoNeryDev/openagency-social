@@ -46,3 +46,14 @@ export async function holdAddresses(transaction: Executor, channelId: string, ad
     await advisoryLock(transaction, `conversation-person:${channelId}:${address}`)
   }
 }
+
+/**
+ * Holds one conversation before what is written in it, and before the locks on
+ * a tenant's settings: a block holds it first and then waits for what is on
+ * its way there, so whoever has that, or a lock its sender waits for, must not
+ * come back for the conversation. `key share` is what adding a row to it takes
+ * anyway; `no key update` what changing it does.
+ */
+export async function holdConversation(transaction: Executor, conversationId: string, strength: 'key share' | 'no key update') {
+  await transaction.select({ id: conversations.id }).from(conversations).where(eq(conversations.id, conversationId)).for(strength)
+}
