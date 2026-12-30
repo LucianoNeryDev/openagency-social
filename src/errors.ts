@@ -37,3 +37,20 @@ export function databaseTimeoutOf(error: unknown): string | undefined {
   const state = sqlStateOf(error)
   return state ? databaseTimeouts[state] : undefined
 }
+
+/**
+ * Whether the same transaction may go through a moment later: PostgreSQL rolled it back for another's sake (class 40),
+ * ran out of time, connections or room (55, 57, 53), or the connection is gone (08, or the driver's own words for it).
+ */
+export function databaseTroubleOf(error: unknown): boolean {
+  const state = sqlStateOf(error)
+  if (state && /^\d/.test(state)) return /^(08|40|53|55|57)/.test(state)
+  let current = error
+  for (let depth = 0; depth < 4 && current instanceof Error; depth++) {
+    const { code } = current as { code?: unknown }
+    if (typeof code === 'string' && /^(ECONN|EPIPE|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN)/.test(code)) return true
+    if (/^(Connection terminated|Client has encountered a connection error|timeout exceeded when trying to connect)/.test(current.message)) return true
+    current = current.cause
+  }
+  return false
+}

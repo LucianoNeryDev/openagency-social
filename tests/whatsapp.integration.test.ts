@@ -14,10 +14,11 @@ import { enableControlEvents } from '../src/control-events.js'
 import { collectDueConversations, getConversation, listConversationMessages, listConversations } from '../src/conversations.js'
 import type { Database } from '../src/db/client.js'
 import {
-  channels, controlEvents, conversationChecks, conversations, directMessages, inboundDrafts, outgoingMessages, providerApps, webhookDeliveries,
+  channels, controlEvents, conversationChecks, conversations, directMessages, events, inboundDrafts, outgoingMessages, providerApps, webhookDeliveries,
 } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
-import { listOutgoingMessages, messageDigest, messageRequestKey, runMessages, submitMessage, type MessageSubmission } from '../src/messages.js'
+import { claimNextMessage, listOutgoingMessages, messageDigest, messageRequestKey, runMessages, settleMessage, submitMessage, type MessageSubmission } from '../src/messages.js'
+import { setPersonBlocked } from '../src/person-block.js'
 import { WhatsAppAdapter } from '../src/platforms/whatsapp/adapter.js'
 import { createWebhook } from '../src/webhooks.js'
 import { connectWhatsAppNumber, readAttachment, receiveWhatsAppNotification } from '../src/whatsapp.js'
@@ -42,6 +43,10 @@ class FakeCloudApi {
   next = 0
   /** What the next message send does instead of succeeding. */
   sendFails?: 'timeout' | { status: number, code: number }
+  /** Meta's code for the next block or unblock it refuses. */
+  blockFails?: number
+  /** The next block or unblock is done, and its answer is lost. */
+  blockLost = false
   media = new Map<string, Buffer>()
 
   readonly fetch = (async (input: URL | string | Request, init?: RequestInit) => {
@@ -71,6 +76,19 @@ class FakeCloudApi {
       if (failure === 'timeout') throw Object.assign(new Error('timed out'), { name: 'TimeoutError' })
       if (failure) return reply({ error: { message: 'refused', code: failure.code } }, failure.status)
       return reply({ messaging_product: 'whatsapp', messages: [{ id: `wamid.OUT${++this.next}` }] })
+    }
+    if (path === `/${numberId}/block_users`) {
+      const [person] = (JSON.parse(String(init?.body)) as { block_users: Array<{ user?: string, user_id?: string }> }).block_users
+      const named = { input: `+${person!.user ?? person!.user_id}` }
+      if (this.blockLost) {
+        this.blockLost = false
+        throw Object.assign(new Error('timed out'), { name: 'TimeoutError' })
+      }
+      const code = this.blockFails
+      this.blockFails = undefined
+      if (code) return reply({ messaging_product: 'whatsapp', block_users: { failed_users: [{ ...named, errors: [{ code, message: 'Re-engagement required' }] }] },
+        error: { message: '(#139100) Failed to block/unblock users', type: 'OAuthException', code: 139100 } }, 400)
+      return reply({ messaging_product: 'whatsapp', block_users: { [init?.method === 'DELETE' ? 'removed_users' : 'added_users']: [named] } })
     }
     const media = /^\/(\d+)$/.exec(path)
     if (media && this.media.has(media[1]!)) {
@@ -269,6 +287,146 @@ describe.skipIf(!required)('WhatsApp on PostgreSQL 17', { timeout: 60_000 }, () 
     const [view] = await listOutgoingMessages(context, org, { conversationId: conversation!.id, limit: 10 })
     expect(view).toMatchObject({ errorCode: 'outside_window', errorDetail: 'Meta 131047 (HTTP 400): refused' })
     expect(api.sent).toHaveLength(1)
+  })
+
+  it('blocks who wrote in the last 24 hours, and says so when Meta later refuses to unblock them', async () => {
+    await connect()
+    await receive(inbound('Compra follower!'))
+    const { id } = (await db.select().from(conversations))[0]!
+    const block = (blocked: boolean) => setPersonBlocked(context, org, id, { blocked, byUserId: 'u1' })
+    const blockedAt = async () => (await db.select().from(conversations))[0]!.blockedAt
+    expect(await block(true)).toMatchObject({ conversation: { blockedAt: now.toISOString() } })
+    advance(25 * hour)
+    api.blockFails = 131047
+    await expect(block(false)).rejects.toMatchObject({ status: 409, code: 'unblock_refused', detail: { platformDetail: 'Meta 131047: Re-engagement required' } })
+    expect(await blockedAt()).not.toBeNull()
+    // Meta's own trouble is no refusal: it can be asked again.
+    api.blockFails = 139103
+    await expect(block(false)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable' })
+    // The try was made: where Meta allows it, it goes through.
+    expect(await block(false)).toMatchObject({ conversation: { blockedAt: null } })
+    await expect(block(true)).rejects.toMatchObject({ status: 409, code: 'outside_window' })
+    expect(await blockedAt()).toBeNull()
+  })
+
+  it('does not know whether somebody is blocked when Meta\'s answer is lost, and says so', async () => {
+    await connect()
+    await receive(inbound('Compra follower!'))
+    const { id } = (await db.select().from(conversations))[0]!
+    const block = (blocked: boolean) => setPersonBlocked(context, org, id, { blocked, byUserId: 'u1' })
+    for (const blocked of [true, false]) {
+      api.blockLost = true
+      await expect(block(blocked)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable', detail: { unconfirmed: true } })
+    }
+    expect((await db.select().from(events)).map(event => event.kind).filter(kind => kind.startsWith('person.')).sort()).toEqual(['person.block_unconfirmed', 'person.unblock_unconfirmed'])
+    // A refusal is known: nothing to record.
+    api.blockFails = 139103
+    await expect(block(true)).rejects.toMatchObject({ status: 503, detail: undefined })
+    expect(await block(true)).toMatchObject({ conversation: { blockedAt: now.toISOString() } })
+  })
+
+  it('blocks a person under their number and the ID that one message named beside it', async () => {
+    await connect()
+    await receive(inbound('Dal numero', { user: null }))
+    await receive(inbound('Dal profilo', { from: null }))
+    await receive(inbound('Con tutti e due'))
+    const rows = await db.select().from(conversations)
+    expect(rows.map(row => row.externalId).sort()).toEqual([phone, userId].sort())
+    await setPersonBlocked(context, org, rows.find(row => row.externalId === phone)!.id, { blocked: true, byUserId: 'u1' })
+    expect((await db.select().from(conversations)).map(row => row.blockedAt)).toEqual([now, now])
+  })
+
+  it.each([['kept since', false], ['from before addresses were kept', true]])('keeps both addresses of a person who then writes under one at a time (%s)', async (_name, before) => {
+    await connect()
+    await receive(inbound('Con tutti e due'))
+    if (before) await db.update(conversations).set({ personAddresses: null })
+    advance(minute)
+    // The answer goes to the ID now; the number is not forgotten with it.
+    await receive(inbound('Dal profilo', { from: null }))
+    expect(await db.select().from(conversations)).toMatchObject([{ externalId: userId, participantExternalId: userId, personAddresses: [phone, userId].sort() }])
+    advance(minute)
+    await receive(inbound('Dal numero', { user: null }))
+    const rows = await db.select().from(conversations)
+    expect(rows).toMatchObject([{ externalId: userId, participantExternalId: phone }])
+    expect(await db.select().from(directMessages)).toHaveLength(3)
+    await setPersonBlocked(context, org, rows[0]!.id, { blocked: true, byUserId: 'u1' })
+    expect(await db.select().from(conversations)).toMatchObject([{ blockedAt: now }])
+  })
+
+  it.each([['their ID', [{}]], ['the number, known by their ID since', [{ user: null }, {}]], ['the number, when they wrote under the ID alone last', [{ user: null }, {}, { from: null }]]])(
+    'keeps somebody who gets a number apart from who had it, kept under %s', async (_name, before) => {
+      await connect()
+      for (const options of before) {
+        await receive(inbound('Mario', options))
+        advance(minute)
+      }
+      const [mario] = await db.select().from(conversations)
+      const said = async (id: string) => (await db.select().from(directMessages).where(eq(directMessages.conversationId, id))).map(row => row.text)
+      await receive(inbound('Anna', { user: 'IT.77', name: 'Anna' }))
+      const rows = await db.select().from(conversations)
+      const anna = rows.find(row => row.externalId === 'IT.77')!
+      expect(rows).toHaveLength(2)
+      // Each knows its own person's addresses, also after a block of the number, which is about both.
+      const known = async () => Object.fromEntries((await db.select().from(conversations)).map(row => [row.id, [row.participantName, row.personAddresses, Boolean(row.blockedAt)]]))
+      const both = (blocked: boolean) => ({ [mario!.id]: ['Mario Rossi', [phone, userId].sort(), blocked], [anna.id]: ['Anna', [phone, 'IT.77'].sort(), blocked] })
+      expect(await known()).toEqual(both(false))
+      await setPersonBlocked(context, org, anna.id, { blocked: true, byUserId: 'u1' })
+      expect(await known()).toEqual(both(true))
+      await setPersonBlocked(context, org, anna.id, { blocked: false, byUserId: 'u1' })
+      advance(minute)
+      await receive(inbound('Anna dal profilo', { from: null, user: 'IT.77', name: 'Anna' }))
+      advance(minute)
+      await receive(inbound('Mario dal profilo', { from: null }))
+      expect(await said(mario!.id)).toEqual([...before.map(() => 'Mario'), 'Mario dal profilo'])
+      advance(minute)
+      await receive(inbound('Anna di nuovo', { user: 'IT.77', name: 'Anna' }))
+      advance(minute)
+      // The number alone: who wrote from it last.
+      await receive(inbound('Dal numero', { user: null, name: 'Anna' }))
+      expect(await said(anna.id)).toEqual(['Anna', 'Anna dal profilo', 'Anna di nuovo', 'Dal numero'])
+      expect(await db.select().from(conversations)).toHaveLength(2)
+    })
+
+  it('takes the first ID that writes from a number for the person a conversation knows by the number alone', async () => {
+    await connect()
+    await receive(inbound('Dal numero', { user: null }))
+    advance(minute)
+    // The same person with the ID Meta now gives, or somebody else with their number: nothing tells the two apart.
+    await receive(inbound('Con l\'ID'))
+    expect(await db.select().from(conversations)).toMatchObject([{ externalId: phone, personAddresses: [phone, userId].sort() }])
+  })
+
+  it('never sends again what a block found leaving, when that try fails and the person is unblocked', async () => {
+    await connect()
+    await receive(inbound('Dal numero', { user: null }))
+    await receive(inbound('Dal profilo', { from: null }))
+    const rows = await db.select().from(conversations)
+    const [theirs, other] = [phone, userId].map(address => rows.find(row => row.externalId === address)!.id)
+    const block = (blocked: boolean) => setPersonBlocked(context, org, theirs!, { blocked, byUserId: 'u1' })
+    await block(true)
+    const { message } = await submitMessage(context, org, messageFor(other!))
+    const claimed = (await claimNextMessage(context))!
+    expect(claimed.id).toBe(message.id)
+    // On its way to Meta when a late message says that both conversations are one person's.
+    await receive(inbound('Tardi', { at: new Date(now.getTime() - 1_000) }))
+    expect(await outgoing(message.id!)).toMatchObject({ state: 'sending', errorCode: 'person_blocked' })
+    await settleMessage(context, claimed, { kind: 'failed', retryable: true, code: 'rate_limited', detail: 'Meta 130429' })
+    expect(await outgoing(message.id!)).toMatchObject({ state: 'cancelled', errorCode: 'person_blocked', settledAt: now })
+    await block(false)
+    advance(hour)
+    await runMessages(context)
+    expect(api.sent).toEqual([])
+  })
+
+  it.each([['sent', { kind: 'sent', externalId: 'wamid.OUT' }], ['uncertain', { kind: 'uncertain', code: 'response_lost', detail: 'No answer' }]] as const)('says a message is %s when it is, also when a block found it leaving', async (state, outcome) => {
+    await connect()
+    await receive(inbound('Dal numero'))
+    const { id } = (await db.select().from(conversations))[0]!
+    const { message } = await submitMessage(context, org, messageFor(id))
+    const claimed = (await claimNextMessage(context))!
+    await setPersonBlocked(context, org, id, { blocked: true, byUserId: 'u1' })
+    await settleMessage(context, claimed, outcome)
+    expect(await outgoing(message.id!)).toMatchObject({ state })
   })
 
   it('settles an uncertain send from its status report, without reading the platform', async () => {

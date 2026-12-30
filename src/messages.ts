@@ -6,9 +6,10 @@ import { browserAccountBlocked, browserSendsPerDay, browserSendsPerHour, recordB
 import { withinBudget, type CallBudget } from './budget.js'
 import { channelTarget, lockControls, readPublishing } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
+import { whileReachable } from './conversation-gate.js'
 import { windowOpenUntil } from './conversations.js'
 import { TransientCredentialError } from './credentials.js'
-import type { Executor } from './db/client.js'
+import type { Executor, Transaction } from './db/client.js'
 import {
   channels, conversationChecks, conversations, directMessages, media, outgoingMessageCancellations, outgoingMessages, replies, type OutgoingMessageState,
 } from './db/schema.js'
@@ -21,6 +22,7 @@ import { isSyntheticId } from './platforms/browser/protocol.js'
 import { normalizeReplyText } from './platforms/reply-match.js'
 import { BrowserBlocked, RateLimited, type FindReplyOutcome, type MediaInfo, type MessageFile, type MessageRules, type QuotedMessage, type SendMessageOutcome } from './platforms/types.js'
 import { messageAvailability, permissionName, type MessageAvailability } from './reply-availability.js'
+import { holdConversation } from './same-person.js'
 import { changeChannelStatus, emitMessageOutcome } from './webhooks.js'
 import { messageDigest } from './digests.js'
 import { approvalFields, approvalRefinement, approvalRefinementMessage, checkAutomation, recheckAutomation } from './answering/drafts.js'
@@ -92,6 +94,16 @@ export function messageFits(rules: Pick<MessageRules, 'maxLength' | 'unit'>, tex
   const length = rules.unit === 'bytes' ? Buffer.byteLength(text, 'utf8') : Array.from(text).length
   return length <= rules.maxLength
 }
+
+/** Whether a message may leave at `at`: inside the person's window, where the channel has one or the answer is automatic and the channel keeps those to it. */
+export function insideWindow(rules: Pick<MessageRules, 'window' | 'automaticWindow'> | null | undefined, approvedVia: ApprovedVia | null, lastInboundAt: Date | null, at: Date) {
+  return (rules?.window === false && !(rules.automaticWindow && approvedVia === 'automation')) || windowOpenAt(lastInboundAt, at)
+}
+
+/** Why a message whose window closed after the claim did not leave. */
+export const windowEnded = 'The 24 hours ended before the request'
+
+export const personBlocked = () => conflict('person_blocked', 'This person is blocked; unblock them to write to them')
 
 /** Whether the person's window is still open at `at`: 24 hours from their newest stored message. */
 export function windowOpenAt(lastInboundAt: Date | null, at: Date) {
@@ -241,9 +253,11 @@ export async function submitMessage(context: EngineContext, organizationId: stri
   const sendAt = new Date(input.sendAt)
   if (sendAt.getTime() < Date.parse(input.approvedAt)) throw invalid('invalid_send_at', 'sendAt must not be before approvedAt')
   const approvedVia: ApprovedVia = input.approvedVia ?? 'person'
-  return context.db.transaction(async transaction => {
+  // Not while the person is being blocked: it would be queued after the block cancelled what waited.
+  return whileReachable(input.conversationId, () => context.db.transaction(async transaction => {
     const now = clock(context)
     await lockRequestKey(transaction, organizationId, input.requestKey)
+    await holdConversation(transaction, input.conversationId, 'key share')
     const [existing] = await transaction.select().from(outgoingMessages).where(eq(outgoingMessages.requestKey, input.requestKey)).limit(1)
     if (existing) {
       const same = existing.organizationId === organizationId && existing.messageId === input.messageId && existing.revision === input.revision
@@ -297,6 +311,7 @@ export async function submitMessage(context: EngineContext, organizationId: stri
       quoted = found
     }
     if (!conversation.participantExternalId) throw conflict('recipient_unknown', 'The platform did not say who is in this conversation')
+    if (conversation.blockedAt) throw personBlocked()
     if (isSyntheticId(conversation.externalId)) {
       throw conflict('recipient_unconfirmed', 'The site gives nothing that identifies this person, so nothing is sent to them; answer on the site')
     }
@@ -306,10 +321,10 @@ export async function submitMessage(context: EngineContext, organizationId: stri
     if (channel.browserAccountId && await browserAccountBlocked(transaction, channel.browserAccountId, now)) {
       throw conflict('account_blocked', 'The site pushed back on this account; sign it in again or wait')
     }
-    if (rules.window !== false && !windowOpenAt(conversation.lastInboundAt, sendAt)) {
+    if (!insideWindow(rules, approvedVia, conversation.lastInboundAt, sendAt)) {
       // Outside the window WhatsApp takes only an approved template, which the engine does not send.
       throw conflict('outside_window', 'The person last wrote more than 24 hours before sendAt', { windowOpenUntil: windowOpenUntil(conversation.lastInboundAt)?.toISOString() ?? null,
-        ...(conversation.platform === 'whatsapp' ? { templateRequired: true } : {}) })
+        ...(channel.kind === 'whatsapp_number' ? { templateRequired: true } : {}) })
     }
 
     // Counted under a lock per channel, so concurrent submissions cannot both pass.
@@ -331,7 +346,7 @@ export async function submitMessage(context: EngineContext, organizationId: stri
       detail: { messageId: input.messageId, revision: input.revision, conversationId: conversation.id, approvedByUserId: input.approvedByUserId, approvedVia,
         ...(input.draftId ? { draftId: input.draftId } : {}) } })
     return { message: outgoingView(created!), created: true }
-  })
+  }))
 }
 
 /** Withdraws a message the worker has not claimed; the claim and the cancel lock the same row. An unknown key leaves a tombstone. */
@@ -409,6 +424,7 @@ export async function listOutgoingMessages(context: EngineContext, organizationI
 
 export interface ClaimedMessage {
   id: string
+  conversationId: string
   organizationId: string
   attemptedAt: Date
 }
@@ -434,18 +450,20 @@ export async function claimNextMessage(context: EngineContext, scope?: SendScope
       await lockControls(transaction, message.organizationId)
       const controls = await readPublishing(transaction, message.organizationId)
       const [channel] = await transaction.select().from(channels).where(eq(channels.id, message.channelId)).limit(1)
-      const [conversation] = await transaction.select({ lastInboundAt: conversations.lastInboundAt }).from(conversations)
+      const [conversation] = await transaction.select({ lastInboundAt: conversations.lastInboundAt, blockedAt: conversations.blockedAt }).from(conversations)
         .where(eq(conversations.id, message.conversationId)).limit(1)
       const refusal = controls.paused || controls.pausedChannelIds.includes(message.channelId) ? 'paused'
         : guard ? guard
         : channel?.status !== 'active' ? 'channel_inactive'
           : accessState(channel, now) === 'expired' ? 'channel_access_expired'
           : now.getTime() - message.sendAt.getTime() > maxMessageLatenessMs ? 'too_late'
+            : conversation?.blockedAt ? 'person_blocked'
             : channel.browserAccountId && await browserAccountBlocked(transaction, channel.browserAccountId, now) ? 'account_blocked'
-              : context.adapters.get(channel.platform)?.messageRules?.(channel.kind)?.window !== false && !windowOpenAt(conversation?.lastInboundAt ?? null, now)
+              : !insideWindow(context.adapters.get(channel.platform)?.messageRules?.(channel.kind), message.approvedVia, conversation?.lastInboundAt ?? null, now)
                 ? 'outside_window' : null
       if (refusal) {
-        const state: OutgoingMessageState = refusal === 'paused' || refusal === guard ? 'cancelled' : 'failed'
+        // Somebody here decided it should not leave; nothing went wrong.
+        const state: OutgoingMessageState = refusal === 'paused' || refusal === 'person_blocked' || refusal === guard ? 'cancelled' : 'failed'
         await transaction.update(outgoingMessages).set({ state, errorCode: refusal, settledAt: now, updatedAt: now }).where(eq(outgoingMessages.id, message.id))
         await recordEvent(transaction, { organizationId: message.organizationId, kind: `message.${state}`, channelId: message.channelId, detail: { reason: refusal } })
         await emitMessageOutcome(transaction, message.id, now)
@@ -455,15 +473,45 @@ export async function claimNextMessage(context: EngineContext, scope?: SendScope
         leaseUntil: new Date(now.getTime() + messageLeaseMs), updatedAt: now }).where(eq(outgoingMessages.id, message.id))
       await recordEvent(transaction, { organizationId: message.organizationId, kind: 'message.sending', channelId: message.channelId,
         detail: { attempt: message.attemptCount + 1 } })
-      return { id: message.id, organizationId: message.organizationId, attemptedAt: now }
+      return { id: message.id, conversationId: message.conversationId, organizationId: message.organizationId, attemptedAt: now }
     })
     if (result !== 'skipped') return result
   }
   return null
 }
 
-/** Makes the one platform request of a claimed message and records its outcome. A lost claim sends and records nothing. */
+/**
+ * Cancels for good what waits for a person who is now blocked. What was
+ * claimed already is marked with the block's code and finds it just before it
+ * leaves (`sendClaimed`), even once the person is unblocked. It is not
+ * cancelled here: a claim left by a crash may have reached the person, and
+ * becomes uncertain like any other (`sweepMessages`).
+ * The caller holds the conversations first (`holdConversation`).
+ */
+export async function cancelForBlocked(transaction: Transaction, conversationIds: readonly string[], now: Date) {
+  const waiting = await transaction.select().from(outgoingMessages)
+    .where(and(inArray(outgoingMessages.conversationId, conversationIds), inArray(outgoingMessages.state, ['queued', 'sending']))).orderBy(outgoingMessages.id).for('update')
+  for (const message of waiting) {
+    if (message.state === 'sending') {
+      await transaction.update(outgoingMessages).set({ errorCode: 'person_blocked', updatedAt: now }).where(eq(outgoingMessages.id, message.id))
+      continue
+    }
+    await transaction.update(outgoingMessages).set({ state: 'cancelled', errorCode: 'person_blocked', settledAt: now, updatedAt: now }).where(eq(outgoingMessages.id, message.id))
+    await recordEvent(transaction, { organizationId: message.organizationId, kind: 'message.cancelled', channelId: message.channelId, detail: { reason: 'person_blocked' } })
+    await emitMessageOutcome(transaction, message.id, now)
+  }
+}
+
+/**
+ * Makes the one platform request of a claimed message and records its outcome.
+ * A lost claim sends and records nothing. Until the outcome is recorded the
+ * person cannot be blocked: a try that goes back to the queue is then cancelled.
+ */
 export async function executeMessage(context: EngineContext, claimed: ClaimedMessage): Promise<SendMessageOutcome> {
+  return whileReachable(claimed.conversationId, () => sendAndSettle(context, claimed))
+}
+
+async function sendAndSettle(context: EngineContext, claimed: ClaimedMessage): Promise<SendMessageOutcome> {
   let outcome: SendMessageOutcome | null
   try {
     outcome = await sendClaimed(context, claimed)
@@ -567,22 +615,28 @@ async function sendClaimed(context: EngineContext, claimed: ClaimedMessage): Pro
     if (!found) return { kind: 'failed', retryable: false, code: 'quote_gone', detail: 'The quoted message was deleted' }
     quoted = { externalId: found.externalId, fromChannel: found.direction === 'out', text: found.text, attachmentType: found.attachments[0]?.type ?? null }
   }
-  // The claim must still hold just before the request; a fresh lease covers the request itself.
-  const now = clock(context)
-  const [held] = await context.db.update(outgoingMessages).set({ leaseUntil: new Date(now.getTime() + messageLeaseMs), updatedAt: now })
-    .where(and(eq(outgoingMessages.id, claimed.id), eq(outgoingMessages.state, 'sending'), eq(outgoingMessages.attemptedAt, claimed.attemptedAt),
-      gt(outgoingMessages.leaseUntil, now))).returning({ id: outgoingMessages.id })
-  if (!held) return null
   // Where only notifications bring messages (WhatsApp), what the person wrote is marked as read once the answer is accepted.
   // Not knowing which costs the mark alone, never the answer.
   const answered = webhookOnly(context, channel) ? await answeredMessages(context, conversation.id).catch(() => []) : []
+  const now = clock(context)
+  // The claim must still hold just before the request; a fresh lease covers the request itself.
+  const [held] = await context.db.update(outgoingMessages).set({ leaseUntil: new Date(now.getTime() + messageLeaseMs), updatedAt: now })
+    .where(and(eq(outgoingMessages.id, claimed.id), eq(outgoingMessages.state, 'sending'), eq(outgoingMessages.attemptedAt, claimed.attemptedAt),
+      gt(outgoingMessages.leaseUntil, now))).returning({ errorCode: outgoingMessages.errorCode })
+  if (!held) return null
+  // The person may have been blocked since the claim (and unblocked again: the claim keeps the mark, `cancelForBlocked`), or their window may have closed.
+  const [person] = await context.db.select({ lastInboundAt: conversations.lastInboundAt, blockedAt: conversations.blockedAt }).from(conversations).where(eq(conversations.id, conversation.id)).limit(1)
+  if (person?.blockedAt || held.errorCode === 'person_blocked') return { kind: 'failed', retryable: false, code: 'person_blocked', detail: 'The person was blocked before the request' }
+  // Read after the last wait here, and by the transport after its own (an upload).
+  const windowOpen = () => insideWindow(adapter.messageRules?.(channel.kind), message.approvedVia, person?.lastInboundAt ?? null, clock(context))
+  if (!windowOpen()) return { kind: 'failed', retryable: false, code: 'outside_window', detail: windowEnded }
   // A browser send can outlast the lease while the runner is busy: the wait keeps the claim.
   const heartbeat = async () => {
     await context.db.update(outgoingMessages).set({ leaseUntil: new Date(clock(context).getTime() + messageLeaseMs), updatedAt: clock(context) })
       .where(and(eq(outgoingMessages.id, claimed.id), eq(outgoingMessages.state, 'sending'), eq(outgoingMessages.attemptedAt, claimed.attemptedAt)))
   }
   return adapter.sendMessage(driver.app, { channel: channelTarget(channel), token: driver.token, recipientExternalId: conversation.participantExternalId,
-    text: message.text, ...content, ...(quoted ? { quoted } : {}), outgoingId: message.id, ...(answered.length ? { readExternalIds: answered } : {}),
+    text: message.text, ...content, ...(quoted ? { quoted } : {}), outgoingId: message.id, windowOpen, ...(answered.length ? { readExternalIds: answered } : {}),
     ...(driver.browserAccount ? { browserAccount: driver.browserAccount, conversationExternalId: conversation.externalId,
       attemptId: `${message.id}-${message.attemptCount}`, heartbeat,
       deadlineInMs: () => message.sendAt.getTime() + maxMessageLatenessMs - clock(context).getTime() } : {}) })
@@ -634,6 +688,7 @@ function settlesLate(message: Outgoing, outcome: SendMessageOutcome) {
 export async function settleMessage(context: EngineContext, claimed: ClaimedMessage, outcome: SendMessageOutcome) {
   await context.db.transaction(async transaction => {
     const now = clock(context)
+    await holdConversation(transaction, claimed.conversationId, 'no key update')
     const [message] = await transaction.select().from(outgoingMessages).where(eq(outgoingMessages.id, claimed.id)).for('update').limit(1)
     if (!message || message.attemptedAt?.getTime() !== claimed.attemptedAt.getTime()) return
     const base = { organizationId: message.organizationId, channelId: message.channelId }
@@ -660,11 +715,15 @@ export async function settleMessage(context: EngineContext, claimed: ClaimedMess
     } else if (outcome.kind === 'uncertain') {
       values = { state: 'uncertain', errorCode: outcome.code, errorDetail: safeErrorDetail(outcome.detail), reconciling: true, reconcileCount: 0, reconcileMisses: 0,
         notBefore: new Date(Math.max(now.getTime(), claimed.attemptedAt.getTime() + messageReconcileDelaysMs[0]!)) }
+    } else if (message.errorCode === 'person_blocked') {
+      // Marked by a block since the claim (`cancelForBlocked`): nothing left, and nothing will, even once they are unblocked.
+      values = { state: 'cancelled', errorCode: 'person_blocked', errorDetail: safeErrorDetail(outcome.detail), settledAt: now }
     } else if (outcome.retryable && message.attemptCount < maxMessageAttempts && now.getTime() - message.sendAt.getTime() < maxMessageLatenessMs) {
       values = { state: 'queued', errorCode: outcome.code, errorDetail: safeErrorDetail(outcome.detail),
         notBefore: new Date(now.getTime() + sendRetryDelayMs(message.attemptCount)) }
     } else {
-      values = { state: 'failed', errorCode: outcome.code, errorDetail: safeErrorDetail(outcome.detail), permission: outcome.permission ?? null, settledAt: now }
+      // Somebody here decided a blocked person gets nothing; nothing went wrong.
+      values = { state: outcome.code === 'person_blocked' ? 'cancelled' : 'failed', errorCode: outcome.code, errorDetail: safeErrorDetail(outcome.detail), permission: outcome.permission ?? null, settledAt: now }
     }
     if (outcome.kind !== 'sent') await transaction.update(outgoingMessages).set({ ...values, leaseUntil: null, updatedAt: now }).where(eq(outgoingMessages.id, message.id))
     if (outcome.kind === 'failed' && outcome.permission) {
@@ -683,10 +742,31 @@ export async function settleMessage(context: EngineContext, claimed: ClaimedMess
         .where(eq(conversationChecks.channelId, message.channelId))
     }
     await recordEvent(transaction, { ...base, kind: `message.${values.state}`,
-      detail: outcome.kind === 'sent' ? { platformMessageId: outcome.externalId } : { code: outcome.code, detail: safeErrorDetail(outcome.detail) } })
+      detail: outcome.kind === 'sent' ? { platformMessageId: outcome.externalId } : { code: values.errorCode ?? outcome.code, detail: safeErrorDetail(outcome.detail) } })
     // A message a person already said was sent is not announced twice.
-    if ((values.state === 'sent' || values.state === 'failed') && message.state !== values.state) await emitMessageOutcome(transaction, message.id, now)
+    if ((values.state === 'sent' || values.state === 'failed' || values.state === 'cancelled') && message.state !== values.state) await emitMessageOutcome(transaction, message.id, now)
     else if (values.state === 'uncertain') await queueControlEvent(transaction, 'messages.changed', message.organizationId, now)
+  })
+}
+
+/**
+ * The platform says late that it never took a message whose fate was unknown:
+ * it did not go out. Left alone when something else says that it did. Nothing
+ * is tried again: whoever approved it decides.
+ */
+export async function settleRefused(context: EngineContext, outgoingId: string) {
+  await context.db.transaction(async transaction => {
+    const now = clock(context)
+    const [looked] = await transaction.select({ conversationId: outgoingMessages.conversationId }).from(outgoingMessages).where(eq(outgoingMessages.id, outgoingId)).limit(1)
+    if (!looked) return
+    await holdConversation(transaction, looked.conversationId, 'no key update')
+    const [message] = await transaction.select().from(outgoingMessages).where(and(eq(outgoingMessages.id, outgoingId), eq(outgoingMessages.state, 'uncertain'),
+      isNull(outgoingMessages.platformMessageId), isNull(outgoingMessages.reportedMessageId))).for('update').limit(1)
+    if (!message) return
+    await transaction.update(outgoingMessages).set({ state: 'failed', errorCode: 'rejected', errorDetail: 'Refused by the platform after a while', reconciling: false,
+      settledBy: 'reconcile', settledAt: now, updatedAt: now }).where(eq(outgoingMessages.id, message.id))
+    await recordEvent(transaction, { organizationId: message.organizationId, kind: 'message.failed', channelId: message.channelId, detail: { code: 'rejected', late: true } })
+    await emitMessageOutcome(transaction, message.id, now)
   })
 }
 
@@ -795,6 +875,7 @@ export async function reconcileDueMessages(context: EngineContext, budget?: Call
 async function recordLook(context: EngineContext, looked: Outgoing, result: FindReplyOutcome, last: boolean, reported = false) {
   return context.db.transaction(async transaction => {
     const at = clock(context)
+    await holdConversation(transaction, looked.conversationId, 'no key update')
     const [message] = await transaction.select().from(outgoingMessages).where(and(eq(outgoingMessages.id, looked.id), lookingFor)).for('update').limit(1)
     if (!message) return false
     const base = { organizationId: message.organizationId, channelId: message.channelId }

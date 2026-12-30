@@ -8,7 +8,7 @@ import { pickPost } from '../post-match.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import {
   ReauthRequired, type AccessExpiry, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelLimits, type ChannelTarget, type ConnectedAccount,
-  type DeleteMessageInput, type DeleteMessageOutcome, type EditMessageInput, type EditMessageOutcome, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type EditPostInput, type EditPostOutcome,
+  type DeleteMessageInput, type DeleteMessageOutcome, type EditMessageInput, type EditMessageOutcome, type DeletePostInput, type DeletePostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type EditPostInput, type EditPostOutcome, type MessageChangeOutcome,
   type EditReplyInput, type EditReplyOutcome, type FindReplyOutcome, type FirstCommentInput, type MediaDownloadInput, type MediaDownloadResult, type MediaFile, type MediaInfo, type MessageRules,
   type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformPost, type PlatformResponse, type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput,
   type ReplyOutcome, type ResolvedProviderApp, type ResponsesInput, type ResponsesResult, type SendMessageInput, type SendMessageOutcome,
@@ -341,7 +341,10 @@ export class TelegramAdapter implements PlatformAdapter {
     return { kind: 'done' }
   }
 
-  private async remove(token: string, key: string): Promise<DeletePostOutcome> {
+  /** `maybe`: a change to a message whose answer was lost says so (docs/api.md#a-change-nobody-confirmed); a comment or a post is simply tried again. */
+  private async remove(token: string, key: string): Promise<DeletePostOutcome>
+  private async remove(token: string, key: string, maybe: true): Promise<MessageChangeOutcome>
+  private async remove(token: string, key: string, maybe = false): Promise<DeletePostOutcome | MessageChangeOutcome> {
     const place = messagePlace(key)
     if (!place) return { kind: 'failed', retryable: false, code: 'comment_gone', detail: 'Not a Telegram message' }
     try {
@@ -350,7 +353,7 @@ export class TelegramAdapter implements PlatformAdapter {
     } catch (error) {
       if (refusedWith(error, /message to delete not found|MESSAGE_ID_INVALID/i)) return { kind: 'done' }
       if (refusedWith(error, /can't be deleted/i)) return { kind: 'failed', retryable: false, code: 'too_late', detail: 'Telegram lets a bot delete a message for 48 hours; delete it in the app' }
-      return classify(error, false) as Refusal
+      return classify(error, maybe) as Refusal
     }
   }
 
@@ -378,7 +381,9 @@ export class TelegramAdapter implements PlatformAdapter {
     return outcome
   }
 
-  private async edit(request: () => Promise<unknown>, gone: 'post_gone' | 'comment_gone' | 'message_gone'): Promise<EditPostOutcome> {
+  private async edit(request: () => Promise<unknown>, gone: 'post_gone' | 'comment_gone'): Promise<EditPostOutcome>
+  private async edit(request: () => Promise<unknown>, gone: 'message_gone', maybe: true): Promise<MessageChangeOutcome>
+  private async edit(request: () => Promise<unknown>, gone: 'post_gone' | 'comment_gone' | 'message_gone', maybe = false): Promise<EditPostOutcome | MessageChangeOutcome> {
     try {
       await request()
       return { kind: 'done' }
@@ -386,7 +391,7 @@ export class TelegramAdapter implements PlatformAdapter {
       if (refusedWith(error, /message is not modified/i)) return { kind: 'done' }
       if (refusedWith(error, /message to edit not found|MESSAGE_ID_INVALID/i)) return { kind: 'failed', retryable: false, code: gone, detail: 'Telegram no longer has the message' }
       if (refusedWith(error, /caption is too long/i)) return { kind: 'failed', retryable: false, code: 'content_too_long', detail: `With a photo or a video the text has at most ${telegramCaptionMaxLength} characters` }
-      return classify(error, false) as Refusal
+      return classify(error, maybe) as Refusal
     }
   }
 
@@ -421,14 +426,14 @@ export class TelegramAdapter implements PlatformAdapter {
   }
 
   async deleteMessage(_app: ResolvedProviderApp | null, input: DeleteMessageInput): Promise<DeleteMessageOutcome> {
-    return this.remove(input.token, input.messageExternalId)
+    return this.remove(input.token, input.messageExternalId, true)
   }
 
   /** A message the bot sent; one another administrator wrote stays theirs, and Telegram refuses it. */
   async editMessage(_app: ResolvedProviderApp | null, input: EditMessageInput): Promise<EditMessageOutcome> {
     const place = messagePlace(input.messageExternalId)
     if (!place) return { kind: 'failed', retryable: false, code: 'message_gone', detail: 'Not a Telegram message' }
-    return this.edit(() => this.client.call(input.token, 'editMessageText', { json: { chat_id: place.chatId, message_id: place.messageId, text: input.text } }), 'message_gone')
+    return this.edit(() => this.client.call(input.token, 'editMessageText', { json: { chat_id: place.chatId, message_id: place.messageId, text: input.text } }), 'message_gone', true)
   }
 
   async downloadMedia(_app: ResolvedProviderApp | null, input: MediaDownloadInput): Promise<MediaDownloadResult> {

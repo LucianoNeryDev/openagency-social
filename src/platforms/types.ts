@@ -712,8 +712,14 @@ export interface MessageReactionInput {
   /** Null takes the reaction away. */
   reaction: MessageReaction | null
 }
-/** A message holds one reaction of the account's, so setting it twice changes nothing: never `uncertain`. */
-export type MessageReactionOutcome = HideCommentOutcome
+/**
+ * What became of a change to a direct message or to who may write. Asking
+ * twice is the same as once, so most platforms' lost answers are failures worth
+ * trying again; `uncertain` where it was written to the platform and nothing
+ * more is known: it may stand.
+ */
+export type MessageChangeOutcome = HideCommentOutcome | Extract<ReplyOutcome, { kind: 'uncertain' }>
+export type MessageReactionOutcome = MessageChangeOutcome
 
 export interface DeleteMessageInput {
   channel: ChannelTarget
@@ -722,15 +728,28 @@ export interface DeleteMessageInput {
   /** The message, which the channel sent. */
   messageExternalId: string
 }
-/** Deleting it twice changes nothing: never `uncertain`. */
-export type DeleteMessageOutcome = HideCommentOutcome
+export type DeleteMessageOutcome = MessageChangeOutcome
 
 export interface EditMessageInput extends DeleteMessageInput {
   /** What it says from now on. */
   text: string
 }
-/** The same text twice changes nothing: never `uncertain`. `message_gone`: the platform does not find the message. */
-export type EditMessageOutcome = HideCommentOutcome
+/** `message_gone`: the platform does not find the message. */
+export type EditMessageOutcome = MessageChangeOutcome
+
+export interface BlockPersonInput {
+  channel: ChannelTarget
+  token: string
+  recipientExternalId: string
+  /** False: they can write to the channel again. */
+  blocked: boolean
+}
+export type PersonAddressesInput = Pick<BlockPersonInput, 'channel' | 'recipientExternalId'>
+/** `outside_window`: they wrote too long ago for the platform to block them. */
+export type BlockPersonOutcome = Exclude<MessageChangeOutcome, { kind: 'failed' }> | Extract<MessageChangeOutcome, { kind: 'failed' }> & {
+  /** The platform's own number for the refusal, for the log: its words may name the person. */
+  platformCode?: number
+}
 
 export interface DeleteReplyInput {
   channel: ChannelTarget
@@ -799,6 +818,8 @@ export interface MessageRules {
   inbound?: 'read' | 'webhook' | 'browser'
   /** `false`: the platform has no 24-hour answering window. */
   window?: false
+  /** The 24 hours hold for automatic answers all the same: the platform bans accounts that write unasked. */
+  automaticWindow?: true
   /** The photos a message may be, one each; none without it. */
   photo?: PhotoRules
   /** The videos a message may be, one each; none without it. */
@@ -815,6 +836,8 @@ export interface MessageRules {
   deletes?: true
   /** The channel can change the text of a message it sent (`editMessage`), for this many minutes. */
   editMinutes?: number
+  /** The channel can block a person who writes to it (`blockPerson`). */
+  blocks?: true
   /** A text can quote one message of the conversation (`SendMessageInput.quoted`). */
   quotes?: true
   /** One message can answer a comment in private (`replyPrivately`), for this many days after it was written. */
@@ -930,6 +953,8 @@ export interface SendMessageInput {
   quoted?: QuotedMessage
   /** The engine's outgoing message, for platforms that echo a tag in their status reports (WhatsApp's `biz_opaque_callback_data`). */
   outgoingId?: string
+  /** Whether the message may still leave, read just before it does: false once the person's 24 hours ended (`outside_window`). Platforms with an API of their own keep to the window themselves. */
+  windowOpen?: () => boolean
   /** What the person wrote since the account's last message, newest first, which a platform with read receipts marks as read once the answer is accepted. */
   readExternalIds?: readonly string[]
   /** Browser channels: the conversation on the site, and as for replies the account, try, deadline and heartbeat. */
@@ -1139,6 +1164,10 @@ export interface PlatformAdapter {
   deleteMessage?(app: ResolvedProviderApp | null, input: DeleteMessageInput): Promise<DeleteMessageOutcome>
   /** Changes the text of a message the channel sent, on the person's side too. */
   editMessage?(app: ResolvedProviderApp | null, input: EditMessageInput): Promise<EditMessageOutcome>
+  /** Blocks the person, so they cannot write to the channel, or takes it back. */
+  blockPerson?(app: ResolvedProviderApp | null, input: BlockPersonInput): Promise<BlockPersonOutcome>
+  /** The person's other addresses on the platform, where it says that two are the same person's; throws when it does not answer. */
+  personAddresses?(input: PersonAddressesInput): Promise<string[]>
   /** Looks in the conversation for a message the channel's own account sent with this text, for an uncertain send. */
   findMessage?(app: ResolvedProviderApp | null, input: FindMessageInput): Promise<FindReplyOutcome>
   /** Reads a received attachment's bytes, where attachments keep a media ID (WhatsApp, Messenger, Instagram). Reads only. */

@@ -5,12 +5,13 @@ import { channelTarget } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
 import type { Transaction } from './db/client.js'
 import { queueControlEvent } from './control-events.js'
+import { whileReachable } from './conversation-gate.js'
 import { channels, conversations, directMessages, outgoingMessages } from './db/schema.js'
 import { conflict, notFound } from './errors.js'
 import { dashboardIdentifier } from './exactly-once.js'
 import { log } from './log.js'
-import { checkMessageLength, messageTextSchema } from './messages.js'
-import { driverFor, failure, recordRefusal, refusal, tryAgain } from './moderation.js'
+import { checkMessageLength, messageTextSchema, personBlocked } from './messages.js'
+import { driverFor, failure, recordDone, recordRefusal, refusal, tryAgain, unconfirmed } from './moderation.js'
 import type { PlatformAdapter } from './platforms/types.js'
 import type { LinkedChange, LinkedReaction } from './platforms/whatsapp/linked.js'
 import { messageAvailability } from './reply-availability.js'
@@ -117,8 +118,10 @@ export async function deleteSentMessage(context: EngineContext, organizationId: 
     log('warn', 'message not deleted', { channelId: channel.id, code: outcome.code })
     throw failure(outcome)
   }
+  const unsure = ['message.deletion_unconfirmed', { directMessageId: message.id, conversationId, byUserId: input.byUserId }] as const
+  if (outcome.kind === 'uncertain') throw await unconfirmed(context, channel, outcome, ...unsure)
   const now = clock(context)
-  return context.db.transaction(async transaction => {
+  return recordDone(context, channel, ...unsure, async transaction => {
     const [deleted] = await transaction.update(directMessages).set({ ...gone, deletedAt: now })
       .where(and(eq(directMessages.id, message.id), isNull(directMessages.deletedAt))).returning({ id: directMessages.id })
     // Another request for the same message was first.
@@ -141,12 +144,18 @@ const correcting = new Set<string>()
  * right. The same text twice is the same as once, so a lost answer is tried again.
  */
 export async function editSentMessage(context: EngineContext, organizationId: string, conversationId: string, messageId: string, input: z.infer<typeof editMessageSchema>) {
+  // Not while the person is being blocked: a correction reaches them too.
+  return whileReachable(conversationId, () => edit(context, organizationId, conversationId, messageId, input))
+}
+
+async function edit(context: EngineContext, organizationId: string, conversationId: string, messageId: string, input: z.infer<typeof editMessageSchema>) {
   const row = await sentMessage(context, organizationId, conversationId, messageId)
   const { message, channel } = row
   if (message.deletedAt) throw conflict('message_gone', 'The message was deleted')
   const { availability, recipientExternalId } = reachable(context, row)
   const adapter = adapterFor(context, channel.platform)
   if (!availability.editMinutes || !adapter.editMessage) throw conflict('not_supported', 'Messages cannot be changed on this channel')
+  if (row.conversation.blockedAt) throw personBlocked()
   if (message.attachments.length) throw conflict('not_text', 'Only a text can be changed, not a photo or another file')
   if (clock(context).getTime() - message.sentAt.getTime() >= availability.editMinutes * 60_000) {
     throw conflict('too_late', `A message on this channel can be changed for ${availability.editMinutes} minutes`)
@@ -172,8 +181,10 @@ async function correct(context: EngineContext, { message, channel }: Awaited<Ret
     if (outcome.code === 'message_gone') throw conflict('message_gone', 'The platform does not find the message; it may have been deleted')
     throw failure(outcome)
   }
+  const unsure = ['message.edit_unconfirmed', { directMessageId: message.id, conversationId: message.conversationId, byUserId: input.byUserId }] as const
+  if (outcome.kind === 'uncertain') throw await unconfirmed(context, channel, outcome, ...unsure)
   const now = clock(context)
-  return context.db.transaction(async transaction => {
+  return recordDone(context, channel, ...unsure, async transaction => {
     const [edited] = await transaction.update(directMessages).set({ text: input.text, editedAt: now })
       .where(and(eq(directMessages.id, message.id), isNull(directMessages.deletedAt))).returning({ id: directMessages.id })
     // Deleted by another request meanwhile.

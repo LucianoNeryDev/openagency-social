@@ -37,8 +37,11 @@ offers to third parties.
   automatic answer for what it answered is refused (`guard_superseded`).
 - **What its writer changes, changes here.** An edited message shows its new
   text, and the text of a deleted one is not kept.
-- The 24-hour answering window and the per-channel send limits apply as for
-  the Cloud API, though this protocol would not enforce a window.
+- The per-channel send limits apply as for the Cloud API. Its 24-hour
+  answering window holds only for automatic answers (changed 2026-12-29; until
+  then it held for all): a person answers whoever wrote at any time, as on the
+  phone. A chat exists here only once the person wrote, so this adds no
+  message to somebody who never did.
 
 ## Consequences
 
@@ -54,5 +57,11 @@ offers to third parties.
 - Received files are read from WhatsApp when someone opens them. The engine
   keeps where each is and its key, sealed with a secret of the session, for as
   long as the message; one WhatsApp no longer has is gone.
-- Sends are one text or one photo. An uncertain one is left to a person: there is no
-  conversation to read back.
+- Sends are one text or one photo. An uncertain one is left to a person, as there is no
+  conversation to read back, unless the other phone says that it came.
+- The last check before a send runs when Baileys reads the message's extra nodes, its
+  only hook after its own lookups. `tests/whatsapp-write.test.ts` runs the library itself
+  and fails if an update moves that.
+- Baileys is done with a message once it is written to the connection. The engine waits for
+  the server's `ack` of that message (also of a reaction, a correction and a deletion): with
+  an error it was refused and reached nobody, and without an answer it stays uncertain.

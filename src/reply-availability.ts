@@ -13,8 +13,8 @@ export type ReplyAvailability =
   | { available: true, maxLength: number }
   | { available: false, reason: 'not_supported' | 'channel_inactive' | 'missing_permission', permission?: string }
 
-/** Whether people can send direct messages on a channel; Instagram's `maxLength` counts UTF-8 bytes. `photo`, `video`, `audio` and `document`: what one may be, where it can be sent; `reactions`: what a message can be answered with in one tap; `deletes`: a sent message can be deleted for everyone; `editMinutes`: for how long the text of one can be changed; `quotes`: a text can quote one message. */
-export type MessageAvailability = Extract<ReplyAvailability, { available: false }> | (Extract<ReplyAvailability, { available: true }> & { photo?: PhotoRules, video?: MessageVideoRules, audio?: PhotoRules, document?: PhotoRules, reactions?: readonly MessageReaction[], deletes?: true, editMinutes?: number, quotes?: true })
+/** Whether people can send direct messages on a channel; Instagram's `maxLength` counts UTF-8 bytes. `photo`, `video`, `audio` and `document`: what one may be, where it can be sent; `reactions`: what a message can be answered with in one tap; `deletes`: a sent message can be deleted for everyone; `editMinutes`: for how long the text of one can be changed; `blocks`: the person can be blocked; `quotes`: a text can quote one message. */
+export type MessageAvailability = Extract<ReplyAvailability, { available: false }> | (Extract<ReplyAvailability, { available: true }> & { photo?: PhotoRules, video?: MessageVideoRules, audio?: PhotoRules, document?: PhotoRules, reactions?: readonly MessageReaction[], deletes?: true, editMinutes?: number, blocks?: true, quotes?: true })
 
 /**
  * Shared by replies and messages: the channel is active, no send was refused
@@ -137,5 +137,5 @@ export function messageAvailability(context: EngineContext, channel: Availabilit
   if (!result.available) return result
   const sendsFiles = rules?.fileBytes || context.publicMedia
   return { ...result, ...(rules?.photo && sendsFiles ? { photo: rules.photo } : {}), ...(rules?.video && sendsFiles ? { video: rules.video } : {}), ...(rules?.audio && sendsFiles ? { audio: rules.audio } : {}), ...(rules?.document && sendsFiles ? { document: rules.document } : {}), ...(rules?.reactions && adapter?.reactToMessage ? { reactions: messageReactions } : {}),
-    ...(rules?.deletes && adapter?.deleteMessage ? { deletes: true as const } : {}), ...(rules?.editMinutes && adapter?.editMessage ? { editMinutes: rules.editMinutes } : {}), ...(rules?.quotes ? { quotes: true as const } : {}) }
+    ...(rules?.deletes && adapter?.deleteMessage ? { deletes: true as const } : {}), ...(rules?.editMinutes && adapter?.editMessage ? { editMinutes: rules.editMinutes } : {}), ...(rules?.blocks && adapter?.blockPerson ? { blocks: true as const } : {}), ...(rules?.quotes ? { quotes: true as const } : {}) }
 }

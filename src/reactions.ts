@@ -2,13 +2,14 @@ import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { channelTarget, readPublishing } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
+import { whileReachable } from './conversation-gate.js'
 import { windowOpenUntil } from './conversations.js'
 import { channels, conversations, directMessages, postResponses } from './db/schema.js'
 import { conflict, notFound } from './errors.js'
 import { dashboardIdentifier } from './exactly-once.js'
 import { log } from './log.js'
-import { windowOpenAt } from './messages.js'
-import { driverFor, failure, recordRefusal, refusal } from './moderation.js'
+import { personBlocked, windowOpenAt } from './messages.js'
+import { driverFor, failure, recordDone, recordRefusal, refusal, unconfirmed } from './moderation.js'
 import { messageReactions } from './platforms/types.js'
 import { likeAvailability, messageAvailability } from './reply-availability.js'
 
@@ -56,8 +57,13 @@ export async function setCommentLiked(context: EngineContext, organizationId: st
   return { response: { id: response.id, liked: input.liked } }
 }
 
+/** Not while the person is being blocked: a reaction reaches them too. */
 export async function setMessageReaction(context: EngineContext, organizationId: string, conversationId: string, messageId: string,
   input: z.infer<typeof messageReactionSchema>) {
+  return whileReachable(conversationId, () => react(context, organizationId, conversationId, messageId, input))
+}
+
+async function react(context: EngineContext, organizationId: string, conversationId: string, messageId: string, input: z.infer<typeof messageReactionSchema>) {
   const [row] = await context.db.select({ message: directMessages, conversation: conversations, channel: channels }).from(directMessages)
     .innerJoin(conversations, eq(conversations.id, directMessages.conversationId))
     .innerJoin(channels, eq(channels.id, directMessages.channelId))
@@ -73,6 +79,7 @@ export async function setMessageReaction(context: EngineContext, organizationId:
   const now = clock(context)
   if (input.reaction) {
     await refuseWhilePaused(context, organizationId, channel.id)
+    if (conversation.blockedAt) throw personBlocked()
     if (adapter.messageRules?.(channel.kind)?.window !== false && !windowOpenAt(conversation.lastInboundAt, now)) {
       throw conflict('outside_window', 'The person last wrote more than 24 hours ago', { windowOpenUntil: windowOpenUntil(conversation.lastInboundAt)?.toISOString() ?? null })
     }
@@ -88,7 +95,9 @@ export async function setMessageReaction(context: EngineContext, organizationId:
     if (outcome.code === 'recipient_unavailable') throw conflict('recipient_unavailable', 'The person cannot be reached')
     throw failure(outcome)
   }
-  await context.db.transaction(async transaction => {
+  const unsure = [input.reaction ? 'message.reaction_unconfirmed' : 'message.unreaction_unconfirmed', { directMessageId: message.id, conversationId, byUserId: input.byUserId }] as const
+  if (outcome.kind === 'uncertain') throw await unconfirmed(context, channel, outcome, ...unsure)
+  await recordDone(context, channel, ...unsure, async transaction => {
     await transaction.update(directMessages).set({ reaction: input.reaction }).where(eq(directMessages.id, message.id))
     // IDs only: never the message's text or the person.
     await recordEvent(transaction, { organizationId, kind: input.reaction ? 'message.reacted' : 'message.unreacted', channelId: channel.id,
