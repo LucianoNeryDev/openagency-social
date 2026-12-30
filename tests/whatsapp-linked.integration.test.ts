@@ -922,7 +922,7 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
       }
     }
 
-    it('is blocked also in a conversation that a message adds after the block\'s last look', async () => {
+    it('stays blocked, in one conversation, when a message under the other address comes after the block\'s last look', async () => {
       const { socket } = await link()
       socket.addresses = [phone, lid]
       await deliver(socket, message('Dal numero', named({ phone })))
@@ -935,7 +935,8 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
         await waiting(2)
       })
       await Promise.all(running)
-      expect(await marks()).toEqual({ [phone]: true, [lid]: true })
+      expect(await marks()).toEqual({ [phone]: true })
+      expect(await db.select().from(directMessages)).toHaveLength(2)
     })
 
     it('is blocked also in a conversation that a message is just adding', async () => {
@@ -1043,8 +1044,17 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
       expect(await doubts()).toEqual([])
       // It never can: what stands on WhatsApp is not told as something that did not happen.
       const broken = vi.spyOn(db, 'transaction').mockRejectedValue(new Error('Connection terminated'))
+      const unsure = { status: 503, code: 'platform_unavailable', detail: { unconfirmed: true } }
       try {
-        await expect(block(phone, false)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable', detail: { unconfirmed: true } })
+        await expect(block(phone, false)).rejects.toMatchObject(unsure)
+        expect(await doubts()).toEqual(['person.unblock_unconfirmed'])
+        // Not even that it is not known can be written down.
+        const mute = vi.spyOn(db, 'insert').mockImplementation(() => { throw new Error('Connection terminated') })
+        try {
+          await expect(block(phone, false)).rejects.toMatchObject(unsure)
+        } finally {
+          mute.mockRestore()
+        }
       } finally {
         broken.mockRestore()
       }
@@ -1096,7 +1106,7 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
 
     it('is found under each address once one message named both', async () => {
       const { socket } = await link()
-      for (const [text, customer] of [['Dal numero', { phone }], ['Con tutti e due', { userId: lid, phone }], ['Dal profilo', { userId: lid }]] as const) await deliver(socket, message(text, named(customer)))
+      for (const [text, customer] of [['Dal numero', { phone }], ['Dal profilo', { userId: lid }], ['Con tutti e due', { userId: lid, phone }]] as const) await deliver(socket, message(text, named(customer)))
       expect(await marks()).toEqual({ [phone]: false, [lid]: false })
       await block(phone)
       expect(await marks()).toEqual({ [phone]: true, [lid]: true })
@@ -1110,9 +1120,10 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
       await block(phone)
       await deliver(socket, { ...first, ...named({ userId: lid }) })
       expect(await marks()).toEqual({ [phone]: true })
-      // One it does not have, written before the block, does add it: blocked from the start.
+      // One it does not have, written before the block, comes to the same one: the block made both addresses known.
       await deliver(socket, { ...first, ...named({ userId: lid }) }, message('Prima', { ...named({ userId: lid }), sentAt: new Date(now.getTime() - 1_000) }))
-      expect(await marks()).toEqual({ [phone]: true, [lid]: true })
+      expect(await marks()).toEqual({ [phone]: true })
+      expect(await db.select().from(directMessages)).toHaveLength(2)
     })
 
     it('is told apart, refused by WhatsApp, from what nobody answered', async () => {

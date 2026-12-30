@@ -870,7 +870,8 @@ export const conversations = pgTable('conversations', {
   lastMessageAt: timestamp('last_message_at', { withTimezone: true }).notNull(),
   // When the person was blocked from here (src/person-block.ts); nothing is sent to them meanwhile.
   blockedAt: timestamp('blocked_at', { withTimezone: true }),
-  // Addresses known to be the same person's beside the two above (src/same-person.ts): a message named them together,
+  // Addresses known to be the same person's, the two above included once there are several (src/same-person.ts); none is
+  // forgotten when `participant_external_id` follows the newest message. A message named them together,
   // or WhatsApp's list did when they were blocked or unblocked from here.
   personAddresses: text('person_addresses').array(),
   createdAt: createdAt(),

@@ -715,6 +715,9 @@ export async function settleMessage(context: EngineContext, claimed: ClaimedMess
     } else if (outcome.kind === 'uncertain') {
       values = { state: 'uncertain', errorCode: outcome.code, errorDetail: safeErrorDetail(outcome.detail), reconciling: true, reconcileCount: 0, reconcileMisses: 0,
         notBefore: new Date(Math.max(now.getTime(), claimed.attemptedAt.getTime() + messageReconcileDelaysMs[0]!)) }
+    } else if (message.errorCode === 'person_blocked') {
+      // Marked by a block since the claim (`cancelForBlocked`): nothing left, and nothing will, even once they are unblocked.
+      values = { state: 'cancelled', errorCode: 'person_blocked', errorDetail: safeErrorDetail(outcome.detail), settledAt: now }
     } else if (outcome.retryable && message.attemptCount < maxMessageAttempts && now.getTime() - message.sendAt.getTime() < maxMessageLatenessMs) {
       values = { state: 'queued', errorCode: outcome.code, errorDetail: safeErrorDetail(outcome.detail),
         notBefore: new Date(now.getTime() + sendRetryDelayMs(message.attemptCount)) }
@@ -739,7 +742,7 @@ export async function settleMessage(context: EngineContext, claimed: ClaimedMess
         .where(eq(conversationChecks.channelId, message.channelId))
     }
     await recordEvent(transaction, { ...base, kind: `message.${values.state}`,
-      detail: outcome.kind === 'sent' ? { platformMessageId: outcome.externalId } : { code: outcome.code, detail: safeErrorDetail(outcome.detail) } })
+      detail: outcome.kind === 'sent' ? { platformMessageId: outcome.externalId } : { code: values.errorCode ?? outcome.code, detail: safeErrorDetail(outcome.detail) } })
     // A message a person already said was sent is not announced twice.
     if ((values.state === 'sent' || values.state === 'failed' || values.state === 'cancelled') && message.state !== values.state) await emitMessageOutcome(transaction, message.id, now)
     else if (values.state === 'uncertain') await queueControlEvent(transaction, 'messages.changed', message.organizationId, now)

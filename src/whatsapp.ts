@@ -14,7 +14,7 @@ import {
   parseWhatsAppNotification, verifyWhatsAppSignature, type WhatsAppChange, type WhatsAppCustomer, type WhatsAppInbound, type WhatsAppStatus,
 } from './platforms/whatsapp/webhook.js'
 import { messagesRetentionMs } from './retention.js'
-import { addressesOf, holdAddresses, holdPerson } from './same-person.js'
+import { addressesOf, holdAddresses, holdPerson, samePerson } from './same-person.js'
 import { emitWebhookEvents } from './webhooks.js'
 
 // WhatsApp, inbound side (ADR 0006). The control plane's public Meta webhook
@@ -77,11 +77,29 @@ export async function receiveWhatsAppNotification(context: EngineContext, body: 
   return result
 }
 
-/** The stored conversation with this person: by business-scoped user ID, else by phone number (the key before Meta gave one). */
+/** The stored conversation with this person, also under an address only an earlier message named with the one it has. */
 export async function findConversation(executor: Executor, channelId: string, customer: WhatsAppCustomer) {
-  const keys = [customer.userId, customer.phone].filter((value): value is string => Boolean(value))
-  const rows = await executor.select().from(conversations).where(and(eq(conversations.channelId, channelId), inArray(conversations.externalId, keys)))
-  return rows.find(row => row.externalId === customer.userId) ?? rows[0] ?? null
+  // The one kept under the address that decides is the answer whatever else is known: the usual case, by the index.
+  const [own] = await executor.select().from(conversations).where(and(eq(conversations.channelId, channelId), eq(conversations.externalId, (customer.userId ?? customer.phone)!))).limit(1)
+  return own ?? conversationOf(await samePerson(executor, channelId, [customer.userId, customer.phone]), customer)
+}
+
+/**
+ * Which of a person's conversations is meant: the one kept under their
+ * business-scoped user ID, else one that knows that ID, else the one kept
+ * under their phone number (the key before Meta gave an ID). One that only
+ * knows the phone number counts when the message names no ID: numbers change
+ * hands, and with an ID of its own it may be somebody else. For a block the
+ * two still count as one person (`bringTogether`): it is asked for by number.
+ */
+function conversationOf<Row extends typeof conversations.$inferSelect>(rows: Row[], { userId, phone }: WhatsAppCustomer): Row | null {
+  const newestFirst = [...rows].sort((a, b) => (b.lastMessageAt?.getTime() ?? 0) - (a.lastMessageAt?.getTime() ?? 0) || a.id.localeCompare(b.id))
+  const under = (address: string | null) => address ? newestFirst.find(row => row.externalId === address) : undefined
+  const knowing = (address: string | null) => {
+    const those = address ? newestFirst.filter(row => addressesOf(row).includes(address)) : []
+    return those.find(row => row.externalId === phone) ?? those[0]
+  }
+  return under(userId) ?? knowing(userId) ?? under(phone) ?? (userId ? undefined : knowing(phone)) ?? null
 }
 
 /**
@@ -111,7 +129,7 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
       const named = [customer.userId, customer.phone].filter((address): address is string => Boolean(address))
       await holdAddresses(transaction, channel.id, named)
       const theirs = await holdPerson(transaction, channel.id, named)
-      const existing = await findConversation(transaction, channel.id, customer)
+      const existing = conversationOf(theirs, customer)
       // Blocked in one of them is blocked in all, also in one that only this message shows to be theirs.
       const blockedSince = theirs.reduce<Date | null>((latest, { blockedAt }) => blockedAt && (!latest || blockedAt > latest) ? blockedAt : latest, null)
       // Told again, under another of their addresses, of messages it has: no conversation is made for nothing.
@@ -142,7 +160,7 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
       // Whoever is blocked cannot write: they were unblocked on the phone, or in WhatsApp's own tools.
       // A minute's margin: WhatsApp's clock is not ours, and one written just before the block can come just after it.
       const blockedAt = blockedSince && (!latest || blockedSince.getTime() + blockMarginMs >= latest.getTime()) ? blockedSince : null
-      const moved = await bringTogether(transaction, [conversation!, ...theirs.filter(row => row.id !== conversation!.id)], { named, blockedAt }, now)
+      const moved = await bringTogether(transaction, existing ? theirs : [conversation!, ...theirs], { named, blockedAt }, now)
       if (!latest) {
         if (moved) await queueControlEvent(transaction, 'messages.changed', channel.organizationId, now)
         return 0
@@ -165,17 +183,19 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
 }
 
 /**
- * Makes the person's conversations agree: each keeps the addresses the message
- * named together, unless it says them already, so that a later message under
- * any one of them, or a block, finds them all; and each is blocked or not as
- * the others. What waited in one that is blocked only now is cancelled for good
+ * Makes the person's conversations agree: each keeps for good the addresses it
+ * had and those the message named together, so that a later message under any
+ * one of them, or a block, finds them all, whatever became of the address it
+ * is answered at (`participantExternalId`, always the newest message's); and
+ * each is blocked or not as the others. What waited in one that is blocked only now is cancelled for good
  * with it, as when the block itself reaches it. True when a block came or went.
  */
 async function bringTogether(transaction: Transaction, theirs: (typeof conversations.$inferSelect)[], says: { named: string[], blockedAt: Date | null }, now: Date) {
   for (const row of theirs) {
-    const known = addressesOf(row)
-    if (says.named.every(address => known.includes(address))) continue
-    await transaction.update(conversations).set({ personAddresses: [...new Set([...row.personAddresses ?? [], ...says.named])].sort() }).where(eq(conversations.id, row.id))
+    const kept = [row.externalId, ...row.personAddresses ?? []]
+    const all = [...new Set([...addressesOf(row), ...says.named])].sort()
+    if (all.every(address => kept.includes(address))) continue
+    await transaction.update(conversations).set({ personAddresses: all }).where(eq(conversations.id, row.id))
   }
   const moved = theirs.filter(row => row.blockedAt?.getTime() !== says.blockedAt?.getTime())
   if (!moved.length) return false

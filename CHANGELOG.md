@@ -12,7 +12,8 @@
   conversation, `messages.blocks` on a channel; nothing new is sent to a blocked person
   (`409 person_blocked`), and what waited for them is cancelled, even if they are unblocked a
   moment later, in every conversation that reaches them, also one that only a late message
-  shows to be theirs. Meta may refuse to unblock on a
+  shows to be theirs. Two addresses one message named together stay known: a person who then
+  writes under either comes to the conversation they have. Meta may refuse to unblock on a
   business number (`409 unblock_refused`).
   Migration `0069_blocked_people` (two columns). Not yet tried on a live account.
 - **What a linked WhatsApp account sends counts as sent once WhatsApp's server took it**, not

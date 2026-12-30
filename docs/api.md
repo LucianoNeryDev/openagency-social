@@ -2235,8 +2235,11 @@ WhatsApp's private ID, from before a message named both. A block or an unblock i
 every conversation that reaches the same person: those that name the same address, and for
 a linked account those that WhatsApp's own list of who is who puts together, asked for each
 time. Two addresses that a message, or that list, once named together are kept with the
-conversations. All of them get the `blockedAt`, what waits in any of
-them is cancelled, and what is leaving from any of them is waited for. A message that adds
+conversations, also when a later message names only one: it comes to the conversation that
+knows it, and adds none. Only a message that names a private ID no conversation knows adds
+one, even under a known number, since numbers change hands. All of them get the `blockedAt`, what waits in any of
+them is cancelled, and what is leaving from any of them is waited for; should that fail, it is not
+tried again, even once the person is unblocked. A message that adds
 another conversation of theirs, even as the block goes through, finds it blocked too: WhatsApp
 is asked once, and what it did stands for all of them. A message told again under another
 address adds no conversation. When only a late message shows that another conversation is

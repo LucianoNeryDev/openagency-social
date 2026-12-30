@@ -17,7 +17,7 @@ import {
   channels, controlEvents, conversationChecks, conversations, directMessages, events, inboundDrafts, outgoingMessages, providerApps, webhookDeliveries,
 } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
-import { listOutgoingMessages, messageDigest, messageRequestKey, runMessages, submitMessage, type MessageSubmission } from '../src/messages.js'
+import { claimNextMessage, listOutgoingMessages, messageDigest, messageRequestKey, runMessages, settleMessage, submitMessage, type MessageSubmission } from '../src/messages.js'
 import { setPersonBlocked } from '../src/person-block.js'
 import { WhatsAppAdapter } from '../src/platforms/whatsapp/adapter.js'
 import { createWebhook } from '../src/webhooks.js'
@@ -328,12 +328,70 @@ describe.skipIf(!required)('WhatsApp on PostgreSQL 17', { timeout: 60_000 }, () 
   it('blocks a person under their number and the ID that one message named beside it', async () => {
     await connect()
     await receive(inbound('Dal numero', { user: null }))
-    await receive(inbound('Con tutti e due'))
     await receive(inbound('Dal profilo', { from: null }))
+    await receive(inbound('Con tutti e due'))
     const rows = await db.select().from(conversations)
     expect(rows.map(row => row.externalId).sort()).toEqual([phone, userId].sort())
     await setPersonBlocked(context, org, rows.find(row => row.externalId === phone)!.id, { blocked: true, byUserId: 'u1' })
     expect((await db.select().from(conversations)).map(row => row.blockedAt)).toEqual([now, now])
+  })
+
+  it.each([['kept since', false], ['from before addresses were kept', true]])('keeps both addresses of a person who then writes under one at a time (%s)', async (_name, before) => {
+    await connect()
+    await receive(inbound('Con tutti e due'))
+    if (before) await db.update(conversations).set({ personAddresses: null })
+    advance(minute)
+    // The answer goes to the ID now; the number is not forgotten with it.
+    await receive(inbound('Dal profilo', { from: null }))
+    expect(await db.select().from(conversations)).toMatchObject([{ externalId: userId, participantExternalId: userId, personAddresses: [phone, userId].sort() }])
+    advance(minute)
+    await receive(inbound('Dal numero', { user: null }))
+    const rows = await db.select().from(conversations)
+    expect(rows).toMatchObject([{ externalId: userId, participantExternalId: phone }])
+    expect(await db.select().from(directMessages)).toHaveLength(3)
+    await setPersonBlocked(context, org, rows[0]!.id, { blocked: true, byUserId: 'u1' })
+    expect(await db.select().from(conversations)).toMatchObject([{ blockedAt: now }])
+  })
+
+  it('does not put somebody else\'s messages in the conversation of who had the number before', async () => {
+    await connect()
+    await receive(inbound('Con tutti e due'))
+    advance(minute)
+    await receive(inbound('Numero nuovo', { user: 'IT.77', name: 'Anna' }))
+    expect((await db.select().from(conversations)).map(row => [row.externalId, row.participantName]).sort()).toEqual([[userId, 'Mario Rossi'], ['IT.77', 'Anna']].sort())
+  })
+
+  it('never sends again what a block found leaving, when that try fails and the person is unblocked', async () => {
+    await connect()
+    await receive(inbound('Dal numero', { user: null }))
+    await receive(inbound('Dal profilo', { from: null }))
+    const rows = await db.select().from(conversations)
+    const [theirs, other] = [phone, userId].map(address => rows.find(row => row.externalId === address)!.id)
+    const block = (blocked: boolean) => setPersonBlocked(context, org, theirs!, { blocked, byUserId: 'u1' })
+    await block(true)
+    const { message } = await submitMessage(context, org, messageFor(other!))
+    const claimed = (await claimNextMessage(context))!
+    expect(claimed.id).toBe(message.id)
+    // On its way to Meta when a late message says that both conversations are one person's.
+    await receive(inbound('Tardi', { at: new Date(now.getTime() - 1_000) }))
+    expect(await outgoing(message.id!)).toMatchObject({ state: 'sending', errorCode: 'person_blocked' })
+    await settleMessage(context, claimed, { kind: 'failed', retryable: true, code: 'rate_limited', detail: 'Meta 130429' })
+    expect(await outgoing(message.id!)).toMatchObject({ state: 'cancelled', errorCode: 'person_blocked', settledAt: now })
+    await block(false)
+    advance(hour)
+    await runMessages(context)
+    expect(api.sent).toEqual([])
+  })
+
+  it.each([['sent', { kind: 'sent', externalId: 'wamid.OUT' }], ['uncertain', { kind: 'uncertain', code: 'response_lost', detail: 'No answer' }]] as const)('says a message is %s when it is, also when a block found it leaving', async (state, outcome) => {
+    await connect()
+    await receive(inbound('Dal numero'))
+    const { id } = (await db.select().from(conversations))[0]!
+    const { message } = await submitMessage(context, org, messageFor(id))
+    const claimed = (await claimNextMessage(context))!
+    await setPersonBlocked(context, org, id, { blocked: true, byUserId: 'u1' })
+    await settleMessage(context, claimed, outcome)
+    expect(await outgoing(message.id!)).toMatchObject({ state })
   })
 
   it('settles an uncertain send from its status report, without reading the platform', async () => {
