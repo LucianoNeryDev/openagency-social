@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **A linked WhatsApp account answers at any time**, as on the phone: the 24-hour window is a
+  rule of Meta's API and now applies to business numbers only
+  ([ADR 0007](docs/adr/0007-whatsapp-linked-devices.md)). Its conversations carry
+  `window: false`. Automatic answers keep to the 24 hours, checked again just before they leave.
+- **A person who writes on WhatsApp can be blocked**, and unblocked: `PUT
+  …/conversations/:conversation/blocked` ([docs](docs/api.md#blocking-a-person)), on linked
+  accounts and, for who wrote in the last 24 hours, on business numbers. `blockedAt` on a
+  conversation, `messages.blocks` on a channel; nothing new is sent to a blocked person
+  (`409 person_blocked`), and what waited for them is cancelled, even if they are unblocked a
+  moment later, in every conversation that reaches them, also one that only a late message
+  shows to be theirs. Two addresses one message named together stay known: a person who then
+  writes under either comes to the conversation they have. Somebody else who gets their number
+  has a conversation of their own, unless the earlier one never saw a private ID. Meta may refuse to unblock on a
+  business number (`409 unblock_refused`).
+  Migration `0069_blocked_people` (two columns). Not yet tried on a live account.
+- **What a linked WhatsApp account sends counts as sent once WhatsApp's server took it**, not
+  once it was written to the connection: refused by the server it fails (`rejected`), and
+  without an answer it is uncertain until the other phone says that it came, or the server
+  that it refused it. A reaction, a
+  correction, a deletion or a block that got no answer says so (`503` with
+  `detail.unconfirmed`), instead of passing for one that did not happen; so do those of the
+  other platforms' direct messages.
 - **Telegram**: an album stays one post when its copy in the discussion group is told first;
   comments come back at once, not up to a day later, after another program stopped taking the
   bot's messages; a chat Telegram refuses to tell about no longer holds up the bot's other messages.

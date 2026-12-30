@@ -16,6 +16,7 @@ import { answerInviteSchema } from '../collaboration-invites.js'
 import { deleteMentionAnswerSchema, mentionAnswerSchema } from '../mention-answers.js'
 import { mentionRepostSchema } from '../mention-reposts.js'
 import { deleteMessageSchema, editMessageSchema } from '../message-changes.js'
+import { blockPersonSchema } from '../person-block.js'
 import { likeCommentSchema, messageReactionSchema } from '../reactions.js'
 import { deleteReplySchema, editReplySchema, hideCommentSchema } from '../moderation.js'
 import { webhookCreateSchema, webhookUpdateSchema } from '../webhooks.js'
@@ -131,6 +132,8 @@ export const operations: Operation[] = [
     summary: 'Delete for everyone a message the account sent', body: deleteMessageSchema },
   { method: 'post', path: '/v1/tenants/:org/conversations/:conversation/messages/:message/edit', tag: 'Direct messages',
     summary: 'Change the text of a message the account sent', body: editMessageSchema },
+  { method: 'put', path: '/v1/tenants/:org/conversations/:conversation/blocked', tag: 'Direct messages',
+    summary: 'Block the person of a conversation, or let them write again', body: blockPersonSchema },
   { method: 'get', path: '/v1/tenants/:org/conversations/:conversation/messages/:message/attachments/:index', tag: 'Direct messages',
     summary: 'A received attachment\'s bytes, read from the platform', produces: 'application/octet-stream' },
   { method: 'post', path: '/v1/tenants/:org/messages', tag: 'Direct messages', summary: 'Submit an approved direct message', body: messageSubmissionSchema, status: 201, repeat: 200 },

@@ -1,14 +1,15 @@
 import { z } from 'zod'
 import type { ChannelKind } from '../../db/schema.js'
+import { redactText } from '../../crypto/redact.js'
 import { EngineError, invalid } from '../../errors.js'
 import { guardRateLimit, rateLimited } from '../meta/classify.js'
-import { GraphClient, GraphError, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
+import { appSecretProof, GraphClient, GraphError, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
 import { byteLimit } from '../meta/media.js'
 import { reactionRefusal } from '../meta/messages.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from '../meta/token-expiry.js'
 import { h264 } from '../video.js'
 import type {
-  ChannelLimits, ChannelTarget, ConnectedAccount, FindReplyOutcome, DeleteMessageInput, DeleteMessageOutcome, EditMessageInput, EditMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, MessageRules, MessageVideoRules, PlatformAdapter,
+  ChannelLimits, ChannelTarget, ConnectedAccount, FindReplyOutcome, BlockPersonInput, BlockPersonOutcome, DeleteMessageInput, DeleteMessageOutcome, EditMessageInput, EditMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, PersonAddressesInput, MessageRules, MessageVideoRules, PlatformAdapter,
   PublishOutcome, ReconcileOutcome, ResolvedProviderApp, SendMessageInput, SendMessageOutcome,
 } from '../types.js'
 import { bsuidPattern, waIdPattern, whatsappErrorCode } from './webhook.js'
@@ -36,10 +37,11 @@ const whatsappVideo: MessageVideoRules = { mimeTypes: ['video/mp4'], maxBytes: 1
 const whatsappDocument = { mimeTypes: ['application/pdf'], maxBytes: 25 * 1024 * 1024 }
 /** An M4A plays in the chat as a sound; the round voice message would have to be Opus in an Ogg file. */
 const whatsappAudio = { mimeTypes: ['audio/mp4'], maxBytes: 16 * 1024 * 1024 }
-const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: whatsappPhoto, video: whatsappVideo, audio: whatsappAudio, document: whatsappDocument, reactions: true, quotes: true }
+const whatsappMessageRules: MessageRules = { ...whatsappTextRules, photo: whatsappPhoto, video: whatsappVideo, audio: whatsappAudio, document: whatsappDocument, reactions: true, blocks: true, quotes: true }
 
 /** A linked account holds no permissions: the linked device can message or it is gone. */
-const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device', photo: whatsappPhoto, video: whatsappVideo, audio: whatsappAudio, document: whatsappDocument, fileBytes: true, quotes: true }
+// A person answers from a linked account at any time, as on the phone: the 24 hours are the Cloud API's (docs/adr/0007).
+const linkedMessageRules: MessageRules = { ...whatsappTextRules, permission: 'linked_device', window: false, automaticWindow: true, photo: whatsappPhoto, video: whatsappVideo, audio: whatsappAudio, document: whatsappDocument, fileBytes: true, quotes: true }
 
 /** WhatsApp lets a message be edited for 15 minutes; later the other phone would keep the first text without a word. */
 const linkedEditMinutes = 15
@@ -61,6 +63,11 @@ const numberSchema = z.object({
 })
 const numbersSchema = z.object({ data: z.array(numberSchema).max(maxNumbersPerAccount) })
 const sentSchema = z.object({ messages: z.array(z.object({ id: z.string().min(1).max(400) })).min(1) })
+/** Meta takes many people at once and says of each how it went. */
+const blockedPersonSchema = z.object({ input: z.string().max(200).optional(), wa_id: z.string().max(200).optional(), user_id: z.string().max(200).optional() })
+const blockedSchema = z.object({ block_users: z.object({ added_users: z.array(blockedPersonSchema).max(10).optional(), removed_users: z.array(blockedPersonSchema).max(10).optional(), failed_users: z.array(blockedPersonSchema.extend({
+  errors: z.array(z.object({ code: z.number().optional(), message: z.string().max(1_000).optional() })).max(20).optional(),
+})).max(10).optional() }).optional() })
 const mediaInfoSchema = z.object({ url: z.url(), mime_type: z.string().max(200).optional(), file_size: z.union([z.number(), z.string()]).optional() })
 
 /** Meta serves media from its CDN; the token goes to nothing else. */
@@ -114,13 +121,15 @@ export class WhatsAppAdapter implements PlatformAdapter {
   private readonly graph: GraphClient
   private readonly fetcher: typeof fetch
 
-  /** `sendLinked`, `reactLinked`, `deleteLinked`, `editLinked` and `downloadLinked` act from an account linked by QR code (src/whatsapp-links.ts), which has no provider app. */
+  /** `sendLinked`, `reactLinked`, `deleteLinked`, `editLinked`, `blockLinked`, `addressesLinked` and `downloadLinked` act from an account linked by QR code (src/whatsapp-links.ts), which has no provider app. */
   constructor(private readonly options: GraphOptions & {
     redirectUri: string
     sendLinked?: (input: SendMessageInput) => Promise<SendMessageOutcome>
     reactLinked?: (input: MessageReactionInput) => Promise<MessageReactionOutcome>
     deleteLinked?: (input: DeleteMessageInput) => Promise<DeleteMessageOutcome>
     editLinked?: (input: EditMessageInput) => Promise<EditMessageOutcome>
+    blockLinked?: (input: BlockPersonInput) => Promise<BlockPersonOutcome>
+    addressesLinked?: (input: PersonAddressesInput) => Promise<string[]>
     downloadLinked?: (input: MediaDownloadInput) => Promise<MediaDownloadResult>
   }) {
     this.graph = new GraphClient(options)
@@ -249,7 +258,7 @@ export class WhatsAppAdapter implements PlatformAdapter {
 
   messageRules(kind: ChannelKind): MessageRules | null {
     if (kind === 'whatsapp_linked') {
-      return this.options.sendLinked ? { ...linkedMessageRules, ...(this.options.reactLinked ? { reactions: true } : {}), ...(this.options.deleteLinked ? { deletes: true } : {}), ...(this.options.editLinked ? { editMinutes: linkedEditMinutes } : {}) } : null
+      return this.options.sendLinked ? { ...linkedMessageRules, ...(this.options.reactLinked ? { reactions: true } : {}), ...(this.options.deleteLinked ? { deletes: true } : {}), ...(this.options.editLinked ? { editMinutes: linkedEditMinutes } : {}), ...(this.options.blockLinked ? { blocks: true } : {}) } : null
     }
     return kind === 'whatsapp_number' ? whatsappMessageRules : null
   }
@@ -328,6 +337,55 @@ export class WhatsAppAdapter implements PlatformAdapter {
   async editMessage(_app: ResolvedProviderApp | null, input: EditMessageInput): Promise<EditMessageOutcome> {
     if (input.channel.kind === 'whatsapp_linked' && this.options.editLinked) return this.options.editLinked(input)
     return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+  }
+
+  /**
+   * `POST` and `DELETE /{phone-number-id}/block_users`
+   * (https://developers.facebook.com/documentation/business-messaging/whatsapp/block-users,
+   * read 2026-12-29): only a person who wrote in the last 24 hours can be blocked,
+   * and Meta's own example refuses an unblock for the same reason (131047).
+   * Done only when the answer names the person asked about. A refusal says why
+   * for each person in `block_users.failed_users`, beside a general `error`
+   * (139100); the page gives no HTTP status, so both are read with any. An
+   * answer that says neither, a lost one and one that cannot be read leave it
+   * uncertain: the person may be blocked.
+   */
+  async blockPerson(app: ResolvedProviderApp | null, input: BlockPersonInput): Promise<BlockPersonOutcome> {
+    if (input.channel.kind === 'whatsapp_linked' && this.options.blockLinked) return this.options.blockLinked(input)
+    const recipient = recipientField(input.recipientExternalId)
+    if (!app || input.channel.kind !== 'whatsapp_number' || !recipient) return { kind: 'failed', retryable: false, code: 'not_supported', detail: input.channel.kind }
+    const secrets = [input.token, app.secret, appSecretProof(input.token, app.secret)]
+    const asked = 'to' in recipient ? recipient.to : recipient.recipient
+    const names = (person: z.infer<typeof blockedPersonSchema>) => [person.wa_id, person.user_id, person.input?.replace(/^\+/, '')].includes(asked)
+    /** What the answer says of this person; null when it says nothing. */
+    const told = (result: z.infer<typeof blockedSchema>['block_users']): BlockPersonOutcome | null => {
+      const byName = result?.failed_users?.find(names)
+      if (!byName && (input.blocked ? result?.added_users : result?.removed_users)?.some(names)) return { kind: 'done' }
+      // Only one person is asked about: an entry that names nobody is about them, unless another names them.
+      const failed = byName ?? result?.failed_users?.find(person => !(person.input ?? person.wa_id ?? person.user_id))
+      if (!failed) return null
+      const { code = 0, message = '' } = failed.errors?.[0] ?? {}
+      // Meta's own words, without what the request carried.
+      const detail = redactText(`Meta ${code}: ${message}`, secrets).slice(0, 500)
+      if (code === 131047) return { kind: 'failed', retryable: false, code: 'outside_window', platformCode: code, detail }
+      return { kind: 'failed', retryable: [130429, 131000, 139103].includes(code), code: 'rejected', platformCode: code, detail }
+    }
+    let errorBody: unknown
+    try {
+      const { block_users: result } = blockedSchema.parse(await this.graph.request(input.blocked ? 'POST' : 'DELETE', `/${input.channel.externalId}/block_users`, { token: input.token, appSecret: app.secret,
+        onErrorBody: (payload) => { errorBody = payload },
+        json: { messaging_product: 'whatsapp', block_users: ['to' in recipient ? { user: recipient.to } : { user_id: recipient.recipient }] } }))
+      return told(result) ?? { kind: 'uncertain', code: 'unconfirmed', detail: 'Meta did not say that it was done' }
+    } catch (error) {
+      const said = told(blockedSchema.safeParse(errorBody).data?.block_users)
+      if (said?.kind === 'done') return { kind: 'uncertain', code: 'unconfirmed', detail: 'Meta answered with an error, and that it was done' }
+      return said ?? reactionRefusal(classifyWhatsAppSend(error))
+    }
+  }
+
+  /** A linked account's own list of who is who; Meta tells it with each message, which the conversation keeps. */
+  async personAddresses(input: PersonAddressesInput): Promise<string[]> {
+    return input.channel.kind === 'whatsapp_linked' && this.options.addressesLinked ? this.options.addressesLinked(input) : []
   }
 
   /** `GET /{media-id}` for a short-lived URL, then the bytes from Meta's CDN with the same token. */

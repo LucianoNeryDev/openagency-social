@@ -1910,7 +1910,9 @@ configuration (with `pages_read_engagement` and `pages_manage_metadata`, or
 "Allow access to messages" setting, and Advanced Access (Business
 Verification and App Review) before people without a role on the app can be
 read or answered. A person can be answered only within 24 hours of their last
-message.
+message; that is Meta's rule for its APIs, so from a linked WhatsApp account, like
+Bluesky, Telegram and the browser accounts, a person answers at any time. Its
+automatic answers keep to the 24 hours.
 
 ### Reading
 
@@ -1946,7 +1948,7 @@ A conversation: `{id, channelId, platform, participant: {name, username,
 phone?}, lastMessageAt, lastInboundAt, windowOpenUntil, window?, lastMessage:
 {direction, text, sentAt, personReaction?, deletedAt?} | null}`. `platform` is `messenger`, `instagram`,
 `whatsapp`, `tiktok`, `linkedin`, `threads`, `pinterest`, `reddit`, `bluesky` or `telegram`
-(the last seven with `window: false`); Messenger gives a name, Instagram a username, WhatsApp the
+(the last seven, and a linked WhatsApp account's, with `window: false`); Messenger gives a name, Instagram a username, WhatsApp the
 profile name, a username when the person has one, and `phone` (`+<digits>`)
 when Meta gives the number. `windowOpenUntil` is `lastInboundAt` plus 24
 hours, or null when the person never wrote.
@@ -2074,7 +2076,7 @@ Refusals of a submission: `400 text_too_long` (`detail.maxLength`,
 `request_key_mismatch`, `invalid_send_at`; `404 not_found` (the
 conversation); `409 missing_permission` (`detail.permission`), `paused`,
 `channel_inactive`, `not_supported`, `recipient_unknown` (the platform named
-nobody to answer), `outside_window` (the person's last message is more than
+nobody to answer), `person_blocked` ([blocked](#blocking-a-person) from here), `outside_window` (the person's last message is more than
 24 hours before `sendAt`; `detail.windowOpenUntil`), `rate_limited` (60 an
 hour per channel), `daily_limit` (500 a day per channel), `revision_conflict`,
 `too_late`, and the `guard_*` codes of an automatic send. On WhatsApp,
@@ -2083,8 +2085,9 @@ approved template may be sent then, which the engine does not do.
 
 States, retries, the sweep and resolution work as for replies: the worker
 claims a due message and checks the claim just before the one request; a
-paused tenant or channel, or an automatic send whose guards no longer pass
-(the `guard_*` code), cancels it, an inactive channel, more than an hour
+paused tenant or channel, a person [blocked](#blocking-a-person) meanwhile
+(`person_blocked`), or an automatic send whose guards no longer pass (the
+`guard_*` code), cancels it, an inactive channel, more than an hour
 past `sendAt` or a window closed by then fails it. A request that never left
 (never a failed request to Meta), or a platform rate limit, is tried again
 after 1, 2 and 4 minutes. A lost answer, a network failure, a timeout or a
@@ -2112,11 +2115,13 @@ one the account put in the app stays when it is not among these six. A channel
 that can lists them in `messages.reactions`. Browser accounts cannot yet.
 
 A message holds one reaction of the account's, so asking twice changes
-nothing: no request key, and `503 platform_unavailable` can be asked again.
-Refusals are `409`: `own_message`, `outside_window` (24 hours from the
+nothing: no request key, and `503 platform_unavailable` can be asked again
+([`detail.unconfirmed`](#a-change-nobody-confirmed): it may be there already).
+Refusals are `409`: `own_message`, `person_blocked`, `outside_window` (24 hours from the
 person's last message, as for a message), `paused`, `recipient_unknown`,
 `recipient_unavailable`, `missing_permission`, `channel_inactive`,
-`not_supported`, `platform_refused`; taking one away is not stopped by a pause.
+`not_supported`, `platform_refused`; taking one away is stopped by neither a pause
+nor a block.
 `reaction` on a stored message is what was last done here, never one put in
 the platform's app. The event log records `message.reacted` and
 `message.unreacted` with IDs only.
@@ -2148,7 +2153,8 @@ from the phone: `{message: {id, deletedAt}}`. Linked WhatsApp accounts and
 Telegram channels only (channels say `messages.deletes`); no official API of Meta's takes a direct
 message back. The stored text goes, and with it what the answer taught;
 the outgoing message stays `sent`. Asking twice changes nothing, and `503
-platform_unavailable` can be asked again. Refusals are `409`:
+platform_unavailable` can be asked again ([`detail.unconfirmed`](#a-change-nobody-confirmed)).
+Refusals are `409`:
 `not_own_message`, `too_late` (two days after it was sent: WhatsApp would
 leave it on the other phone), `recipient_unknown`, `channel_inactive`,
 `not_supported`.
@@ -2162,7 +2168,7 @@ approved, and what the answer taught is forgotten. The same text twice is the
 same as once, so a `503` can be asked again; it is also the answer while the
 message is already being changed. A message that quoted another may lose the
 quote on the other phone. Refusals are those above, with
-`too_late` after that time, `message_gone` for a deleted one, `not_text` for a
+`too_late` after that time, `person_blocked`, `message_gone` for a deleted one, `not_text` for a
 photo or another file, `platform_refused` (on Telegram, a message another
 administrator wrote) and `400 text_too_long`.
 
@@ -2173,6 +2179,89 @@ automatic answer to a message changed since its draft is refused
 (`guard_superseded`), and a deleted message gets none. The event log records
 `message.deleted`, `message.edited`, `message.edited_on_platform` and
 `message.deleted_on_platform` with IDs only.
+
+#### A change nobody confirmed
+
+A reaction, a deletion or a correction of a direct message, or a block, may reach the
+platform and get no answer that says what came of it: a linked WhatsApp account's
+connection ended or ten seconds passed, an answer was lost or could not be read, Meta failed
+in the middle (a 5xx), or its answer did not name the person. It may stand
+there, so it is not told as something that did not happen: the
+answer is `503 platform_unavailable` with `detail: {unconfirmed: true}`, nothing changes
+here, and the event log records it with IDs only (`message.reaction_unconfirmed`,
+`message.unreaction_unconfirmed`, `message.deletion_unconfirmed`,
+`message.edit_unconfirmed`, `person.block_unconfirmed`, `person.unblock_unconfirmed`).
+Asking again is safe, and settles it. Without `unconfirmed` nothing changed there. What the
+platform did confirm is recorded here even when the database gives up at first: it is tried
+again for some seconds, and only then told in the same way.
+
+### Blocking a person
+
+`PUT /v1/tenants/:org/conversations/:conversation/blocked` (`{blocked,
+byUserId}`) blocks the person of a conversation, as on the phone, or lets them
+write again: `{conversation: {id, blockedAt}}`. WhatsApp only, business numbers
+and linked accounts (channels say `messages.blocks`). They can no longer write
+to the account.
+
+A conversation has `blockedAt` while its person is blocked from here. Nothing new
+is sent to them meanwhile: a message, a reaction and a correction are refused
+with `409 person_blocked`, and a message already waiting is `cancelled` with that
+code as the block goes through: it does not leave even if they are unblocked a moment
+later, nor does one the worker had already claimed (`sending` until it is `cancelled`; one
+whose worker vanished stays `uncertain`, since it may have reached them). A block waits up to five seconds for what is already on its way to them, and
+answers `503` when that takes longer. What a linked account gave up on while WhatsApp's
+library was still preparing it (30 seconds for a message, 10 for a reaction or a correction)
+is never written afterwards: the last look, also at the 24 hours of an automatic answer, is
+in the same turn as the write. Such a message is tried again (`unreachable`); one that was
+written counts as `sent` once WhatsApp's server says that it took it, is `failed` with
+`rejected` when the server refuses it, even late, and `uncertain` when no answer comes. A sent message can still be deleted for everyone, and a reaction taken
+back. The list is WhatsApp's: somebody blocked on the phone is not marked here,
+and a message written more than a minute after `blockedAt` clears it, since they
+must have been unblocked elsewhere (the minute is for clocks that disagree and
+messages under way).
+
+One person can have two conversations on a channel, under their phone number and under
+WhatsApp's private ID, from before a message named both. A block or an unblock is about
+every conversation that reaches the same person: those that name the same address, and for
+a linked account those that WhatsApp's own list of who is who puts together, asked for each
+time. Two addresses that a message, or that list, once named together are kept with the
+conversations, also when a later message names only one: it comes to the conversation that
+knows it, and adds none. All of them get the `blockedAt`, what waits in any of
+them is cancelled, and what is leaving from any of them is waited for; should that fail, it is not
+tried again, even once the person is unblocked. A message that adds
+another conversation of theirs, even as the block goes through, finds it blocked too: WhatsApp
+is asked once, and what it did stands for all of them. A message told again under another
+address adds no conversation. When only a late message shows that another conversation is
+theirs, that one is blocked too, and what waited in it is cancelled just the same. A message that clears the block clears it in all, whichever
+address it names.
+
+Whose a conversation is, only the private ID says. When somebody else gets a phone number,
+their messages with another ID go to a conversation of their own, not to the earlier one; a
+message that names the number alone goes to whoever wrote from it last. An earlier
+conversation that never saw a private ID cannot be told apart: the first ID that writes from
+its number takes it over, as the same person's would. For a block, which is asked for by number, the two conversations stay tied
+while they are kept.
+
+A business number can block only a person who wrote in the last 24 hours
+(`409 outside_window`). Unblocking may be refused for the same reason: Meta states no
+limit for it, but its own example refuses one with 131047, and says nothing of what to
+do then. That is `409 unblock_refused`, with Meta's code and words in
+`detail.platformDetail`; the person stays blocked, and cannot write to open the 24 hours
+again. Meta's own trouble (139103, or a rate limit, 130429) is a `503` instead. The reason is read from
+what Meta says of that person (`failed_users`), whatever the HTTP status. The log keeps the
+codes, not the words, which may name the person. A linked account has neither limit; when
+WhatsApp's server refuses there, it is `409 platform_refused`, or a `503` without
+`unconfirmed` when it has trouble of its own. A block counts as done only when Meta's answer
+names the person; one that names nobody leaves it unconfirmed. Asking twice changes
+nothing, so a `503` can be asked again ([`detail.unconfirmed`](#a-change-nobody-confirmed): it
+may stand on WhatsApp already); it is also the answer while the same
+person is being blocked or unblocked. Other refusals are `recipient_unknown`,
+`missing_permission`, `channel_inactive`, `platform_refused` and `not_supported`.
+The event log records `person.blocked` and `person.unblocked` with IDs only.
+Not yet tried on a live account.
+
+Telegram has nothing with which a bot blocks a person who writes to it. Messenger
+and Instagram are left out: Meta's page on it could not be read.
 
 ### WhatsApp
 

@@ -46,6 +46,7 @@ import { answerMention, deleteMentionAnswer, deleteMentionAnswerSchema, mentionA
 import { mentionRepostSchema, repostMention } from '../mention-reposts.js'
 import { getConversation, listConversationMessages, listConversations, notifyMeta, requestConversationSync } from '../conversations.js'
 import { cancelMessage, listOutgoingMessages, messageSubmissionSchema, resolveMessage, submitMessage } from '../messages.js'
+import { blockPersonSchema, setPersonBlocked } from '../person-block.js'
 import { blueskyConnectSchema, connectBlueskyAccount } from '../bluesky.js'
 import { connectTelegramChannel, telegramConnectSchema } from '../telegram.js'
 import { pairingStartSchema } from '../whatsapp-links.js'
@@ -402,6 +403,11 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     const org = organizationId.parse(getRouterParam(event, 'org'))
     return editSentMessage(context, org, z.uuid().parse(getRouterParam(event, 'conversation')), z.uuid().parse(getRouterParam(event, 'message')),
       editMessageSchema.parse(await readJson(event)))
+  }))
+  // Blocks the person of a conversation, or lets them write again. Repeating it changes nothing.
+  router.put('/v1/tenants/:org/conversations/:conversation/blocked', authed(async event => {
+    const org = organizationId.parse(getRouterParam(event, 'org'))
+    return setPersonBlocked(context, org, z.uuid().parse(getRouterParam(event, 'conversation')), blockPersonSchema.parse(await readJson(event)))
   }))
   // A received attachment's bytes, read from the platform on request: a media ID is kept, never a URL.
   router.get('/v1/tenants/:org/conversations/:conversation/messages/:message/attachments/:index', authed(async event => {

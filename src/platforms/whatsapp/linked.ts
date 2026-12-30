@@ -71,15 +71,35 @@ export interface LinkedEvents {
   reactions(reactions: LinkedReaction[]): void
 }
 
+/**
+ * Called in the instant before something is written to the person, with nothing
+ * awaited in between; it throws when that may no longer happen, and then
+ * nothing is written. What was given up on while it was still being prepared
+ * can so never leave later.
+ */
+export type BeforeWrite = () => void
+
+/**
+ * WhatsApp's server answered that it does not take what was written: it reached nobody, and the library does not try it
+ * again. `passing`: it had trouble of its own, so asking again may work.
+ */
+export class WriteRefusedError extends Error {
+  constructor(message: string, readonly passing = false) { super(message) }
+}
+
 /** An uploaded photo or video, ready to go out once. */
 export interface LinkedUpload {
   /** As `send`: resolves once WhatsApp's server took the message. */
-  deliver(recipient: string, messageId: string): Promise<void>
+  deliver(recipient: string, messageId: string, beforeWrite: BeforeWrite): Promise<void>
 }
 
 export interface LinkedSocket {
-  /** `recipient`: a phone number in digits, or an `…@lid` address; `quoted`: the message it answers. Resolves once WhatsApp's server took the message. */
-  send(recipient: string, text: string, messageId: string, quoted?: QuotedMessage): Promise<void>
+  /**
+   * `recipient`: a phone number in digits, or an `…@lid` address; `quoted`: the message it answers.
+   * Resolves once WhatsApp's server took the message, and rejects with `WriteRefusedError` when it says
+   * that it does not; so do `react`, `revoke` and `edit`. Any other error after `beforeWrite` leaves it open.
+   */
+  send(recipient: string, text: string, messageId: string, beforeWrite: BeforeWrite, quoted?: QuotedMessage): Promise<void>
   /** Uploads a photo, video, sound or PDF to WhatsApp, encrypted; nobody sees it until `deliver` sends it. */
   upload(file: MessageFile): Promise<LinkedUpload>
   /** The file, decrypted as it is read; null when WhatsApp no longer has it. */
@@ -87,11 +107,15 @@ export interface LinkedSocket {
   /** Each message is named: marking one leaves those before it unread. Whether the person is told is the account's own setting. */
   markRead(recipient: string, messageIds: readonly string[]): Promise<void>
   /** Puts an emoji on a message the person sent, in place of an earlier one; null takes it away. */
-  react(recipient: string, messageId: string, emoji: string | null): Promise<void>
+  react(recipient: string, messageId: string, emoji: string | null, beforeWrite: BeforeWrite): Promise<void>
   /** Deletes for everyone a message the account sent. */
-  revoke(recipient: string, messageId: string): Promise<void>
+  revoke(recipient: string, messageId: string, beforeWrite: BeforeWrite): Promise<void>
   /** Changes what a text the account sent says, on the person's phone too. */
-  edit(recipient: string, messageId: string, text: string): Promise<void>
+  edit(recipient: string, messageId: string, text: string, beforeWrite: BeforeWrite): Promise<void>
+  /** The person's other address, as `recipient` is written; none when WhatsApp does not say. */
+  addresses(recipient: string): Promise<string[]>
+  /** Blocks the person, or lets them write to the account again: the account's own list, as on the phone. */
+  block(recipient: string, blocked: boolean, beforeWrite: BeforeWrite): Promise<void>
   /**
    * The eight characters the account's owner types on the phone in place of
    * scanning a QR code; WhatsApp also notifies that phone. Only before the
