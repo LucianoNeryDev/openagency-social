@@ -32,6 +32,8 @@ export interface GraphCall {
   onRequest?: () => void
   /** Called with Meta's usage figures whenever a response carries them, success or error. */
   onUsage?: (usage: GraphUsage) => void
+  /** Called with the body of an error response, for what an endpoint says beside `error` (WhatsApp: how it went for each person). Never part of the error itself, which is logged. */
+  onErrorBody?: (payload: unknown) => void
   /** Overrides the client's timeout: uploads and `media_publish` take longer than a read. */
   timeoutMs?: number
   /**
@@ -180,6 +182,7 @@ export class GraphClient {
       throw new GraphError({ kind: 'lost' }, `Graph ${method} ${path} returned an unreadable response`)
     }
     if (!response.ok) {
+      call.onErrorBody?.(payload)
       const error = graphErrorBody(payload)
       throw new GraphError({
         kind: 'http', status: response.status, code: error?.code, subcode: error?.error_subcode,

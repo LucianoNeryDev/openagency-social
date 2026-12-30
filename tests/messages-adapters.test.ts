@@ -345,13 +345,14 @@ describe('Instagram login direct messages', () => {
     expect(await login.adapter.reactToMessage(instagramApp, { ...react, channel: igAccount, reaction: '👍' })).toEqual({ kind: 'done' })
     expect(login.calls[0]!.url.host).toBe('graph.instagram.com')
     const cases: Array<[Reply, Record<string, unknown>]> = [
-      [timeout, { retryable: true, code: 'platform_error' }],
-      [unreadable, { retryable: true, code: 'platform_error' }],
-      [graphError(400, 10, { error_subcode: 2018278 }), { retryable: false, code: 'outside_window' }],
-      [graphError(400, 551), { retryable: false, code: 'recipient_unavailable' }],
+      // It may stand there.
+      [timeout, { kind: 'uncertain' }],
+      [unreadable, { kind: 'uncertain' }],
+      [graphError(400, 10, { error_subcode: 2018278 }), { kind: 'failed', retryable: false, code: 'outside_window' }],
+      [graphError(400, 551), { kind: 'failed', retryable: false, code: 'recipient_unavailable' }],
     ]
     for (const [answer, expected] of cases) {
-      expect(await meta([answer]).adapter.reactToMessage(metaApp, { ...react, channel: page, reaction: '❤️' })).toMatchObject({ kind: 'failed', ...expected })
+      expect(await meta([answer]).adapter.reactToMessage(metaApp, { ...react, channel: page, reaction: '❤️' })).toMatchObject(expected)
     }
   })
 })

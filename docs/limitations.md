@@ -51,7 +51,7 @@ limit comes from.
 - **WhatsApp accounts linked by QR code** use an unofficial library and can
   be logged out by WhatsApp at any time
   ([ADR 0007](adr/0007-whatsapp-linked-devices.md)). WhatsApp business
-  numbers through the Cloud API are the supported path, and the engine does
+  numbers through the Cloud API are the supported path; there the engine does
   not send WhatsApp templates, so it can answer only inside the 24-hour
   window.
 - **Events follow reads.** Apart from WhatsApp messages and the Meta

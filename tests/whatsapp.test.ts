@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { safeErrorDetail } from '../src/messages.js'
+import { insideWindow, safeErrorDetail } from '../src/messages.js'
 import { GraphError } from '../src/platforms/meta/graph.js'
 import { classifyWhatsAppSend, numberName, recipientField, WhatsAppAdapter } from '../src/platforms/whatsapp/adapter.js'
 import { parseWhatsAppNotification, verifyWhatsAppSignature, whatsappErrorCode } from '../src/platforms/whatsapp/webhook.js'
@@ -199,6 +199,58 @@ describe('WhatsApp sends', () => {
     expect(await react('👍')).toMatchObject({ kind: 'failed', code: 'outside_window' })
   })
 
+  it('blocks a person by number or by business-scoped user ID, and says who cannot be blocked any more', async () => {
+    const refused = (code: number) => json({ messaging_product: 'whatsapp', block_users: { failed_users: [{ input: '393401234567', errors: [{ code, message: 'Refused' }] }] } })
+    const { calls, adapter } = whatsapp([json({ messaging_product: 'whatsapp', block_users: { added_users: [{ input: '393401234567', wa_id: '393401234567' }] } }),
+      json({ messaging_product: 'whatsapp', block_users: { removed_users: [{ input: 'US.13491208655302741918' }] } }), refused(131047), refused(139101), graphError(403, 131005, 'Access denied'),
+      // Nothing, somebody else, and the other list: not a yes.
+      json({}), json({ messaging_product: 'whatsapp', block_users: { added_users: [{ input: '+393409999999', wa_id: '393409999999' }] } }), json({ messaging_product: 'whatsapp', block_users: { removed_users: [{ input: '393401234567' }] } }),
+      json({ messaging_product: 'whatsapp', block_users: { added_users: [{ input: '+393401234567' }] } }), graphError(400, 139100, 'Failed to block/unblock users')])
+    const block = (recipientExternalId: string, blocked: boolean) => adapter.blockPerson(app, { channel: sendInput().channel, token: 'token-abc', recipientExternalId, blocked })
+    expect(await block('393401234567', true)).toEqual({ kind: 'done' })
+    expect(await block('US.13491208655302741918', false)).toEqual({ kind: 'done' })
+    expect(calls.map(call => `${call.method} ${call.url.pathname}`)).toEqual(['POST', 'DELETE'].map(method => `${method} /v26.0/106540352242922/block_users`))
+    expect(calls.map(bodyOf)).toEqual([{ user: '393401234567' }, { user_id: 'US.13491208655302741918' }].map(person => ({ messaging_product: 'whatsapp', block_users: [person] })))
+    expect(await block('393401234567', true)).toMatchObject({ kind: 'failed', retryable: false, code: 'outside_window' })
+    expect(await block('393401234567', true)).toMatchObject({ kind: 'failed', retryable: false, code: 'rejected' })
+    expect(await block('393401234567', true)).toMatchObject({ kind: 'failed', code: 'missing_permission' })
+    for (let answer = 0; answer < 3; answer++) expect(await block('393401234567', true)).toMatchObject({ kind: 'uncertain', code: 'unconfirmed' })
+    expect(await block('393401234567', true)).toEqual({ kind: 'done' })
+    expect(await block('393401234567', false)).toMatchObject({ kind: 'failed', retryable: false, code: 'rejected' })
+    expect(await block('nobody', true)).toMatchObject({ kind: 'failed', code: 'not_supported' })
+    expect(calls).toHaveLength(10)
+  })
+
+  it.each([200, 400, 500])('reads why one person was not blocked beside Meta\'s general error (HTTP %i)', async (status) => {
+    // Meta's own example: https://developers.facebook.com/documentation/business-messaging/whatsapp/block-users
+    const envelope = (failed: Array<Record<string, unknown>>) => json({ messaging_product: 'whatsapp', block_users: { removed_users: [], failed_users: failed },
+      error: { message: '(#139100) Failed to block/unblock users', type: 'OAuthException', code: 139100, error_data: { details: 'Failed to unblock some users, see the block_users response list for details' } } }, status)
+    const why = (code: number, message: string) => ({ errors: [{ message, code, error_data: { details: 'Details' } }] })
+    const other = { input: '+393409999999', wa_id: '393409999999', ...why(139101, 'Blocklist limit reached') }
+    const { adapter } = whatsapp([envelope([other, { input: '+393401234567', wa_id: '393401234567', ...why(131047, 'Re-engagement required') }]),
+      envelope([{ input: '+393401234567', ...why(139103, 'Internal error') }]), envelope([why(139101, 'Blocklist limit reached'), { input: '+393401234567', ...why(131047, 'Refused for token-abc') }]), envelope([other])])
+    const unblock = () => adapter.blockPerson(app, { channel: sendInput().channel, token: 'token-abc', recipientExternalId: '393401234567', blocked: false })
+    expect(await unblock()).toEqual({ kind: 'failed', retryable: false, code: 'outside_window', platformCode: 131047, detail: 'Meta 131047: Re-engagement required' })
+    expect(await unblock()).toMatchObject({ kind: 'failed', retryable: true, detail: 'Meta 139103: Internal error' })
+    // What names nobody does not stand in for what names them, and what the request carried is not repeated.
+    expect(await unblock()).toMatchObject({ kind: 'failed', code: 'outside_window', platformCode: 131047, detail: 'Meta 131047: Refused for [redacted]' })
+    // Somebody else's refusal says nothing of this person.
+    expect(await unblock()).toMatchObject(status === 200 ? { kind: 'uncertain', detail: 'Meta did not say that it was done' }
+      : { kind: status === 500 ? 'uncertain' : 'failed', detail: expect.stringContaining('Meta 139100') })
+  })
+
+  it('does not know whether a person was blocked when no answer says so', async () => {
+    const done = { messaging_product: 'whatsapp', block_users: { added_users: [{ input: '393401234567' }] } }
+    for (const [reply, expected] of [
+      [timeout, { kind: 'uncertain', code: 'response_lost' }], [() => new Response('<html>'), { kind: 'uncertain', code: 'response_lost' }], [json([]), { kind: 'uncertain', code: 'unexpected_response' }],
+      [graphError(500, 131000), { kind: 'uncertain', code: 'platform_error' }], [json({ ...done, error: { message: 'Partly', code: 139100 } }, 400), { kind: 'uncertain', code: 'unconfirmed' }],
+      // These say that it was not done.
+      [graphError(400, 130429), { kind: 'failed', retryable: true, code: 'rate_limited' }], [graphError(400, 100), { kind: 'failed', retryable: false, code: 'rejected' }],
+    ] as Array<[Reply, Record<string, unknown>]>) {
+      expect(await whatsapp([reply]).adapter.blockPerson(app, { channel: sendInput().channel, token: 'token-abc', recipientExternalId: '393401234567', blocked: true })).toMatchObject(expected)
+    }
+  })
+
   it('never lets a failed read receipt change a sent message', async () => {
     const { adapter } = whatsapp([json({ messages: [{ id: 'wamid.OUT3' }] }), graphError(500, 131000)])
     expect(await adapter.sendMessage(app, sendInput({ readExternalIds: ['wamid.IN1', 'wamid.IN0'] }))).toEqual({ kind: 'sent', externalId: 'wamid.OUT3' })
@@ -245,6 +297,21 @@ describe('WhatsApp sends', () => {
     expect(linked.messageRules('whatsapp_number')).not.toHaveProperty('fileBytes')
   })
 
+  it('keeps a business number to 24 hours, and a linked account only for automatic answers', () => {
+    const adapter = new WhatsAppAdapter({ version: 'v26.0', redirectUri: 'https://dash-api.example.com/cb', sendLinked: async () => ({ kind: 'sent', externalId: 'x' }) })
+    const wrote = new Date('2030-01-01T10:00:00Z')
+    const inside = (kind: 'whatsapp_number' | 'whatsapp_linked', approvedVia: 'person' | 'automation', hours: number) =>
+      insideWindow(adapter.messageRules(kind), approvedVia, wrote, new Date(wrote.getTime() + hours * 3_600_000))
+    for (const via of ['person', 'automation'] as const) {
+      expect([24, 25].map(hours => inside('whatsapp_number', via, hours))).toEqual([true, false])
+    }
+    expect([24, 25].map(hours => inside('whatsapp_linked', 'automation', hours))).toEqual([true, false])
+    expect(inside('whatsapp_linked', 'person', 24 * 90)).toBe(true)
+    // Telegram and Bluesky: no window for either. A channel whose rules are not known keeps to it.
+    expect(insideWindow({ window: false }, 'automation', null, wrote)).toBe(true)
+    expect(insideWindow(null, 'person', null, wrote)).toBe(false)
+  })
+
   it('keeps Meta\'s code, subcode and message in the detail of a refusal, and maps the account and payment errors', async () => {
     const outcome = async (reply: Reply) => whatsapp([reply]).adapter.sendMessage(app, sendInput())
     expect(await outcome(json({ error: { message: 'Re-engagement message', code: 131047, error_subcode: 2494010 } }, 400)))
@@ -277,7 +344,7 @@ describe('WhatsApp sends', () => {
       unit: 'characters', inbound: 'webhook', photo: { mimeTypes: ['image/jpeg', 'image/png'], maxBytes: 5 * 1024 * 1024 },
       video: { mimeTypes: ['video/mp4'], maxBytes: 16 * 1024 * 1024, videoCodecs: ['avc1', 'avc3'], audioCodecs: ['mp4a'] },
       audio: { mimeTypes: ['audio/mp4'], maxBytes: 16 * 1024 * 1024 },
-      document: { mimeTypes: ['application/pdf'], maxBytes: 25 * 1024 * 1024 }, reactions: true, quotes: true })
+      document: { mimeTypes: ['application/pdf'], maxBytes: 25 * 1024 * 1024 }, reactions: true, blocks: true, quotes: true })
     expect(adapter.messageRules('facebook_page')).toBeNull()
     expect(calls).toHaveLength(0)
   })
