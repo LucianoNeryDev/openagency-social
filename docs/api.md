@@ -2224,7 +2224,7 @@ library was still preparing it (30 seconds for a message, 10 for a reaction or a
 is never written afterwards: the last look, also at the 24 hours of an automatic answer, is
 in the same turn as the write. Such a message is tried again (`unreachable`); one that was
 written counts as `sent` once WhatsApp's server says that it took it, is `failed` with
-`rejected` when the server refuses it, and `uncertain` when no answer comes. A sent message can still be deleted for everyone, and a reaction taken
+`rejected` when the server refuses it, even late, and `uncertain` when no answer comes. A sent message can still be deleted for everyone, and a reaction taken
 back. The list is WhatsApp's: somebody blocked on the phone is not marked here,
 and a message written more than a minute after `blockedAt` clears it, since they
 must have been unblocked elsewhere (the minute is for clocks that disagree and
@@ -2236,16 +2236,21 @@ every conversation that reaches the same person: those that name the same addres
 a linked account those that WhatsApp's own list of who is who puts together, asked for each
 time. Two addresses that a message, or that list, once named together are kept with the
 conversations, also when a later message names only one: it comes to the conversation that
-knows it, and adds none. Only a message that names a private ID no conversation knows adds
-one, even under a known number, since numbers change hands. All of them get the `blockedAt`, what waits in any of
+knows it, and adds none. All of them get the `blockedAt`, what waits in any of
 them is cancelled, and what is leaving from any of them is waited for; should that fail, it is not
 tried again, even once the person is unblocked. A message that adds
 another conversation of theirs, even as the block goes through, finds it blocked too: WhatsApp
 is asked once, and what it did stands for all of them. A message told again under another
 address adds no conversation. When only a late message shows that another conversation is
 theirs, that one is blocked too, and what waited in it is cancelled just the same. A message that clears the block clears it in all, whichever
-address it names. A phone number that WhatsApp gives to somebody else stays tied to the
-earlier conversations while they are kept.
+address it names.
+
+Whose a conversation is, only the private ID says. When somebody else gets a phone number,
+their messages with another ID go to a conversation of their own, not to the earlier one; a
+message that names the number alone goes to whoever wrote from it last. An earlier
+conversation that never saw a private ID cannot be told apart: the first ID that writes from
+its number takes it over, as the same person's would. For a block, which is asked for by number, the two conversations stay tied
+while they are kept.
 
 A business number can block only a person who wrote in the last 24 hours
 (`409 outside_window`). Unblocking may be refused for the same reason: Meta states no

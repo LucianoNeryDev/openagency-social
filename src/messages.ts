@@ -749,6 +749,27 @@ export async function settleMessage(context: EngineContext, claimed: ClaimedMess
   })
 }
 
+/**
+ * The platform says late that it never took a message whose fate was unknown:
+ * it did not go out. Left alone when something else says that it did. Nothing
+ * is tried again: whoever approved it decides.
+ */
+export async function settleRefused(context: EngineContext, outgoingId: string) {
+  await context.db.transaction(async transaction => {
+    const now = clock(context)
+    const [looked] = await transaction.select({ conversationId: outgoingMessages.conversationId }).from(outgoingMessages).where(eq(outgoingMessages.id, outgoingId)).limit(1)
+    if (!looked) return
+    await holdConversation(transaction, looked.conversationId, 'no key update')
+    const [message] = await transaction.select().from(outgoingMessages).where(and(eq(outgoingMessages.id, outgoingId), eq(outgoingMessages.state, 'uncertain'),
+      isNull(outgoingMessages.platformMessageId), isNull(outgoingMessages.reportedMessageId))).for('update').limit(1)
+    if (!message) return
+    await transaction.update(outgoingMessages).set({ state: 'failed', errorCode: 'rejected', errorDetail: 'Refused by the platform after a while', reconciling: false,
+      settledBy: 'reconcile', settledAt: now, updatedAt: now }).where(eq(outgoingMessages.id, message.id))
+    await recordEvent(transaction, { organizationId: message.organizationId, kind: 'message.failed', channelId: message.channelId, detail: { code: 'rejected', late: true } })
+    await emitMessageOutcome(transaction, message.id, now)
+  })
+}
+
 /** Messages whose worker vanished after the claim: the request may have been made, so they become uncertain. */
 export async function sweepMessages(context: EngineContext) {
   const now = clock(context)
