@@ -12,7 +12,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { toNodeListener } from 'h3'
+import { toNodeHandler } from 'h3/node'
 import type { EngineContext } from '../src/context.js'
 import { providerApps } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
@@ -70,7 +70,7 @@ export async function runDemo(output: (line: string) => void) {
       now: () => now,
     }
     const token = randomBytes(24).toString('hex')
-    server.on('request', toNodeListener(createEngineApp(context, token)))
+    server.on('request', toNodeHandler(createEngineApp(context, token)))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 

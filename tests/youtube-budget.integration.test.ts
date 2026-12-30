@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { eq, inArray, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { toNodeListener } from 'h3'
+import { toNodeHandler } from 'h3/node'
 import pg from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { CallBudget, YoutubeReadShare, youtubeDailyReadUnits, type ReserveUnits } from '../src/budget.js'
@@ -539,7 +539,7 @@ describe.skipIf(!required)('YouTube daily read share on PostgreSQL 17', () => {
       await fixture.db.insert(providerApps).values({ id: providerAppId, platform: 'youtube', externalAppId: '123-connect.apps.googleusercontent.com', ownerKind: 'agency',
         secretRef: providerAppId }).onConflictDoNothing()
       const organizationId = `org-${randomUUID()}`
-      const server = createServer(toNodeListener(createEngineApp(context, serviceToken)))
+      const server = createServer(toNodeHandler(createEngineApp(context, serviceToken)))
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
       const finish = async (state: string) => {
         const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/connect/finish`, { method: 'POST',

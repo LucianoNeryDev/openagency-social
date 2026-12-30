@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { buildOpenApi, operations } from '../src/http/openapi.js'
 
-const served = [...readFileSync(new URL('../src/http/app.ts', import.meta.url), 'utf8').matchAll(/router\.(get|post|put|patch|delete)\('([^']+)'/g)]
+const served = [...readFileSync(new URL('../src/http/app.ts', import.meta.url), 'utf8').matchAll(/app\.(get|post|put|patch|delete)\('([^']+)'/g)]
   .map(match => `${match[1]} ${match[2]}`)
 
 describe('OpenAPI document', () => {

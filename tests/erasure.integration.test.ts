@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { eq } from 'drizzle-orm'
-import { toNodeListener } from 'h3'
+import { toNodeHandler } from 'h3/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
@@ -186,7 +186,7 @@ describe.skipIf(!required)('tenant erasure on PostgreSQL 17', () => {
     const org = `org-${randomUUID()}`
     await seed(org, { jobState: 'queued' })
     const token = 't'.repeat(48)
-    const server = createServer(toNodeListener(createEngineApp(context, token)))
+    const server = createServer(toNodeHandler(createEngineApp(context, token)))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const erase = () => fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/tenants/${org}`, { method: 'DELETE',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ confirm: org }) })
