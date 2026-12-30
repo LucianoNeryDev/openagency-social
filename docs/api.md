@@ -2222,9 +2222,11 @@ every conversation that reaches the same person: those that name the same addres
 a linked account those that WhatsApp's own list of who is who puts together, asked for each
 time and kept with the conversations. All of them get the `blockedAt`, what waits in any of
 them is cancelled, and what is leaving from any of them is waited for. A message that adds
-another conversation of theirs, even as the block goes through, finds it blocked too; and one
-that clears the block clears it in all, whichever address it names. A phone number that
-WhatsApp gives to somebody else stays tied to the earlier conversations while they are kept.
+another conversation of theirs, even as the block goes through, finds it blocked too: WhatsApp
+is asked once, and what it did stands for all of them. A message told again under another
+address adds no conversation. A message that clears the block clears it in all, whichever
+address it names. A phone number that WhatsApp gives to somebody else stays tied to the
+earlier conversations while they are kept.
 
 A business number can block only a person who wrote in the last 24 hours
 (`409 outside_window`). Unblocking may be refused for the same reason: Meta states no
@@ -2233,7 +2235,9 @@ do then. That is `409 unblock_refused`, with Meta's code and words in
 `detail.platformDetail`; the person stays blocked, and cannot write to open the 24 hours
 again. Meta's own trouble (139103, or a rate limit, 130429) is a `503` instead. The reason is read from
 what Meta says of that person (`failed_users`), whatever the HTTP status. The log keeps the
-codes, not the words, which may name the person. A linked account has neither limit. A block counts as done only when Meta's answer
+codes, not the words, which may name the person. A linked account has neither limit; when
+WhatsApp's server refuses there, it is `409 platform_refused`, or a `503` without
+`unconfirmed` when it has trouble of its own. A block counts as done only when Meta's answer
 names the person (else `503`). Asking twice changes
 nothing, so a `503` can be asked again ([`detail.unconfirmed`](#a-change-nobody-confirmed): it
 may stand on WhatsApp already); it is also the answer while the same

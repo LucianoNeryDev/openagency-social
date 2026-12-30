@@ -110,6 +110,9 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
       await holdAddresses(transaction, channel.id, [customer.userId, customer.phone])
       const theirs = await holdPerson(transaction, channel.id, [customer.userId, customer.phone])
       const existing = await findConversation(transaction, channel.id, customer)
+      // Told again, under another of their addresses, of messages it has: no conversation is made for nothing.
+      if (!existing && await allStored(transaction, channel.id, messages)) return 0
+      const blockedSince = Math.max(0, ...theirs.map(row => row.blockedAt?.getTime() ?? 0))
       const participant = {
         // The phone number is what a send addresses first; the user ID when Meta gives no number.
         ...(customer.phone || customer.userId ? { participantExternalId: customer.phone ?? customer.userId } : {}),
@@ -121,7 +124,9 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
           .where(eq(conversations.id, existing.id)).returning()
         : await transaction.insert(conversations).values({ organizationId: channel.organizationId, channelId: channel.id, platform,
           externalId: customer.userId ?? customer.phone!, participantExternalId: customer.phone ?? customer.userId, participantName: customer.name,
-          participantUsername: customer.username, updatedTime: newest, lastInboundAt: null, lastMessageAt: newest, createdAt: now, updatedAt: now })
+          participantUsername: customer.username, updatedTime: newest, lastInboundAt: null, lastMessageAt: newest, createdAt: now, updatedAt: now,
+          // Theirs from the start, whatever becomes of the messages below.
+          blockedAt: blockedSince ? new Date(blockedSince) : null })
           .onConflictDoUpdate({ target: [conversations.channelId, conversations.externalId], set: { updatedAt: now } }).returning()
       const inserted = await transaction.insert(directMessages).values(messages.map(message => ({ organizationId: channel.organizationId, channelId: channel.id,
         conversationId: conversation!.id, externalId: message.externalId, direction: 'in' as const, text: message.text, attachments: message.attachments, linkedMedia: message.linkedMedia ?? null,
@@ -132,8 +137,7 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
       // Whoever is blocked cannot write: they were unblocked on the phone, or in WhatsApp's own tools.
       // A minute's margin: WhatsApp's clock is not ours, and one written just before the block can come just after it.
       // It goes for each of the person's conversations, also one that only this message shows to be theirs.
-      const marked = Math.max(0, ...[...theirs, conversation!].map(row => row.blockedAt?.getTime() ?? 0))
-      const blockedAt = marked && marked + blockMarginMs >= latest.getTime() ? new Date(marked) : null
+      const blockedAt = blockedSince && blockedSince + blockMarginMs >= latest.getTime() ? new Date(blockedSince) : null
       const others = theirs.filter(row => row.id !== conversation!.id && row.blockedAt?.getTime() !== blockedAt?.getTime()).map(row => row.id)
       if (others.length) await transaction.update(conversations).set({ blockedAt, updatedAt: now }).where(inArray(conversations.id, others))
       const [updated] = await transaction.update(conversations).set({
@@ -151,6 +155,12 @@ export async function storeChange(context: EngineContext, channel: Channel, chan
     })
   }
   return stored
+}
+
+async function allStored(executor: Executor, channelId: string, messages: WhatsAppInbound[]) {
+  const ids = [...new Set(messages.map(message => message.externalId))]
+  const rows = await executor.select({ id: directMessages.id }).from(directMessages).where(and(eq(directMessages.channelId, channelId), inArray(directMessages.externalId, ids)))
+  return rows.length === ids.length
 }
 
 /**

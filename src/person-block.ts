@@ -46,20 +46,21 @@ export async function setPersonBlocked(context: EngineContext, organizationId: s
   }
   const addresses = [conversation.externalId, recipientExternalId, ...others]
   const known = await samePerson(context.db, channel.id, addresses)
+  const windowed = adapter.messageRules?.(channel.kind)?.window !== false
   // Meta: "You can only block users that have messaged your business in the last 24 hours."
-  if (input.blocked && adapter.messageRules?.(channel.kind)?.window !== false && !known.some(row => windowOpenAt(row.lastInboundAt, clock(context)))) throw tooLate()
+  if (input.blocked && windowed && !known.some(row => windowOpenAt(row.lastInboundAt, clock(context)))) throw tooLate()
 
   // Two opposite requests at once could leave the conversation saying what the platform does not.
   const act = adapter.blockPerson.bind(adapter)
-  /** Asks the platform and marks every conversation of theirs, with nothing leaving for `held`; false once there is one more than those. */
-  const block = (held: string[]) => whileNothingLeaves(held, async () => {
+  const held = (await samePerson(context.db, channel.id, addresses)).map(row => row.id)
+  const { added, ...done } = await whileNothingLeaves(held, async () => {
     const driver = await driverFor(context, channel)
     const outcome = await act(driver.app, { channel: channelTarget(channel), token: driver.token, recipientExternalId, blocked: input.blocked })
     if (outcome.kind === 'failed') {
       await recordRefusal(context, channel, outcome)
       // The platform's words may say who the person is: they go to who asked, not here.
       log('warn', 'person not blocked', { channelId: channel.id, blocked: input.blocked, code: outcome.code, platformCode: outcome.platformCode })
-      if (!input.blocked && !outcome.retryable && (outcome.code === 'outside_window' || outcome.code === 'rejected')) {
+      if (!input.blocked && windowed && !outcome.retryable && (outcome.code === 'outside_window' || outcome.code === 'rejected')) {
         throw conflict('unblock_refused', 'WhatsApp did not let this person be unblocked; it may refuse once they wrote more than 24 hours ago', { platformDetail: safeErrorDetail(outcome.detail) })
       }
       if (outcome.code === 'outside_window') throw tooLate()
@@ -76,24 +77,22 @@ export async function setPersonBlocked(context: EngineContext, organizationId: s
       await holdPerson(transaction, channel.id, addresses)
       const rows = await samePerson(transaction, channel.id, addresses)
       const theirs = rows.map(row => row.id)
-      if (theirs.some(id => !held.includes(id))) return false
       // With the addresses, a later message under any of them still finds them all.
       const personAddresses = [...new Set([...addresses, ...rows.flatMap(addressesOf)])].sort()
+      // The platform has done it: every one of theirs says so now, also one a message added meanwhile.
       await transaction.update(conversations).set({ blockedAt, personAddresses, updatedAt: now }).where(inArray(conversations.id, theirs))
       // IDs only: never who it is.
       await recordEvent(transaction, { organizationId, kind: input.blocked ? 'person.blocked' : 'person.unblocked', channelId: channel.id,
         detail: { conversationId: conversation.id, byUserId: input.byUserId } })
       if (input.blocked) await cancelForBlocked(transaction, theirs, now)
       await queueControlEvent(transaction, 'messages.changed', organizationId, now)
-      return { conversation: { id: conversation.id, blockedAt: blockedAt?.toISOString() ?? null } }
+      return { conversation: { id: conversation.id, blockedAt: blockedAt?.toISOString() ?? null }, added: theirs.filter(id => !held.includes(id)) }
     })
   })
-  // A message that came meanwhile may have added a conversation, with something leaving for it: once more with that one too.
-  for (let pass = 0; pass < 3; pass++) {
-    const done = await block((await samePerson(context.db, channel.id, addresses)).map(row => row.id))
-    if (done) return done
-  }
-  throw failure({ kind: 'failed', retryable: true, code: 'response_lost', detail: 'New conversations of this person kept arriving' })
+  // One added meanwhile was not held: what had already looked there and is on its way is over before this answers, or
+  // takes its time. Either way the block stands.
+  if (input.blocked && added.length) await whileNothingLeaves(added, async () => undefined).catch(() => log('warn', 'something was on its way to a person as they were blocked', { channelId: channel.id }))
+  return done
 }
 
 const tooLate = () => conflict('outside_window', 'WhatsApp lets a business number block only a person who wrote in the last 24 hours')

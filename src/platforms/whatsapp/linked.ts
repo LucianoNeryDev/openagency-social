@@ -79,8 +79,13 @@ export interface LinkedEvents {
  */
 export type BeforeWrite = () => void
 
-/** WhatsApp's server answered that it does not take what was written: it reached nobody, and the library does not try it again. */
-export class WriteRefusedError extends Error {}
+/**
+ * WhatsApp's server answered that it does not take what was written: it reached nobody, and the library does not try it
+ * again. `passing`: it had trouble of its own, so asking again may work.
+ */
+export class WriteRefusedError extends Error {
+  constructor(message: string, readonly passing = false) { super(message) }
+}
 
 /** An uploaded photo or video, ready to go out once. */
 export interface LinkedUpload {

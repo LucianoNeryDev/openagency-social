@@ -59,7 +59,7 @@ interface FakeSocket {
   /** A message WhatsApp has taken is answered once this settles. */
   sending: Promise<void> | null
   /** WhatsApp's server answers that it does not take what is written. */
-  refuses: boolean
+  refuses: boolean | 'for now'
   /** The person's addresses, as WhatsApp knows them. */
   addresses: string[]
   loggedOut: boolean
@@ -125,6 +125,7 @@ function fakeTransport() {
         await socket.preparing
         beforeWrite()
         if (socket.sendFails) throw new Error('connection closed')
+        if (socket.refuses) throw new WriteRefusedError('WhatsApp refused it (403)', socket.refuses === 'for now')
         socket.blocked.push({ recipient, blocked })
         await socket.answered
       },
@@ -894,8 +895,8 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
     const { message: waiting } = await submitMessage(context, org, submission(second.id, 'Più tardi'))
     go()
     await blocking
-    // Once for the conversation it knew, once more holding both.
-    expect(socket.blocked).toHaveLength(2)
+    // WhatsApp is asked once: what it did stands for both.
+    expect(socket.blocked).toHaveLength(1)
     expect((await db.select().from(conversations)).map(row => Boolean(row.blockedAt))).toEqual([true, true])
     expect((await db.select().from(outgoingMessages).where(eq(outgoingMessages.id, waiting.id!)))[0]).toMatchObject({ state: 'cancelled', errorCode: 'person_blocked' })
   })
@@ -950,7 +951,62 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
       })
       await Promise.all(running)
       expect(await marks()).toEqual({ [phone]: true, [lid]: true })
-      expect(socket.blocked).toHaveLength(2)
+      expect(socket.blocked).toHaveLength(1)
+    })
+
+    it('stays blocked when WhatsApp goes away right after it did it, and waits for what was leaving where it did not look', async () => {
+      const { socket } = await link()
+      socket.addresses = [phone, lid]
+      await deliver(socket, message('Dal numero', named({ phone })))
+      let done = () => {}
+      socket.answered = new Promise<void>((resolve) => { done = resolve })
+      const blocking = block(phone)
+      await vi.waitFor(() => expect(socket.blocked).toHaveLength(1))
+      // WhatsApp did it and has not answered yet, as a message adds the other conversation and an answer to it leaves.
+      await deliver(socket, message('Dal profilo', named({ userId: lid })))
+      const added = (await db.select().from(conversations).where(eq(conversations.externalId, lid)))[0]!
+      const { message: leaving } = await submitMessage(context, org, submission(added.id, 'Eccomi'))
+      const { message: later } = await submitMessage(context, org, { ...submission(added.id, 'E poi'), sendAt: new Date(now.getTime() + 60_000).toISOString() })
+      let answer = () => {}
+      socket.sending = new Promise<void>((resolve) => { answer = resolve })
+      const sending = runMessages(context)
+      await vi.waitFor(() => expect(socket.sent).toHaveLength(1))
+      socket.sendFails = true
+      done()
+      await vi.waitFor(async () => expect(await marks()).toEqual({ [phone]: true, [lid]: true }))
+      let answered = false
+      void blocking.then(() => { answered = true })
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(answered).toBe(false)
+      answer()
+      await sending
+      expect(await blocking).toEqual({ conversation: { id: expect.any(String), blockedAt: now.toISOString() } })
+      const states = Object.fromEntries((await db.select().from(outgoingMessages)).map(row => [row.id, row.state]))
+      expect(states).toEqual({ [leaving.id!]: 'sent', [later.id!]: 'cancelled' })
+    })
+
+    it('stays blocked, without a second conversation, when a message it has is told again under the other address', async () => {
+      const { socket } = await link()
+      socket.addresses = [phone, lid]
+      const first = message('Dal numero', named({ phone }))
+      await deliver(socket, first)
+      await block(phone)
+      await deliver(socket, { ...first, ...named({ userId: lid }) })
+      expect(await marks()).toEqual({ [phone]: true })
+      // One it does not have, written before the block, does add it: blocked from the start.
+      await deliver(socket, { ...first, ...named({ userId: lid }) }, message('Prima', { ...named({ userId: lid }), sentAt: new Date(now.getTime() - 1_000) }))
+      expect(await marks()).toEqual({ [phone]: true, [lid]: true })
+    })
+
+    it('is told apart, refused by WhatsApp, from what nobody answered', async () => {
+      const { socket } = await link()
+      await deliver(socket, message('Dal numero', named({ phone })))
+      socket.refuses = true
+      for (const blocked of [true, false]) await expect(block(phone, blocked)).rejects.toMatchObject({ status: 409, code: 'platform_refused' })
+      socket.refuses = 'for now'
+      await expect(block(phone)).rejects.toMatchObject({ status: 503, code: 'platform_unavailable', detail: undefined })
+      expect(await doubts()).toEqual([])
+      expect(await marks()).toEqual({ [phone]: false })
     })
 
     it.each([['their number', { phone }], ['the private ID', { userId: lid }]])('is unblocked in both when they write again under %s alone', async (_name, customer) => {

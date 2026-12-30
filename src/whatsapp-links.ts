@@ -54,7 +54,7 @@ const historySlackMs = 60_000
  * on, or `mayLeave` says no, it can no longer be written, however long its
  * preparation still takes: who waits for it to be over (a block,
  * src/conversation-gate.ts) can go on. `rejected`: WhatsApp's server got it and
- * does not take it. `lost`: it was written, or may have been, and nobody said more.
+ * does not take it (`not_written` when only for now). `lost`: it was written, or may have been, and nobody said more.
  */
 async function written(ms: number, write: (beforeWrite: BeforeWrite) => Promise<void>, mayLeave: () => boolean = () => true): Promise<{ kind: 'done' } | { kind: 'refused' | 'not_written' | 'rejected' | 'lost', detail: string }> {
   let state: 'refused' | 'not_written' | 'lost' = 'not_written'
@@ -72,7 +72,7 @@ async function written(ms: number, write: (beforeWrite: BeforeWrite) => Promise<
     return { kind: 'done' }
   } catch (error) {
     over = true
-    return { kind: error instanceof WriteRefusedError ? 'rejected' : state, detail: error instanceof Error ? error.message : 'WhatsApp did not answer' }
+    return { kind: error instanceof WriteRefusedError ? error.passing ? 'not_written' : 'rejected' : state, detail: error instanceof Error ? error.message : 'WhatsApp did not answer' }
   }
 }
 
