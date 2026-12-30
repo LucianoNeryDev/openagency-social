@@ -1106,6 +1106,31 @@ describe.skipIf(!required)('WhatsApp linked by QR code, on PostgreSQL 17', { tim
       expect((await db.select().from(outgoingMessages).where(eq(outgoingMessages.id, waiting.id!)))[0]).toMatchObject({ state: 'cancelled', errorCode: 'person_blocked' })
     })
 
+    it('edits, deletes and reacts under either address, whichever conversation holds the message', async () => {
+      const { socket } = await link()
+      const theirs = message('Vengo alle 5', named({ phone }))
+      const gone = message('Anzi no', named({ phone }))
+      const stored = async (of: LinkedMessage) => (await db.select().from(directMessages).where(eq(directMessages.externalId, of.externalId)))[0]!
+      await deliver(socket, theirs, gone, message('Dal profilo', named({ userId: lid })))
+      const mine = message('Ti aspettiamo', { ...named({ phone }), fromMe: true })
+      await deliver(socket, mine)
+      const under = named({ userId: lid })
+      // Nothing has said yet that the two are one person.
+      await alter(socket, change(theirs, 'Falso', under), change(gone, null, under))
+      expect(await stored(theirs)).toMatchObject({ text: 'Vengo alle 5' })
+      expect(await stored(gone)).toMatchObject({ deletedAt: null })
+      advance(1_000)
+      await deliver(socket, message('Con tutti e due', named({ userId: lid, phone })))
+      await alter(socket, change(theirs, 'Vengo alle 6', under), change(gone, null, under))
+      expect(await stored(theirs)).toMatchObject({ text: 'Vengo alle 6', editedAt: now })
+      expect(await stored(gone)).toMatchObject({ text: '', deletedAt: now })
+      socket.events.reactions([{ externalId: mine.externalId, emoji: '❤️', ...under }])
+      await links.idle()
+      expect(await stored(mine)).toMatchObject({ personReaction: '❤️' })
+      const conversationIds = (await db.select().from(events)).filter(event => event.kind.endsWith('_on_platform')).map(event => (event.detail as { conversationId: string }).conversationId)
+      expect(conversationIds).toEqual(Array(2).fill((await stored(theirs)).conversationId))
+    })
+
     it('is found under each address once one message named both', async () => {
       const { socket } = await link()
       for (const [text, customer] of [['Dal numero', { phone }], ['Dal profilo', { userId: lid }], ['Con tutti e due', { userId: lid, phone }]] as const) await deliver(socket, message(text, named(customer)))

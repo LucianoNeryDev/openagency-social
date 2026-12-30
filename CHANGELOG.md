@@ -27,6 +27,9 @@
   reposted again. Threads documents no way. Not yet tried on a live account.
 - **A like on a Bluesky comment holds when it is given and taken back in quick succession**:
   Bluesky's view of the comment is a moment behind, so the account's own records decide.
+- **An edit, a deletion or a reaction on WhatsApp reaches its message in either conversation of a
+  person who has two**, under their number and under WhatsApp's private ID: told under the other
+  address it was dropped, and a deleted text stayed to be read.
 - **Telegram**: an album stays one post when its copy in the discussion group is told first;
   comments come back at once, not up to a day later, after another program stopped taking the
   bot's messages; a chat Telegram refuses to tell about no longer holds up the bot's other messages.

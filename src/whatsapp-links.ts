@@ -17,7 +17,8 @@ import { applyChanges, applyPersonReactions } from './message-changes.js'
 import { windowEnded } from './messages.js'
 import type { BlockPersonInput, BlockPersonOutcome, DeleteMessageInput, DeleteMessageOutcome, EditMessageInput, EditMessageOutcome, MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome, PersonAddressesInput, SendMessageInput, SendMessageOutcome } from './platforms/types.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
-import { applyStatuses, findConversation, storeChange, storeOwnMessage } from './whatsapp.js'
+import { samePerson } from './same-person.js'
+import { applyStatuses, storeChange, storeOwnMessage } from './whatsapp.js'
 
 // WhatsApp accounts linked by QR code or phone number (ADR 0007): the pairing a person
 // watches, one live connection per linked channel, and what arrives on it.
@@ -597,7 +598,7 @@ export class WhatsAppLinks {
   /**
    * Whether `message` can be left out as a copy of `original`. Its sender wrote
    * that mark, so it counts only when nothing is lost: the other is there (stored,
-   * or in `recent`), in the same chat, by the same side, a photo or video as this
+   * or in `recent`), with the same person, by the same side, a photo or video as this
    * one, and this one has no words of its own.
    */
   private async isCopy(channelId: string, message: LinkedMessage, original: string, recent: LinkedMessage[]) {
@@ -608,10 +609,10 @@ export class WhatsAppLinks {
     const arrived = recent.find(({ externalId, fromMe, customer }) => externalId === original && fromMe === message.fromMe
       && ((userId !== null && customer.userId === userId) || (phone !== null && customer.phone === phone)))
     if (arrived) return same(arrived)
-    const conversation = await findConversation(this.context.db, channelId, message.customer)
-    if (!conversation) return false
+    const theirs = await samePerson(this.context.db, channelId, [userId, phone])
+    if (!theirs.length) return false
     const [stored] = await this.context.db.select({ text: directMessages.text, attachments: directMessages.attachments }).from(directMessages)
-      .where(and(eq(directMessages.channelId, channelId), eq(directMessages.externalId, original), eq(directMessages.conversationId, conversation.id),
+      .where(and(eq(directMessages.channelId, channelId), eq(directMessages.externalId, original), inArray(directMessages.conversationId, theirs.map(row => row.id)),
         eq(directMessages.direction, message.fromMe ? 'out' : 'in'))).limit(1)
     return stored ? same(stored) : false
   }
