@@ -31,7 +31,7 @@ jobs:
 
       - name: Install
         run: |
-          npm install --global pnpm@10.34.10
+          npm install --global pnpm@12.31.0
           pnpm install --frozen-lockfile
 
       # Known advisories of high or critical severity in runtime dependencies fail the build.
@@ -77,7 +77,7 @@ jobs:
 
       - name: Install
         run: |
-          npm install --global pnpm@10.34.10
+          npm install --global pnpm@12.31.0
           pnpm install --frozen-lockfile
 
       # The suites create the same database and roles, so they run one at a time.
