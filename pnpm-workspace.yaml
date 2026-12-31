@@ -1,0 +1,11 @@
+# Settings read by pnpm 11 and later (the "pnpm" field in package.json is ignored).
+
+# Every dependency whose install script is allowed to run. Anything else with a
+# build script fails the install (ERR_PNPM_IGNORED_BUILDS).
+allowBuilds:
+  baileys: true
+  esbuild: true
+  protobufjs: true
+
+overrides:
+  ws@>=8.0.0 <8.23.4: ^8.23.4
