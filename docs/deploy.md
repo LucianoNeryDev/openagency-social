@@ -75,7 +75,7 @@ database readiness; `/readyz` also reports whether publishing keeps up
 | `CONTROL_PLANE_EVENTS_URL` | Optional: the control plane's events route, `https:` or `http:` on loopback ([docs/api.md](api.md)) |
 | `WORKER_CONCURRENCY`, `WORKER_VIDEO_SLOTS`, `WORKER_BROWSER_SLOTS` | Optional, defaults 2, 1, 1: jobs at once for standard posts, video posts and browser jobs. Each lane has its own slots, so a few reels or a browser session cannot hold other posts past the one-hour lateness limit |
 | `BROWSER_DAILY_READS` | Optional, default 30, 0 to 200: reads of comments, messages and account pages per browser account per day. 0 turns reading off; approved answers still go out |
-| `OUTSIDE_POSTS` | Optional, `true` or `false` (default): also read the comments of posts made outside the engine ([posts made elsewhere](api.md#posts-made-elsewhere)). Turn it on once the control plane shows them. |
+| `OUTSIDE_POSTS` | Optional, `true` or `false` (default): also read the comments of posts made outside the engine ([posts made elsewhere](api.md#posts-made-elsewhere)), and import the [older posts](api.md#older-posts) of YouTube channels and Instagram accounts with their totals. Turn it on once the control plane shows them. |
 | `X_METRICS_TOKEN_FILE` | Optional, default unset: path to a mode-600 JSON file holding X OAuth 2.0 PKCE user tokens per own account (`{"clientId": "…", "accounts": {"handle": {"userId": "…", "accessToken": "…", "refreshToken": "…", "expiresAt": "…"}}}`). Set, the daily X owned read writes one day row per own post (impressions, likes, replies, reposts, quotes, bookmarks, URL clicks) and the account's numbers; unset, the pass skips with one log line |
 | `SHUTDOWN_GRACE_MS` | Optional, default 25000: how long a stopping engine lets publishes finish (below) |
 | `DATABASE_POOL_MAX` | Optional, default 10: runtime connections in the pool (below) |
@@ -169,6 +169,7 @@ small batches, the rest in one transaction allowed 5 minutes a statement
 | Media of a queued, running or uncertain job | while the job is open | — |
 | Media the control plane still needs (`media.kept_until`, [api.md](api.md#media)) | until the time it said, at most 31 days after it last asked | — |
 | Published, failed and cancelled jobs, with their attempts and post metrics | 400 days after `publishAt` | `JOBS_RETENTION_DAYS` (400, at least 30) |
+| Of a post on a connected YouTube channel or Instagram account: its text (500 characters), link, date and last totals ([older posts](api.md#older-posts)) | while the channel is connected and the post is there; on YouTube, 30 days after they were last confirmed | — |
 | Engine events (`events`) | 400 days | `EVENTS_RETENTION_DAYS` (400, at least 90) |
 | Post metric samples | 120 days | — |
 | Post metric days (YouTube Analytics) | 400 days | — |

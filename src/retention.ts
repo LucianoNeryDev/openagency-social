@@ -1,4 +1,4 @@
-import { and, eq, inArray, lt, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, gt, inArray, isNotNull, isNull, lt, ne, not, notExists, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import { clock, recordEvent, type EngineContext } from './context.js'
 import { pacificDay } from './budget.js'
 import { bulkLimits, raiseLimits, type Executor } from './db/client.js'
@@ -7,7 +7,7 @@ import { learnedAnswersRetentionMs } from './answering/learning.js'
 import { removeRunnerProfiles } from './erasure.js'
 import { expireMentions } from './mentions.js'
 import {
-  attempts, brandDayRollups, channelMetricSamples, channels, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, outgoingMessageCancellations, outgoingMessages, postMetricDays, postMetricSamples, postResponses, replies,
+  attempts, brandDayRollups, channelMetricSamples, channels, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, outgoingMessageCancellations, outgoingMessages, postImports, postMetricDays, postMetrics, postMetricSamples, postResponses, replies,
   replyCancellations, responseChecks, telegramComments, telegramPosts, whatsappLinkKeys,
 } from './db/schema.js'
 
@@ -93,22 +93,93 @@ async function expireMedia(context: EngineContext, now: number, settings: Retent
   return { media: deleted, mediaBytes: bytes }
 }
 
-/** Settled jobs whose publishAt is older than `jobsDays`, with their attempts; post metrics and the rest go by cascade. */
+/**
+ * YouTube lets a video's statistics be kept past 30 days only while, every 30
+ * days, the channel's authorization and the video are confirmed
+ * (https://developers.google.com/youtube/terms/developer-policies, III.E.4):
+ * totals nobody confirmed for this long are deleted.
+ */
+export const unconfirmedTotalsMs = 30 * dayMs
+
+/** The kinds whose posts are kept with their totals once their job expires (src/post-history.ts). */
+const keptKinds = ['youtube_channel', 'instagram_account'] as const
+
+/**
+ * Settled jobs whose publishAt is older than `jobsDays`, with their attempts;
+ * post metrics and the rest go by cascade. Of a post still out on a YouTube
+ * channel or an Instagram account that is connected, the post and its totals
+ * stay: who approved it, its media, settings and attempts go.
+ */
 async function expireJobs(context: EngineContext, now: number, settings: RetentionSettings) {
   const before = new Date(now - settings.jobsDays * dayMs)
   let deleted = 0
+  let kept = 0
+  const keeps = (executor: Executor, ids: string[]) => executor.select({ id: jobs.id }).from(jobs).innerJoin(channels, eq(channels.id, jobs.channelId))
+    .innerJoin(postMetrics, eq(postMetrics.jobId, jobs.id))
+    .where(and(inArray(jobs.id, ids), eq(jobs.state, 'published'), isNull(jobs.deletedAt), isNotNull(jobs.receipt), ne(channels.status, 'disabled'), inArray(channels.kind, [...keptKinds]),
+      isNotNull(postMetrics.collectedAt), or(ne(channels.kind, 'youtube_channel'), gt(postMetrics.collectedAt, new Date(now - unconfirmedTotalsMs)))))
   for (let batch = 0; batch < maxBatches; batch++) {
     // Oldest first, on the partial index `jobs_settled_publish`.
     const ids = (await context.db.select({ id: jobs.id }).from(jobs)
-      .where(and(inArray(jobs.state, [...settledJobStates]), lt(jobs.publishAt, before), lt(jobs.updatedAt, before))).orderBy(jobs.publishAt).limit(purgeBatch)).map(row => row.id)
+      .where(and(inArray(jobs.state, [...settledJobStates]), not(jobs.totalsOnly), lt(jobs.publishAt, before), lt(jobs.updatedAt, before))).orderBy(jobs.publishAt).limit(purgeBatch)).map(row => row.id)
     if (!ids.length) break
     await context.db.transaction(async transaction => {
       await transaction.delete(attempts).where(inArray(attempts.jobId, ids))
-      deleted += (await transaction.delete(jobs).where(inArray(jobs.id, ids)).returning({ id: jobs.id })).length
+      const keep = (await keeps(transaction, ids)).map(row => row.id)
+      if (keep.length) {
+        kept += (await transaction.update(jobs).set({ totalsOnly: true, edit: null, lastError: null, updatedAt: new Date(now),
+          // The title of a video, or the caption, as `clipText` cuts it; the format says which posts are stories.
+          payload: sql`jsonb_strip_nulls(jsonb_build_object('content', left(coalesce(${jobs.edit}->>'title', ${jobs.payload}->'settings'->>'title', ${jobs.edit}->>'content', ${jobs.payload}->>'content', ''), 500),
+            'mediaIds', '[]'::jsonb, 'settings', jsonb_build_object('format', ${jobs.payload}->'settings'->'format'), 'approvedByUserId', '', 'approvedAt', ${jobs.payload}->'approvedAt'))`,
+          receipt: sql`jsonb_strip_nulls(jsonb_build_object('externalId', ${jobs.receipt}->'externalId', 'url', ${jobs.receipt}->'url', 'settledBy', ${jobs.receipt}->'settledBy'))` })
+          .where(inArray(jobs.id, keep)).returning({ id: jobs.id })).length
+      }
+      const rest = ids.filter(id => !keep.includes(id))
+      if (rest.length) deleted += (await transaction.delete(jobs).where(inArray(jobs.id, rest)).returning({ id: jobs.id })).length
     })
     if (ids.length < purgeBatch) break
   }
-  return deleted
+  return { deleted, kept }
+}
+
+/**
+ * Posts kept for their totals go once their post was deleted, and a YouTube
+ * channel's once they went unconfirmed for 30 days. The channel's import goes
+ * with those, so that a channel connected again is imported anew.
+ */
+async function expireTotals(executor: Executor, now: number) {
+  const unconfirmed = new Date(now - unconfirmedTotalsMs)
+  const youtube = executor.select({ id: channels.id }).from(channels).where(eq(channels.kind, 'youtube_channel'))
+  const confirmed = executor.select({ one: sql`1` }).from(postMetrics).where(and(eq(postMetrics.jobId, jobs.id), isNotNull(postMetrics.collectedAt), sql`${postMetrics.collectedAt} >= ${unconfirmed}`))
+  const stale = await executor.delete(jobs).where(and(jobs.totalsOnly, unanswered(executor), inArray(jobs.channelId, youtube), lt(jobs.createdAt, unconfirmed), notExists(confirmed)))
+    .returning({ channelId: jobs.channelId })
+  if (stale.length) await executor.delete(postImports).where(inArray(postImports.channelId, [...new Set(stale.map(row => row.channelId))]))
+  const gone = await executor.delete(jobs).where(and(jobs.totalsOnly, unanswered(executor), isNotNull(jobs.deletedAt))).returning({ id: jobs.id })
+  return stale.length + gone.length
+}
+
+/** No reply refers to the post (none outlives its 180 days). */
+const unanswered = (executor: Executor) => notExists(executor.select({ one: sql`1` }).from(replies).where(eq(replies.jobId, jobs.id)))
+
+/** The posts a channel has only for their totals, and its import, removed when it is disabled. */
+export async function forgetChannelTotals(executor: Executor, channelId: string) {
+  await executor.delete(postImports).where(eq(postImports.channelId, channelId))
+  await executor.delete(jobs).where(and(eq(jobs.channelId, channelId), jobs.totalsOnly, unanswered(executor)))
+}
+
+/**
+ * Removes a post that is gone from the platform and that the engine did not
+ * publish, or keeps for its totals only, with everything read of it. False
+ * while a reply under it has not settled.
+ */
+export async function removePost(context: EngineContext, jobId: string) {
+  return context.db.transaction(async transaction => {
+    await transaction.delete(replies).where(and(eq(replies.jobId, jobId), notInArray(replies.state, ['queued', 'sending']), eq(replies.reconciling, false)))
+    const [removed] = await transaction.delete(jobs).where(and(eq(jobs.id, jobId), unanswered(transaction))).returning()
+    if (!removed) return false
+    await recordEvent(transaction, { organizationId: removed.organizationId, kind: 'outside_posts.removed', channelId: removed.channelId, detail: { count: 1 } })
+    return true
+  })
 }
 
 /** Engine events older than `eventsDays`, through the database function the runtime role may call (the log is append-only for it). */
@@ -138,7 +209,7 @@ export async function applyRetention(context: EngineContext) {
   // The unbatched deletes, in one transaction allowed bulk deletes' 5 minutes a statement (a backlog, a shortened
   // period). Its lock waits keep the default 5 s: expired rows are not contended, and the next pass runs within the hour.
   const { postSamples, metricDays, rollups, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, mentionsExpired, webhookDeliveries, drafts, learned,
-    learnedDisabled, sessionKeys, telegram } = await context.db.transaction(async transaction => {
+    learnedDisabled, sessionKeys, telegram, totals } = await context.db.transaction(async transaction => {
     await raiseLimits(transaction, { statementMs: bulkLimits.statementMs })
     const postSamples = await transaction.delete(postMetricSamples)
       .where(lt(postMetricSamples.collectedAt, new Date(now - postMetricSamplesRetentionMs))).returning({ id: postMetricSamples.id })
@@ -185,18 +256,19 @@ export async function applyRetention(context: EngineContext) {
     // A sealed linked-device session left by a disable whose unlink never ran (the engine stopped after the commit).
     const sessionKeys = await transaction.delete(whatsappLinkKeys).where(inArray(whatsappLinkKeys.channelId, disabledChannels))
       .returning({ channelId: whatsappLinkKeys.channelId })
+    const totals = await expireTotals(transaction, now)
     return { postSamples, metricDays, rollups, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, mentionsExpired, webhookDeliveries, drafts, learned, learnedDisabled,
-      sessionKeys, telegram }
+      sessionKeys, telegram, totals }
   })
   const settings = { ...defaultRetention, ...context.retention }
   const mediaExpired = await expireMedia(context, now, settings)
-  const jobsExpired = await expireJobs(context, now, settings)
+  const { deleted: jobsExpired, kept: jobsReduced } = await expireJobs(context, now, settings)
   const eventsExpired = await expireEvents(context, now, settings)
   // Browser profiles of erased tenants the runner has not confirmed removing yet.
   const profiles = await removeRunnerProfiles(context)
   return { postMetricSamples: postSamples.length, postMetricDays: metricDays.length, brandDayRollups: rollups.length, channelMetricSamples: channelSamples.length, responses: expired.length + disabled.length,
     replies: expiredReplies.length + disabledReplies.length, ...conversationsExpired, mentions: mentionsExpired, webhookDeliveries, drafts: drafts.length,
-    learnedAnswers: learned.length + learnedDisabled.length, whatsappLinkKeys: sessionKeys.length, telegram, ...mediaExpired, jobs: jobsExpired, events: eventsExpired,
+    learnedAnswers: learned.length + learnedDisabled.length, whatsappLinkKeys: sessionKeys.length, telegram, ...mediaExpired, jobs: jobsExpired, jobsReduced, postTotals: totals, events: eventsExpired,
     runnerProfiles: profiles.removed }
 }
 

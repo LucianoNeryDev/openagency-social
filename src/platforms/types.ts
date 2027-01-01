@@ -338,6 +338,43 @@ export interface AccountActivityResult {
   posts: PlatformPost[]
 }
 
+/** Posts one page of `postHistory` lists, and the most `postTotals` is asked for at once. */
+export const historyPageSize = 50
+
+export interface PostHistoryInput extends Omit<AccountActivityInput, 'browserAccount'> {
+  /** The `next` of the page before; absent for the newest posts. */
+  cursor?: string
+}
+
+export interface PostHistoryResult {
+  /** At most `historyPageSize`, newest first. */
+  posts: PlatformPost[]
+  /** Where the next page starts; null after the oldest post. */
+  next: string | null
+}
+
+/** Thrown by `postHistory` when the platform no longer takes the cursor: the listing starts again from the newest post. */
+export class HistoryCursorExpired extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'HistoryCursorExpired'
+  }
+}
+
+export interface PostTotalsInput extends Omit<AccountActivityInput, 'browserAccount'> {
+  /** At most `PlatformAdapter.totalsPerRead`. */
+  externalIds: string[]
+}
+
+export interface PostTotals {
+  externalId: string
+  values: MetricValues
+  unavailable: MetricName[]
+  /** The post's title as it is now, where the platform gives it with the numbers. */
+  text?: string | null
+  privacy?: PlatformPost['privacy']
+}
+
 export interface ResponsesInput {
   channel: ChannelTarget
   token: string
@@ -1043,6 +1080,12 @@ export interface PlatformAdapter {
   accountMetrics?(app: ResolvedProviderApp | null, input: AccountMetricsInput): Promise<AccountMetricsResult>
   /** The account's profile and newest posts, read while a webhook watches them. */
   accountActivity?(app: ResolvedProviderApp | null, input: AccountActivityInput): Promise<AccountActivityResult>
+  /** One page of the account's posts, back to its first. Throws as `metrics` does, and `HistoryCursorExpired`. */
+  postHistory?(app: ResolvedProviderApp | null, input: PostHistoryInput): Promise<PostHistoryResult>
+  /** Posts whose totals one `postTotals` call reads. */
+  totalsPerRead?: number
+  /** The totals of posts of the account; one the platform says is not there is left out of the answer. Throws as `metrics` does, but never `PostGone`. */
+  postTotals?(app: ResolvedProviderApp | null, input: PostTotalsInput): Promise<PostTotals[]>
   /** Posts of others that tag, mention or quote the account, in one request. Absent where the platform does not say. */
   mentions?(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token' | 'slowDown'>): Promise<MentionsResult>
   /** Reads one mention the platform told of (src/mentions.ts, `notifyMentions`); null when it is not to be shown or no longer there. Throws as `mentions` does. */

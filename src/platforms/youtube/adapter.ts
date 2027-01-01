@@ -4,11 +4,11 @@ import { invalid } from '../../errors.js'
 import { checkFormat, formatOf, formatsOf } from '../formats.js'
 import { mediaFileBytes } from '../../media.js'
 import {
-  AttemptClosedError, PostGone, postLabels, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
+  AttemptClosedError, HistoryCursorExpired, historyPageSize, PostGone, postLabels, RateLimited, ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelProfile, type ChannelTarget,
   type AudienceGroup, type AudiencePart, type PlatformAudience, type PlatformPost, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
   type CommentInput, type CommentOutcome, type DeletePostInput, type DeletePostOutcome, type PostChangeRules, type EditPostInput, type EditPostOutcome, type DeleteReplyInput, type DeleteReplyOutcome, type EditReplyInput, type EditReplyOutcome, type FindReplyInput, type FindReplyOutcome, type HideCommentInput, type HideCommentOutcome, type MediaFile, type MediaInfo, type MetricsInput, type MetricsResult, type PlatformAdapter, type PlatformResponse,
   type PublishInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ReadPermissions, type ResolvedProviderApp,
-  type ResponsesInput, type ResponsesResult,
+  type PostHistoryInput, type PostHistoryResult, type PostTotals, type PostTotalsInput, type ResponsesInput, type ResponsesResult,
 } from '../types.js'
 import { pickOwnReply, type ReplyCandidate } from '../reply-match.js'
 import { pacificDay, youtubeWriteUnits, type ReserveUnits } from '../../budget.js'
@@ -108,6 +108,12 @@ const statisticSchema = z.string().regex(/^\d{1,15}$/).transform(Number).optiona
 const statisticsSchema = z.object({ items: z.array(z.object({ id: z.string(), statistics: z.object({
   viewCount: statisticSchema, likeCount: statisticSchema, commentCount: statisticSchema,
 }).optional() })).max(1) })
+/** As many videos as were asked for; the ones that are gone are left out. */
+const videoTotalsSchema = z.object({ items: z.array(z.object({ id: z.string(),
+  snippet: z.object({ title: z.string().optional().nullable() }).optional(),
+  status: z.object({ privacyStatus: z.enum(['public', 'unlisted', 'private']).optional() }).optional(),
+  statistics: z.object({ viewCount: statisticSchema, likeCount: statisticSchema, commentCount: statisticSchema }).optional(),
+})).max(historyPageSize).default([]) })
 const channelStatisticsSchema = z.object({ items: z.array(z.object({ statistics: z.object({
   viewCount: statisticSchema, subscriberCount: statisticSchema, hiddenSubscriberCount: z.boolean().optional(), videoCount: statisticSchema,
 }).optional() })).max(1).default([]) })
@@ -123,7 +129,7 @@ const channelProfileSchema = z.object({ items: z.array(z.object({
     thumbnails: z.object({ high: thumbnailSchema, medium: thumbnailSchema, default: thumbnailSchema }).optional() }).optional(),
   contentDetails: z.object({ relatedPlaylists: z.object({ uploads: optionalText }).optional() }).optional(),
 })).max(1).default([]) })
-const uploadsSchema = z.object({ items: z.array(z.object({
+const uploadsSchema = z.object({ nextPageToken: z.string().max(1_000).optional(), items: z.array(z.object({
   snippet: z.object({ title: optionalText, publishedAt: optionalText }).optional(),
   contentDetails: z.object({ videoId: z.string().min(1).max(100), videoPublishedAt: optionalText }),
   status: z.object({ privacyStatus: z.enum(['public', 'unlisted', 'private']).optional() }).optional(),
@@ -402,12 +408,7 @@ export class YoutubeAdapter implements PlatformAdapter {
     // Its owner is told of a private, unlisted or blocked video too: an empty list means there is none.
     if (!items.length) throw new PostGone('Video not found')
     if (!statistics) throw new Error('Video statistics missing')
-    const values: MetricValues = {}
-    const unavailable: MetricName[] = []
-    for (const [name, value] of [['views', statistics.viewCount], ['likes', statistics.likeCount], ['comments', statistics.commentCount]] as const) {
-      if (value === undefined) unavailable.push(name)
-      else values[name] = value
-    }
+    const { values, unavailable } = videoCounts(statistics)
     const days = await this.dayMetrics(app, input)
     return days === undefined ? { values, unavailable } : { values, unavailable, days }
   }
@@ -521,12 +522,46 @@ export class YoutubeAdapter implements PlatformAdapter {
     input.spendCall?.()
     const result = uploadsSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/playlistItems`, { app, token: input.token,
       query: { part: 'snippet,contentDetails,status', playlistId: uploads, maxResults: String(activityPostsPerRead) } }))).payload)
-    return { profile, posts: result.items.map((upload): PlatformPost => {
-      const published = upload.contentDetails.videoPublishedAt ?? upload.snippet?.publishedAt
-      return { externalId: upload.contentDetails.videoId, type: 'video', text: clipText(upload.snippet?.title), url: `https://www.youtube.com/watch?v=${upload.contentDetails.videoId}`,
-        publishedAt: published && !Number.isNaN(Date.parse(published)) ? new Date(published) : null,
-        ...(upload.status?.privacyStatus ? { privacy: upload.status.privacyStatus } : {}) }
-    }) }
+    return { profile, posts: result.items.map(uploadedVideo) }
+  }
+
+  /**
+   * One page of the uploads playlist. A unit a page, and one more on the first
+   * for the playlist's ID, which the cursor then carries.
+   */
+  async postHistory(app: ResolvedProviderApp | null, input: PostHistoryInput): Promise<PostHistoryResult> {
+    const from = input.cursor === undefined ? undefined : historyCursorSchema.parse(JSON.parse(input.cursor))
+    let uploads = from?.playlist
+    if (!uploads) {
+      const { items: [item] } = channelListSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/channels`, { app, token: input.token,
+        query: { part: 'contentDetails', id: input.channel.externalId } }))).payload)
+      if (!item) throw new Error('Channel not found')
+      uploads = item.contentDetails?.relatedPlaylists.uploads
+      if (!uploads) return { posts: [], next: null }
+      input.spendCall?.()
+    }
+    const playlist = uploads
+    try {
+      const page = uploadsSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/playlistItems`, { app, token: input.token,
+        query: { part: 'snippet,contentDetails,status', playlistId: playlist, maxResults: String(historyPageSize), ...(from ? { pageToken: from.page } : {}) } }))).payload)
+      return { posts: page.items.map(uploadedVideo), next: page.nextPageToken ? JSON.stringify({ playlist, page: page.nextPageToken }) : null }
+    } catch (error) {
+      if (!(error instanceof GoogleError) || error.failure.kind !== 'http') throw error
+      if (from && error.failure.reason === 'invalidPageToken') throw new HistoryCursorExpired(error.message)
+      // A channel that never uploaded has the playlist's ID, but no playlist.
+      if (!from && error.failure.reason === 'playlistNotFound') return { posts: [], next: null }
+      throw error
+    }
+  }
+
+  readonly totalsPerRead = historyPageSize
+
+  /** Title, privacy and counts of up to fifty videos, for one unit. */
+  async postTotals(app: ResolvedProviderApp | null, input: PostTotalsInput): Promise<PostTotals[]> {
+    const { items } = videoTotalsSchema.parse((await guardQuota(() => this.google.request('GET', `${api}/videos`, { app, token: input.token,
+      query: { part: 'snippet,statistics,status', id: input.externalIds.join(',') } }))).payload)
+    return items.map(item => ({ externalId: item.id, ...videoCounts(item.statistics ?? {}), text: clipText(item.snippet?.title),
+      ...(item.status?.privacyStatus ? { privacy: item.status.privacyStatus } : {}) }))
   }
 
   /**
@@ -797,6 +832,26 @@ function switchRefusal(error: unknown): Extract<HideCommentOutcome, { kind: 'fai
   const outcome = classifyReply(error)
   if (outcome.kind === 'failed') return outcome.code === 'reply_not_allowed' || outcome.code === 'rejected' ? { ...outcome, code: 'not_allowed' } : outcome
   return { kind: 'failed', retryable: true, code: 'platform_error', detail: outcome.kind === 'uncertain' ? outcome.detail : 'Unexpected answer' }
+}
+
+const historyCursorSchema = z.object({ playlist: z.string().min(1), page: z.string().min(1) })
+
+function uploadedVideo(upload: z.infer<typeof uploadsSchema>['items'][number]): PlatformPost {
+  const published = upload.contentDetails.videoPublishedAt ?? upload.snippet?.publishedAt
+  return { externalId: upload.contentDetails.videoId, type: 'video', text: clipText(upload.snippet?.title), url: `https://www.youtube.com/watch?v=${upload.contentDetails.videoId}`,
+    publishedAt: published && !Number.isNaN(Date.parse(published)) ? new Date(published) : null,
+    ...(upload.status?.privacyStatus ? { privacy: upload.status.privacyStatus } : {}) }
+}
+
+/** Google leaves out a count the channel hides. */
+function videoCounts(statistics: { viewCount?: number | undefined, likeCount?: number | undefined, commentCount?: number | undefined }) {
+  const values: MetricValues = {}
+  const unavailable: MetricName[] = []
+  for (const [name, value] of [['views', statistics.viewCount], ['likes', statistics.likeCount], ['comments', statistics.commentCount]] as const) {
+    if (value === undefined) unavailable.push(name)
+    else values[name] = value
+  }
+  return { values, unavailable }
 }
 
 /** Quota and rate errors pause reads on the channel instead of counting as failures; a refused token (401) needs a new login. */

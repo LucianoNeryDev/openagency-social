@@ -1,7 +1,7 @@
 import { z } from 'zod'
-import type { AccountActivityResult, ChannelProfile, PlatformPost, PlatformPostType } from '../types.js'
+import { HistoryCursorExpired, historyPageSize, type AccountActivityResult, type ChannelProfile, type PlatformPost, type PlatformPostType, type PostHistoryResult } from '../types.js'
 import { activityPostsPerRead, clipText } from '../activity.js'
-import type { GraphCall, GraphClient } from './graph.js'
+import { GraphError, type GraphCall, type GraphClient } from './graph.js'
 
 const optionalText = z.string().optional().nullable()
 
@@ -12,7 +12,9 @@ const facebookPostsSchema = z.object({ data: z.array(z.object({ id: z.string().m
 const instagramProfileSchema = z.object({ username: optionalText, name: optionalText, biography: optionalText, website: optionalText,
   profile_picture_url: optionalText })
 const instagramMediaSchema = z.object({ data: z.array(z.object({ id: z.string().min(1).max(200), caption: optionalText, media_type: optionalText,
-  media_product_type: optionalText, permalink: optionalText, timestamp: optionalText })).default([]) })
+  media_product_type: optionalText, permalink: optionalText, timestamp: optionalText })).default([]),
+  paging: z.object({ cursors: z.object({ after: z.string().max(1_000).optional() }).optional(), next: z.string().optional() }).optional() })
+const instagramMediaFields = 'id,caption,media_type,media_product_type,permalink,timestamp'
 
 const date = (value: string | null | undefined) => {
   const parsed = value ? Date.parse(value) : Number.NaN
@@ -62,9 +64,24 @@ export async function instagramActivity(graph: GraphClient, call: GraphCall, use
   const fields = options.login ? 'username,name,profile_picture_url' : 'username,name,biography,website,profile_picture_url'
   const user = instagramProfileSchema.parse(await graph.request('GET', `/${userId}`, { ...call, query: { fields } }))
   const media = instagramMediaSchema.parse(await graph.request('GET', `/${userId}/media`, { ...call,
-    query: { fields: 'id,caption,media_type,media_product_type,permalink,timestamp', limit: String(activityPostsPerRead) } }))
+    query: { fields: instagramMediaFields, limit: String(activityPostsPerRead) } }))
   const profile: ChannelProfile = { name: user.name ?? null, username: user.username ?? null, description: user.biography ?? null,
     website: user.website ?? null, category: null, pictureUrl: user.profile_picture_url ?? null }
-  return { profile, posts: media.data.map((item): PlatformPost => ({ externalId: item.id, type: instagramType(item.media_type, item.media_product_type),
-    text: clipText(item.caption), url: item.permalink ?? null, publishedAt: date(item.timestamp) })) }
+  return { profile, posts: media.data.map(instagramPost) }
+}
+
+const instagramPost = (item: z.infer<typeof instagramMediaSchema>['data'][number]): PlatformPost => ({ externalId: item.id, type: instagramType(item.media_type, item.media_product_type),
+  text: clipText(item.caption), url: item.permalink ?? null, publishedAt: date(item.timestamp) })
+
+/** One page of the account's media, newest first, in one request. Instagram lists the newest 10,000, never stories. */
+export async function instagramHistory(graph: GraphClient, call: GraphCall, userId: string, cursor: string | undefined): Promise<PostHistoryResult> {
+  try {
+    const { data, paging } = instagramMediaSchema.parse(await graph.request('GET', `/${userId}/media`, { ...call,
+      query: { fields: instagramMediaFields, limit: String(historyPageSize), ...(cursor ? { after: cursor } : {}) } }))
+    return { posts: data.map(instagramPost), next: paging?.next ? paging.cursors?.after ?? null : null }
+  } catch (error) {
+    // Meta keeps no promise about old cursors; a refused one is an invalid parameter.
+    if (cursor && error instanceof GraphError && error.failure.kind === 'http' && error.failure.code === 100) throw new HistoryCursorExpired(error.message)
+    throw error
+  }
 }

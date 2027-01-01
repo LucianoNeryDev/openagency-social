@@ -2,16 +2,16 @@ import { z } from 'zod'
 import type { ChannelKind } from '../../db/schema.js'
 import { invalid } from '../../errors.js'
 import { GraphClient, GraphError, spendAfterFirst, type GraphCall, type GraphOptions } from '../meta/graph.js'
-import { instagramActivity } from '../meta/activity.js'
+import { instagramActivity, instagramHistory } from '../meta/activity.js'
 import { InstagramPublisher, maxCarouselItems, maxCollaborators, maxUserTags, validateInstagram, type ContainerPoll } from '../meta/instagram.js'
 import { formatsOf } from '../formats.js'
 import { guardRateLimit, watchUsage } from '../meta/classify.js'
-import { instagramAccountMetrics, instagramAudience, instagramMediaMetrics, instagramStoryMetrics, orGone } from '../meta/metrics.js'
+import { instagramAccountMetrics, instagramAudience, instagramMediaMetrics, instagramMediaTotals, instagramStoryMetrics, orGone } from '../meta/metrics.js'
 import { downloadAttachment, findDirectMessage, metaMessageAudio, metaMessageDocument, metaMessagePhoto, metaMessageVideo, privateReplyDays, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage, sendPrivateReply } from '../meta/messages.js'
 import { deleteReply, hideComment, instagramCommentsOpen, instagramFindReply, instagramReply, setInstagramCommentsOpen } from '../meta/replies.js'
 import { instagramResponses } from '../meta/responses.js'
 import {
-  ReauthRequired, type AccountActivityInput, type AccountActivityResult, type AccountMetricsInput, type AccountMetricsResult, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
+  ReauthRequired, type AccountActivityInput, type AccountActivityResult, type PostHistoryInput, type PostHistoryResult, type PostTotals, type PostTotalsInput, type AccountMetricsInput, type AccountMetricsResult, type ChannelCredential, type ChannelLimits, type ConnectedAccount,
   type ConversationMessagesInput, type ConversationsInput, type ConversationsResult, type DeleteReplyInput, type DeleteReplyOutcome, type FindMessageInput, type FindReplyInput, type FindReplyOutcome, type FirstCommentInput, type HideCommentInput, type HideCommentOutcome,
   type MediaInfo, type MediaDownloadInput, type MediaDownloadResult, type MessageReactionInput, type MessageReactionOutcome, type MessageRules, type PlatformAdapter, type PlatformMessage, type MetricsInput, type MetricsResult, type PublishInput,
   type PrivateReplyInput, type PublishOutcome, type ReconcileInput, type ReconcileOutcome, type ReplyInput, type ReplyOutcome, type ReadPermissions, type ResolvedProviderApp, type ResponsesInput,
@@ -182,6 +182,16 @@ export class InstagramLoginAdapter implements PlatformAdapter {
 
   async accountActivity(_app: ResolvedProviderApp | null, input: AccountActivityInput): Promise<AccountActivityResult> {
     return guardRateLimit(() => instagramActivity(this.graph, { token: input.token, ...spendAfterFirst(input.spendCall), ...watchUsage(input.slowDown) }, input.channel.externalId, { login: true }))
+  }
+
+  async postHistory(_app: ResolvedProviderApp | null, input: PostHistoryInput): Promise<PostHistoryResult> {
+    return guardRateLimit(() => instagramHistory(this.graph, { token: input.token, ...spendAfterFirst(input.spendCall), ...watchUsage(input.slowDown) }, input.channel.externalId, input.cursor))
+  }
+
+  readonly totalsPerRead = 1
+
+  async postTotals(_app: ResolvedProviderApp | null, input: PostTotalsInput): Promise<PostTotals[]> {
+    return guardRateLimit(() => instagramMediaTotals(this.graph, { token: input.token, ...spendAfterFirst(input.spendCall), ...watchUsage(input.slowDown) }, input.channel.externalId, input.externalIds[0]!))
   }
 
   async responses(_app: ResolvedProviderApp | null, input: ResponsesInput): Promise<ResponsesResult> {

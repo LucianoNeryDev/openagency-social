@@ -7,10 +7,11 @@ import { eq } from 'drizzle-orm'
 import { toNodeHandler } from 'h3/node'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { EngineContext } from '../src/context.js'
+import type { PlatformAdapter } from '../src/platforms/types.js'
 import { storeCredential } from '../src/credentials.js'
 import type { Database } from '../src/db/client.js'
 import {
-  brandDayRollups, browserAccounts, channels, conversations, directMessages, jobs, learnedAnswers, media, mentionChecks, mentions, oauthStates, outgoingMessages, postResponses, providerApps, replies, webhooks,
+  brandDayRollups, browserAccounts, channels, conversations, directMessages, jobs, learnedAnswers, media, mentionChecks, mentions, oauthStates, outgoingMessages, postImports, postResponses, providerApps, replies, webhooks,
 } from '../src/db/schema.js'
 import { createEngineApp } from '../src/http/app.js'
 import { claimNext } from '../src/jobs/worker.js'
@@ -50,7 +51,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     fixture = await postgresFixture()
     db = fixture.db
     context = { db, adapters: new Map(), keyring: { activeKeyId: 'k1', keys: new Map([['k1', randomBytes(32)]]) },
-      providerSecrets: new Map([['tenant-a-app', 'fictional-secret'], ['tenant-a-wa', 'fictional-secret']]), now: () => now,
+      providerSecrets: new Map([['tenant-a-app', 'fictional-secret'], ['tenant-a-wa', 'fictional-secret']]), now: () => now, outsidePosts: true,
       runner: { info: async () => ({ publicKey: randomBytes(32).toString('base64url') }) } as unknown as RunnerClient }
     await db.insert(providerApps).values([
       { id: 'tenant-a-app', platform: 'meta', externalAppId: '901', ownerKind: 'tenant', ownerOrganizationId: a, secretRef: 'tenant-a-app' },
@@ -67,6 +68,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     ids.job = job!.id
     await db.insert(jobs).values({ organizationId: a, postId: 'platform:outside-a', revision: 1, channelId: channel!.id, origin: 'platform', payload, payloadHash: hex(),
       publishAt: now, notBefore: now, state: 'published', receipt: { externalId: 'outside-a', settledBy: 'worker' } })
+    await db.insert(postImports).values({ channelId: channel!.id, organizationId: a, requestedAt: now, nextAttemptAt: now })
     await db.insert(mentions).values({ organizationId: a, channelId: channel!.id, externalId: 'mention-a', kind: 'tag', text: 'Best bakery', publishedAt: now, firstSeenAt: now })
     await db.insert(mentionChecks).values({ organizationId: a, channelId: channel!.id, state: 'ok', nextCheckAt: now })
     const [file] = await db.insert(media).values({ organizationId: a, name: 'menu.png', mimeType: 'image/png', sizeBytes: 4, sha256: hex() }).returning()
@@ -138,6 +140,15 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
       .toEqual({ status: 200, body: { responses: [], status: [], cursor: null, next: null } })
     expect(await call('GET /v1/tenants/:org/outside-posts', tenantB('/outside-posts'))).toEqual({ status: 200, body: { posts: [] } })
     expect(await call('GET /v1/tenants/:org/outside-posts', `/v1/tenants/${a}/outside-posts`)).toMatchObject({ body: { posts: [{ externalId: 'outside-a' }] } })
+    expect(await call('GET /v1/tenants/:org/outside-posts', tenantB(`/outside-posts?${since}`))).toEqual({ status: 200, body: { posts: [], next: null } })
+    expect(await call('GET /v1/tenants/:org/outside-posts', `/v1/tenants/${a}/outside-posts?${since}`)).toMatchObject({ body: { posts: [{ externalId: 'outside-a' }], next: null } })
+    // Only YouTube channels and Instagram accounts have an import: tenant A's is one for the moment.
+    await db.update(channels).set({ kind: 'instagram_account' }).where(eq(channels.id, ids.channel))
+    context.adapters.set('meta', { postHistory: async () => ({ posts: [] }) } as unknown as PlatformAdapter)
+    expect(await call('GET /v1/tenants/:org/post-imports', tenantB('/post-imports'))).toEqual({ status: 200, body: { imports: [] } })
+    expect(await call('GET /v1/tenants/:org/post-imports', `/v1/tenants/${a}/post-imports`)).toMatchObject({ body: { imports: [{ channelId: ids.channel }] } })
+    context.adapters.delete('meta')
+    await db.update(channels).set({ kind: 'facebook_page' }).where(eq(channels.id, ids.channel))
     expect(await call('GET /v1/tenants/:org/mentions', tenantB(`/mentions?channelId=${ids.channel}`))).toEqual({ status: 200, body: { mentions: [], channels: [], next: null, drafts: false } })
     expect(await call('GET /v1/tenants/:org/mentions', `/v1/tenants/${a}/mentions`)).toMatchObject({ body: { mentions: [{ externalId: 'mention-a' }], channels: [{ state: 'ok' }] } })
     expect(await call('GET /v1/tenants/:org/replies', tenantB(`/replies?requestKeys=${ids.replyKey}`))).toEqual({ status: 200, body: { replies: [] } })
@@ -166,6 +177,7 @@ describe.skipIf(!required)('tenant isolation over HTTP, on PostgreSQL 17', () =>
     await notFound('GET /v1/tenants/:org/channels/:channel/audience', tenantB(`/channels/${ids.channel}/audience`))
     await notFound('GET /v1/tenants/:org/channels/:channel/invites', tenantB(`/channels/${ids.channel}/invites`))
     await notFound('PUT /v1/tenants/:org/channels/:channel/invites/:media', tenantB(`/channels/${ids.channel}/invites/900`), { body: { accept: true, byUserId: 'user-b' } })
+    await notFound('POST /v1/tenants/:org/channels/:channel/post-import', tenantB(`/channels/${ids.channel}/post-import`))
     await notFound('POST /v1/tenants/:org/channels/:channel/disable', tenantB(`/channels/${ids.channel}/disable`))
     await notFound('GET /v1/tenants/:org/media/:media', tenantB(`/media/${ids.media}`))
     expect(await call('GET /v1/tenants/:org/media', tenantB(`/media?ids=${ids.media}`))).toMatchObject({ status: 200, body: { media: [] } })

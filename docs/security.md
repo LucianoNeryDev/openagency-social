@@ -188,7 +188,9 @@ longer, with defaults you can change. The table and the settings are in
 - Comments and direct messages: 180 days. AI decisions, drafts and learned
   answers go with them.
 - Media: 7 days if no post used it, 30 days after its last post settled.
-- Settled jobs and events: 400 days by default; events never under 90.
+- Settled jobs and events: 400 days by default; events never under 90. Of a post on a
+  YouTube channel or an Instagram account its text, link and totals stay while the
+  channel is connected, without who approved it.
 - Webhook deliveries: 30 days.
 - **Disabling a channel** deletes its credential, comments, replies,
   conversations, drafts, learned answers and, for a linked WhatsApp
