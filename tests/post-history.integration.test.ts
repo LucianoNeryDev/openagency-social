@@ -29,7 +29,13 @@ class FakeAdapter implements PlatformAdapter {
   reads: string[][] = []
   commentReads = 0
   fail: Error | null = null
+  revoked: Array<{ app: unknown, credential: unknown }> = []
+  revokeFails = false
   constructor(readonly platform: 'youtube' | 'instagram', readonly totalsPerRead: number) {}
+  async revoke(app: unknown, credential: unknown) {
+    if (this.revokeFails) throw new Error('revoke unreachable')
+    this.revoked.push({ app, credential })
+  }
   authorizeUrl(_app: unknown, state: string) { return `https://example.test/oauth?state=${state}` }
   async finishConnect() { return this.accounts }
   limits() { return { maxLength: 100, maxMedia: 2 } }
@@ -352,9 +358,21 @@ describe.skipIf(!required)('older posts of a connected account', () => {
     await disableChannel(context, org, channel.id)
     expect(await stored()).toEqual([])
     expect(await db.select().from(postImports)).toEqual([])
+    // YouTube's API rules: disconnect revokes the token at once (DP §III.D.4).
+    expect(youtube.revoked).toEqual([{ app: expect.objectContaining({ id: 'google-agency' }), credential: expect.objectContaining({ accessToken: 'token' }) }])
     const job = await published(channel.id, ago(401 * day), 'ours')
     await db.insert(postMetrics).values({ jobId: job.id, organizationId: org, channelId: channel.id, values: { views: 42 }, collectedAt: now, nextCollectAt: now })
     expect(await applyRetention(context)).toMatchObject({ jobs: 1, jobsReduced: 0 })
+  })
+
+  it('disconnects even when Google cannot revoke the token, and records the failure', async () => {
+    const channel = await connect()
+    youtube.revokeFails = true
+    await expect(disableChannel(context, org, channel.id)).resolves.toEqual({ disabled: true })
+    expect(youtube.revoked).toEqual([])
+    expect((await db.select().from(events)).filter(event => event.kind === 'channel.revoke_failed')).toHaveLength(1)
+    // The credential is gone all the same.
+    expect((await db.select().from(channels).where(eq(channels.id, channel.id)))[0]!.status).toBe('disabled')
   })
 
   it('reads an Instagram history one post at a time, a few a pass, then monthly', async () => {

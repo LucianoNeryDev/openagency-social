@@ -1063,6 +1063,12 @@ export interface PlatformAdapter {
   authorizeUrl(app: ResolvedProviderApp, state: string): string
   finishConnect(app: ResolvedProviderApp, code: string): Promise<ConnectedAccount[]>
   /**
+   * Tells the platform the grant is gone when the channel is disconnected in
+   * the engine (YouTube's API rules, DP §III.D.4: revoke the token at once).
+   * Optional: platforms that cannot revoke a token simply lose the credential.
+   */
+  revoke?(app: ResolvedProviderApp | null, credential: ChannelCredential): Promise<void>
+  /**
    * One sign-in gives every account the person manages, which may be other
    * clients' too, and the platform does not ask which: with more than one,
    * the engine does (src/channels.ts, `chosenAccounts`).

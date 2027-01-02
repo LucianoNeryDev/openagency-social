@@ -1486,7 +1486,7 @@ to date, 50 videos a unit.
   as when its daily reads find it gone.
 - Totals that could not be confirmed for 30 days (a login that ended, say) are
   deleted. Once the channel is connected again, it is imported anew.
-- Disconnecting the channel deletes them at once.
+- Disconnecting the channel deletes them at once and revokes the Google token immediately (`oauth2.googleapis.com/revoke`, `src/channels.ts` `disableChannel`): see [youtube-api-compliance.md](youtube-api-compliance.md) for all the YouTube API rules the engine follows.
 
 An Instagram post's totals are read again every 30 days; no rule asks for it.
 

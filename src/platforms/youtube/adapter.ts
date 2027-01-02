@@ -250,6 +250,23 @@ export class YoutubeAdapter implements PlatformAdapter {
       access: { expiresAt: refreshTokenEnd(token.refresh_token_expires_in), dataAccessExpiresAt: null } }))
   }
 
+  /**
+   * Revokes the grant at Google (https://oauth2.googleapis.com/revoke, docs:
+   * "Revoking a token"): the refresh token when there is one, so the access
+   * token goes with it. A token Google already forgot (invalid_token) counts
+   * as revoked; any other failure is thrown for the caller to log.
+   */
+  async revoke(app: ResolvedProviderApp | null, credential: ChannelCredential): Promise<void> {
+    const token = credential.refreshToken ?? credential.accessToken
+    try {
+      await this.google.request('POST', 'https://oauth2.googleapis.com/revoke', { app,
+        form: { token, ...(app ? { client_id: app.externalAppId, client_secret: app.secret } : {}) } })
+    } catch (error) {
+      if (error instanceof GoogleError && error.failure.kind === 'http' && error.failure.reason === 'invalid_token') return
+      throw error
+    }
+  }
+
   async refreshCredential(app: ResolvedProviderApp, credential: ChannelCredential): Promise<ChannelCredential> {
     if (!credential.refreshToken) throw new ReauthRequired('No refresh token stored')
     try {
