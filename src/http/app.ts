@@ -26,7 +26,8 @@ import { readMetricDays, readMetricHistory, readMetrics } from '../metrics.js'
 import { readRollups } from '../rollups.js'
 import { prometheusContentType, renderEngineMetrics } from './engine-metrics.js'
 import { listMentions } from '../mentions.js'
-import { listOutsidePosts } from '../outside-posts.js'
+import { listOutsidePosts, listOutsidePostsSince } from '../outside-posts.js'
+import { listPostImports, restartPostImport } from '../post-history.js'
 import { readResponses, watchResponses } from '../responses.js'
 import { deletePost, deletePostSchema, listDeletedPosts } from '../post-deletion.js'
 import { readPostComments, readPostCommentsSchema, setPostComments, setPostCommentsSchema } from '../post-comments.js'
@@ -240,8 +241,16 @@ export function createEngineApp(context: EngineContext, serviceToken: string, op
     return readResponses(context, organizationId.parse(getRouterParam(event, 'org')),
       { jobIds: query.jobIds ? [...new Set(query.jobIds)] : undefined, channelId: query.channelId, search: query.search, after: query.after, before: query.before, limit: query.limit })
   }))
-  // Posts made outside the engine whose comments it reads.
-  app.get('/v1/tenants/:org/outside-posts', authed(async event => listOutsidePosts(context, organizationId.parse(getRouterParam(event, 'org')))))
+  // Posts made outside the engine: the newest, whose comments it reads, or every one since a time, with its totals.
+  app.get('/v1/tenants/:org/outside-posts', authed(async (event) => {
+    const org = organizationId.parse(getRouterParam(event, 'org'))
+    const { since, before, limit } = queries.outsidePosts.parse(getQuery(event))
+    return since ? listOutsidePostsSince(context, org, { since, before, limit }) : listOutsidePosts(context, org)
+  }))
+  // How the import of each channel's older posts goes, and another run of it.
+  app.get('/v1/tenants/:org/post-imports', authed(async event => listPostImports(context, organizationId.parse(getRouterParam(event, 'org')))))
+  app.post('/v1/tenants/:org/channels/:channel/post-import', authed(async event => restartPostImport(context,
+    organizationId.parse(getRouterParam(event, 'org')), z.uuid().parse(getRouterParam(event, 'channel')))))
   // Posts of others that tag, mention or quote the tenant's accounts.
   app.get('/v1/tenants/:org/mentions', authed(async event => listMentions(context, organizationId.parse(getRouterParam(event, 'org')), queries.mentions.parse(getQuery(event)))))
   // A person's answer to one of them, sent at once; a known request key returns what became of it.

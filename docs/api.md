@@ -1413,6 +1413,78 @@ it, as for a post the engine published. Its numbers are read too.
 - Turned off, no more posts are taken; those already taken are read until they
   are 90 days old.
 
+#### Older posts
+
+An account connected today has years of posts behind it. With
+`OUTSIDE_POSTS=true` the engine lists those of a **YouTube channel** or an
+**Instagram account** too, once, soon after it is connected (or after the
+upgrade, for one that already was): every public post older than the 30 days
+above, back to the first or to the newest **1,000**, with its totals. Nothing
+else of them is read: no comments, no history, no daily numbers. So they are
+not in the daily rollups (`/metrics/rollups`), which count what a day brought.
+
+`GET /v1/tenants/:org/outside-posts?since=<ISO time>` answers
+`{posts, next}`: every post made elsewhere that came out since then, however
+old, newest first. Each has the fields above and `imported` (true for an older
+post, whose comments are not read) and `metrics` (`values`, `unavailable` and
+`collectedAt`, or null until the first read). `limit` is 1 to 500, by default
+200; `before=<next>` gives the page after, and `next` is null on the last one.
+`GET /v1/tenants/:org/metrics` takes their `jobId` too.
+
+`GET /v1/tenants/:org/post-imports` answers `{imports}`, one per channel that
+has an import:
+
+| Field | Meaning |
+| --- | --- |
+| `channelId` | The channel |
+| `state` | `queued`, `running`, `done` or `failed` (five failures in a row, an hour and more apart) |
+| `posts` | Older posts of the channel the engine has now |
+| `listed`, `added` | Of the current or last run: posts listed, and those that were missing |
+| `capped` | The run stopped at 1,000 posts; the account has older ones |
+| `requestedAt`, `finishedAt` | Null before the first run, and until it ends |
+| `error` | The last failure, in the platform's words |
+
+The list is empty while `OUTSIDE_POSTS` is off.
+`POST /v1/tenants/:org/channels/:channel/post-import` runs it again and answers
+`{import}`: it lists the account from the newest post and adds only what is
+missing. While a run is under way the request changes nothing; within ten
+minutes of the last one it is refused (`429 import_too_soon`, with
+`Retry-After`). `409 not_supported` on another kind of channel or with the
+setting off, `409 channel_inactive` until the channel is connected again.
+
+- A channel that needs a new login, or is paused by a rate limit, goes on with
+  its import where it stopped.
+- On YouTube a page of 50 costs a unit of the [daily share](#youtubes-daily-read-share), and so do the
+  totals of 50 videos: about 41 units for 1,000 videos. On Instagram a page
+  of 50 is a request, and each post's totals are two, ten posts a minute.
+  Imports and totals leave 500 of an app's YouTube units a day to the other reads.
+- A post from before an Instagram account was professional has likes and
+  comments only.
+
+**How long the totals are kept.** As long as the channel is connected. A post
+the engine published itself on one of these two kinds keeps its totals as well:
+its samples go after 120 days and its job after 400
+([Retention](deploy.md#retention)), but the post and its last totals stay under
+the same `jobId`.
+
+**YouTube's 30-day rule.** YouTube's
+[Developer Policies](https://developers.google.com/youtube/terms/developer-policies)
+(III.E.4, read 2027-01-01) let statistics be stored for more than 30 days only
+if, every 30 days, the client verifies that it is still authorized and that the
+video has not been deleted; other data, such as a title, must be refreshed or
+deleted within 30 days. So the engine reads every stored video again **every
+week**, with the channel's own login: its numbers and its title are brought up
+to date, 50 videos a unit.
+
+- A video that is missing, or no longer public, is looked for once more a day
+  later and then removed. One the engine published is marked deleted instead,
+  as when its daily reads find it gone.
+- Totals that could not be confirmed for 30 days (a login that ended, say) are
+  deleted. Once the channel is connected again, it is imported anew.
+- Disconnecting the channel deletes them at once.
+
+An Instagram post's totals are read again every 30 days; no rule asks for it.
+
 ### Mentions
 
 Posts of others that tag, mention or quote an account, read once an hour with

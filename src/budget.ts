@@ -185,13 +185,13 @@ export class YoutubeReadShare {
 
   /**
    * Whether a one-unit read of `app` still fits now (not past the cut-off
-   * either). Readers use it to leave the app's channels out once its share is
+   * either), with `spare` units left over for others. Readers use it to leave the app's channels out once its share is
    * used up; only `reserve` lets a request go. Unknown (the statement failed)
    * counts as no.
    */
-  async hasUnitLeft(app = this.app, at?: Date): Promise<boolean> {
+  async hasUnitLeft(app = this.app, at?: Date, spare = 0): Promise<boolean> {
     try {
-      return (await this.forApp(app).check(1, at)).reserved
+      return (await this.forApp(app).check(1 + spare, at)).reserved
     } catch (error) {
       log('warn', 'youtube read share could not be read; youtube reads wait', errorFields(error))
       return false
@@ -252,7 +252,8 @@ export function shareRetryAt(resetsInMs: number | undefined, now: Date) {
 
 /** A platform's daily share, counted per provider app, that a reader checks before it starts a read. */
 export interface DailyShare {
-  hasUnitLeft(app: string | null): Promise<boolean>
+  /** `spare`: units that must stay for other readers. */
+  hasUnitLeft(app: string | null, at?: Date, spare?: number): Promise<boolean>
   /** The provider apps with no unit left today; `all` when no app may read now. */
   usedUp(): Promise<string[] | 'all'>
 }
@@ -277,10 +278,10 @@ export class CallBudget {
   constructor(private readonly perMinute = 60, private readonly burst = 10, private readonly now: () => number = Date.now,
     private readonly dailyShares: Readonly<Record<string, DailyShare>> = {}) {}
 
-  /** False once the daily share of the channel's app has no unit left: skip its channels until it resets. */
-  async allows(channel: BudgetChannel) {
+  /** False once the daily share of the channel's app has no unit left (or, for work that can wait, none beyond `spare`): skip its channels until it resets. */
+  async allows(channel: BudgetChannel, spare = 0) {
     const share = this.dailyShares[channel.platform]
-    return !share || share.hasUnitLeft(channel.providerAppId)
+    return !share || share.hasUnitLeft(channel.providerAppId, undefined, spare)
   }
 
   /**

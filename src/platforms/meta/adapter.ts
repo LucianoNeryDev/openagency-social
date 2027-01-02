@@ -6,7 +6,7 @@ import { mediaFileBytes, maxVideoBytes } from '../../media.js'
 import { checkFormat, firstCommentSchema, formatOf, formatsOf } from '../formats.js'
 import { checkVideo, h264, hevc, type VideoRules } from '../video.js'
 import type {
-  AccountActivityInput, AccountActivityResult, AccountMetricsInput, AccountMetricsResult, AudioInput, AudioTrack, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome,
+  AccountActivityInput, AccountActivityResult, PostHistoryInput, PostHistoryResult, PostTotals, PostTotalsInput, AccountMetricsInput, AccountMetricsResult, AudioInput, AudioTrack, ChannelLimits, ChannelTarget, ConnectedAccount, ConversationMessagesInput, ConversationsInput, FirstCommentInput, HideCommentInput, HideCommentOutcome, LikeCommentInput, LikeCommentOutcome,
   MediaDownloadInput, MediaDownloadResult, MessageReactionInput, MessageReactionOutcome,
   ConversationsResult, FindMessageInput, DeletePostInput, DeletePostOutcome, PostChangeRules, EditPostInput, EditPostOutcome, DeleteReplyInput, DeleteReplyOutcome, EditReplyInput, EditReplyOutcome, FindReplyInput, FindReplyOutcome, MediaInfo, MentionAnswerInput, MentionPlace, MentionsResult, PlatformMention, MessageRules, Place, PlaceInput, PrivateReplyInput, MetricsInput, MetricsResult, PlatformAdapter, PlatformAudience, AnswerInviteInput, CollaborationInvites, PlatformMessage,
   PublishInput, PublishOutcome, ReconcileInput, ReconcileOutcome, ReplyInput, ReplyOutcome, ReplyRules, ReplyTargetInput, ReplyTargetOutcome, ReadPermissions, ResolvedProviderApp,
@@ -16,13 +16,13 @@ import { postLabels } from '../types.js'
 import { classify, guardRateLimit, watchUsage } from './classify.js'
 import { pickPost, pickStory, type PostCandidate } from '../post-match.js'
 import { GraphClient, graphTime, spendAfterFirst, type GraphCall, type GraphOptions } from './graph.js'
-import { facebookActivity, instagramActivity } from './activity.js'
+import { facebookActivity, instagramActivity, instagramHistory } from './activity.js'
 import { pollRules } from '../poll.js'
 import { InstagramPublisher, maxCarouselItems, maxCollaborators, maxUserTags, validateInstagram, type ContainerPoll } from './instagram.js'
 import { answerInstagramInvite, instagramCollaborators, instagramInvites } from './invites.js'
 import { answerInstagramMention, facebookTags, instagramMention, instagramTags } from './mentions.js'
 import { downloadAttachment, findDirectMessage, metaMessageAudio, metaMessageDocument, metaMessagePhoto, metaMessageVideo, privateReplyDays, reactToDirectMessage, readConversationMessages, readConversations, sendDirectMessage, sendPrivateReply } from './messages.js'
-import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramAudience, instagramMediaMetrics, instagramStoryMetrics, orGone } from './metrics.js'
+import { facebookPageMetrics, facebookPostMetrics, facebookStoryMetrics, facebookVideoMetrics, instagramAccountMetrics, instagramAudience, instagramMediaMetrics, instagramMediaTotals, instagramStoryMetrics, orGone } from './metrics.js'
 import { deletePagePost, deleteReply, editFacebookReply, editPagePost, facebookFindReply, facebookReply, facebookThreadTop, hideComment, instagramCommentsOpen, instagramFindReply, instagramReply, likeComment, likeInstagramComment, setInstagramCommentsOpen } from './replies.js'
 import { facebookResponses, instagramResponses } from './responses.js'
 import { readTokenExpiry, tokenExpiry, tokenExpiryFields } from './token-expiry.js'
@@ -540,6 +540,21 @@ export class MetaAdapter implements PlatformAdapter {
     const call = { token: input.token, appSecret: app.secret, ...spendAfterFirst(input.spendCall), ...watchUsage(input.slowDown) }
     if (input.channel.kind === 'instagram_account') return guardRateLimit(() => instagramActivity(this.graph, call, input.channel.externalId, { login: false }))
     return guardRateLimit(() => facebookActivity(this.graph, call, input.channel.externalId))
+  }
+
+  /** Instagram accounts only: the older posts of a Page are not imported. */
+  async postHistory(app: ResolvedProviderApp | null, input: PostHistoryInput): Promise<PostHistoryResult> {
+    if (!app || input.channel.kind !== 'instagram_account') throw new Error('Only Instagram accounts list their older posts')
+    const call = { token: input.token, appSecret: app.secret, ...spendAfterFirst(input.spendCall), ...watchUsage(input.slowDown) }
+    return guardRateLimit(() => instagramHistory(this.graph, call, input.channel.externalId, input.cursor))
+  }
+
+  readonly totalsPerRead = 1
+
+  async postTotals(app: ResolvedProviderApp | null, input: PostTotalsInput): Promise<PostTotals[]> {
+    if (!app || input.channel.kind !== 'instagram_account') throw new Error('Only Instagram accounts have their older posts read')
+    const call = { token: input.token, appSecret: app.secret, ...spendAfterFirst(input.spendCall), ...watchUsage(input.slowDown) }
+    return guardRateLimit(() => instagramMediaTotals(this.graph, call, input.channel.externalId, input.externalIds[0]!))
   }
 
   async mentions(app: ResolvedProviderApp | null, input: Pick<AccountActivityInput, 'channel' | 'token' | 'slowDown'>): Promise<MentionsResult> {

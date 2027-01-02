@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { youtubeCutoffSeconds, type ReserveUnits } from '../src/budget.js'
 import { YoutubeAdapter } from '../src/platforms/youtube/adapter.js'
 import { GoogleClient, GoogleError, type Stopwatch } from '../src/platforms/youtube/google.js'
-import { PostGone, RateLimited, ReauthRequired, type MediaInfo, type PublishInput, type ResolvedProviderApp } from '../src/platforms/types.js'
+import { HistoryCursorExpired, PostGone, RateLimited, ReauthRequired, type MediaInfo, type PublishInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { mediaFile } from './fixtures/media.js'
 import { granted } from './fixtures/reservation.js'
 
@@ -577,6 +577,49 @@ describe('YouTube account activity', () => {
   })
 })
 
+describe('YouTube older posts', () => {
+  const channel = { id: 'c1', kind: 'youtube_channel' as const, externalId: 'UCexampleChannel0000001a' }
+  const uploads = 'UUexampleChannel0000001a'
+  const upload = (id: string) => ({ snippet: { title: `Video ${id}`, publishedAt: '2024-01-01T09:00:00Z' }, contentDetails: { videoId: id, videoPublishedAt: '2024-01-01T10:00:00Z' }, status: { privacyStatus: 'public' } })
+
+  it('lists the uploads fifty at a time, for a unit a page and one for the playlist', async () => {
+    const { adapter, calls, reserved } = fakeGoogle([
+      json({ items: [{ id: channel.externalId, contentDetails: { relatedPlaylists: { uploads } } }] }),
+      json({ nextPageToken: 'page-2', items: Array.from({ length: 50 }, (_, index) => upload(`a${index}`)) }), json({ items: [upload('b0')] })])
+    let spent = 0
+    const first = await adapter.postHistory(null, { channel, token: 'ya29.access', spendCall: () => { spent++ } })
+    expect(first.posts).toHaveLength(50)
+    expect(first.posts[0]).toEqual({ externalId: 'a0', type: 'video', text: 'Video a0', url: 'https://www.youtube.com/watch?v=a0', publishedAt: new Date('2024-01-01T10:00:00Z'), privacy: 'public' })
+    const second = await adapter.postHistory(null, { channel, token: 'ya29.access', cursor: first.next!, spendCall: () => { spent++ } })
+    expect(second).toMatchObject({ posts: [{ externalId: 'b0' }], next: null })
+    expect(calls.slice(1).map(call => Object.fromEntries(call.url.searchParams))).toEqual([
+      { part: 'snippet,contentDetails,status', playlistId: uploads, maxResults: '50' },
+      { part: 'snippet,contentDetails,status', playlistId: uploads, maxResults: '50', pageToken: 'page-2' }])
+    expect(reserved).toEqual([1, 1, 1])
+    // The caller paid for the first request of each call.
+    expect(spent).toBe(1)
+  })
+
+  it('says when a cursor is no longer good, and reads a channel without uploads as empty', async () => {
+    const cursor = JSON.stringify({ playlist: uploads, page: 'old' })
+    await expect(fakeGoogle([apiError(400, 'invalidPageToken')]).adapter.postHistory(null, { channel, token: 'ya29.access', cursor })).rejects.toBeInstanceOf(HistoryCursorExpired)
+    const none = fakeGoogle([json({ items: [{ id: channel.externalId, contentDetails: { relatedPlaylists: { uploads } } }] }), apiError(404, 'playlistNotFound')])
+    expect(await none.adapter.postHistory(null, { channel, token: 'ya29.access' })).toEqual({ posts: [], next: null })
+    await expect(fakeGoogle([apiError(403, 'quotaExceeded')]).adapter.postHistory(null, { channel, token: 'ya29.access', cursor })).rejects.toBeInstanceOf(RateLimited)
+  })
+
+  it('reads the totals of fifty videos for one unit and leaves out the ones that are gone', async () => {
+    const { adapter, calls, reserved } = fakeGoogle([json({ items: [
+      { id: 'vid1', snippet: { title: 'Titolo nuovo' }, status: { privacyStatus: 'public' }, statistics: { viewCount: '900', likeCount: '12', commentCount: '3' } },
+      { id: 'vid2', snippet: { title: 'Due' }, status: { privacyStatus: 'unlisted' }, statistics: { viewCount: '5' } }] })])
+    expect(await adapter.postTotals(null, { channel, token: 'ya29.access', externalIds: ['vid1', 'vid2', 'gone'] })).toEqual([
+      { externalId: 'vid1', values: { views: 900, likes: 12, comments: 3 }, unavailable: [], text: 'Titolo nuovo', privacy: 'public' },
+      { externalId: 'vid2', values: { views: 5 }, unavailable: ['likes', 'comments'], text: 'Due', privacy: 'unlisted' }])
+    expect(Object.fromEntries(calls[0]!.url.searchParams)).toEqual({ part: 'snippet,statistics,status', id: 'vid1,vid2,gone' })
+    expect(reserved).toEqual([1])
+  })
+})
+
 describe('YouTube read share', () => {
   const channel = { id: 'c1', kind: 'youtube_channel' as const, externalId: 'UCexampleChannel0000001a' }
   const reconcileInput = { attemptId: 'attempt-1', channel, token: 'ya29.access', content: 'desc', settings, since: new Date('2026-10-25T10:00:00Z'), excludeExternalIds: [] }
@@ -594,6 +637,8 @@ describe('YouTube read share', () => {
     'post metrics': () => adapter.metrics(app, { channel, token: 'ya29.access', externalId: 'vid00000001' }),
     'account metrics': () => adapter.accountMetrics(app, { channel, token: 'ya29.access' }),
     'account activity': () => adapter.accountActivity(app, { channel, token: 'ya29.access' }),
+    'older posts': () => adapter.postHistory(app, { channel, token: 'ya29.access' }),
+    'totals of older posts': () => adapter.postTotals(app, { channel, token: 'ya29.access', externalIds: ['vid00000001'] }),
     'comments': () => adapter.responses(app, { channel, token: 'ya29.access', externalId: 'vid00000001' }),
     'reply': () => adapter.reply(app, { channel, token: 'ya29.access', postExternalId: 'vid00000001', targetExternalId: 'Ug1', text: 'Grazie!' }),
     'engagement comment': () => adapter.comment(app, { channel, token: 'ya29.access', videoExternalId: 'vidOther001', text: 'Bel video!',

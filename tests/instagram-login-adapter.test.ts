@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { encodeCredential, decodeCredential } from '../src/credentials.js'
 import { InstagramLoginAdapter } from '../src/platforms/instagram/adapter.js'
 import { MetaAdapter } from '../src/platforms/meta/adapter.js'
-import { ReauthRequired, type MediaFile, type MediaInfo, type PublishInput, type ResolvedProviderApp } from '../src/platforms/types.js'
+import { HistoryCursorExpired, ReauthRequired, type MediaFile, type MediaInfo, type PublishInput, type ResolvedProviderApp } from '../src/platforms/types.js'
 import { mediaFile } from './fixtures/media.js'
 
 const app: ResolvedProviderApp = { id: 'instagram-test', platform: 'instagram', externalAppId: '1000000000000202', secret: 'ig-secret-123', settings: {} }
@@ -251,6 +251,52 @@ describe('Instagram login analytics', () => {
     const { adapter } = instagram([json({ error: { message: 'no', code: 10 } }, 403)])
     expect(await adapter.responses(null, { channel, token: 'IGtoken', externalId: '18000000000000001' }))
       .toEqual({ kind: 'unavailable', reason: expect.stringContaining('instagram_business_manage_comments') })
+  })
+})
+
+describe('Instagram older posts', () => {
+  const channel = { id: 'c1', kind: 'instagram_account' as const, externalId: '17841400000000010' }
+  const media = (id: string) => ({ id, caption: `Didascalia ${id}`, media_type: 'IMAGE', media_product_type: 'FEED', permalink: `https://www.instagram.com/p/${id}/`, timestamp: '2024-03-01T10:00:00+0000' })
+
+  it('lists the media fifty at a time, back to the first', async () => {
+    const { adapter, calls } = instagram([json({ data: [media('m1')], paging: { cursors: { after: 'AFTER' }, next: 'https://graph.instagram.com/next' } }),
+      json({ data: [media('m2')], paging: { cursors: { after: 'LAST' } } })])
+    const first = await adapter.postHistory(null, { channel, token: 'IGtoken' })
+    expect(first).toEqual({ next: 'AFTER', posts: [{ externalId: 'm1', type: 'image', text: 'Didascalia m1', url: 'https://www.instagram.com/p/m1/', publishedAt: new Date('2024-03-01T10:00:00Z') }] })
+    expect(await adapter.postHistory(null, { channel, token: 'IGtoken', cursor: first.next! })).toMatchObject({ posts: [{ externalId: 'm2' }], next: null })
+    expect(calls.map(call => [call.url.pathname, call.url.searchParams.get('limit'), call.url.searchParams.get('after')])).toEqual([
+      ['/v26.0/17841400000000010/media', '50', null], ['/v26.0/17841400000000010/media', '50', 'AFTER']])
+  })
+
+  it('starts again when Instagram no longer takes a cursor; without one the refusal stands', async () => {
+    await expect(instagram([graphError(400, 100)]).adapter.postHistory(null, { channel, token: 'IGtoken', cursor: 'old' })).rejects.toBeInstanceOf(HistoryCursorExpired)
+    await expect(instagram([graphError(400, 100)]).adapter.postHistory(null, { channel, token: 'IGtoken' })).rejects.not.toBeInstanceOf(HistoryCursorExpired)
+  })
+
+  it('reads a post\'s totals in two requests, and keeps its likes when its insights are refused', async () => {
+    const { adapter, calls } = instagram([json({ like_count: 12, comments_count: 3 }), json({ data: [{ name: 'views', values: [{ value: 400 }] }, { name: 'shares', values: [{ value: 2 }] }] }),
+      json({ like_count: 5, comments_count: 0 }), graphError(400, 100)])
+    expect(await adapter.postTotals(null, { channel, token: 'IGtoken', externalIds: ['m1'] })).toEqual([
+      { externalId: 'm1', values: { views: 400, likes: 12, comments: 3, shares: 2 }, unavailable: ['reach', 'saves', 'totalInteractions'] }])
+    // From before the account was professional: no insights, and no request for each of them.
+    expect(await adapter.postTotals(null, { channel, token: 'IGtoken', externalIds: ['m2'] })).toEqual([
+      { externalId: 'm2', values: { likes: 5, comments: 0 }, unavailable: ['views', 'reach', 'shares', 'saves', 'totalInteractions'] }])
+    expect(calls).toHaveLength(4)
+  })
+
+  it('leaves out a post the account no longer has', async () => {
+    const gone = json({ error: { message: 'boom', code: 100, error_subcode: 33 } }, 400)
+    expect(await instagram([gone, json({ data: [{ id: 'm9' }] })]).adapter.postTotals(null, { channel, token: 'IGtoken', externalIds: ['m1'] })).toEqual([])
+  })
+
+  it('reads the same through a Page\'s login, but not a Page\'s own posts', async () => {
+    const { calls, fetcher } = recorder([json({ data: [media('m1')] }), json({ like_count: 1, comments_count: 0 }), json({ data: [] })])
+    const meta = new MetaAdapter({ version: 'v26.0', redirectUri, fetch: fetcher })
+    const viaPage = { ...app, platform: 'meta' as const }
+    expect(await meta.postHistory(viaPage, { channel, token: 'page-token' })).toMatchObject({ posts: [{ externalId: 'm1' }], next: null })
+    expect(await meta.postTotals(viaPage, { channel, token: 'page-token', externalIds: ['m1'] })).toMatchObject([{ values: { likes: 1, comments: 0 } }])
+    expect(calls[0]!.url.host).toBe('graph.facebook.com')
+    await expect(meta.postHistory(viaPage, { channel: { ...channel, kind: 'facebook_page' }, token: 'page-token' })).rejects.toThrow('Only Instagram')
   })
 })
 
