@@ -179,6 +179,9 @@ async function expireYoutube(executor: Executor, now: number) {
     or(eq(channels.status, 'disabled'), and(eq(channels.status, 'needs_reauth'), notExists(postRead), notExists(channelRead)))))
   if (!gone.length) return 0
   const ids = gone.map(row => row.id)
+  // Posts this engine did not publish (outside posts taken from the platform) and that nobody
+  // answered go too: their titles and numbers came from the API. Engine-published posts stay.
+  await executor.delete(jobs).where(and(inArray(jobs.channelId, ids), eq(jobs.origin, 'platform'), unanswered(executor)))
   const purged = [
     await executor.delete(postMetrics).where(inArray(postMetrics.channelId, ids)).returning({ jobId: postMetrics.jobId }),
     await executor.delete(postMetricSamples).where(inArray(postMetricSamples.channelId, ids)).returning({ id: postMetricSamples.id }),

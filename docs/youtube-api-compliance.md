@@ -31,8 +31,12 @@ research record is `R175-report` on the assistant-team wiki.
   grant Google refused (`needs_reauth`) and whose readings have not succeeded
   for 30 days loses all its stored YouTube readings on the next retention
   pass: metric rows, samples, day numbers, rollups, account numbers and
-  activity (`expireYoutube`); its posts, titles and receipts stay. A video's
-  title and numbers are refreshed on the same pass.
+  activity (`expireYoutube`); its posts, titles and receipts stay, except
+  unanswered outside posts taken from the platform (`origin = 'platform'`),
+  whose rows go with their API titles. A video confirmed deleted on the
+  platform loses its metric rows, samples and day numbers at once
+  (`src/post-deletion.ts` `settleDeleted`). A video's title and numbers are
+  refreshed on the same pass.
 - **Revocation and purge** (DP §III.D.4, §III.E.4.g): disconnecting a
   channel in the engine deletes its credential, comments, messages, import
   and totals in one transaction (`src/channels.ts` `disableChannel`) and

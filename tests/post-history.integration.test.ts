@@ -10,6 +10,7 @@ import type { Database } from '../src/db/client.js'
 import { attempts, brandDayRollups, channelActivity, channelMetricSamples, channelMetrics, channels, events, jobs, postImports, postMetricDays, postMetricSamples, postMetrics, providerApps, type ChannelKind, type JobPayload } from '../src/db/schema.js'
 import { collectDueMetrics, readMetrics } from '../src/metrics.js'
 import { listOutsidePosts, listOutsidePostsSince } from '../src/outside-posts.js'
+import { recordPostGone } from '../src/post-deletion.js'
 import {
   HistoryCursorExpired, RateLimited, ReauthRequired, type ConnectedAccount, type PlatformAdapter, type PlatformPost, type PostHistoryInput, type PostTotals, type PostTotalsInput,
 } from '../src/platforms/types.js'
@@ -387,6 +388,13 @@ describe.skipIf(!required)('older posts of a connected account', () => {
     await db.insert(channelMetrics).values({ channelId: channel.id, organizationId: org, values: { followers: 2 }, collectedAt: now, nextCollectAt: now })
     await db.insert(channelMetricSamples).values({ channelId: channel.id, organizationId: org, values: { followers: 2 }, collectedAt: now })
     await db.insert(channelActivity).values({ channelId: channel.id, organizationId: org, profile: { name: 'Bottega' }, checkedAt: now })
+    // An outside post taken from the platform (origin platform, recent and not totals-only): its title and
+    // numbers came from the API too, so the unanswered job goes, while the engine-published post stays.
+    const [outside] = await db.insert(jobs).values({ organizationId: org, postId: randomUUID(), revision: 1, channelId: channel.id, origin: 'platform',
+      state: 'published', totalsOnly: false, publishAt: ago(10 * day), notBefore: ago(10 * day), payloadHash: 'hash',
+      payload: { content: 'Fatto altrove', mediaIds: [], settings: {}, approvedByUserId: '', approvedAt: ago(10 * day).toISOString() },
+      receipt: { externalId: 'elsewhere', settledBy: 'worker' }, createdAt: ago(10 * day), updatedAt: ago(10 * day) }).returning()
+    await db.insert(postMetrics).values({ jobId: outside!.id, organizationId: org, channelId: channel.id, values: { views: 5 }, collectedAt: now, nextCollectAt: now })
     await disableChannel(context, org, channel.id)
     // YouTube's API rules (DP §III.E.4.g): everything the API gave goes within 7 days; the post itself stays.
     expect(await applyRetention(context)).toMatchObject({ youtubePurged: 7 })
@@ -398,6 +406,25 @@ describe.skipIf(!required)('older posts of a connected account', () => {
     expect(await db.select().from(channelMetricSamples)).toEqual([])
     expect(await db.select().from(channelActivity)).toEqual([])
     expect((await stored()).map(row => row.id)).toEqual([job.id])
+  })
+
+  it('drops a YouTube video\'s readings when the platform confirms it is deleted, keeping another platform\'s', async () => {
+    const channel = await connect()
+    const account = await connect('instagram_account')
+    const video = await published(channel.id, ago(2 * day), 'ours')
+    const photo = await published(account.id, ago(2 * day), 'photo')
+    for (const row of [video, photo]) {
+      await db.insert(postMetrics).values({ jobId: row.id, organizationId: org, channelId: row.channelId, values: { views: 10 }, collectedAt: now, nextCollectAt: now })
+      await db.insert(postMetricSamples).values({ jobId: row.id, organizationId: org, channelId: row.channelId, values: { views: 10 }, collectedAt: now })
+      await db.insert(postMetricDays).values({ jobId: row.id, organizationId: org, channelId: row.channelId, day: '2030-01-01', values: { views: 3 }, collectedAt: now })
+    }
+    expect(await recordPostGone(context, video.id)).toMatchObject({ id: video.id, deletedAt: expect.any(Date) })
+    expect(await db.select().from(postMetrics).where(eq(postMetrics.jobId, video.id))).toEqual([])
+    expect(await db.select().from(postMetricSamples).where(eq(postMetricSamples.jobId, video.id))).toEqual([])
+    expect(await db.select().from(postMetricDays).where(eq(postMetricDays.jobId, video.id))).toEqual([])
+    expect(await db.select().from(postMetrics).where(eq(postMetrics.jobId, photo.id))).toHaveLength(1)
+    expect(await db.select().from(postMetricSamples).where(eq(postMetricSamples.jobId, photo.id))).toHaveLength(1)
+    expect(await db.select().from(postMetricDays).where(eq(postMetricDays.jobId, photo.id))).toHaveLength(1)
   })
 
   it('purges YouTube readings nobody confirmed for 30 days after the grant is refused, and keeps Instagram ones', async () => {
