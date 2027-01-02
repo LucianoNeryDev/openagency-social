@@ -148,16 +148,21 @@ describe('YouTube token refresh', () => {
 })
 
 describe('YouTube disconnect', () => {
-  it('revokes the refresh token at Google with the app credentials', async () => {
+  it('revokes the refresh token at Google with the token alone, as its revoke endpoint asks', async () => {
     const { adapter, calls } = fakeGoogle([json({}, 200)])
     await adapter.revoke(app, { accessToken: 'ya29.access', refreshToken: '1//refresh', expiresAt: null })
     expect(calls).toHaveLength(1)
     expect(calls[0]!.method).toBe('POST')
     expect(calls[0]!.url.href).toBe('https://oauth2.googleapis.com/revoke')
     const body = calls[0]!.body as URLSearchParams
+    expect([...body.keys()]).toEqual(['token'])
     expect(body.get('token')).toBe('1//refresh')
-    expect(body.get('client_id')).toBe(app.externalAppId)
-    expect(body.get('client_secret')).toBe(app.secret)
+  })
+
+  it('revokes without a provider app (the app is only the quota row)', async () => {
+    const { adapter, calls } = fakeGoogle([json({}, 200)])
+    await adapter.revoke(null, { accessToken: 'ya29.access', expiresAt: null })
+    expect((calls[0]!.body as URLSearchParams).get('token')).toBe('ya29.access')
   })
 
   it('ignores a token Google already forgot, and throws any other failure', async () => {

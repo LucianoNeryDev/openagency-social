@@ -1,17 +1,19 @@
-import { and, eq, inArray, lte, notExists, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, lte, notExists, sql } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
-import { clock, type EngineContext } from './context.js'
+import { clock, resolveProviderApp, type EngineContext } from './context.js'
 import { lockControls } from './channels.js'
+import { readCredential } from './credentials.js'
 import { bulkLimits, raiseLimits, type Executor } from './db/client.js'
 import {
   answeringSettings, attempts, brandDayRollups, browserAccounts, browserPacing, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
   conversationChecks, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, mentionChecks, mentions, oauthStates, outgoingMessageCancellations,
   outgoingMessages, postImports, postMetrics, postMetricDays, postMetricSamples, postResponses, providerApps, publishingControls, replies, replyCancellations, responseChecks,
-  runnerProfileRemovals, telegramComments, telegramPosts, webhookDeliveries, webhooks, whatsappLinkKeys, youtubeAppQuotaDays,
+  runnerProfileRemovals, telegramComments, telegramPosts, webhookDeliveries, webhooks, whatsappLinkKeys, youtubeAppQuotaDays, type Platform,
 } from './db/schema.js'
-import { conflict } from './errors.js'
+import { conflict, databaseTroubleOf, sqlStateOf } from './errors.js'
 import { errorFields, log } from './log.js'
 import { RunnerError } from './platforms/browser/runner-client.js'
+import type { ChannelCredential, ResolvedProviderApp } from './platforms/types.js'
 
 /**
  * Every table erasure empties of a tenant's rows, by SQL name, in the order
@@ -78,7 +80,7 @@ export interface TenantErasure {
  * confirms. Idempotent: an unknown or erased tenant answers zero counts.
  */
 export async function eraseTenant(context: EngineContext, organizationId: string): Promise<TenantErasure> {
-  const { deleted, accountIds, linkedIds } = await context.db.transaction(async transaction => {
+  const { deleted, accountIds, linkedIds, revocations } = await context.db.transaction(async transaction => {
     // Every row of the tenant in one transaction: past the runtime role's 30 s for a large tenant.
     await raiseLimits(transaction, bulkLimits)
     // Submissions of jobs, replies and messages take the same lock; the channel locks hold back
@@ -91,14 +93,47 @@ export async function eraseTenant(context: EngineContext, organizationId: string
       .where(eq(browserAccounts.organizationId, organizationId)).for('update')).map(row => row.id)
     const linkedIds = (await transaction.select({ id: channels.id }).from(channels)
       .where(and(eq(channels.organizationId, organizationId), eq(channels.kind, 'whatsapp_linked')))).map(row => row.id)
+    // Where the platform can revoke a grant, the login goes with the erased rows (DP §III.D.4):
+    // read the credentials before they are deleted, and revoke them after the commit.
+    const revocations: Array<{ platform: Platform, app: ResolvedProviderApp | null, credential: ChannelCredential }> = []
+    const oauthChannels = await transaction.select({ id: channels.id, platform: channels.platform, providerAppId: channels.providerAppId }).from(channels)
+      .where(and(eq(channels.organizationId, organizationId), isNotNull(channels.providerAppId)))
+    for (const channel of oauthChannels) {
+      if (!context.adapters.get(channel.platform)?.revoke) continue
+      try {
+        const credential = await readCredential(context, transaction, channel.id, true)
+        let app: ResolvedProviderApp | null = null
+        if (channel.providerAppId) {
+          try {
+            app = await resolveProviderApp(context, transaction, channel.providerAppId)
+          } catch (error) {
+            if (sqlStateOf(error) || databaseTroubleOf(error)) throw error
+            log('warn', 'erasure: provider app for revoke not resolved', { organizationId, channelId: channel.id, platform: channel.platform, ...errorFields(error) })
+          }
+        }
+        revocations.push({ platform: channel.platform, app, credential })
+      } catch (error) {
+        if (sqlStateOf(error) || databaseTroubleOf(error)) throw error
+        log('warn', 'erasure: channel credential read for revoke failed', { organizationId, channelId: channel.id, platform: channel.platform, ...errorFields(error) })
+      }
+    }
     const deleted = await deleteTenantRows(transaction, organizationId)
     if (accountIds.length) {
       await transaction.insert(runnerProfileRemovals).values(accountIds.map(browserAccountId => ({ browserAccountId, nextAttemptAt: clock(context) })))
         .onConflictDoNothing()
     }
-    return { deleted, accountIds, linkedIds }
+    return { deleted, accountIds, linkedIds, revocations }
   })
-  // Their rows are gone: the devices are removed from the accounts too.
+  // Their rows are gone: the platform grants are revoked, and the devices removed from the accounts.
+  for (const pending of revocations) {
+    const adapter = context.adapters.get(pending.platform)
+    try {
+      if (!adapter?.revoke) throw new Error(`Platform ${pending.platform} adapter is not loaded`)
+      await adapter.revoke(pending.app, pending.credential)
+    } catch (error) {
+      log('warn', 'channel credential revoke after erasure failed', { organizationId, platform: pending.platform, ...errorFields(error) })
+    }
+  }
   for (const channelId of linkedIds) {
     await context.whatsappLinks?.unlink(channelId).catch((error: unknown) => log('error', 'whatsapp unlink after erasure failed', { organizationId, ...errorFields(error) }))
   }

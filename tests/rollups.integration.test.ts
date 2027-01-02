@@ -42,7 +42,7 @@ describe.skipIf(!required)('brand day rollup reruns across expiry on PostgreSQL 
     return job!
   }
 
-  it('keeps stored views, engagements and followers when the preceding sample expired before a rerun', async () => {
+  it('keeps stored views and followers when the preceding sample expired before a rerun, with YouTube engagements null', async () => {
     const org = `rollup-expiry-${randomUUID()}`
     const channel = await seedChannel(org, 'youtube')
     const job = await seedJob(org, channel.id, `p-${randomUUID()}`)
@@ -57,14 +57,14 @@ describe.skipIf(!required)('brand day rollup reruns across expiry on PostgreSQL 
     expect((await rollUpBrandDays(context)).rows).toBeGreaterThan(0)
     const before = await db.select().from(brandDayRollups)
       .where(and(eq(brandDayRollups.channelId, channel.id), eq(brandDayRollups.day, '2026-05-02')))
-    expect(before[0]).toMatchObject({ views: 30, engagements: 2, followers: 50 })
+    expect(before[0]).toMatchObject({ views: 30, engagements: null, followers: 50 })
 
     // Only the preceding baseline sample expires: the stored totals stay finalized history.
     await db.delete(postMetricSamples).where(and(eq(postMetricSamples.jobId, job.id), eq(postMetricSamples.collectedAt, new Date('2026-05-01T10:00:00Z'))))
     await rollUpBrandDays(context)
     const after = await db.select().from(brandDayRollups)
       .where(and(eq(brandDayRollups.channelId, channel.id), eq(brandDayRollups.day, '2026-05-02')))
-    expect(after[0]).toMatchObject({ views: 30, engagements: 2, followers: 50 })
+    expect(after[0]).toMatchObject({ views: 30, engagements: null, followers: 50 })
   })
 
   it('keeps a mixed-source total when retention expires the sample source on the cutoff day itself', async () => {

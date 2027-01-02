@@ -7,7 +7,7 @@ import { learnedAnswersRetentionMs } from './answering/learning.js'
 import { removeRunnerProfiles } from './erasure.js'
 import { expireMentions } from './mentions.js'
 import {
-  attempts, brandDayRollups, channelMetricSamples, channels, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, outgoingMessageCancellations, outgoingMessages, postImports, postMetricDays, postMetrics, postMetricSamples, postResponses, replies,
+  attempts, brandDayRollups, channelActivity, channelMetricSamples, channelMetrics, channels, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, outgoingMessageCancellations, outgoingMessages, postImports, postMetricDays, postMetrics, postMetricSamples, postResponses, replies,
   replyCancellations, responseChecks, telegramComments, telegramPosts, whatsappLinkKeys,
 } from './db/schema.js'
 
@@ -161,6 +161,36 @@ async function expireTotals(executor: Executor, now: number) {
 /** No reply refers to the post (none outlives its 180 days). */
 const unanswered = (executor: Executor) => notExists(executor.select({ one: sql`1` }).from(replies).where(eq(replies.jobId, jobs.id)))
 
+/**
+ * YouTube API Data goes when its authorization does (docs/youtube-api-compliance.md):
+ * everything the API gave of a disconnected channel (numbers, history, rollups,
+ * account reads, activity) by the next hourly pass (DP §III.E.4.g, well under
+ * 7 days), and the same rows of a channel whose authorization nobody confirmed
+ * for 30 days (DP §III.E.4.b-d): a grant refused at Google (`needs_reauth`)
+ * whose readings have not succeeded since. Posts, their titles and receipts stay.
+ */
+async function expireYoutube(executor: Executor, now: number) {
+  const confirmedSince = new Date(now - unconfirmedTotalsMs)
+  const postRead = executor.select({ one: sql`1` }).from(postMetrics)
+    .where(and(eq(postMetrics.channelId, channels.id), gt(postMetrics.collectedAt, confirmedSince)))
+  const channelRead = executor.select({ one: sql`1` }).from(channelMetrics)
+    .where(and(eq(channelMetrics.channelId, channels.id), gt(channelMetrics.collectedAt, confirmedSince)))
+  const gone = await executor.select({ id: channels.id }).from(channels).where(and(eq(channels.platform, 'youtube'),
+    or(eq(channels.status, 'disabled'), and(eq(channels.status, 'needs_reauth'), notExists(postRead), notExists(channelRead)))))
+  if (!gone.length) return 0
+  const ids = gone.map(row => row.id)
+  const purged = [
+    await executor.delete(postMetrics).where(inArray(postMetrics.channelId, ids)).returning({ jobId: postMetrics.jobId }),
+    await executor.delete(postMetricSamples).where(inArray(postMetricSamples.channelId, ids)).returning({ id: postMetricSamples.id }),
+    await executor.delete(postMetricDays).where(inArray(postMetricDays.channelId, ids)).returning({ jobId: postMetricDays.jobId }),
+    await executor.delete(brandDayRollups).where(inArray(brandDayRollups.channelId, ids)).returning({ channelId: brandDayRollups.channelId }),
+    await executor.delete(channelMetrics).where(inArray(channelMetrics.channelId, ids)).returning({ channelId: channelMetrics.channelId }),
+    await executor.delete(channelMetricSamples).where(inArray(channelMetricSamples.channelId, ids)).returning({ id: channelMetricSamples.id }),
+    await executor.delete(channelActivity).where(inArray(channelActivity.channelId, ids)).returning({ channelId: channelActivity.channelId }),
+  ]
+  return purged.reduce((sum, rows) => sum + rows.length, 0)
+}
+
 /** The posts a channel has only for their totals, and its import, removed when it is disabled. */
 export async function forgetChannelTotals(executor: Executor, channelId: string) {
   await executor.delete(postImports).where(eq(postImports.channelId, channelId))
@@ -209,7 +239,7 @@ export async function applyRetention(context: EngineContext) {
   // The unbatched deletes, in one transaction allowed bulk deletes' 5 minutes a statement (a backlog, a shortened
   // period). Its lock waits keep the default 5 s: expired rows are not contended, and the next pass runs within the hour.
   const { postSamples, metricDays, rollups, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, mentionsExpired, webhookDeliveries, drafts, learned,
-    learnedDisabled, sessionKeys, telegram, totals } = await context.db.transaction(async transaction => {
+    learnedDisabled, sessionKeys, telegram, totals, youtubePurged } = await context.db.transaction(async transaction => {
     await raiseLimits(transaction, { statementMs: bulkLimits.statementMs })
     const postSamples = await transaction.delete(postMetricSamples)
       .where(lt(postMetricSamples.collectedAt, new Date(now - postMetricSamplesRetentionMs))).returning({ id: postMetricSamples.id })
@@ -257,8 +287,9 @@ export async function applyRetention(context: EngineContext) {
     const sessionKeys = await transaction.delete(whatsappLinkKeys).where(inArray(whatsappLinkKeys.channelId, disabledChannels))
       .returning({ channelId: whatsappLinkKeys.channelId })
     const totals = await expireTotals(transaction, now)
+    const youtubePurged = await expireYoutube(transaction, now)
     return { postSamples, metricDays, rollups, channelSamples, expired, disabled, expiredReplies, disabledReplies, conversationsExpired, mentionsExpired, webhookDeliveries, drafts, learned, learnedDisabled,
-      sessionKeys, telegram, totals }
+      sessionKeys, telegram, totals, youtubePurged }
   })
   const settings = { ...defaultRetention, ...context.retention }
   const mediaExpired = await expireMedia(context, now, settings)
@@ -268,8 +299,8 @@ export async function applyRetention(context: EngineContext) {
   const profiles = await removeRunnerProfiles(context)
   return { postMetricSamples: postSamples.length, postMetricDays: metricDays.length, brandDayRollups: rollups.length, channelMetricSamples: channelSamples.length, responses: expired.length + disabled.length,
     replies: expiredReplies.length + disabledReplies.length, ...conversationsExpired, mentions: mentionsExpired, webhookDeliveries, drafts: drafts.length,
-    learnedAnswers: learned.length + learnedDisabled.length, whatsappLinkKeys: sessionKeys.length, telegram, ...mediaExpired, jobs: jobsExpired, jobsReduced, postTotals: totals, events: eventsExpired,
-    runnerProfiles: profiles.removed }
+    learnedAnswers: learned.length + learnedDisabled.length, whatsappLinkKeys: sessionKeys.length, telegram, ...mediaExpired, jobs: jobsExpired, jobsReduced, postTotals: totals, youtubePurged,
+    events: eventsExpired, runnerProfiles: profiles.removed }
 }
 
 /** What is kept of Telegram channels (src/telegram-store.ts) goes once no comment is looked for under a post of that age. */

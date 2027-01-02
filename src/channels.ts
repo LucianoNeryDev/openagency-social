@@ -9,7 +9,7 @@ import {
   type Platform,
 } from './db/schema.js'
 import { changeablePosts } from './changeable-posts.js'
-import { conflict, EngineError, invalid, notFound } from './errors.js'
+import { conflict, databaseTroubleOf, EngineError, invalid, notFound, sqlStateOf } from './errors.js'
 import { errorFields, log } from './log.js'
 import { retryAfterSeconds } from './pause.js'
 import { RateLimited, type ChannelCredential, type ChannelTarget, type ConnectedAccount, type PollRules, type PostLabel, type ReplyAudience, type ResolvedProviderApp } from './platforms/types.js'
@@ -385,13 +385,25 @@ export async function disableChannel(context: EngineContext, organizationId: str
     // Read the grant before deleting it, so it can be revoked after the commit. Lock order:
     // the channel row above, then its credential row (src/credentials.ts). A channel with
     // no stored grant (channel_inactive) simply has nothing to revoke; any other failure is
-    // logged and recorded after the commit, and never blocks the disconnect.
-    if (adapterFor(context, channel.platform).revoke) {
+    // logged and recorded after the commit, and never blocks the disconnect. Database faults
+    // go on uncaught: PostgreSQL has aborted the transaction, and hiding its error would turn
+    // a retryable 503 into a 500. A platform whose adapter is not loaded just loses the credential.
+    if (context.adapters.get(channel.platform)?.revoke) {
       try {
         const credential = await readCredential(context, transaction, channelId, true)
-        const app = channel.providerAppId ? await resolveProviderApp(context, transaction, channel.providerAppId) : null
+        let app: ResolvedProviderApp | null = null
+        if (channel.providerAppId) {
+          try {
+            app = await resolveProviderApp(context, transaction, channel.providerAppId)
+          } catch (error) {
+            if (sqlStateOf(error) || databaseTroubleOf(error)) throw error
+            // A missing app secret (a rotation, a removed app) does not stop revoking the token.
+            log('warn', 'provider app for revoke not resolved', { organizationId, channelId, platform: channel.platform, providerAppId: channel.providerAppId, ...errorFields(error) })
+          }
+        }
         revocations.push({ platform: channel.platform, app, credential })
       } catch (error) {
+        if (sqlStateOf(error) || databaseTroubleOf(error)) throw error
         if (!(error instanceof EngineError && error.code === 'channel_inactive')) {
           log('warn', 'channel credential read for revoke failed', { organizationId, channelId, platform: channel.platform, ...errorFields(error) })
           revokeReadFailures.push(channel.platform)
@@ -417,8 +429,10 @@ export async function disableChannel(context: EngineContext, organizationId: str
     await recordEvent(context.db, { organizationId, kind: 'channel.revoke_failed', channelId, detail: { platform } }).catch(() => {})
   }
   for (const pending of revocations) {
+    const adapter = context.adapters.get(pending.platform)
     try {
-      await adapterFor(context, pending.platform).revoke!(pending.app, pending.credential)
+      if (!adapter?.revoke) throw new Error(`Platform ${pending.platform} adapter is not loaded`)
+      await adapter.revoke(pending.app, pending.credential)
     } catch (error) {
       log('warn', 'channel credential revoke failed', { organizationId, channelId, platform: pending.platform, ...errorFields(error) })
       await recordEvent(context.db, { organizationId, kind: 'channel.revoke_failed', channelId, detail: { platform: pending.platform } }).catch(() => {})

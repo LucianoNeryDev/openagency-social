@@ -3,9 +3,11 @@ import { and, eq } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { CallBudget, YoutubeReadShare } from '../src/budget.js'
 import { disableChannel, finishConnect, startConnect } from '../src/channels.js'
+import { sqlStateOf } from '../src/errors.js'
+import { eraseTenant } from '../src/erasure.js'
 import type { EngineContext } from '../src/context.js'
 import type { Database } from '../src/db/client.js'
-import { attempts, channels, events, jobs, postImports, postMetricSamples, postMetrics, providerApps, type ChannelKind, type JobPayload } from '../src/db/schema.js'
+import { attempts, brandDayRollups, channelActivity, channelMetricSamples, channelMetrics, channels, events, jobs, postImports, postMetricDays, postMetricSamples, postMetrics, providerApps, type ChannelKind, type JobPayload } from '../src/db/schema.js'
 import { collectDueMetrics, readMetrics } from '../src/metrics.js'
 import { listOutsidePosts, listOutsidePostsSince } from '../src/outside-posts.js'
 import {
@@ -373,6 +375,84 @@ describe.skipIf(!required)('older posts of a connected account', () => {
     expect((await db.select().from(events)).filter(event => event.kind === 'channel.revoke_failed')).toHaveLength(1)
     // The credential is gone all the same.
     expect((await db.select().from(channels).where(eq(channels.id, channel.id)))[0]!.status).toBe('disabled')
+  })
+
+  it('purges what YouTube gave of a disconnected channel by the next retention pass, keeping the posts', async () => {
+    const channel = await connect()
+    const job = await published(channel.id, ago(40 * day), 'ours')
+    await db.insert(postMetrics).values({ jobId: job.id, organizationId: org, channelId: channel.id, values: { views: 10 }, collectedAt: now, nextCollectAt: now })
+    await db.insert(postMetricSamples).values({ jobId: job.id, organizationId: org, channelId: channel.id, values: { views: 10 }, collectedAt: now })
+    await db.insert(postMetricDays).values({ jobId: job.id, organizationId: org, channelId: channel.id, day: '2030-01-01', values: { views: 3 }, collectedAt: now })
+    await db.insert(brandDayRollups).values({ organizationId: org, channelId: channel.id, day: '2030-01-01', views: 3, followers: 2, collectedAt: now })
+    await db.insert(channelMetrics).values({ channelId: channel.id, organizationId: org, values: { followers: 2 }, collectedAt: now, nextCollectAt: now })
+    await db.insert(channelMetricSamples).values({ channelId: channel.id, organizationId: org, values: { followers: 2 }, collectedAt: now })
+    await db.insert(channelActivity).values({ channelId: channel.id, organizationId: org, profile: { name: 'Bottega' }, checkedAt: now })
+    await disableChannel(context, org, channel.id)
+    // YouTube's API rules (DP §III.E.4.g): everything the API gave goes within 7 days; the post itself stays.
+    expect(await applyRetention(context)).toMatchObject({ youtubePurged: 7 })
+    expect(await db.select().from(postMetrics)).toEqual([])
+    expect(await db.select().from(postMetricSamples)).toEqual([])
+    expect(await db.select().from(postMetricDays)).toEqual([])
+    expect(await db.select().from(brandDayRollups)).toEqual([])
+    expect(await db.select().from(channelMetrics)).toEqual([])
+    expect(await db.select().from(channelMetricSamples)).toEqual([])
+    expect(await db.select().from(channelActivity)).toEqual([])
+    expect((await stored()).map(row => row.id)).toEqual([job.id])
+  })
+
+  it('purges YouTube readings nobody confirmed for 30 days after the grant is refused, and keeps Instagram ones', async () => {
+    const channel = await connect()
+    const account = await connect('instagram_account')
+    const job = await published(channel.id, ago(40 * day), 'ours')
+    const photo = await published(account.id, ago(40 * day), 'photo')
+    for (const row of [job, photo]) await db.insert(postMetrics).values({ jobId: row.id, organizationId: org, channelId: row.channelId, values: { views: 10 }, collectedAt: now, nextCollectAt: now })
+    await db.insert(channelMetrics).values({ channelId: channel.id, organizationId: org, values: { followers: 2 }, collectedAt: now, nextCollectAt: now })
+    await db.insert(brandDayRollups).values({ organizationId: org, channelId: channel.id, day: '2030-01-01', views: 3, followers: 2, collectedAt: now })
+    await db.insert(channelActivity).values({ channelId: channel.id, organizationId: org, profile: { name: 'Bottega' }, checkedAt: now })
+    await db.update(channels).set({ status: 'needs_reauth' })
+    advance(29 * day)
+    expect(await applyRetention(context)).toMatchObject({ youtubePurged: 0 })
+    expect(await db.select().from(postMetrics)).toHaveLength(2)
+    advance(2 * day)
+    expect(await applyRetention(context)).toMatchObject({ youtubePurged: 4 })
+    expect((await db.select().from(postMetrics)).map(row => row.jobId)).toEqual([photo.id])
+    expect(await db.select().from(brandDayRollups)).toEqual([])
+    expect(await db.select().from(channelMetrics)).toEqual([])
+    expect(await db.select().from(channelActivity)).toEqual([])
+  })
+
+  it('revokes the grant even when the provider app secret is missing', async () => {
+    const channel = await connect()
+    await expect(disableChannel({ ...context, providerSecrets: new Map() }, org, channel.id)).resolves.toEqual({ disabled: true })
+    expect(youtube.revoked).toEqual([{ app: null, credential: expect.objectContaining({ accessToken: 'token' }) }])
+  })
+
+  it('revokes the YouTube grant when a tenant is erased, before its rows are gone', async () => {
+    await connect()
+    youtube.history = posts(1)
+    await importAll()
+    await refreshPostTotals(context)
+    await expect(eraseTenant(context, org)).resolves.toMatchObject({ organizationId: org })
+    expect(youtube.revoked).toEqual([{ app: expect.objectContaining({ id: 'google-agency' }), credential: expect.objectContaining({ accessToken: 'token' }) }])
+    expect(await db.select().from(channels)).toEqual([])
+  })
+
+  it('disconnects a channel whose platform adapter is not loaded', async () => {
+    const channel = await connect()
+    await expect(disableChannel({ ...context, adapters: new Map() }, org, channel.id)).resolves.toEqual({ disabled: true })
+    expect((await db.select().from(channels).where(eq(channels.id, channel.id)))[0]!.status).toBe('disabled')
+  })
+
+  it('rolls the disconnect back when reading the grant fails in the database, instead of hiding the error', async () => {
+    const channel = await connect()
+    await fixture.migrator.query('REVOKE SELECT ON provider_apps FROM social_runtime')
+    try {
+      const failure = await disableChannel(context, org, channel.id).then(() => null, (error: unknown) => error)
+      expect(sqlStateOf(failure)).toBe('42501')
+      expect((await db.select().from(channels).where(eq(channels.id, channel.id)))[0]!.status).toBe('active')
+    } finally {
+      await fixture.migrator.query('GRANT SELECT ON provider_apps TO social_runtime')
+    }
   })
 
   it('reads an Instagram history one post at a time, a few a pass, then monthly', async () => {
