@@ -89,6 +89,15 @@ function isSnapshotPlatform(platform?: string) {
   return platform?.toLowerCase() === 'x'
 }
 
+/**
+ * YouTube API Data allows no derived metric (DP §III.E.4.h; docs/youtube-api-compliance.md):
+ * likes + comments + shares is our own sum, not a YouTube number, so YouTube channels
+ * keep a null engagements total while views (raw) and followers stay.
+ */
+function isYoutubePlatform(platform?: string) {
+  return platform?.toLowerCase() === 'youtube'
+}
+
 /** A day's views: YouTube/X day rows call them views or impressions. */
 function dayViews(values: DayMetricValues) {
   const counts = [values.views, values.impressions].filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
@@ -188,11 +197,12 @@ export function computeBrandDayRollupsDetailed(input: { dayRows: RollupDayRow[],
   // Genuine daily day rows (every platform but X) are additive.
   const dayKeys = new Set<string>()
   for (const value of input.dayRows) {
-    if (isSnapshotPlatform(value.platform ?? jobPlatform.get(value.jobId))) continue
+    const platform = value.platform ?? jobPlatform.get(value.jobId)
+    if (isSnapshotPlatform(platform)) continue
     dayKeys.add(`${value.jobId}|${value.day}`)
     const target = row(value.organizationId, value.channelId, value.day)
     add(target, 'views', dayViews(value.values))
-    add(target, 'engagements', dayEngagements(value.values))
+    if (!isYoutubePlatform(platform)) add(target, 'engagements', dayEngagements(value.values))
   }
 
   // Latest sample of each job for each Pacific day (samples hold cumulative numbers).
@@ -268,13 +278,14 @@ export function computeBrandDayRollupsDetailed(input: { dayRows: RollupDayRow[],
   // Other platforms: growth between adjacent calendar-day daily latest samples.
   for (const [jobId, byDay] of sampleDays) {
     if (isSnapshotPlatform(jobPlatform.get(jobId))) continue
+    const youtube = isYoutubePlatform(jobPlatform.get(jobId))
     const days = [...byDay.keys()].sort()
     let previous: { day: string, sample: RollupSample } | undefined
     for (const day of days) {
       const sample = byDay.get(day)!
       if (!dayKeys.has(`${jobId}|${day}`)) {
         const currentViews = sample.values.views
-        const currentEngagements = sampleEngagements(sample.values)
+        const currentEngagements = youtube ? undefined : sampleEngagements(sample.values)
         if (previous && calendarDayDiff(previous.day, day) === 1) {
           if (currentViews !== undefined) {
             if (previous.sample.values.views !== undefined) {
@@ -400,7 +411,9 @@ export async function rollUpBrandDays(context: EngineContext, options: { days?: 
   // From the day the retention cutoff enters, the day's totals are finalized history.
   const merged = candidates.map((candidate) => {
     const key = keyOf(candidate.channelId, candidate.day)
-    return mergeBrandDayRollup(existing.get(key), candidate, computed.complete.get(key), { finalized: candidate.day <= samplesCutoffDay })
+    const value = mergeBrandDayRollup(existing.get(key), candidate, computed.complete.get(key), { finalized: candidate.day <= samplesCutoffDay })
+    // A YouTube engagement total stored before the raw-data rule goes with the next recomputation.
+    return isYoutubePlatform(platformOf.get(candidate.channelId)) ? { ...value, engagements: null } : value
   })
   const collectedAt = now
   const chunkSize = 1000

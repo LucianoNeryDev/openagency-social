@@ -147,6 +147,30 @@ describe('YouTube token refresh', () => {
   })
 })
 
+describe('YouTube disconnect', () => {
+  it('revokes the refresh token at Google with the token alone, as its revoke endpoint asks', async () => {
+    const { adapter, calls } = fakeGoogle([json({}, 200)])
+    await adapter.revoke(app, { accessToken: 'ya29.access', refreshToken: '1//refresh', expiresAt: null })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.method).toBe('POST')
+    expect(calls[0]!.url.href).toBe('https://oauth2.googleapis.com/revoke')
+    const body = calls[0]!.body as URLSearchParams
+    expect([...body.keys()]).toEqual(['token'])
+    expect(body.get('token')).toBe('1//refresh')
+  })
+
+  it('revokes without a provider app (the app is only the quota row)', async () => {
+    const { adapter, calls } = fakeGoogle([json({}, 200)])
+    await adapter.revoke(null, { accessToken: 'ya29.access', expiresAt: null })
+    expect((calls[0]!.body as URLSearchParams).get('token')).toBe('ya29.access')
+  })
+
+  it('ignores a token Google already forgot, and throws any other failure', async () => {
+    await expect(fakeGoogle([json({ error: 'invalid_token' }, 400)]).adapter.revoke(app, { accessToken: 'old', expiresAt: null })).resolves.toBeUndefined()
+    await expect(fakeGoogle([json({ error: 'server_error' }, 500)]).adapter.revoke(app, { accessToken: 'old', expiresAt: null })).rejects.toBeInstanceOf(GoogleError)
+  })
+})
+
 describe('YouTube validation', () => {
   const { adapter } = fakeGoogle([])
   it('takes any common codec, refuses a video without a video track or longer than 12 hours', () => {

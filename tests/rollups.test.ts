@@ -91,7 +91,8 @@ describe('X snapshots, sample gaps and date windows (E191 second review)', () =>
       { ...base, channelId: xChannel, day: '2026-12-01', views: null, engagements: null, followers: null },
       // Day 2 growth: 130-100 views; engagements 22 - 15 (likes+replies+reposts+quotes+bookmarks).
       { ...base, channelId: xChannel, day: '2026-12-02', views: 30, engagements: 7, followers: null },
-      { ...base, channelId: ytChannel, day: '2026-12-01', views: 50, engagements: 4, followers: null },
+      // YouTube keeps its raw views; a likes + comments + shares total would be a derived metric (DP §III.E.4.h).
+      { ...base, channelId: ytChannel, day: '2026-12-01', views: 50, engagements: null, followers: null },
     ])
   })
 

@@ -2,17 +2,17 @@ import { createHash, randomBytes } from 'node:crypto'
 import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
 import { accessView, recordAccess, type AccessView } from './access.js'
 import { adapterFor, clock, recordEvent, resolveProviderApp, type EngineContext } from './context.js'
-import { storeCredential } from './credentials.js'
+import { readCredential, storeCredential } from './credentials.js'
 import { bulkLimits, raiseLimits, type Executor } from './db/client.js'
 import {
   channelCredentials, channels, conversationChecks, jobs, oauthStates, outgoingMessages, providerApps, publishingControls, replies, whatsappLinkKeys, type ChannelKind,
   type Platform,
 } from './db/schema.js'
 import { changeablePosts } from './changeable-posts.js'
-import { conflict, EngineError, invalid, notFound } from './errors.js'
+import { conflict, databaseTroubleOf, EngineError, invalid, notFound, sqlStateOf } from './errors.js'
 import { errorFields, log } from './log.js'
 import { retryAfterSeconds } from './pause.js'
-import { RateLimited, type ChannelTarget, type ConnectedAccount, type PollRules, type PostLabel, type ReplyAudience } from './platforms/types.js'
+import { RateLimited, type ChannelCredential, type ChannelTarget, type ConnectedAccount, type PollRules, type PostLabel, type ReplyAudience, type ResolvedProviderApp } from './platforms/types.js'
 import { likeAvailability, messageAvailability, missingReads, privateReplyAvailability, replyAvailability, replyDeletion, replyEditAvailability, type MessageAvailability, type MissingReads, type PrivateReplyRules, type ReplyAvailability } from './reply-availability.js'
 import { askedScopes } from './provider-scopes.js'
 import type { LengthUnit } from './text-length.js'
@@ -359,8 +359,14 @@ export async function listChannels(context: EngineContext, organizationId: strin
   })
 }
 
-/** Removes the credential. Refused while a job, a reply or a message on the channel is unsettled. */
+/**
+ * Removes the credential. Refused while a job, a reply or a message on the channel is unsettled.
+ * Where the platform can revoke a grant (YouTube, DP §III.D.4), the token is revoked
+ * as soon as the disconnect commits; a failed revoke is logged, never undoes the disable.
+ */
 export async function disableChannel(context: EngineContext, organizationId: string, channelId: string) {
+  const revocations: Array<{ platform: Platform, app: ResolvedProviderApp | null, credential: ChannelCredential }> = []
+  const revokeReadFailures: Platform[] = []
   const result = await context.db.transaction(async transaction => {
     // The channel's comments, messages and drafts go in one transaction, unbatched.
     await raiseLimits(transaction, bulkLimits)
@@ -376,6 +382,34 @@ export async function disableChannel(context: EngineContext, organizationId: str
     const [messaging] = await transaction.select({ id: outgoingMessages.id }).from(outgoingMessages)
       .where(and(eq(outgoingMessages.channelId, channelId), inArray(outgoingMessages.state, ['queued', 'sending', 'uncertain']))).limit(1)
     if (messaging) throw conflict('channel_busy', 'Cancel or settle the messages on this channel first')
+    // Read the grant before deleting it, so it can be revoked after the commit. Lock order:
+    // the channel row above, then its credential row (src/credentials.ts). A channel with
+    // no stored grant (channel_inactive) simply has nothing to revoke; any other failure is
+    // logged and recorded after the commit, and never blocks the disconnect. Database faults
+    // go on uncaught: PostgreSQL has aborted the transaction, and hiding its error would turn
+    // a retryable 503 into a 500. A platform whose adapter is not loaded just loses the credential.
+    if (context.adapters.get(channel.platform)?.revoke) {
+      try {
+        const credential = await readCredential(context, transaction, channelId, true)
+        let app: ResolvedProviderApp | null = null
+        if (channel.providerAppId) {
+          try {
+            app = await resolveProviderApp(context, transaction, channel.providerAppId)
+          } catch (error) {
+            if (sqlStateOf(error) || databaseTroubleOf(error)) throw error
+            // A missing app secret (a rotation, a removed app) does not stop revoking the token.
+            log('warn', 'provider app for revoke not resolved', { organizationId, channelId, platform: channel.platform, providerAppId: channel.providerAppId, ...errorFields(error) })
+          }
+        }
+        revocations.push({ platform: channel.platform, app, credential })
+      } catch (error) {
+        if (sqlStateOf(error) || databaseTroubleOf(error)) throw error
+        if (!(error instanceof EngineError && error.code === 'channel_inactive')) {
+          log('warn', 'channel credential read for revoke failed', { organizationId, channelId, platform: channel.platform, ...errorFields(error) })
+          revokeReadFailures.push(channel.platform)
+        }
+      }
+    }
     await transaction.delete(channelCredentials).where(eq(channelCredentials.channelId, channelId))
     // A linked WhatsApp's sealed session is a login too: it goes with the disable, not only with the unlink after the commit,
     // which a stopping engine may never run.
@@ -391,6 +425,19 @@ export async function disableChannel(context: EngineContext, organizationId: str
     await recordEvent(transaction, { organizationId, kind: 'channel.disabled', channelId })
     return { disabled: true, linked: channel.kind === 'whatsapp_linked', bot: channel.kind === 'telegram_channel' }
   })
+  for (const platform of revokeReadFailures) {
+    await recordEvent(context.db, { organizationId, kind: 'channel.revoke_failed', channelId, detail: { platform } }).catch(() => {})
+  }
+  for (const pending of revocations) {
+    const adapter = context.adapters.get(pending.platform)
+    try {
+      if (!adapter?.revoke) throw new Error(`Platform ${pending.platform} adapter is not loaded`)
+      await adapter.revoke(pending.app, pending.credential)
+    } catch (error) {
+      log('warn', 'channel credential revoke failed', { organizationId, channelId, platform: pending.platform, ...errorFields(error) })
+      await recordEvent(context.db, { organizationId, kind: 'channel.revoke_failed', channelId, detail: { platform: pending.platform } }).catch(() => {})
+    }
+  }
   // A linked WhatsApp is also removed from the account, and its session deleted.
   if (result.linked) await context.whatsappLinks?.unlink(channelId)
   // Nothing more is asked with the bot's token.

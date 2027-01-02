@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { channelTarget } from './channels.js'
 import { adapterFor, clock, recordEvent, type EngineContext } from './context.js'
 import { queueControlEvent } from './control-events.js'
-import { jobs, postResponses } from './db/schema.js'
+import { channels, jobs, postMetricDays, postMetricSamples, postMetrics, postResponses } from './db/schema.js'
 import { conflict, notFound } from './errors.js'
 import { dashboardIdentifier } from './exactly-once.js'
 import { jobView } from './jobs/service.js'
@@ -72,6 +72,14 @@ async function settleDeleted(context: EngineContext, jobId: string, by: { byUser
     const receipt = current.receipt && { ...current.receipt, ...(waiting ? { firstComment: { ...waiting, ...stopped } } : {}), ...(thread ? { thread: { ...thread, ...stopped } } : {}) }
     const [deleted] = await transaction.update(jobs).set({ deletedAt: now, receipt, updatedAt: now }).where(and(eq(jobs.id, jobId), isNull(jobs.deletedAt))).returning()
     await transaction.delete(postResponses).where(eq(postResponses.jobId, jobId))
+    // A deleted YouTube video's numbers came from the API and go with it (docs/youtube-api-compliance.md);
+    // other platforms keep what was read, as before.
+    const [channel] = await transaction.select({ platform: channels.platform }).from(channels).where(eq(channels.id, current.channelId)).limit(1)
+    if (channel?.platform === 'youtube') {
+      await transaction.delete(postMetrics).where(eq(postMetrics.jobId, jobId))
+      await transaction.delete(postMetricSamples).where(eq(postMetricSamples.jobId, jobId))
+      await transaction.delete(postMetricDays).where(eq(postMetricDays.jobId, jobId))
+    }
     await recordEvent(transaction, { organizationId: current.organizationId, kind: 'job.deleted', jobId, channelId: current.channelId, detail: { postId: current.postId, ...by } })
     await queueControlEvent(transaction, 'jobs.changed', current.organizationId, now)
     return deleted!
