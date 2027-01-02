@@ -167,6 +167,8 @@ const analyticsSchema = z.object({
 const analyticsMetrics: Record<string, { metric: DayMetricName, seconds?: number }> = {
   views: { metric: 'views' }, likes: { metric: 'likes' }, comments: { metric: 'comments' }, shares: { metric: 'shares' },
   estimatedMinutesWatched: { metric: 'watchTimeSeconds', seconds: 60 }, averageViewDuration: { metric: 'avgViewDurationSeconds' },
+  // The share of each video people watched on average (0-100) and the subscribers it brought.
+  averageViewPercentage: { metric: 'averageViewPercentage' }, subscribersGained: { metric: 'subscribersGained' },
 }
 
 /** How far back who watched the channel is read. */
@@ -428,7 +430,7 @@ export class YoutubeAdapter implements PlatformAdapter {
     try {
       const { columnHeaders, rows } = analyticsSchema.parse((await this.google.request('GET', analyticsApi, { app, token: input.token, query: {
         ids: 'channel==MINE', startDate: input.dayFrom, endDate: today, dimensions: 'day', filters: `video==${input.externalId}`,
-        metrics: 'views,likes,comments,shares,estimatedMinutesWatched,averageViewDuration',
+        metrics: 'views,likes,comments,shares,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained',
       } })).payload)
       const columns = columnHeaders.map(header => header.name)
       const days: Array<{ day: string, values: DayMetricValues }> = []

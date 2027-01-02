@@ -1157,8 +1157,13 @@ reports `followers` (unless hidden), `totalViews` and `posts`.
 
 YouTube Analytics gives one row per published job and complete day (the
 Pacific day, `YYYY-MM-DD`): `views`, `likes`, `comments`, `shares`,
-`watchTimeSeconds` (estimated minutes watched x 60) and
-`avgViewDurationSeconds` (seconds, not rounded). The engine reads them with
+`watchTimeSeconds` (estimated minutes watched x 60),
+`avgViewDurationSeconds` (seconds, not rounded), `averageViewPercentage`
+(the share of the video people watched on average, 0-100) and
+`subscribersGained` (the subscribers the video brought; absent, never 0,
+when YouTube has no value). YouTube Analytics numbers arrive 48-72 hours
+late, so the last two or three days may be missing a metric or a row. The
+engine reads them with
 the `yt-analytics.readonly` grant beside `youtube.readonly`; a channel
 connected before that scope was asked for returns no day rows until it is
 connected again (Google adds a row

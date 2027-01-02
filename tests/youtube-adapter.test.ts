@@ -402,19 +402,19 @@ describe('YouTube metrics', () => {
       const { adapter, calls, reserved } = fakeGoogle([
         json({ items: [{ id: 'vid00000001', statistics: { viewCount: '1520', likeCount: '80', commentCount: '4' } }] }),
         json({ columnHeaders: [{ name: 'day' }, { name: 'averageViewDuration' }, { name: 'views' }, { name: 'estimatedMinutesWatched' },
-          { name: 'likes' }, { name: 'comments' }, { name: 'shares' }],
-          rows: [['2030-01-03', 75, 30, 10, 3, 1, 2], ['2030-01-04', 60, 50, 25, 4, 0, null], ['2030-01-05', 10, 5, 1, 1, 0, 0]] }),
+          { name: 'likes' }, { name: 'comments' }, { name: 'shares' }, { name: 'averageViewPercentage' }, { name: 'subscribersGained' }],
+          rows: [['2030-01-03', 75, 30, 10, 3, 1, 2, 42.5, 3], ['2030-01-04', 60, 50, 25, 4, 0, null, 55, null], ['2030-01-05', 10, 5, 1, 1, 0, 0, 80, 1]] }),
       ])
       const result = await adapter.metrics(null, { ...metricsInput, dayFrom: '2030-01-03' })
       expect(result.values).toEqual({ views: 1520, likes: 80, comments: 4 })
       expect(result.days).toEqual([
-        { day: '2030-01-03', values: { views: 30, likes: 3, comments: 1, shares: 2, watchTimeSeconds: 600, avgViewDurationSeconds: 75 } },
-        { day: '2030-01-04', values: { views: 50, likes: 4, comments: 0, watchTimeSeconds: 1500, avgViewDurationSeconds: 60 } },
+        { day: '2030-01-03', values: { views: 30, likes: 3, comments: 1, shares: 2, watchTimeSeconds: 600, avgViewDurationSeconds: 75, averageViewPercentage: 42.5, subscribersGained: 3 } },
+        { day: '2030-01-04', values: { views: 50, likes: 4, comments: 0, watchTimeSeconds: 1500, avgViewDurationSeconds: 60, averageViewPercentage: 55 } },
       ])
       const analytics = calls[1]!
       expect(analytics.url.origin + analytics.url.pathname).toBe('https://youtubeanalytics.googleapis.com/v2/reports')
       expect(Object.fromEntries(analytics.url.searchParams)).toEqual({ ids: 'channel==MINE', startDate: '2030-01-03', endDate: '2030-01-05',
-        dimensions: 'day', filters: 'video==vid00000001', metrics: 'views,likes,comments,shares,estimatedMinutesWatched,averageViewDuration' })
+        dimensions: 'day', filters: 'video==vid00000001', metrics: 'views,likes,comments,shares,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained' })
       // Analytics has its own quota: only the Data API read reserves its unit from the daily share.
       expect(reserved).toEqual([1])
     } finally {
