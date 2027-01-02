@@ -1174,7 +1174,7 @@ rows untouched, and the next read retries. Day rows are kept 400 days.
 | Route | Purpose |
 | --- | --- |
 | `GET /v1/tenants/:org/metrics/days?jobIds=a,b&days=30` | 1-20 job IDs, `days` 1-90 (today included). `{days: [{jobId, days: [{day, values, collectedAt}]}]}`, oldest first. |
-| `GET /v1/tenants/:org/metrics/rollups?channelIds=a,b&days=28` | `channelIds` optional (all channels), `days` 1-400 (today included). `{rollups: [{channelId, day, views, engagements, followers}]}`, oldest first; null means no data that day. |
+| `GET /v1/tenants/:org/metrics/rollups?channelIds=a,b&days=28` | `channelIds` optional (all channels), `days` 1-400 (today included). `{rollups: [{channelId, day, views, engagements, followers}]}`, oldest first; null means no data that day. YouTube channels keep `engagements` null (raw YouTube data only, docs/youtube-api-compliance.md). |
 
 ## Engine metrics
 
@@ -1486,7 +1486,7 @@ to date, 50 videos a unit.
   as when its daily reads find it gone.
 - Totals that could not be confirmed for 30 days (a login that ended, say) are
   deleted. Once the channel is connected again, it is imported anew.
-- Disconnecting the channel deletes them at once.
+- Disconnecting the channel deletes them at once and revokes the Google token immediately (`oauth2.googleapis.com/revoke`, `src/channels.ts` `disableChannel`): see [youtube-api-compliance.md](youtube-api-compliance.md) for all the YouTube API rules the engine follows.
 
 An Instagram post's totals are read again every 30 days; no rule asks for it.
 
