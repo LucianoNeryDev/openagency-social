@@ -366,21 +366,13 @@ export async function listChannels(context: EngineContext, organizationId: strin
  */
 export async function disableChannel(context: EngineContext, organizationId: string, channelId: string) {
   const revocations: Array<{ platform: Platform, app: ResolvedProviderApp | null, credential: ChannelCredential }> = []
+  const revokeReadFailures: Platform[] = []
   const result = await context.db.transaction(async transaction => {
     // The channel's comments, messages and drafts go in one transaction, unbatched.
     await raiseLimits(transaction, bulkLimits)
     const [channel] = await transaction.select().from(channels)
       .where(and(eq(channels.organizationId, organizationId), eq(channels.id, channelId))).for('update').limit(1)
     if (!channel) throw notFound('Channel')
-    // Read the grant before deleting it, so it can be revoked after the commit. Lock order:
-    // the channel row above, then its credential row (src/credentials.ts).
-    if (adapterFor(context, channel.platform).revoke) {
-      const credential = await readCredential(context, transaction, channelId, true).catch(() => null)
-      if (credential) {
-        const app = channel.providerAppId ? await resolveProviderApp(context, transaction, channel.providerAppId).catch(() => null) : null
-        revocations.push({ platform: channel.platform, app, credential })
-      }
-    }
     const [busy] = await transaction.select({ id: jobs.id }).from(jobs)
       .where(and(eq(jobs.channelId, channelId), inArray(jobs.state, ['queued', 'running', 'uncertain']))).limit(1)
     if (busy) throw conflict('channel_busy', 'Cancel or settle the jobs on this channel first')
@@ -390,6 +382,22 @@ export async function disableChannel(context: EngineContext, organizationId: str
     const [messaging] = await transaction.select({ id: outgoingMessages.id }).from(outgoingMessages)
       .where(and(eq(outgoingMessages.channelId, channelId), inArray(outgoingMessages.state, ['queued', 'sending', 'uncertain']))).limit(1)
     if (messaging) throw conflict('channel_busy', 'Cancel or settle the messages on this channel first')
+    // Read the grant before deleting it, so it can be revoked after the commit. Lock order:
+    // the channel row above, then its credential row (src/credentials.ts). A channel with
+    // no stored grant (channel_inactive) simply has nothing to revoke; any other failure is
+    // logged and recorded after the commit, and never blocks the disconnect.
+    if (adapterFor(context, channel.platform).revoke) {
+      try {
+        const credential = await readCredential(context, transaction, channelId, true)
+        const app = channel.providerAppId ? await resolveProviderApp(context, transaction, channel.providerAppId) : null
+        revocations.push({ platform: channel.platform, app, credential })
+      } catch (error) {
+        if (!(error instanceof EngineError && error.code === 'channel_inactive')) {
+          log('warn', 'channel credential read for revoke failed', { organizationId, channelId, platform: channel.platform, ...errorFields(error) })
+          revokeReadFailures.push(channel.platform)
+        }
+      }
+    }
     await transaction.delete(channelCredentials).where(eq(channelCredentials.channelId, channelId))
     // A linked WhatsApp's sealed session is a login too: it goes with the disable, not only with the unlink after the commit,
     // which a stopping engine may never run.
@@ -405,6 +413,9 @@ export async function disableChannel(context: EngineContext, organizationId: str
     await recordEvent(transaction, { organizationId, kind: 'channel.disabled', channelId })
     return { disabled: true, linked: channel.kind === 'whatsapp_linked', bot: channel.kind === 'telegram_channel' }
   })
+  for (const platform of revokeReadFailures) {
+    await recordEvent(context.db, { organizationId, kind: 'channel.revoke_failed', channelId, detail: { platform } }).catch(() => {})
+  }
   for (const pending of revocations) {
     try {
       await adapterFor(context, pending.platform).revoke!(pending.app, pending.credential)
