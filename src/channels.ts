@@ -18,7 +18,7 @@ import { askedScopes } from './provider-scopes.js'
 import type { LengthUnit } from './text-length.js'
 import { forgetChannelMentions } from './mentions.js'
 import { messagesFailing } from './messages-failing.js'
-import { forgetChannelConversations, forgetChannelResponses, forgetTelegramChannel } from './retention.js'
+import { forgetChannelConversations, forgetChannelResponses, forgetChannelTotals, forgetTelegramChannel } from './retention.js'
 import { changeChannelStatus, emitChannelStatus } from './webhooks.js'
 
 const stateLifetimeMs = 10 * 60_000
@@ -385,6 +385,8 @@ export async function disableChannel(context: EngineContext, organizationId: str
     await forgetChannelConversations(transaction, channelId)
     await forgetChannelMentions(transaction, channelId)
     await forgetTelegramChannel(transaction, channelId)
+    // So do the older posts kept for their totals: what YouTube gave goes when its authorization does.
+    await forgetChannelTotals(transaction, channelId)
     await changeChannelStatus(transaction, channelId, 'disabled', 'disabled', clock(context))
     await recordEvent(transaction, { organizationId, kind: 'channel.disabled', channelId })
     return { disabled: true, linked: channel.kind === 'whatsapp_linked', bot: channel.kind === 'telegram_channel' }

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { ChannelMetricName, ChannelMetricValues, MetricName, MetricValues } from '../../db/schema.js'
-import { PostGone, type AccountMetricsResult, type AudiencePart, type MetricsResult, type PlatformAudience } from '../types.js'
+import { PostGone, type AccountMetricsResult, type AudiencePart, type MetricsResult, type PlatformAudience, type PostTotals } from '../types.js'
 import { GraphError, type GraphCall, type GraphClient } from './graph.js'
 
 const count = z.number().int().nonnegative()
@@ -172,6 +172,32 @@ export async function instagramMediaMetrics(graph: GraphClient, call: GraphCall,
   // A metric the insights edge omits is not unavailable when the media node gave it.
   const unavailable = [...measured.unavailable.filter(name => values[name] === undefined), ...(media.like_count === undefined && values.likes === undefined ? ['likes' as const] : [])]
   return { values, unavailable }
+}
+
+/**
+ * The totals of an older post or reel, in two requests. A refused set of
+ * insights is not asked for one by one, as `instagramMediaMetrics` does: a
+ * whole account is read this way, and a post from before the account was
+ * professional has no insights at all. Its likes and comments stay.
+ */
+export async function instagramMediaTotals(graph: GraphClient, call: GraphCall, userId: string, mediaId: string): Promise<PostTotals[]> {
+  const names = { views: 'views', reach: 'reach', likes: 'likes', comments: 'comments', shares: 'shares', saved: 'saves', total_interactions: 'totalInteractions' } as const
+  try {
+    const media = await orGone(graph, call, `/${userId}/media`, mediaId, async () =>
+      instagramMediaSchema.parse(await graph.request('GET', `/${mediaId}`, { ...call, query: { fields: 'like_count,comments_count' } })))
+    const values: MetricValues = {}
+    try {
+      Object.assign(values, readInsights(await graph.request('GET', `/${mediaId}/insights`, { ...call, query: { metric: Object.keys(names).join(',') } }), names))
+    } catch (error) {
+      if (!refused(error)) throw error
+    }
+    if (media.like_count !== undefined) values.likes = media.like_count
+    if (media.comments_count !== undefined) values.comments = media.comments_count
+    return [{ externalId: mediaId, values, unavailable: Object.values(names).filter(name => values[name] === undefined) }]
+  } catch (error) {
+    if (error instanceof PostGone) return []
+    throw error
+  }
 }
 
 /** Instagram keeps a story's numbers for 24 hours after it is posted ("Story media metrics are only available for 24 hours", ig-media/insights). */

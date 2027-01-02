@@ -6,7 +6,7 @@ import { bulkLimits, raiseLimits, type Executor } from './db/client.js'
 import {
   answeringSettings, attempts, brandDayRollups, browserAccounts, browserPacing, channelActivity, channelCredentials, channelMetrics, channelMetricSamples, channels, controlEvents,
   conversationChecks, conversations, directMessages, inboundDrafts, jobs, learnedAnswers, media, mediaChunks, mentionChecks, mentions, oauthStates, outgoingMessageCancellations,
-  outgoingMessages, postMetrics, postMetricDays, postMetricSamples, postResponses, providerApps, publishingControls, replies, replyCancellations, responseChecks,
+  outgoingMessages, postImports, postMetrics, postMetricDays, postMetricSamples, postResponses, providerApps, publishingControls, replies, replyCancellations, responseChecks,
   runnerProfileRemovals, telegramComments, telegramPosts, webhookDeliveries, webhooks, whatsappLinkKeys, youtubeAppQuotaDays,
 } from './db/schema.js'
 import { conflict } from './errors.js'
@@ -21,7 +21,7 @@ import { RunnerError } from './platforms/browser/runner-client.js'
  */
 export const erasedTables = [
   'webhook_deliveries', 'webhooks', 'inbound_drafts', 'learned_answers', 'outgoing_messages', 'outgoing_message_cancellations', 'direct_messages',
-  'conversations', 'conversation_checks', 'replies', 'reply_cancellations', 'post_responses', 'response_checks', 'post_metric_days', 'post_metric_samples', 'post_metrics',
+  'conversations', 'conversation_checks', 'replies', 'reply_cancellations', 'post_responses', 'response_checks', 'post_metric_days', 'post_metric_samples', 'post_metrics', 'post_imports',
   'brand_day_rollups', 'channel_metric_samples', 'channel_metrics', 'channel_activity', 'mentions', 'mention_checks', 'attempts', 'jobs', 'media_chunks', 'media', 'channel_credentials', 'telegram_comments', 'telegram_posts', 'whatsapp_link_keys', 'channels',
   'browser_pacing', 'browser_accounts', 'oauth_states', 'youtube_app_quota_days', 'provider_apps', 'answering_settings', 'publishing_controls', 'control_events', 'events',
 ] as const
@@ -138,6 +138,7 @@ async function deleteTenantRows(transaction: Executor, organizationId: string) {
     replies: () => transaction.delete(replies).where(ofTenant(replies.organizationId)),
     reply_cancellations: () => transaction.delete(replyCancellations).where(ofTenant(replyCancellations.organizationId)),
     post_responses: () => transaction.delete(postResponses).where(ofTenant(postResponses.organizationId)),
+    post_imports: () => transaction.delete(postImports).where(ofTenant(postImports.organizationId)),
     response_checks: () => transaction.delete(responseChecks).where(ofTenant(responseChecks.organizationId)),
     brand_day_rollups: () => transaction.delete(brandDayRollups).where(ofTenant(brandDayRollups.organizationId)),
     post_metric_days: () => transaction.delete(postMetricDays).where(ofTenant(postMetricDays.organizationId)),

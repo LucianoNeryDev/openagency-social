@@ -353,6 +353,9 @@ export const jobs = pgTable('jobs', {
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
   // The text the published post was given since; `payload` keeps what was approved and sent.
   edit: jsonb('edit').$type<JobEdit>(),
+  // Only the post and its totals are kept (src/post-history.ts): an older post the history import brought, or a job past its
+  // retention. Its comments are not read, and its numbers are read again in batches, weekly or monthly.
+  totalsOnly: boolean('totals_only').notNull().default(false),
   // The worker's looks at an uncertain job (src/jobs/auto-reconcile.ts): how many so far, and when the next is due (null: after the propagation window).
   autoReconcileCount: integer('auto_reconcile_count').notNull().default(0),
   autoReconcileAt: timestamp('auto_reconcile_at', { withTimezone: true }),
@@ -365,6 +368,7 @@ export const jobs = pgTable('jobs', {
   check('jobs_deleted', sql`deleted_at is null or (state = 'published' and origin = 'engine')`),
   check('jobs_edit', sql`edit is null or (state = 'published' and origin = 'engine' and jsonb_typeof(edit) = 'object' and pg_column_size(edit) <= 262144)`),
   check('jobs_lane', oneOf('lane', jobLanes)),
+  check('jobs_totals_only', sql`not totals_only or state = 'published'`),
   check('jobs_revision', sql`revision > 0`),
   check('jobs_payload_size', sql`pg_column_size(payload) <= 262144`),
   unique('jobs_post_revision_channel').on(table.organizationId, table.postId, table.revision, table.channelId),
@@ -375,7 +379,8 @@ export const jobs = pgTable('jobs', {
   // A tenant's jobs newest first: the whole-tenant responses status list.
   index('jobs_organization_publish').on(table.organizationId, table.publishAt, table.id),
   // Retention (src/retention.ts): settled jobs go JOBS_RETENTION_DAYS after their publishAt, the oldest first.
-  index('jobs_settled_publish').on(table.publishAt).where(sql`state in ('published', 'failed', 'cancelled')`),
+  index('jobs_settled_publish').on(table.publishAt).where(sql`state in ('published', 'failed', 'cancelled') and not totals_only`),
+  index('jobs_totals_only').on(table.channelId).where(sql`totals_only`),
 ])
 
 export const metricNames = ['views', 'reach', 'likes', 'comments', 'shares', 'saves', 'igReelsAvgWatchTimeMs', 'igReelsVideoViewTotalTimeMs', 'totalInteractions',
@@ -413,6 +418,37 @@ export const postMetrics = pgTable('post_metrics', {
   check('post_metrics_failure_count', sql`failure_count >= 0`),
   index('post_metrics_due').on(table.nextCollectAt),
   index('post_metrics_organization').on(table.organizationId),
+])
+
+export const postImportStates = ['queued', 'running', 'done', 'failed'] as const
+export type PostImportState = typeof postImportStates[number]
+
+/**
+ * The import of a channel's older posts (src/post-history.ts), one row per
+ * channel: how far its current or last run got. `cursor` is the platform's
+ * next page; a run stopped half way goes on from it.
+ */
+export const postImports = pgTable('post_imports', {
+  channelId: uuid('channel_id').primaryKey().references(() => channels.id, { onDelete: 'cascade' }),
+  organizationId: text('organization_id').notNull(),
+  state: text('state').$type<PostImportState>().notNull().default('queued'),
+  cursor: text('cursor'),
+  /** Posts this run listed, and those of them the engine did not have. */
+  listed: integer('listed').notNull().default(0),
+  added: integer('added').notNull().default(0),
+  /** The run stopped at the cap: the account has older posts still. */
+  capped: boolean('capped').notNull().default(false),
+  requestedAt: timestamp('requested_at', { withTimezone: true }).notNull(),
+  finishedAt: timestamp('finished_at', { withTimezone: true }),
+  nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull(),
+  failureCount: integer('failure_count').notNull().default(0),
+  lastError: text('last_error'),
+  updatedAt: updatedAt(),
+}, table => [
+  check('post_imports_state', oneOf('state', postImportStates)),
+  check('post_imports_counts', sql`listed >= 0 and added >= 0 and failure_count >= 0`),
+  index('post_imports_due').on(table.nextAttemptAt).where(sql`state in ('queued', 'running')`),
+  index('post_imports_organization').on(table.organizationId),
 ])
 
 /** One row per successful post metrics read: the history behind `post_metrics`. Kept 120 days. */

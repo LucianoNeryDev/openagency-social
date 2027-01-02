@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, not, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import { accessUsable } from './access.js'
 import { z } from 'zod'
 import { withinBudget, type CallBudget } from './budget.js'
@@ -150,7 +150,7 @@ export async function collectDueResponses(context: EngineContext, budget?: CallB
     .innerJoin(channels, eq(channels.id, jobs.channelId))
     .leftJoin(responseChecks, eq(responseChecks.jobId, jobs.id))
     .leftJoin(channelMetrics, eq(channelMetrics.channelId, channels.id))
-    .where(and(eq(jobs.state, 'published'), isNull(jobs.deletedAt), isNotNull(jobs.receipt), gt(jobs.publishAt, new Date(now.getTime() - responsesWindowMs)),
+    .where(and(eq(jobs.state, 'published'), isNull(jobs.deletedAt), isNotNull(jobs.receipt), not(jobs.totalsOnly), gt(jobs.publishAt, new Date(now.getTime() - responsesWindowMs)),
       eq(channels.status, 'active'), inArray(channels.platform, platforms), isNotNull(channels.providerAppId), accessUsable(now),
       or(isNull(responseChecks.jobId), lte(responseChecks.nextCheckAt, now)), notPaused(now), await withinBudget(budget),
       // A story takes no comments.
@@ -243,7 +243,7 @@ async function watch(context: EngineContext, scope: SQL, watchUntil: Date, gapMs
   const platforms = supportedPlatforms(context)
   const rows = platforms.length ? await context.db.select({ id: jobs.id, channelId: jobs.channelId, organizationId: jobs.organizationId }).from(jobs)
     .innerJoin(channels, eq(channels.id, jobs.channelId))
-    .where(and(scope, eq(jobs.state, 'published'), isNull(jobs.deletedAt), isNotNull(jobs.receipt),
+    .where(and(scope, eq(jobs.state, 'published'), isNull(jobs.deletedAt), isNotNull(jobs.receipt), not(jobs.totalsOnly),
       inArray(channels.platform, platforms), isNotNull(channels.providerAppId), eq(channels.status, 'active'),
       gt(jobs.publishAt, new Date(now.getTime() - responsesWindowMs)))) : []
   if (rows.length) {
@@ -366,7 +366,7 @@ async function responseStatus(context: EngineContext, organizationId: string, jo
   const now = clock(context)
   // Only the columns the status needs: the job payload can be large, and this runs on every dashboard poll.
   const rows = await context.db.select({
-    id: jobs.id, state: jobs.state, deletedAt: jobs.deletedAt, publishAt: jobs.publishAt, platform: channels.platform, providerAppId: channels.providerAppId,
+    id: jobs.id, state: jobs.state, deletedAt: jobs.deletedAt, totalsOnly: jobs.totalsOnly, publishAt: jobs.publishAt, platform: channels.platform, providerAppId: channels.providerAppId,
     browserAccountId: channels.browserAccountId, channelStatus: channels.status, checkState: responseChecks.state, reason: responseChecks.reason, checkedAt: responseChecks.checkedAt,
     nextCheckAt: responseChecks.nextCheckAt,
   }).from(jobs)
@@ -386,6 +386,9 @@ async function responseStatus(context: EngineContext, organizationId: string, jo
     }
     if (row.deletedAt) {
       return [{ jobId, state: 'not_supported' as ResponseCheckState, reason: 'The post was deleted.', checkedAt: null, nextCheckAt: null }]
+    }
+    if (row.totalsOnly) {
+      return [{ jobId, state: 'not_supported' as ResponseCheckState, reason: 'Comments of older posts are not read.', checkedAt: null, nextCheckAt: null }]
     }
     const active = row.channelStatus === 'active' && now.getTime() - row.publishAt.getTime() < responsesWindowMs
     return [{ jobId, state: row.checkState ?? 'pending', reason: row.reason ?? null, checkedAt: row.checkedAt?.toISOString() ?? null,

@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lte, not, or, sql } from 'drizzle-orm'
 import { accessUsable } from './access.js'
 import { pacificDay, withinBudget, type CallBudget } from './budget.js'
 import { clock, type EngineContext } from './context.js'
@@ -13,7 +13,7 @@ import { markNeedsReauth } from './token-check.js'
 import { formatOf } from './platforms/formats.js'
 import { recordPostGone } from './post-deletion.js'
 
-/** Posts older than this are no longer refreshed; their last numbers stay. */
+/** Posts older than this are no longer refreshed here; their last numbers stay (a YouTube video's are read on by src/post-history.ts). */
 export const metricsWindowMs = 90 * 86_400_000
 /** How often the worker looks for due posts, and how many it reads per pass. */
 export const metricsIntervalMs = 5 * 60_000
@@ -63,13 +63,14 @@ export async function collectDueMetrics(context: EngineContext, limit = metricsB
   const lastDays = context.db.select({ jobId: postMetricDays.jobId,
     day: sql<string | null>`to_char(max(${postMetricDays.day}), 'YYYY-MM-DD')`.as('day') })
     .from(postMetricDays).groupBy(postMetricDays.jobId).as('last_days')
+  // Older posts kept for their totals are read many at once (src/post-history.ts).
   const due = await context.db.select({ job: jobs, channel: channels, failureCount: postMetrics.failureCount, lastError: postMetrics.lastError, previous: postMetrics.values,
     previousAt: postMetrics.collectedAt, lastDay: lastDays.day }).from(jobs)
     .innerJoin(channels, eq(channels.id, jobs.channelId))
     .leftJoin(postMetrics, eq(postMetrics.jobId, jobs.id))
     .leftJoin(channelMetrics, eq(channelMetrics.channelId, channels.id))
     .leftJoin(lastDays, eq(lastDays.jobId, jobs.id))
-    .where(and(eq(jobs.state, 'published'), isNull(jobs.deletedAt), isNotNull(jobs.receipt), gt(jobs.publishAt, new Date(now.getTime() - metricsWindowMs)),
+    .where(and(eq(jobs.state, 'published'), not(jobs.totalsOnly), isNull(jobs.deletedAt), isNotNull(jobs.receipt), gt(jobs.publishAt, new Date(now.getTime() - metricsWindowMs)),
       eq(channels.status, 'active'), inArray(channels.platform, platforms), isNotNull(channels.providerAppId), accessUsable(now),
       or(isNull(postMetrics.jobId), lte(postMetrics.nextCollectAt, now)), notPaused(now), await withinBudget(budget)))
     .orderBy(asc(sql`coalesce(${postMetrics.nextCollectAt}, ${jobs.publishAt})`))

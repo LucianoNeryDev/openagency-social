@@ -12,6 +12,7 @@ import { CallBudget, maxShareDeferrals, shareRetryAt, YoutubeReadShare } from '.
 import { collectDueChannelMetrics } from '../channel-metrics.js'
 import { collectXDayMetrics } from '../x-metrics.js'
 import { collectDueMetrics, metricsIntervalMs } from '../metrics.js'
+import { historyIntervalMs, refreshPostTotals, runPostImports } from '../post-history.js'
 import { collectDueResponses, responsesIntervalMs } from '../responses.js'
 import { collectDueMentions, mentionsIntervalMs } from '../mentions.js'
 import { repliesIntervalMs, runReplies, sweepReplies } from '../replies.js'
@@ -368,6 +369,9 @@ export class Worker {
   private retention: Promise<void> | undefined
   private rollups: Promise<void> | undefined
   private lastRollups = 0
+  // Older posts: their import, then the totals it is owed. One pass at a time, from the read budget of the channel's app.
+  private history: Promise<void> | undefined
+  private lastHistory = 0
   private readonly retentionHeartbeat = new RetentionHeartbeat()
   // Webhook deliveries: a few requests at once, outside the job slots.
   private webhooks: Promise<void> | undefined
@@ -425,7 +429,7 @@ export class Worker {
     this.stopping = true
     clearInterval(this.timer)
     const background = [this.metrics, this.xMetrics, this.responses, this.mentions, this.replies, this.conversations, this.messages, this.messageFiles, this.retention, this.webhooks, this.answering, this.tokenCheck, this.reconcile,
-      this.firstComments, this.threads, this.browser]
+      this.firstComments, this.threads, this.browser, this.history]
     const settled = (ms: number) => Promise.race([
       Promise.allSettled([...this.running.keys(), ...background]).then(() => true),
       new Promise<false>(resolve => setTimeout(() => resolve(false), ms).unref()),
@@ -588,6 +592,16 @@ export class Worker {
           .then(result => { if (result.rows) log('info', 'brand day rollups stored', result) })
           .catch(error => log('error', 'rollups pass failed', errorFields(error)))
           .finally(() => { this.rollups = undefined })
+      }
+      if (!this.history && Date.now() - this.lastHistory >= historyIntervalMs) {
+        this.lastHistory = Date.now()
+        this.history = runPostImports(this.context, this.budget)
+          .then(result => { if (result.added || result.failed) log('info', 'older posts imported', result) })
+          .catch(error => log('error', 'post import pass failed', errorFields(error)))
+          .then(() => refreshPostTotals(this.context, this.budget))
+          .then(result => { if (result.read || result.removed || result.failed) log('info', 'post totals read', result) })
+          .catch(error => log('error', 'post totals pass failed', errorFields(error)))
+          .finally(() => { this.history = undefined })
       }
       if (!this.retention && Date.now() - this.lastRetention >= retentionIntervalMs) {
         this.lastRetention = Date.now()

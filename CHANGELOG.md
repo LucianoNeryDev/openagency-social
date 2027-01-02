@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **The older posts of a YouTube channel or an Instagram account are imported**, with their
+  totals, when it is connected (and, after the upgrade, for those that already are): up to
+  1,000 public posts from before the 30 days the engine looked back
+  ([docs](docs/api.md#older-posts)). Only with `OUTSIDE_POSTS=true`. `GET
+  …/outside-posts?since=` lists posts made elsewhere however old, with their totals; `GET
+  …/post-imports` says how each import went and `POST …/channels/:channel/post-import` runs it
+  again for what is missing. Their comments are not read. Not yet tried on a live account.
+- **Totals outlive the job** on those two kinds: when a published job expires
+  (`JOBS_RETENTION_DAYS`), its post and last totals stay under the same ID while the channel is
+  connected. YouTube videos, also those past 90 days, are read again every week, as YouTube's
+  30-day rule asks; totals nobody could confirm for 30 days are deleted.
+  Migration `0070_older_posts` (one table, one column).
+
 - **A linked WhatsApp account answers at any time**, as on the phone: the 24-hour window is a
   rule of Meta's API and now applies to business numbers only
   ([ADR 0007](docs/adr/0007-whatsapp-linked-devices.md)). Its conversations carry
